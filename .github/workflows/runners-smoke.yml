@@ -1,0 +1,82 @@
+name: Runners smoke
+
+# Checks that every runner variable names a Paddock class that takes a job, and prints
+# what each job sees of its host (ticket 0.1). Dispatched by hand only. There is no
+# fallback to a GitHub-hosted runner: an unset variable fails its job.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runners-smoke
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    name: linux ${{ matrix.variable }}
+    strategy:
+      fail-fast: false
+      matrix:
+        variable:
+          - CI_RUNS_ON
+          - BUILD_RUNS_ON
+          - CI_LIGHT_RUNS_ON
+          - CHECKS_RUNS_ON
+          - PROJECT_SYNC_RUNS_ON
+          - RELEASE_RUNS_ON
+    runs-on: ${{ fromJSON(vars[matrix.variable]) }}
+    timeout-minutes: 15
+    steps:
+      - name: Describe the runner
+        run: |
+          set -euo pipefail
+          echo "variable: ${{ matrix.variable }}"
+          echo "runner: ${RUNNER_NAME} (${RUNNER_OS} ${RUNNER_ARCH})"
+          uname -srm
+          echo "cpus visible: $(nproc)"
+          if [ -r /sys/fs/cgroup/cpu.max ]; then echo "cgroup cpu.max: $(cat /sys/fs/cgroup/cpu.max)"; fi
+          if [ -r /sys/fs/cgroup/memory.max ]; then echo "cgroup memory.max: $(cat /sys/fs/cgroup/memory.max)"; fi
+          grep -E '^(MemTotal|MemAvailable)' /proc/meminfo
+          df -h "${GITHUB_WORKSPACE}"
+
+  amd64:
+    # Four jobs, so that both laptops (one runner each) take at least one.
+    name: linux AMD64_RUNS_ON ${{ matrix.n }}
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4]
+    runs-on: ${{ fromJSON(vars.AMD64_RUNS_ON) }}
+    timeout-minutes: 30
+    steps:
+      - name: Describe the runner
+        run: |
+          set -euo pipefail
+          echo "runner: ${RUNNER_NAME} (${RUNNER_OS} ${RUNNER_ARCH})"
+          uname -srm
+          echo "cpus visible: $(nproc)"
+          if [ -r /sys/fs/cgroup/cpu.max ]; then echo "cgroup cpu.max: $(cat /sys/fs/cgroup/cpu.max)"; fi
+          if [ -r /sys/fs/cgroup/memory.max ]; then echo "cgroup memory.max: $(cat /sys/fs/cgroup/memory.max)"; fi
+          grep -E '^(MemTotal|MemAvailable)' /proc/meminfo
+          df -h "${GITHUB_WORKSPACE}"
+      - name: Hold the runner briefly
+        # Keeps this laptop busy for a minute, so the next job goes to the other one.
+        run: sleep 60
+
+  macos:
+    name: macos MACOS_RUNS_ON
+    runs-on: ${{ fromJSON(vars.MACOS_RUNS_ON) }}
+    timeout-minutes: 15
+    steps:
+      - name: Describe the runner
+        run: |
+          set -euo pipefail
+          echo "runner: ${RUNNER_NAME} (${RUNNER_OS} ${RUNNER_ARCH})"
+          uname -srm
+          sw_vers
+          echo "cpus: $(sysctl -n hw.ncpu)"
+          echo "memory bytes: $(sysctl -n hw.memsize)"
+          df -h "${GITHUB_WORKSPACE}"
