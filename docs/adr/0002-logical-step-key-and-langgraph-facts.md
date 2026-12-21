@@ -1,7 +1,7 @@
 # 0002: Logical-Step Key Fields and the LangGraph Facts They Rest On
 
 **Date**: 2026-12-21
-**Status**: Proposed
+**Status**: Accepted
 
 ## Context
 
@@ -22,6 +22,8 @@ psycopg-pool==3.3.4
 ```
 
 The evidence is `tests/integration/test_langgraph_facts.py`. Each scenario runs the graph `START -> {a, b} -> c` with `PostgresSaver` in a child process that kills itself with `SIGKILL` at the crash point, then resumes the same thread in a fresh process with `graph.invoke(None, config, durability=...)`. Every node execution records what it saw, on its own autocommit connection; that row is also the side effect whose count shows whether the node re-ran. The module skips when `langgraph` or `psycopg` is not importable or `EOA_PG_DSN` is unset. Source references are paths inside the installed wheels.
+
+The maintainer accepted this decision on 2026-12-21, after PR #38 merged with the approving review https://github.com/ntsrigaud/exactly-once-agents/pull/38#issuecomment-7912181505.
 
 ## Decision
 
