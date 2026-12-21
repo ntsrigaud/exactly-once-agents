@@ -58,6 +58,9 @@ services:
       PGPORT: "5432"
       PGUSER: postgres
       PGDATABASE: postgres
+      # The integration tests' Postgres (tests/integration/test_langgraph_facts.py): the same
+      # server, user and trust auth as the hello-world run.
+      EOA_PG_DSN: postgresql://postgres@postgres:5432/postgres
       EOA_LAUNCHER: compose
     tmpfs:
       - /tmp:size=128m,mode=1777
