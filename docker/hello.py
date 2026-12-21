@@ -16,7 +16,8 @@ import psycopg
 def main():
     with psycopg.connect(connect_timeout=5) as connection:
         server, user = connection.execute("SELECT version(), current_user").fetchone()
-        settings = connection.info.parameter_status
+        # Read while the connection is open: a closed one has no parameters.
+        server_version = connection.info.parameter_status("server_version")
     print(
         json.dumps(
             {
@@ -24,7 +25,7 @@ def main():
                 "launcher": os.environ.get("EOA_LAUNCHER", "unset"),
                 "uid": os.getuid(),
                 "server": server,
-                "server_version": settings("server_version"),
+                "server_version": server_version,
                 "database_user": user,
                 "libpq": psycopg.pq.version(),
             },
