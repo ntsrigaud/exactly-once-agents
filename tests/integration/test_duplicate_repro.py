@@ -223,6 +223,15 @@ def crash_at_t4_then_resume(dsn: str, crash_phase: str = "run") -> int:
     return payments.charges(dsn, run_id)
 
 
+def test_w1_charge_effect_is_the_payments_ledger_tool(dsn: str) -> None:
+    """W1's charge effect names the ledger tool of the payments service it is bound to here.
+
+    The pin lives in this tier, which has libpq: the unit tier imports no `psycopg`.
+    """
+    assert w1.CHARGE_EFFECT == payments.TOOL
+    assert w1.EXPECTED_EFFECTS[payments.TOOL] == 1
+
+
 def test_crash_at_t4_charges_w1_twice_in_every_run(dsn: str) -> None:
     """Given a crash at T4 and no fix, when W1 runs `RUNS` times, each run is charged twice."""
     started = time.monotonic()
