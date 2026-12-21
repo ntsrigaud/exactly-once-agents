@@ -29,6 +29,25 @@ class AllInOne(unittest.TestCase):
         self.assertLess(self.text.index("trap stop_postgres EXIT"),
                         self.text.index("export EOA_PG_DSN="))
 
+    # The tool services of ticket 2.1: eoa.services.launch starts payments and email beside
+    # Postgres, waits for their health checks, exports EOA_PAYMENTS_URL and EOA_EMAIL_URL to
+    # the role, and stops them when it ends (tests/unit/services/test_service_launch.py).
+    LAUNCH = re.compile(r'^python -m eoa\.services\.launch "\$\{here\}/entrypoint\.sh" "\$@"$',
+                        re.M)
+
+    def test_the_role_runs_beside_both_tool_services(self):
+        self.assertRegex(self.text, self.LAUNCH)
+        self.assertNotRegex(self.text, re.compile(r'^(exec )?"\$\{here\}/entrypoint\.sh"', re.M))
+
+    def test_the_services_start_once_their_ledger_dsn_is_exported(self):
+        launch = self.LAUNCH.search(self.text)
+        self.assertIsNotNone(launch)
+        self.assertLess(self.text.index("export EOA_PG_DSN="), launch.start())
+
+    def test_postgres_is_stopped_after_the_services(self):
+        # No exec: the EXIT trap stops Postgres once the launcher has stopped the services.
+        self.assertNotRegex(self.text, re.compile(r"^exec python -m eoa\.services\.launch", re.M))
+
 
 if __name__ == "__main__":
     unittest.main()
