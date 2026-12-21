@@ -28,7 +28,7 @@ Hosts, as measured on 2026-12-18 (Paddock 0.7.0, commit `a5d9886de2d6`, on all f
 | Host | OS and kernel | CPUs | Memory | Free disk (job work directory) | Credential |
 |---|---|---|---|---|---|
 | GB10 (DGX Spark) | Linux 6.17.0-1029-nvidia, aarch64 | 20 | 121.7 GiB | 1.8 TB of 3.7 TB | `github-app` |
-| MacBook Air M3 (2024) | macOS 27.2.1, arm64 | 8 | 16 GiB | — | `github-app` |
+| MacBook Air M3 (2024) | macOS 27.2.1, arm64 | 8 | 16 GiB | 51 GiB on / (measured 2026-12-21) | `github-app` |
 | Dell Inspiron 5566 | Ubuntu 26.04.1, Linux 7.0.0-48, x86_64 (i7-7500U) | 4 threads | 7.1 GiB | 138 GB of 288 GB | `gh-token` |
 | ThinkPad X270 | Ubuntu 26.04.1, Linux 7.0.0-48, x86_64 (i5-6300U) | 4 threads | 7.1 GiB | 373 GB of 468 GB | `gh-token` |
 
