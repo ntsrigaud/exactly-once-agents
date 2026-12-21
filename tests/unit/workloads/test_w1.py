@@ -11,7 +11,6 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
 from eoa.model.scripted import ScriptedChatModel
-from eoa.services import payments
 from eoa.workloads import w1
 
 RUN_ID = "run-1"
@@ -109,7 +108,9 @@ def test_same_seed_gives_identical_decisions_across_runs() -> None:
 
 def test_expected_effects_are_one_charge_and_one_email() -> None:
     """AC3: the expected-effect multiset is declared next to the graph and matches a clean run."""
-    assert dict(w1.EXPECTED_EFFECTS) == {payments.TOOL: 1, "email.send": 1}
+    # The literal, not `eoa.services.payments.TOOL`: that module imports psycopg, which needs
+    # libpq, absent on a native runner; the integration test pins the two names together.
+    assert dict(w1.EXPECTED_EFFECTS) == {"payments.charge": 1, "email.send": 1}
     with pytest.raises(TypeError):
         w1.EXPECTED_EFFECTS["email.send"] = 2  # type: ignore[index]
     recorder = Recorder()
