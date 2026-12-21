@@ -1,7 +1,7 @@
 # 0009: One Image, Two Launchers: Compose and All-in-One
 
 **Date**: 2026-12-21
-**Status**: Proposed — Amends [0003](./0003-docker-images-launchers-and-agent-exemption.md)
+**Status**: Accepted — Amends [0003](./0003-docker-images-launchers-and-agent-exemption.md)
 
 ## Context
 
@@ -14,6 +14,8 @@ The plan (Sections 4.1 and 5.3) asks for every result to come from one pinned im
 - No host has `uv`, and agents install no host tool (maintainer answer of 2026-12-21: the container that runs the code installs it).
 - The previous round of ticket 1.1 met the `docker-host-access` deny of ADR 0003 when it put `--security-opt no-new-privileges` on a `docker run` line. The maintainer decided on 2026-12-21 that hardening lives in `deploy/compose.yaml` only, where the reviewed file sets it and the command line does not need it.
 - `langgraph-checkpoint-postgres` 3.3.0 replaced `orjson` with `meteorjson`, a fork of orjson 3.13.0 by Trail of Bits, which states support until 2027-05-31.
+
+The maintainer accepted this decision on 2026-12-21, after PR #39 merged with the approving review https://github.com/ntsrigaud/exactly-once-agents/pull/39#issuecomment-7914501377 and the maintainer's passing `make it` on the MacBook (https://github.com/ntsrigaud/exactly-once-agents/pull/39#issuecomment-7914569870).
 
 ## Decision
 
@@ -31,6 +33,7 @@ We build one image, `eoa-app`, and run it with two launchers.
   - `make it-down` removes the stack with its volumes and fails while any container, network or volume of the project remains.
   - The tool services and the agent host join as services of the same shape when their code exists (tickets 1.3 and 2.x).
 - **All-in-one, in Paddock jobs** (`docker/allinone.sh`): the stack's processes in one container. It starts Postgres as a process of the container, as the current user, in a fresh cluster under a temporary directory, runs the given role (default `hello`), and stops Postgres whatever the outcome. `.github/workflows/eoa-ci.yml` builds the image with buildah on the GB10 and on the x86_64 pair, and in the GB10 job runs `sudo buildah run --isolation chroot` on the built image with `/app/docker/entrypoint.sh allinone hello`.
+- **The integration tier in CI**: the same GB10 job then runs `entrypoint.sh allinone it` with `sudo buildah run --isolation chroot --user 10001:10001`: the hello, then `pytest tests/integration`, with `EOA_PG_DSN` exported by `allinone.sh` for its own Postgres. It is CI's form of `make it`, since a Paddock job cannot run Compose. It was added after the maintainer's `make it` on the MacBook found what CI had not: the image lacked `docs/adr/` and the Compose runner had no `EOA_PG_DSN` (PR #39). The build context now admits `docs/adr/`, and both launchers set `EOA_PG_DSN`.
 - **The spike's outcome**: `buildah run` works, so the fallback below is not taken. In `eoa-ci.yml` run 50801781123 on the PR of ticket 1.1 (head `899d78d`), the GB10 job (Paddock, Ubuntu 24.04.5 runner image, buildah 1.33.7) built the image with `--isolation chroot --storage-driver vfs` and ran `sudo buildah run --isolation chroot --user 10001:10001` on it with `allinone hello`, which printed `"hello": "postgres reached"`, `"launcher": "allinone-buildah-run"`, `"uid": 10001` and server `17.12 (Debian 17.12-1.pgdg13+1)`.
 - **The fallback** (plan Section 5.3), kept for a runner image on which `buildah run` stops working: the job installs the same pinned Postgres packages and the same `uv.lock` into the job container itself and runs `allinone.sh` there. `versions.json` and the hello line's `launcher` field record which way each run went.
 - **`meteorjson`**: kept for `langgraph-checkpoint-postgres` 3.3.0 after the supply-chain check recorded on the PR of ticket 1.1. Its stated support ends on 2027-05-31; before then, ADR 0002 re-checks the pins and either follows the checkpointer to its next serializer or pins `langgraph-checkpoint-postgres` 3.2.0, which uses `orjson`.
@@ -64,4 +67,5 @@ We build one image, `eoa-app`, and run it with two launchers.
 - `make docker-test`: static checks of the Dockerfile pins, the lock, `versions.py`, the Compose file, the Makefile targets and `eoa-ci.yml`.
 - `make it-up` then `make it-down` on a Docker host: every service healthy, then nothing of the project left (ticket 1.1, AC4).
 - `eoa-ci.yml` on the PR of ticket 1.1: the image builds on both Linux classes, and the GB10 spike's hello line reaches Postgres, or the fallback runs.
+- `eoa-ci.yml`, GB10 job, step "Integration tier in the all-in-one launcher with buildah run": red on PR #39's head `882773e` (run 50811595372, `1 failed, 11 skipped`), green after the fix (run 50812022133, `12 passed`).
 - On the MacBook, the maintainer's amd64 build and `make it` (ticket 1.1, DoD).
