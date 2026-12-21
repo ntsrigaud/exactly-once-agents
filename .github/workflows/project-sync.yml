@@ -1,0 +1,147 @@
+# Optional component (template ADRs 0006 and 0010), installed by
+# `scripts/install.sh --with-project-sync`. Runs the board reconciler
+# (.github/scripts/project_sync.py): every run derives the Status of each sprint, ticket, and PR
+# from GitHub state and changes only what differs, so a missed event is caught up by the next run.
+# Sprints are issues labelled `sprint` and tickets their sub-issues; once the maintainer merges a
+# sprint PR into the integration branch (`dev`, or `integration_branch` in .agents/config.json),
+# `--close-merged` closes the sprint and its tickets, which moves them to
+# Done and advances the sprint and milestone progress bars. Agents run the same script locally,
+# where it dry-runs by default and closes issues only with `--apply --close-merged`.
+# `pull_request_target`, `schedule`, and `workflow_run` run this file as it is on the default
+# branch: edits take effect there. `create`, `release`, and `workflow_dispatch` run it from their own ref, which a
+# pusher chooses, so the job checks out the script and config from the default branch on every
+# event: a branch can change them only through this file, which needs the `workflow`
+# permission (#223). PROJECT_TOKEN is a secret of the `project-sync` environment, not of the
+# repository: only a job that declares that environment receives it, and no workflow file from
+# before #223 does, so a branch or tag created from an older commit runs without the token.
+# Private repositories on GitHub Free have no environments: there, the maintainer sets the
+# repository variable PROJECT_SYNC_ENVIRONMENT to `none`, which runs `sync-repository-secret`
+# instead, with a repository secret that older workflow files can also read (setup Step 5b).
+name: Project Sync
+
+on:
+  # Branches and tags: a tag push syncs too, still with the default branch's script.
+  create:
+  # `pull_request_target` runs this workflow and script as they are on the default branch, so a
+  # pull request cannot change the code that receives PROJECT_TOKEN. No PR code is checked out.
+  # The filter names the integration branch: scripts/install.sh writes it from
+  # `.agents/config.json` → `integration_branch` (absent, null, or empty means `dev`), since a trigger cannot
+  # read the config (#551). A repository with no `dev` and no branch set has the sync use its default
+  # branch, which the filter does not name: set `integration_branch` to it and run the update,
+  # or the schedule below catches the sprint merge up; without a schedule, only a run by hand
+  # does (#651). A key naming a missing branch stops the run. The filter is written only by an
+  # install or update: each run reads it from this file and warns when it does not name
+  # `integration_branch`, so after changing the key, run the update again (#749).
+  pull_request_target:
+    types: [opened, reopened, edited, ready_for_review, converted_to_draft, closed]
+    branches: [dev, 'feat/sprint-*']
+  # A Release published by hand, with the maintainer's own token, starts this event.
+  release:
+    types: [published]
+  # Release Publishing (release.yml) tags and publishes with GITHUB_TOKEN, whose events start
+  # no other workflow, so `release` above never fires for it (#1419): this run follows it
+  # directly, closing the release issue and milestone, and the schedule only catches up. Every
+  # conclusion counts, since a failed run may still have pushed the tag; runs on other branches
+  # (the dry run of a release branch) do not. Nothing of the triggering run is used.
+  workflow_run:
+    workflows: [Release Publishing]
+    types: [completed]
+    branches: [main]
+  # Catches up on anything the events above missed. scripts/install.sh writes this schedule from
+  # `.agents/config.json` → `project_sync_schedule` (a cron string; absent means hourly), or
+  # leaves it out when that is `false` (#230). Without a schedule, run the workflow by hand
+  # (`workflow_dispatch`, below) to catch up.
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  # Closes sprints and tickets, links tickets under their sprint, and, with
+  # `project_sync_adopt_orphan_prs` in .agents/config.json, creates an orphan PR's ticket and
+  # names it in a comment on the PR, which the issue comments API takes with this scope (#619).
+  issues: write
+  pull-requests: read
+
+# Every run reconciles everything, so one queue is enough: a run waiting behind another may be
+# replaced by a newer one without losing anything.
+concurrency:
+  group: project-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    # ubuntu-latest unless the optional repository variable PROJECT_SYNC_RUNS_ON names another
+    # runner: a JSON runner spec, a quoted label ("self-hosted") or a list of labels
+    # (["self-hosted", "linux"]) (template ADR 0012). This job receives PROJECT_TOKEN, so that
+    # runner must never execute PR code and must keep no state between jobs.
+    runs-on: ${{ fromJSON(vars.PROJECT_SYNC_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 5
+    # The default. `sync-repository-secret` runs instead when the maintainer opts out (header).
+    if: vars.PROJECT_SYNC_ENVIRONMENT != 'none'
+    # Holds PROJECT_TOKEN. Each run records a deployment in this environment.
+    environment: project-sync
+    steps:
+      - name: Checkout sync script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Never the event's ref: this job receives PROJECT_TOKEN. A payload without a
+          # repository would leave it empty, and checkout would use the event's ref; only
+          # schedule might, and it runs on the default branch.
+          ref: ${{ github.event.repository.default_branch }}
+          # A folder of its own (#1078): a sparse checkout at the workspace root stays sparse
+          # on a persistent runner, and the next job there finds no full tree.
+          path: project-sync
+          sparse-checkout: |
+            .github/scripts
+            .github/workflows/project-sync.yml
+            .agents/config.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Reconcile project board
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # PAT with project access (classic: repo, project; fine-grained: Projects read/write):
+          # the workflow token cannot reach a user- or organization-owned project.
+          # Without it, the board is not changed (a warning is printed); closing still happens.
+          PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+          PROJECT_OWNER: ${{ github.repository_owner }}
+        working-directory: project-sync
+        run: python3 .github/scripts/project_sync.py --apply --close-merged
+
+  # The same steps without an environment, for private repositories on GitHub Free
+  # (PROJECT_SYNC_ENVIRONMENT=none): PROJECT_TOKEN is then a repository secret. Keep the steps
+  # identical to `sync` (test_workflow.py).
+  sync-repository-secret:
+    if: vars.PROJECT_SYNC_ENVIRONMENT == 'none'
+    runs-on: ${{ fromJSON(vars.PROJECT_SYNC_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 5
+    steps:
+      - name: Checkout sync script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Never the event's ref: this job receives PROJECT_TOKEN. A payload without a
+          # repository would leave it empty, and checkout would use the event's ref; only
+          # schedule might, and it runs on the default branch.
+          ref: ${{ github.event.repository.default_branch }}
+          # A folder of its own (#1078): a sparse checkout at the workspace root stays sparse
+          # on a persistent runner, and the next job there finds no full tree.
+          path: project-sync
+          sparse-checkout: |
+            .github/scripts
+            .github/workflows/project-sync.yml
+            .agents/config.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Reconcile project board
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # PAT with project access (classic: repo, project; fine-grained: Projects read/write):
+          # the workflow token cannot reach a user- or organization-owned project.
+          # Without it, the board is not changed (a warning is printed); closing still happens.
+          PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+          PROJECT_OWNER: ${{ github.repository_owner }}
+        working-directory: project-sync
+        run: python3 .github/scripts/project_sync.py --apply --close-merged
