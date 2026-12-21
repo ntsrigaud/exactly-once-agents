@@ -184,6 +184,37 @@ def test_service_url_names_the_compose_service_under_compose() -> None:
     assert contract.service_url("email", env) == "http://email:8002"
 
 
+ADR_DIR = Path(__file__).resolve().parents[3] / "docs" / "adr"
+
+
+def adr_0005() -> str:
+    found = sorted(ADR_DIR.glob("0005-*.md"))
+    assert len(found) == 1, found
+    return found[0].read_text(encoding="utf-8")
+
+
+def test_adr_0005_records_every_frozen_value() -> None:
+    text = adr_0005()
+    frozen = [
+        *contract.SERVICES, *contract.TOOLS.values(), *contract.LEDGER_TABLES.values(),
+        *contract.LEDGER_COLUMNS, *(str(port) for port in contract.SERVICE_PORTS.values()),
+        contract.HEALTH_PATH, contract.EFFECTS_PATH, contract.VARIANTS_PATH,
+        contract.IDEMPOTENCY_HEADER, *contract.FAULTS, *contract.DURABILITIES,
+        *contract.FIXES, contract.RUNS_ROOT, *contract.RUN_DIR_FILES, *contract.EVENT_FIELDS,
+        *contract.EVENTS, *contract.VERDICT_FIELDS, *Variants().to_json(),
+        *RunConfig(run_id="r", durability="async", fault="none").to_json(),
+        "lost_reply", "readback", "dedup",
+    ]
+    missing = [value for value in frozen if f"`{value}`" not in text]
+    assert not missing, missing
+
+
+def test_adr_0005_is_proposed_and_indexed() -> None:
+    assert "\n**Status**: Proposed\n" in adr_0005()
+    index = (ADR_DIR / "README.md").read_text(encoding="utf-8")
+    assert "| 0005 | [" in index
+
+
 def test_service_url_fails_without_an_address() -> None:
     with pytest.raises(LookupError, match="EOA_EMAIL_URL"):
         contract.service_url("email", {"EOA_LAUNCHER": "allinone"})
