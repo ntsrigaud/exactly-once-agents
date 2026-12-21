@@ -60,16 +60,44 @@ jobs:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: '3.12'
+      # Python 3.12 from uv, not actions/setup-python: that action serves GitHub-hosted runners
+      # only (template ADR 0044) and on this Mac cannot create /Users/runner, while the host's
+      # python3 is not 3.12. The uv 0.14.0 release archive is pinned by its sha256; uv then
+      # installs its managed CPython 3.12, which it checks against the hashes it carries.
+      # Everything lands in RUNNER_TEMP, which the job's end removes.
+      - name: Set up Python 3.12 with uv
+        run: |
+          set -euo pipefail
+          case "${RUNNER_ARCH}" in
+            ARM64)
+              target=aarch64-apple-darwin
+              sha256=9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1 ;;
+            X64)
+              target=x86_64-apple-darwin
+              sha256=07fdb9ee2c47f75a690aa112499a47795d16f4d4c6003e1fb039d129a7f75f45 ;;
+            *)
+              echo "::error::no pinned uv for RUNNER_ARCH=${RUNNER_ARCH}"
+              exit 1 ;;
+          esac
+          archive="${RUNNER_TEMP}/uv-${target}.tar.gz"
+          curl -fsSL --proto '=https' -o "${archive}" \
+            "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-${target}.tar.gz"
+          echo "${sha256}  ${archive}" | shasum -a 256 -c -
+          mkdir -p "${RUNNER_TEMP}/uv"
+          tar -xzf "${archive}" -C "${RUNNER_TEMP}/uv" --strip-components 1
+          export UV_CACHE_DIR="${RUNNER_TEMP}/uv-cache" UV_PYTHON_INSTALL_DIR="${RUNNER_TEMP}/uv-python"
+          "${RUNNER_TEMP}/uv/uv" --version
+          "${RUNNER_TEMP}/uv/uv" venv --python 3.12 --python-preference only-managed \
+            "${RUNNER_TEMP}/venv"
+          echo "${RUNNER_TEMP}/venv/bin" >> "${GITHUB_PATH}"
+          echo "UV_CACHE_DIR=${UV_CACHE_DIR}" >> "${GITHUB_ENV}"
 
       # PyYAML at the version and wheel hashes of uv.lock, nothing else.
       - name: Install the native tier's tools
         run: |
           set -euo pipefail
           command -v make
+          python3 -c 'import sys; print(sys.version); sys.exit(sys.version_info[:2] != (3, 12))'
           python - > "${RUNNER_TEMP}/native-requirements.txt" << 'PY'
           import tomllib
           with open("uv.lock", "rb") as lock_file:
@@ -78,9 +106,9 @@ jobs:
           hashes = " ".join(f"--hash={wheel['hash']}" for wheel in package["wheels"])
           print(f"pyyaml=={package['version']} {hashes}")
           PY
-          python -m pip install --only-binary=:all: --require-hashes \
-            -r "${RUNNER_TEMP}/native-requirements.txt"
-          python --version
+          "${RUNNER_TEMP}/uv/uv" pip install --python "${RUNNER_TEMP}/venv/bin/python" \
+            --only-binary :all: --require-hashes -r "${RUNNER_TEMP}/native-requirements.txt"
+          python3 -c 'import yaml; print("PyYAML", yaml.__version__)'
 
       - name: Static checks of the image, lock, stack, Makefile and workflow
         run: make docker-test
