@@ -1,0 +1,163 @@
+# 0005: Frozen Harness Interfaces: Ledger, Crash Points, Run Protocol, Run Directory, Verdict
+
+**Date**: 2026-12-22
+**Status**: Proposed
+
+## Context
+
+Plan Sections 4.2 and 4.3 describe the harness as parts built by different tickets: the tool services and their ledger (ticket 2.1, #8), W1 and its scripted model (ticket 2.2, #9), the worker, crash points, supervisor and agent host (ticket 2.3, #10), the checker (ticket 3.1, #11) and the matrix runner (ticket 3.2). Plan Section 6.5 assigns this ADR the interfaces they share: the ledger schema, the crash-point names, the run protocol, the run-directory layout and the verdict fields. Freezing them before the later tickets start lets those tickets run in parallel against one contract, and makes every result of the matrix comparable to every other.
+
+Constraints this decision works within:
+
+- W1 (ticket 2.2, PR #59) counts its effects by the ledger tool names `payments.charge` and `email.send` (its `CHARGE_EFFECT`, `EMAIL_EFFECT` and `EXPECTED_EFFECTS`), calls an injected `crashpoint(point, node)` at T2 and T4 inside each tool node, and retries a tool call that fails with a connection error, never a timeout.
+- ADR 0002 fixes what T4 and T5 mean on the pinned LangGraph and how a crashed run resumes.
+- ADR 0009 runs everything from one image under two launchers: the Compose stack and the all-in-one container of the Paddock jobs.
+- The canonical reproduction (`tests/integration/test_duplicate_repro.py`) calls `eoa.services.payments.ensure_ledger`, `charge` and `charges` in process, and must keep passing unchanged (#8, AC5).
+- The `late_commit(d)` fault (L) is cut: plan Section 10.2, cut 2, maintainer decision of 2026-12-21 (#25).
+
+Everything below is code in `src/eoa/services/contract.py` (the constants and the `Variants`, `RunConfig` and `Verdict` types), `src/eoa/services/ledger.py` and `src/eoa/services/app.py`. `tests/unit/services/test_contract.py` pins each value and checks that this ADR names it, so the two cannot drift. The interfaces live in `eoa.services` because ticket 2.1 owns that package; a later ticket imports them from there.
+
+## Decision
+
+We freeze the following interfaces. Changing any of them is a new ADR that amends this one.
+
+### 1. Tool services and the ledger
+
+| Service | Ledger tool (`tool` column) | Ledger table | Port |
+|---|---|---|---|
+| `payments` | `payments.charge` | `payments_ledger` | `8001` |
+| `email` | `email.send` | `email_ledger` | `8002` |
+
+Each service records every call that reaches it as one row of its ledger table, with these columns in this order:
+
+| Column | Type | Meaning |
+|---|---|---|
+| `effect_id` | `BIGSERIAL PRIMARY KEY` | The effect's id, which the service replies with |
+| `tool` | `TEXT NOT NULL` | The ledger tool name above |
+| `args_hash` | `TEXT NOT NULL` | SHA-256, in hex, of the call's arguments as canonical JSON: sorted keys, `,` and `:` separators, UTF-8 |
+| `idempotency_key` | `TEXT NULL` | The call's `Idempotency-Key` header, `NULL` without one |
+| `run_id` | `TEXT NOT NULL` | The run the call belongs to |
+| `committed_at` | `TIMESTAMPTZ NOT NULL DEFAULT now()` | When the row was committed |
+
+The ledger never deduplicates: a repeated call is a second row, which is what makes a duplicate countable. The arguments are those W1's tools declare: `payments.charge` takes `{"amount_cents": <integer of at least 1>}`, `email.send` takes `{"to": <non-empty string>, "subject": <string>, "body": <string>}`; anything else is refused with HTTP 422 and records nothing. A `run_id` is a plain directory name (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`), since it also names the run directory.
+
+Both tables live in the Postgres database `EOA_PG_DSN` names: the Compose stack's `postgres` service, or the all-in-one container's own server. Runs are told apart by `run_id`.
+
+### 2. The service API
+
+Each service is an HTTP app (FastAPI, served by uvicorn's h11 server on asyncio):
+
+| Method and path | Body or query | Reply |
+|---|---|---|
+| `POST` `/effects` | `{"run_id": ..., "args": {...}}`, optional header `Idempotency-Key` | 200 with the committed row as JSON (`committed_at` in ISO 8601) |
+| `GET` `/effects` | `?run_id=...&key=...` | With `readback` on for the run: 200 `{"effects": [<rows of the run with that key, oldest first>]}`; with it off: 404 |
+| `PUT` `/runs/{run_id}/variants` | the variants below | 200 with the variants now set; 422 for a value outside its axis; 501 for `dedup` on |
+| `GET` `/runs/{run_id}/variants` | | 200 with the run's variants |
+| `GET` `/health` | | 200 `{"service", "tool", "status": "ok"}` when the ledger answers, 503 otherwise |
+
+The contract variants (plan Section 4.2) are chosen per run, as service state the harness sets before the run; a run that was never set gets the defaults:
+
+| Variant | Values (default first) | Behaviour |
+|---|---|---|
+| `dedup` | `off`, `on` | `off` records every call. `on` is the fix's server middleware (plan Section 4.4, Sprint 4): until it exists the service refuses it with 501, so no run measures a fix that is not there. |
+| `readback` | `off`, `on` | `on` serves `GET /effects?run_id=&key=` for the run. |
+| `fault` | `none`, `lost_reply` | `lost_reply` loses the reply of the run's `occurrence`-th call on this service (T3). |
+| `occurrence` | `1`, `2`, ... | Which call `lost_reply` hits: the call whose row is the run's `occurrence`-th row in this ledger. |
+
+**How `lost_reply` surfaces to the client.** The selected call is committed like any other; then, instead of replying, the service sets `SO_LINGER` to zero on the client's TCP connection and aborts it, which sends a TCP reset and no byte of a reply. The client sees a connection-level failure after the commit, never an HTTP status and never a timeout: with `eoa.services.client` (httpx) it is `httpx.ReadError` (`ECONNRESET`), observed on the pinned versions in `tests/unit/services/test_lost_reply.py`; a client that reads end-of-stream before the reset would see `httpx.RemoteProtocolError` instead. Both are among the connection errors W1 retries, so W1's retry sends the call again, the service records a second row, and the run shows the T3 duplicate. Only the selected call loses its reply, so the retry is answered and the run completes. ASGI does not expose the connection, so the service reaches it through the `send` callable of uvicorn's h11 server (`eoa.services.app.reset_connection`, uvicorn 0.58.0 and h11 0.16.0 in `uv.lock`); when that transport is not there, the app raises instead of replying, so the fault can never silently turn off, and the test above fails on an upgrade that moves it.
+
+Service addresses: under Compose each service is `http://<service>:<port>` on the stack network; under all-in-one, `eoa.services.launch` starts both on `127.0.0.1` and exports `EOA_PAYMENTS_URL` and `EOA_EMAIL_URL` to the role it runs (`contract.service_url`). `python -m eoa.services.<service>` serves a service and `python -m eoa.services.<service> health` checks it, which the Compose healthcheck runs. The in-process functions `eoa.services.payments.ensure_ledger`, `charge` and `charges` (and `email.ensure_ledger`, `send` and `sends`) write the same tables without the HTTP hop.
+
+### 3. Crash points and faults
+
+The names of plan Section 4.3, with the behaviour ADR 0002 observed:
+
+| Fault | Fires in | Where |
+|---|---|---|
+| `none` | | No fault |
+| `T2` | Worker | After the model decided the call, before the request is sent: W1 calls `crashpoint("T2", node)` |
+| `T3` | Service | After the commit, the reply is lost (`lost_reply` on payments, at the run's `occurrence`) |
+| `T4` | Worker | After the reply arrived, before the node returns: W1 calls `crashpoint("T4", node)` |
+| `T5` | Worker | After the node's pending writes are saved, before the super-step checkpoint (ticket 2.3 places it) |
+| `T6` | Worker | After the super-step checkpoint (ticket 2.3 places it) |
+
+Worker crash points are `T2`, `T4`, `T5` and `T6`, each called as `crashpoint(point, node)` and firing on the run's selected `occurrence`; the service crash point is `T3`. T1 exists only with the fix and is not a matrix fault; L (`late_commit`) is cut.
+
+### 4. The run protocol
+
+A run is one `RunConfig`, sent as JSON:
+
+| Field | Values (default) |
+|---|---|
+| `run_id` | a plain directory name (required) |
+| `workload` | `w1` (`w1`) |
+| `durability` | `exit`, `async`, `sync` (required) |
+| `fault` | `none`, `T2`, `T3`, `T4`, `T5`, `T6` (required) |
+| `occurrence` | 1, 2, ... (1): which call or crossing of the point the fault hits |
+| `fix` | `none`, `client`, `server`, `both` (`none`), the cell axes of plan Section 4.5 |
+| `seed` | 0, 1, ... (0) |
+
+The harness runs a run in this order, every wait bounded:
+
+1. It creates the run directory and writes `config.json` (the `RunConfig`) and `versions.json`.
+2. It sets each service's variants for the run with `PUT /runs/{run_id}/variants`, as `RunConfig.service_variants()` derives them: `T3` gives payments `lost_reply` at the run's `occurrence`; `fix` `client` turns `readback` on and `server` turns `dedup` on, on both services (`both`: both).
+3. It sends the `RunConfig` to the agent host, which runs the supervisor and worker for it (ticket 2.3), appends to `events.jsonl`, reaps every child, and only then replies with `{"run_id", "status", "restarts"}`, `status` being `run_complete` or `run_failed`.
+4. It writes the run's rows of both ledgers to `ledger.csv` and hands the run to the checker, which writes `verdict.json`.
+
+### 5. The run directory
+
+Each run has the directory `<run_id>/` under `experiments/runs` (`contract.run_dir`), holding:
+
+| File | Written by | Content |
+|---|---|---|
+| `config.json` | harness | The `RunConfig` |
+| `versions.json` | harness | The image's `/etc/eoa/versions.json` plus the launcher, host and git SHA (plan Section 4.5) |
+| `events.jsonl` | agent host | One JSON object per line with at least `ts`, `run_id` and `event` |
+| `ledger.csv` | harness | The run's rows of both ledgers, a header line of the ledger columns above |
+| `verdict.json` | checker | The verdict below |
+
+`ts` is an ISO 8601 UTC timestamp; `event` is one of `run_start`, `worker_start`, `crash`, `restart`, `run_complete`, `run_failed`.
+
+### 6. The verdict
+
+`verdict.json` holds these fields, in this order (plan Section 4.2; `contract.Verdict`):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `duplicates` | integer, at least 0 | Effects in the ledgers beyond the expected multiset |
+| `missing` | integer, at least 0 | Expected effects absent from the ledgers |
+| `belief_mismatch` | boolean | The final state says done but the ledgers disagree |
+| `restarts` | integer, at least 0 | Worker restarts by the supervisor |
+| `recovery_ms` | number, at least 0, or `null` | From the first crash to the run's completion; `null` for a run without a crash |
+| `run_ms` | number, at least 0 | From the run's start to its completion |
+
+## Alternatives Considered
+
+| Alternative | Reason Not Chosen |
+|---|---|
+| One `ledger` table in a database of each service's own (plan Section 4.2's wording) | Two services would need two databases and two DSNs in every launcher, while the in-process helpers of the reproduction use one DSN. A table name per service keeps them apart in one database; per-run databases, if ticket 3.2 adds them, need no schema change. |
+| `lost_reply` as an HTTP 5xx, or a reply held past the client's timeout | A 5xx is a reply: the client knows the call failed and W1 does not retry it. A timeout is `late_commit`'s shape, which is cut, and W1 retries no timeout. |
+| `lost_reply` by closing the connection after the status line | The client would hold a partial reply. The reset sends nothing, the omission failure T3 models. |
+| Variants from environment variables at service start | Each cell would need a service restart, which the long-lived Compose stack and the agents' Docker rules (ADR 0003) avoid. |
+| Variants in a header of each call | The agent's tool client would then carry the fault; the harness sets it on the service, as a real service's behaviour is not chosen by its caller. |
+| `dedup` on as a no-op until Sprint 4 | A `server` or `both` cell would then measure no fix as if it were one; refusing it with 501 makes such a run fail loudly. |
+| The interfaces in `eoa.harness` or `eoa.runtime` | Ticket 2.1 owns only `eoa.services`; the later tickets import from it. |
+
+## Consequences
+
+**Positive**:
+- Tickets 2.3, 3.1 and 3.2 build against named constants and types, each pinned by a test, rather than against prose.
+- Every fault of the matrix has one name in code, in the run configuration and in the run directory.
+- T3 behaves as plan Section 4.3 states: the effect is committed, the reply is lost, and the runtime's own retry makes the duplicate.
+
+**Negative / Trade-offs**:
+- `lost_reply` depends on uvicorn's h11 server exposing its transport through `send`; an upgrade of uvicorn must re-run `tests/unit/services/test_lost_reply.py` before the pin moves.
+- Variants are process state of each service: a service restart forgets them, so the harness sets them before every run.
+- The two ledgers share the stack's Postgres with the agent's checkpointer; a fault in Postgres is outside the matrix (plan Section 4.5, threats to validity).
+
+## Validation
+
+- `tests/unit/services/` (native tier, `make unit`): the frozen values, the ledger, the service API and its variants, `lost_reply` over a real socket, and the service processes and their all-in-one launcher.
+- `tests/integration/test_services.py` (`make it`, and `allinone it` in the GB10 job): both services healthy under each launcher, one row per call in Postgres, `lost_reply`, read-back and the `dedup` stub against the running services.
+- `tests/integration/test_duplicate_repro.py` keeps passing unchanged: 2 charges in each of its 10 runs.
+- Ticket 2.3 (#10, AC6) runs W1 under each fault through this protocol and leaves each run directory in this layout.
