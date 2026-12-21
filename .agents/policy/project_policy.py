@@ -13,42 +13,55 @@ Agents run this project's own Docker commands, and no other (maintainer decision
 Anything else stays denied: an unknown option, a project, container or image outside `eoa-`,
 and every form `RULES` denies, in every Docker command, the ones the template allows
 (`docker run`, `create`, `exec`) included: a container given the host (`--privileged`, a
-host namespace, an added capability, a device, a security option), the Docker socket or a
-host directory that holds it mounted, and a command pointed at another daemon (maintainer
-decisions of 2026-12-21). Pruning and the human gates are not exemptable
+host namespace, an added capability, a device, a security option), the Docker socket, a
+mount source off the allowlist, a local volume's device, and a command pointed at another
+daemon (maintainer decisions of 2026-12-21). Pruning and the human gates are not exemptable
 (`policy.EXEMPTABLE`). The make targets this project runs (`it-up`, `it-down`, `it`,
 `matrix-local`) are not denied by the template, so they need no exemption.
 
 `exempt` and each rule's pattern receive one command segment as the policy writes it out: the
-words of one simple command, quotes removed, without its runners, its leading assignments,
-or the program's global options (`policy._strip_globals`). A rule's `assignments` pattern
-sees the leading assignments. Docker's global options (`-H`, `--host`, `-c`, `--context`)
-reach neither, so this file cannot deny them (ADR 0003, Known limits).
+words of one simple command, quotes removed, then each word that needs it quoted again
+(`shlex.quote`), without its runners, its leading assignments, or the program's global
+options (`policy._strip_globals`). A rule's `assignments` pattern sees the leading
+assignments. Docker's global options (`-H`, `--host`, `-c`, `--context`, `--config`) reach
+neither, so this file cannot deny them (ADR 0003, Known limits).
 """
 import re
 import shlex
 
 from policy import Rule
 
-# A word of a host path: no `:`, `,` or `=` (they end the source in `-v` and `--mount`), no
-# space or quote (they end the word in the segment).
-_PATH = r"[^:,=\s'\"]"
-# A host source that reaches the Docker socket or the host: the root, /var, /run, /var/run
-# or a path under the last two (where the socket lives, the rootless one under /run/user
-# included), and a path the policy cannot read as written: `..`, a `.` segment, an expansion.
-_HOST_SOURCE = (
-    rf"(?:{_PATH}*(?:\.\.|\$|`){_PATH}*"
-    rf"|/(?:{_PATH}*/)?\.(?=[/:,=\s'\"]|$){_PATH}*"
-    r"|/+"
-    r"|/+var/*"
-    rf"|/+(?:var/+)?run(?:/{_PATH}*)?)"
-)
-# `-v SRC:DST`, `-vSRC:DST`, `-v=SRC:DST`, `--volume SRC:DST`, `--volume=SRC:DST`, at the
-# start of a word (after a space, or the quote the segment puts around a word).
-_VOLUME = rf"(?<=[\s'])(?:--volume=|-[A-Za-z]*v=?)?{_HOST_SOURCE}:"
-# `--mount source=SRC`, `src=SRC` (Docker lowercases the keys) and a local volume's
-# `device=SRC` (`--mount volume-opt=device=SRC`, `docker volume create --opt device=SRC`).
-_MOUNT = rf"(?<=[\s'\",=])(?i:source|src|device)={_HOST_SOURCE}(?=[,\s'\"]|$)"
+# Mount sources: an allowlist (maintainer decision of 2026-12-21, ADR 0003). A source is
+# allowed only when it is a named volume (Docker's volume-name syntax, no `/`) or a relative
+# path inside the working directory: plain characters, at least one `/`, no leading `/` or
+# `~`, no `..` segment, no expansion. Every other source is denied: an absolute path (`/`,
+# `/proc/1/root/run`, `/etc`, `/home/...`, `/dev`, `/tmp/...`), `~`, `..`, `$`, a backtick,
+# a quote, a space. Allowed sources hold only characters `shlex.quote` leaves bare, so a
+# quoted source word is never one of them.
+_NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]*"
+_SEGMENT_CHAR = r"[A-Za-z0-9_.@+-]"
+_SEGMENT = rf"(?!\.\.(?!{_SEGMENT_CHAR})){_SEGMENT_CHAR}+"
+_RELATIVE = rf"(?={_SEGMENT_CHAR}*/){_SEGMENT}(?:/{_SEGMENT})*/?"
+_ALLOWED_SOURCE = rf"(?:{_NAME}|{_RELATIVE})"
+
+# `-v SRC:DST`, `-vSRC:DST`, `-v=SRC:DST`, a short-option cluster ending in `v` (`-itv`),
+# `--volume SRC:DST` and `--volume=SRC:DST`. A word the segment writes bare starts after a
+# space; its source runs to the first `:`, and a value without one (`-v /dst`, an anonymous
+# volume, or `down -v --remove-orphans`) is no bind mount. A quoted word (one the segment
+# writes in quotes, after `-v ` or around `'-v...'`) is denied when a `:` follows it.
+_VOLUME_OPTION = r"(?:--volume|-[A-Za-z]*v)"
+_VOLUME = (rf"(?<=\s){_VOLUME_OPTION}(?:=|\s+|(?=[^=\s]))"
+           rf"(?:['\"](?=.*:)|(?=[^\s'\":]*:)(?!{_ALLOWED_SOURCE}:))"
+           rf"|(?<=['\"]){_VOLUME_OPTION}=?(?=.*:)(?!{_ALLOWED_SOURCE}:)")
+# `--mount source=SRC` and `src=SRC`, in any field order and case (Docker lowercases the
+# keys), the CSV-quoted `"source=SRC"` field included. The value must be an allowed source
+# that ends the field.
+_MOUNT = (r"(?:--mount(?:=|\s+)['\"]?|(?<=[,'\"=]))(?i:source|src)="
+          rf"(?!{_ALLOWED_SOURCE}(?=[,'\"\s]|$))")
+# A local volume's `device=` (`--mount volume-opt=device=SRC`, `docker volume create --opt
+# device=SRC` or `-o device=SRC`) is a host path the daemon mounts, a relative one read from
+# the daemon's own directory, not the working directory: every one is denied.
+_DEVICE = r"(?:(?:--opt|-o)(?:=|\s+)['\"]?|(?i:volume-opt)=|(?<=[,'\"]))(?i:device)="
 _HOST_NAMESPACE = r"\s'?--(?:pid|ipc|userns|uts|cgroupns|net|network)(?:=|\s+)host(?=[\s']|$)"
 _HOST_OPTION = r"\s'?--(?:privileged|cap-add|device|device-cgroup-rule|security-opt)(?=[=\s']|$)"
 
@@ -62,11 +75,15 @@ RULES = [
          "A privileged container, a host namespace, an added capability, a device or a "
          "security option gives a container the host; ask the maintainer (ADR 0003).",
          "docker-host-access"),
-    Rule("deny", rf"^docker\b.*(?:docker\.sock|{_VOLUME}|{_MOUNT})",
-         "Mounting the Docker socket, or a host directory that holds it (/, /var, /run, "
-         "/var/run, or a path the policy cannot read), gives a container the host; ask the "
-         "maintainer (ADR 0003).",
-         "docker-host-mount"),
+    Rule("deny", r"^docker\b.*docker\.sock",
+         "Mounting the Docker socket gives a container the host; ask the maintainer "
+         "(ADR 0003).",
+         "docker-socket"),
+    Rule("deny", rf"^docker\b.*(?:{_VOLUME}|{_MOUNT}|{_DEVICE})",
+         "A mount source may only be a named volume or a relative path inside the working "
+         "directory (./data, results/x, data/), and a local volume takes no device; any "
+         "other source can reach the host. Ask the maintainer (ADR 0003).",
+         "docker-mount-source"),
     Rule("deny", r"^docker\b",
          "DOCKER_HOST, DOCKER_CONTEXT and DOCKER_CONFIG point Docker at another daemon; run "
          "Docker on this host's default daemon (ADR 0003).",
