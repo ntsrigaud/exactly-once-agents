@@ -3,8 +3,9 @@
 A call that reaches a service is an effect, and the effect is a committed ledger row. Each
 service has its own table (`contract.LEDGER_TABLES`) with the columns of
 `contract.LEDGER_COLUMNS`. The ledger never deduplicates: every call is recorded, which is what
-makes a duplicate countable. `PostgresLedger` is the service's ledger; `MemoryLedger` holds the
-same rows in a list for the unit tests (plan Section 4.1, rule 3).
+makes a duplicate countable. `eoa.services.postgres.PostgresLedger` is the service's ledger;
+`MemoryLedger` holds the same rows in a list for the unit tests (plan Section 4.1, rule 3).
+This module imports no psycopg, so it loads where libpq is absent (the native CI runners).
 """
 
 from __future__ import annotations
@@ -17,10 +18,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Any, LiteralString, Protocol, Self
 
-import psycopg
-from psycopg import sql
-
-from eoa.services.contract import LEDGER_COLUMNS, LEDGER_TABLES, TOOLS, check_run_id
+from eoa.services.contract import check_run_id
 
 # The table definition, column by column, in the frozen order.
 COLUMN_TYPES: tuple[tuple[str, LiteralString], ...] = (
@@ -111,58 +109,3 @@ class MemoryLedger:
 
     def ping(self) -> None:
         return None
-
-
-class PostgresLedger:
-    """The ledger table of service `service` in the Postgres database `dsn` names."""
-
-    def __init__(self, dsn: str, service: str) -> None:
-        self.dsn = dsn
-        self.tool = TOOLS[service]
-        self.table = sql.Identifier(LEDGER_TABLES[service])
-        self._columns = sql.SQL(", ").join(sql.Identifier(name) for name in LEDGER_COLUMNS)
-
-    def ensure(self) -> None:
-        """Create the table when it does not exist."""
-        columns = sql.SQL(", ").join(
-            sql.SQL("{} {}").format(sql.Identifier(name), sql.SQL(kind))
-            for name, kind in COLUMN_TYPES)
-        with psycopg.connect(self.dsn, autocommit=True) as conn:
-            conn.execute(sql.SQL("CREATE TABLE IF NOT EXISTS {} ({})").format(self.table,
-                                                                              columns))
-
-    def record(self, run_id: str, args: Mapping[str, Any],
-               idempotency_key: str | None) -> Effect:
-        check_run_id(run_id)
-        query = sql.SQL("INSERT INTO {} (tool, args_hash, idempotency_key, run_id)"
-                        " VALUES (%s, %s, %s, %s) RETURNING {}").format(self.table,
-                                                                        self._columns)
-        with psycopg.connect(self.dsn, autocommit=True) as conn:
-            row = conn.execute(query, (self.tool, args_hash(args), idempotency_key,
-                                       run_id)).fetchone()
-        if row is None:
-            raise RuntimeError("the ledger INSERT returned no row")
-        return Effect(*row)
-
-    def effects(self, run_id: str, idempotency_key: str | None = None) -> list[Effect]:
-        query = sql.SQL("SELECT {} FROM {} WHERE run_id = %s").format(self._columns,
-                                                                      self.table)
-        params: tuple[str, ...] = (run_id,)
-        if idempotency_key is not None:
-            query = query + sql.SQL(" AND idempotency_key = %s")
-            params = (run_id, idempotency_key)
-        with psycopg.connect(self.dsn, autocommit=True) as conn:
-            rows = conn.execute(query + sql.SQL(" ORDER BY effect_id"), params).fetchall()
-        return [Effect(*row) for row in rows]
-
-    def count(self, run_id: str) -> int:
-        query = sql.SQL("SELECT count(*) FROM {} WHERE run_id = %s").format(self.table)
-        with psycopg.connect(self.dsn, autocommit=True) as conn:
-            row = conn.execute(query, (run_id,)).fetchone()
-        if row is None:
-            raise RuntimeError("the ledger count returned no row")
-        return int(row[0])
-
-    def ping(self) -> None:
-        with psycopg.connect(self.dsn, autocommit=True, connect_timeout=5) as conn:
-            conn.execute("SELECT 1")
