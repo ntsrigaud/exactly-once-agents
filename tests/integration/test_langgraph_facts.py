@@ -20,12 +20,13 @@ Graph: START -> {a, b} -> c. `a` is the node under test, `b` its sibling in the 
 - `gap`: the save of the step 0 checkpoint (the one `a`'s super-step starts from) is slowed;
   `a` runs, records, and crashes. Under `async` `a` runs before that checkpoint is durable.
 
-The module skips unless `langgraph` and `psycopg` import and `EOA_PG_DSN` names a Postgres
+The module skips unless `langgraph` and `psycopg` are installed and `EOA_PG_DSN` names a Postgres
 database (for example `postgresql://postgres:<pw>@127.0.0.1:55432/postgres`).
 """
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import signal
@@ -36,7 +37,12 @@ import time
 import uuid
 from typing import Any
 
-try:
+# Skip only when the packages are absent (the host gates run without them); once they are
+# installed, a renamed API below must fail the module, not skip it, so a pin move is guarded.
+HAVE_LANGGRAPH = all(importlib.util.find_spec(name) is not None
+                     for name in ("langgraph", "psycopg"))
+
+if HAVE_LANGGRAPH:
     import psycopg
     from langgraph.checkpoint.postgres import PostgresSaver
     from langgraph.errors import EmptyInputError
@@ -44,10 +50,6 @@ try:
     from langgraph.runtime import Runtime
     from langchain_core.runnables import RunnableConfig
     from typing_extensions import TypedDict
-
-    HAVE_LANGGRAPH = True
-except ImportError:  # the skip below reports it; the host gates run without these packages
-    HAVE_LANGGRAPH = False
 
 DSN_ENV = "EOA_PG_DSN"
 CHILD_TIMEOUT_S = 60
@@ -230,7 +232,7 @@ ID_FIELDS = ("exec_task_id", "pregel_task_id", "exec_checkpoint_id", "checkpoint
 @pytest.fixture(scope="module")
 def dsn() -> str:
     if not HAVE_LANGGRAPH:
-        pytest.skip("langgraph or psycopg is not importable")
+        pytest.skip("langgraph or psycopg is not installed")
     url = os.environ.get(DSN_ENV)
     if not url:
         pytest.skip(f"{DSN_ENV} is not set")
@@ -376,6 +378,15 @@ def test_ac3_rerun_after_crash(dsn: str, durability: str, point: str) -> None:
         assert outcome["rows_after_crash"] == (0, 0)
     assert outcome["runs"]["a"] == runs_of_a, outcome["runs"]
     assert outcome["runs"]["c"] == 1, outcome["runs"]
+    if runs_of_a == 2:
+        # The re-run of `a`, by resume or by re-submission, sees the same key fields: under
+        # `exit` the re-submitted input starts a thread with nothing saved, so the step counter
+        # does not advance. `node_attempt` starts again at 1 in the new process.
+        before, after = _first_and_last(outcome["a"])
+        for field in STABLE_FIELDS:
+            assert before[field] == after[field], (field, before[field], after[field])
+        assert after["langgraph_step"] == 1
+        assert before["node_attempt"] == after["node_attempt"] == 1
 
 
 # AC4 ----------------------------------------------------------------------------------------
