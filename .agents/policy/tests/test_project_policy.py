@@ -1,7 +1,8 @@
 """Tests for this project's policy extension, .agents/policy/project_policy.py (ADR 0003).
 
 Agents run this project's own Docker commands, `eoa-` names only (plan Section 5.4, issue #4):
-each allowed form is allowed and each other case stays denied, one test per form or case.
+each allowed form is allowed and each other case stays denied, one test per form or case,
+the host-reaching forms of the maintainer decisions of 2026-12-21 included.
 The module loads the project file by path, never the policy's default, so the template's
 isolation of its own tests (policy_isolation.py) does not reach it.
 
@@ -18,6 +19,7 @@ import policy  # noqa: E402
 
 PROJECT_FILE = POLICY_DIR / "project_policy.py"
 COMPOSE = "docker compose -p eoa-probe -f deploy/compose.yaml"
+RUN = "docker run --rm"
 
 
 class ProjectPolicyTestCase(unittest.TestCase):
@@ -233,6 +235,202 @@ class StillDeniedTest(ProjectPolicyTestCase):
 
     def test_push_to_dev(self):
         self.assertEqual(self.decide("git push origin HEAD:dev"), "ask")
+
+
+class HostMountTest(ProjectPolicyTestCase):
+    """AC2: a bind mount of the Docker socket's directory or the host root stays denied, on
+    `docker run`, `docker create` and the exempt `docker compose ... run`, in every spelling
+    (review of PR #35, finding 1), one test per form."""
+
+    def test_compose_run_with_var_run(self):
+        self.assert_denied(f"{COMPOSE} run -v /var/run:/var/run runner")
+
+    def test_docker_run_with_var_run(self):
+        self.assert_denied(f"{RUN} -v /var/run:/var/run eoa-app")
+
+    def test_docker_run_with_the_host_root(self):
+        self.assert_denied(f"{RUN} -v /:/host eoa-app")
+
+    def test_compose_run_with_the_host_root(self):
+        self.assert_denied(f"{COMPOSE} run -v /:/host runner")
+
+    def test_docker_run_with_run(self):
+        self.assert_denied(f"{RUN} -v /run:/run eoa-app")
+
+    def test_compose_run_with_run(self):
+        self.assert_denied(f"{COMPOSE} run --volume /run:/run runner")
+
+    def test_docker_run_with_var(self):
+        self.assert_denied(f"{RUN} -v /var:/host-var eoa-app")
+
+    def test_docker_run_with_a_trailing_slash(self):
+        self.assert_denied(f"{RUN} -v /var/run/:/x eoa-app")
+
+    def test_docker_run_with_a_read_only_suffix(self):
+        self.assert_denied(f"{RUN} -v /var/run:/x:ro eoa-app")
+
+    def test_docker_run_with_an_attached_volume(self):
+        self.assert_denied(f"{RUN} -v/var/run:/x eoa-app")
+
+    def test_docker_run_with_a_clustered_volume(self):
+        self.assert_denied(f"{RUN} -itv /var/run:/x eoa-app")
+
+    def test_docker_run_with_long_volume_and_equals(self):
+        self.assert_denied(f"{RUN} --volume=/var/run:/x eoa-app")
+
+    def test_docker_run_with_long_volume_and_a_space(self):
+        self.assert_denied(f"{RUN} --volume /var/run:/x eoa-app")
+
+    def test_docker_run_with_the_rootless_socket_directory(self):
+        self.assert_denied(f"{RUN} -v /run/user/1000:/x eoa-app")
+
+    def test_docker_run_with_a_parent_segment(self):
+        self.assert_denied(f"{RUN} -v /srv/../var/run:/x eoa-app")
+
+    def test_docker_run_with_a_dot_segment(self):
+        self.assert_denied(f"{RUN} -v /var/./run:/x eoa-app")
+
+    def test_docker_run_with_a_doubled_slash(self):
+        self.assert_denied(f"{RUN} -v //var//run:/x eoa-app")
+
+    def test_docker_run_with_a_variable_source(self):
+        self.assert_denied(f'{RUN} -v "$SOCKET_DIR:/x" eoa-app')
+
+    def test_docker_run_with_mount_source(self):
+        self.assert_denied(f"{RUN} --mount type=bind,source=/var/run,target=/x eoa-app")
+
+    def test_docker_run_with_mount_src(self):
+        self.assert_denied(f"{RUN} --mount type=bind,src=/var/run,dst=/x eoa-app")
+
+    def test_docker_run_with_mount_equals_and_source_first(self):
+        self.assert_denied(f"{RUN} --mount=source=/,target=/host,type=bind eoa-app")
+
+    def test_docker_run_with_an_uppercase_mount_key(self):
+        self.assert_denied(f"{RUN} --mount type=bind,Source=/run,target=/x eoa-app")
+
+    def test_docker_create_with_mount_source(self):
+        self.assert_denied("docker create --mount type=bind,source=/,target=/host eoa-app")
+
+    def test_docker_run_with_a_volume_device(self):
+        self.assert_denied(f"{RUN} --mount type=volume,dst=/x,volume-opt=type=none,"
+                           "volume-opt=o=bind,volume-opt=device=/var/run eoa-app")
+
+    def test_docker_volume_create_with_a_device(self):
+        self.assert_denied("docker volume create --opt type=none --opt o=bind "
+                           "--opt device=/var/run eoa-sock")
+
+
+class OwnMountsAllowedTest(ProjectPolicyTestCase):
+    """The mounts this project uses stay allowed beside HostMountTest's denies."""
+
+    def test_docker_run_with_a_relative_bind(self):
+        self.assert_allowed(f"{RUN} -v ./deploy/data:/data eoa-app")
+
+    def test_docker_run_with_a_named_volume(self):
+        self.assert_allowed(f"{RUN} -v eoa-cache:/cache eoa-app")
+
+    def test_compose_run_with_a_bind_under_srv(self):
+        self.assert_allowed(f"{COMPOSE} run --rm -v /srv/eoa/data:/data runner pytest")
+
+
+class HostOptionTest(ProjectPolicyTestCase):
+    """The run options that give a container the host stay denied, in both their
+    `--opt=value` and `--opt value` forms (maintainer decision of 2026-12-21), one test per
+    form."""
+
+    def test_pid_host_attached(self):
+        self.assert_denied(f"{RUN} --pid=host eoa-app")
+
+    def test_pid_host_separate(self):
+        self.assert_denied(f"{RUN} --pid host eoa-app")
+
+    def test_ipc_host_attached(self):
+        self.assert_denied(f"{RUN} --ipc=host eoa-app")
+
+    def test_ipc_host_separate(self):
+        self.assert_denied(f"{RUN} --ipc host eoa-app")
+
+    def test_userns_host_attached(self):
+        self.assert_denied(f"{RUN} --userns=host eoa-app")
+
+    def test_userns_host_separate(self):
+        self.assert_denied(f"{RUN} --userns host eoa-app")
+
+    def test_network_host_attached(self):
+        self.assert_denied(f"{RUN} --network=host eoa-app")
+
+    def test_network_host_separate(self):
+        self.assert_denied(f"{RUN} --network host eoa-app")
+
+    def test_net_host_attached(self):
+        self.assert_denied(f"{RUN} --net=host eoa-app")
+
+    def test_net_host_separate(self):
+        self.assert_denied(f"{RUN} --net host eoa-app")
+
+    def test_cap_add_attached(self):
+        self.assert_denied(f"{RUN} --cap-add=SYS_ADMIN eoa-app")
+
+    def test_cap_add_separate(self):
+        self.assert_denied(f"{RUN} --cap-add SYS_ADMIN eoa-app")
+
+    def test_device_attached(self):
+        self.assert_denied(f"{RUN} --device=/dev/sda eoa-app")
+
+    def test_device_separate(self):
+        self.assert_denied(f"{RUN} --device /dev/sda eoa-app")
+
+    def test_security_opt_attached(self):
+        self.assert_denied(f"{RUN} --security-opt=apparmor=unconfined eoa-app")
+
+    def test_security_opt_separate(self):
+        self.assert_denied(f"{RUN} --security-opt seccomp=unconfined eoa-app")
+
+    def test_docker_create_with_cap_add(self):
+        self.assert_denied("docker create --cap-add ALL eoa-app")
+
+    def test_docker_container_run_with_network_host(self):
+        self.assert_denied("docker container run --rm --network host eoa-app")
+
+    def test_compose_run_with_pid_host(self):
+        self.assert_denied(f"{COMPOSE} run --pid=host runner")
+
+    def test_compose_run_with_cap_add(self):
+        self.assert_denied(f"{COMPOSE} run --cap-add SYS_PTRACE runner")
+
+    def test_compose_create_with_a_device(self):
+        self.assert_denied(f"{COMPOSE} create --device /dev/sda")
+
+
+class OtherDaemonTest(ProjectPolicyTestCase):
+    """A Docker command pointed at another daemon stays denied (maintainer decision of
+    2026-12-21), one test per form. `-H`, `--host` and `--context` are Docker global options,
+    which the policy strips before the project rules and `exempt` see: ADR 0003, Known
+    limits."""
+
+    def test_docker_host_assignment_on_compose(self):
+        self.assert_denied(f"DOCKER_HOST=ssh://other {COMPOSE} down")
+
+    def test_docker_host_assignment_on_a_container_verb(self):
+        self.assert_denied("DOCKER_HOST=tcp://other:2375 docker stop eoa-dev-postgres-1")
+
+    def test_docker_context_assignment(self):
+        self.assert_denied("DOCKER_CONTEXT=other docker stop eoa-dev-postgres-1")
+
+    def test_docker_config_assignment(self):
+        self.assert_denied("DOCKER_CONFIG=/tmp/other docker stop eoa-dev-postgres-1")
+
+    def test_docker_host_through_env(self):
+        self.assert_denied("env DOCKER_HOST=tcp://other:2375 docker run --rm eoa-app")
+
+    def test_export_docker_host(self):
+        self.assert_denied("export DOCKER_HOST=ssh://other && docker stop eoa-dev-postgres-1")
+
+    def test_docker_context_use(self):
+        self.assert_denied("docker context use other")
+
+    def test_docker_context_create(self):
+        self.assert_denied("docker context create other --docker host=ssh://other")
 
 
 class SettingsExemptionsTest(unittest.TestCase):
