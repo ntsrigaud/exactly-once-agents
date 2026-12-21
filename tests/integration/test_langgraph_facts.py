@@ -44,11 +44,11 @@ HAVE_LANGGRAPH = all(importlib.util.find_spec(name) is not None
 
 if HAVE_LANGGRAPH:
     import psycopg
+    from langchain_core.runnables import RunnableConfig
     from langgraph.checkpoint.postgres import PostgresSaver
     from langgraph.errors import EmptyInputError
     from langgraph.graph import START, StateGraph
     from langgraph.runtime import Runtime
-    from langchain_core.runnables import RunnableConfig
     from typing_extensions import TypedDict
 
 DSN_ENV = "EOA_PG_DSN"
@@ -213,9 +213,9 @@ def child_main(argv: list[str]) -> int:
 if __name__ == "__main__":
     sys.exit(child_main(sys.argv[1:]))
 
-import pytest  # noqa: E402  (the child process above never needs pytest)
-
 from pathlib import Path  # noqa: E402
+
+import pytest  # noqa: E402  (the child process above never needs pytest)
 
 ADR_0002 = Path(__file__).resolve().parents[2] / "docs" / "adr" / (
     "0002-logical-step-key-and-langgraph-facts.md")
