@@ -34,10 +34,12 @@ ARG PYTHON_IMAGE
 ARG PG_MAJOR=17
 ARG PG_VERSION=17.12-1.pgdg13+1
 
-# PGDG signing key, fingerprint B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8, pinned by its sha256.
-ADD --checksum=sha256:0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76 \
-    https://www.postgresql.org/media/keys/ACCC4CF8.asc \
-    /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+# PGDG signing key, fingerprint B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8, committed as
+# docker/pgdg-ACCC4CF8.asc (sha256 0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76,
+# both checked by docker/tests/test_dockerfile.py): buildah 1.42.1 rejects `ADD --checksum`.
+# No `COPY --chmod=0644`: built so with Docker, apt's sandbox user could not read the key
+# (Permission denied), so the mode is set by the RUN below.
+COPY docker/pgdg-ACCC4CF8.asc /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
 
 # postgresql-common creates no default cluster: every Postgres of this image is made by
 # docker/entrypoint.sh, as UID 10001, in a directory it is given.
