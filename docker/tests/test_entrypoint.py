@@ -153,7 +153,9 @@ class RealPytest(AppTree):
 
     def setUp(self):
         super().setUp()
-        (self.bin_dir / "python").symlink_to(sys.executable)
+        # A wrapper, not a symlink: a symlinked venv interpreter outside its venv loses the
+        # venv's packages, pytest among them.
+        self.stub_python(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
 
     def write(self, relative, text):
         path = self.app / relative
@@ -164,23 +166,28 @@ class RealPytest(AppTree):
         self.write("tests/unit/test_ok.py", "def test_ok():\n    assert True\n")
         result, _ = self.run_role("unit", "-p", "no:cacheprovider")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("1 passed", result.stdout)
 
     def test_a_failing_unit_test_fails(self):
         self.write("tests/unit/test_red.py", "def test_red():\n    assert False\n")
         result, _ = self.run_role("unit", "-p", "no:cacheprovider")
         self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("1 failed", result.stdout)
 
     def test_a_collection_error_fails(self):
         self.write("tests/unit/test_ok.py", "def test_ok():\n    assert True\n")
         self.write("tests/unit/test_broken.py", "import eoa_no_such_module\n")
         result, _ = self.run_role("unit", "-p", "no:cacheprovider")
         self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("ERROR collecting tests/unit/test_broken.py", result.stdout)
 
     def test_an_existing_suite_that_collects_no_test_fails(self):
         self.write("tests/unit/test_ok.py", "def test_ok():\n    assert True\n")
         self.write("tests/property/conftest.py", "")
         result, _ = self.run_role("unit", "-p", "no:cacheprovider")
         self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("1 passed", result.stdout)
+        self.assertIn("no tests ran", result.stdout)
 
 
 class CheckConfiguration(unittest.TestCase):
