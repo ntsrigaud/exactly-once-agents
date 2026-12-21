@@ -2,6 +2,7 @@
 
 **Date**: 2026-12-21
 **Status**: Accepted
+**Amended by**: [0009](./0009-one-image-two-launchers.md)
 
 ## Context
 
