@@ -160,3 +160,12 @@ jobs:
         run: |
           set -euo pipefail
           sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- /usr/bin/env EOA_LAUNCHER=allinone-buildah-run /app/docker/entrypoint.sh allinone hello
+
+      # The CI form of `make it` (Compose cannot run here, ADR 0003): the entrypoint's `it` role,
+      # hello then pytest /app/tests/integration, against the all-in-one Postgres, as UID 10001.
+      # A fresh EOA_ALLINONE_DIR: the spike's cluster directory stays in this container.
+      - name: Integration tier in the all-in-one launcher with buildah run
+        if: matrix.arch == 'arm64'
+        run: |
+          set -euo pipefail
+          sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- /usr/bin/env EOA_LAUNCHER=allinone-buildah-run EOA_ALLINONE_DIR=/tmp/eoa-allinone-it /app/docker/entrypoint.sh allinone it -rs
