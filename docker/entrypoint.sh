@@ -8,7 +8,8 @@
 #                       with one, run it
 #   allinone [role...]  Postgres as a process, then the given role (default: hello); see allinone.sh
 #   hello               reach Postgres through libpq and print one JSON line (docker/hello.py)
-#   it                  hello, then the integration tests under tests/integration when present
+#   it                  hello, then the integration tests under tests/integration; fails without
+#                       EOA_PG_DSN or without those tests
 #   versions            print /etc/eoa/versions.json
 set -euo pipefail
 
@@ -51,11 +52,15 @@ case "${role}" in
     exec python "${here}/hello.py"
     ;;
   it)
-    python "${here}/hello.py"
-    if [ -d /app/tests/integration ]; then
-      exec python -m pytest /app/tests/integration "$@"
+    # Without the DSN every database test skips and the run would pass: refuse it.
+    : "${EOA_PG_DSN:?it needs EOA_PG_DSN, the Postgres of the integration tests (deploy/compose.yaml, allinone.sh)}"
+    tests_dir="$(dirname "${here}")/tests/integration"
+    if [ ! -d "${tests_dir}" ]; then
+      echo "it: ${tests_dir} is missing from this image; nothing to run" >&2
+      exit 1
     fi
-    echo "it: no tests/integration in this image yet; hello passed"
+    python "${here}/hello.py"
+    exec python -m pytest "${tests_dir}" "$@"
     ;;
   versions)
     exec cat /etc/eoa/versions.json
