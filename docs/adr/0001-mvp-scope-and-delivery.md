@@ -1,13 +1,15 @@
 # 0001: MVP Scope, Template Version and Delivery Mode
 
 **Date**: 2026-12-18
-**Status**: Proposed
+**Status**: Accepted
 
 ## Context
 
 This repository is the term project of the Distributed Systems course (NDHU 115-1). Its proposal, HW1 of September 30, 2026, set out to measure and fix duplicate tool effects in LLM agent runtimes: runtimes checkpoint an agent's state but re-run its actions after a crash, which gives at-least-once tool calls where users assume exactly-once. The October plan for three runtimes was not carried out. On December 18 nine days remained before the submission window (December 28 to 31, no late submission), with the course final and an independent-study video due on December 24.
 
 The maintainer works with AI agents through the agent orchestration template (`ntsrigaud/skills`). Its v0.35.0 release was expected on December 19.
+
+The maintainer accepted this decision on 2026-12-21 with the approving review of the setup PR (https://github.com/ntsrigaud/exactly-once-agents/pull/31#pullrequestreview-6433652348).
 
 ## Decision
 
