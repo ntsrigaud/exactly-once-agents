@@ -19,7 +19,6 @@ import uvicorn
 
 from eoa.services.app import ASGIApp, create_app
 from eoa.services.contract import HEALTH_PATH, SERVICE_PORTS, SERVICES
-from eoa.services.ledger import PostgresLedger
 
 HEALTH_TIMEOUT_S = 5.0
 
@@ -57,6 +56,9 @@ def serve(service: str, env: Mapping[str, str]) -> None:
     dsn = env.get("EOA_PG_DSN")
     if not dsn:
         raise SystemExit(f"{service}: EOA_PG_DSN must name the ledger's Postgres database")
+    # psycopg needs libpq: imported only to serve, so `health` and the unit tests run without it.
+    from eoa.services.postgres import PostgresLedger
+
     ledger = PostgresLedger(dsn, service)
     ledger.ensure()
     host = env.get("EOA_SERVICE_HOST") or "127.0.0.1"
