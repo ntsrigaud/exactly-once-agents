@@ -33,3 +33,36 @@ package = false
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 addopts = "-p no:cacheprovider"
+
+# The native tier (ticket 2.4): `docker/entrypoint.sh check` runs `ruff check src tests`, then
+# `mypy` on the files below; `make check` runs it inside eoa-app, the native CI jobs on the runner.
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+# pycodestyle (E, W), pyflakes (F: undefined names, unused imports), import order (I), bugbear
+# (B), pyupgrade (UP), simplify (SIM), comprehensions (C4), naming (N), shadowed builtins (A),
+# misc lints (PIE), pygrep-hooks (PGH: no blanket `noqa` or `type: ignore`), debugger calls (T10),
+# tidy imports (TID) and ruff's own rules (RUF, with RUF100: no unused `noqa`).
+select = ["E", "W", "F", "I", "B", "UP", "SIM", "C4", "N", "A", "PIE", "PGH", "T10", "TID", "RUF"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["eoa"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src/eoa"]
+mypy_path = "src"
+# strict: untyped definitions and calls, missing type parameters, implicit Any returns, unused
+# ignores; a missing import or a module without types is an error (no ignore_missing_imports).
+strict = true
+warn_unreachable = true
+enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
+
+[[tool.mypy.overrides]]
+# type-arg: the minimal W1 of ticket 1.3 returns a bare `StateGraph`; ticket 2.2 (#9) rewrites
+# src/eoa/workloads/w1.py, which this ticket does not own. Remove this override once it lands.
+module = "eoa.workloads.w1"
+disable_error_code = ["type-arg"]
