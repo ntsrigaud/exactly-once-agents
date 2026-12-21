@@ -28,7 +28,8 @@ if HAVE_DEPS:
     from eoa.services import contract, email, ledger, payments
     from eoa.services.client import ServiceClient
     from eoa.services.contract import Variants
-    from eoa.services.ledger import Effect, PostgresLedger
+    from eoa.services.ledger import Effect
+    from eoa.services.postgres import PostgresLedger
 
 DSN_ENV = "EOA_PG_DSN"
 ARGS: dict[str, dict[str, Any]] = {
