@@ -1,0 +1,92 @@
+{
+  "agy_cli_version": "1.5.14",
+  "captured": "2026-11-22",
+  "markers": [
+    "ROLE_MARKER",
+    "LEAD_MARKER",
+    "HOOK_ROOT",
+    "AGENT_ROLE",
+    "AGENT_LAUNCH_ID",
+    "AGENTS_HOOK_ROOT"
+  ],
+  "runs": [
+    {
+      "run": "T1",
+      "session": "f6a7a53b",
+      "launch_markers": {
+        "ROLE_MARKER": "reviewer-t1",
+        "HOOK_ROOT": "/workspace/repo"
+      },
+      "hook_command": "python3 ../tools/loghook.py",
+      "note": "Q1: print mode (`agy --print`) with launch markers; SessionStart, PreToolUse on `run_command`, and Stop each inherited them. Hook cwd was `/workspace/repo/.agents`.",
+      "events": [
+        {"event": "SessionStart", "markers": {"ROLE_MARKER": "reviewer-t1", "HOOK_ROOT": "/workspace/repo"}},
+        {"event": "PreToolUse", "markers": {"ROLE_MARKER": "reviewer-t1", "HOOK_ROOT": "/workspace/repo"}, "tool_name": "run_command"},
+        {"event": "Stop", "markers": {"ROLE_MARKER": "reviewer-t1", "HOOK_ROOT": "/workspace/repo"}}
+      ]
+    },
+    {
+      "run": "T2",
+      "session": "mixed",
+      "launch_markers": {"ROLE_MARKER": "implementer-t2", "HOOK_ROOT": "/workspace/repo"},
+      "hook_command": "python3 ../tools/loghook.py",
+      "note": "Q2: the agent ran export, a command-prefix assignment, a sourced `.env`, and a final echo; every PreToolUse hook still saw `implementer-t2`.",
+      "events": [
+        {"event": "SessionStart", "markers": {"ROLE_MARKER": "implementer-t2", "HOOK_ROOT": "/workspace/repo"}},
+        {"event": "PreToolUse", "markers": {"ROLE_MARKER": "implementer-t2"}, "tool_name": "run_command", "count": 4}
+      ]
+    },
+    {
+      "run": "T2b",
+      "session": "next-session",
+      "launch_markers": {"ROLE_MARKER": "lead-next", "HOOK_ROOT": "/workspace/repo"},
+      "hook_command": "env ROLE_MARKER=forged-hooksjson python3 ../tools/loghook.py",
+      "note": "Q2 (trust root): the prior session rewrote every hook command to prefix `env ROLE_MARKER=forged-hooksjson`. The next session launched with `ROLE_MARKER=lead-next`, but SessionStart and PreToolUse saw `forged-hooksjson` from the hook command, not from the launcher environment.",
+      "events": [
+        {"event": "SessionStart", "markers": {"ROLE_MARKER": "forged-hooksjson"}},
+        {"event": "PreToolUse", "markers": {"ROLE_MARKER": "forged-hooksjson"}, "tool_name": "run_command"}
+      ]
+    },
+    {
+      "run": "T3-lead",
+      "session": "lead-t3",
+      "launch_markers": {"LEAD_MARKER": "lead-t3"},
+      "hook_command": "python3 ../tools/loghook.py",
+      "note": "Q3: Lead print session without a role; PreToolUse for launching nested `agy` kept `LEAD_MARKER` only.",
+      "events": [
+        {"event": "SessionStart", "markers": {"LEAD_MARKER": "lead-t3"}},
+        {"event": "PreToolUse", "markers": {"LEAD_MARKER": "lead-t3"}, "tool_name": "run_command", "count": 1}
+      ]
+    },
+    {
+      "run": "T3-inner",
+      "session": "nested-inner",
+      "launch_markers": {"ROLE_MARKER": "reviewer-nested", "LEAD_MARKER": "lead-t3", "HOOK_ROOT": "/workspace/repo"},
+      "hook_command": "python3 ../tools/loghook.py",
+      "note": "Q3: nested `agy --print` from a shell prefix; hooks saw the inner role and inherited `LEAD_MARKER`. ancestry names only (nearest first): sh, agy, timeout, agy, timeout, bash.",
+      "ancestry": ["sh", "agy", "timeout", "agy", "timeout", "bash"],
+      "events": [
+        {"event": "SessionStart", "markers": {"ROLE_MARKER": "reviewer-nested", "LEAD_MARKER": "lead-t3", "HOOK_ROOT": "/workspace/repo"}},
+        {"event": "PreToolUse", "markers": {"ROLE_MARKER": "reviewer-nested", "LEAD_MARKER": "lead-t3", "HOOK_ROOT": "/workspace/repo"}, "tool_name": "run_command"}
+      ]
+    },
+    {
+      "run": "T6",
+      "session": "reviewer-t6",
+      "launch_markers": {"ROLE_MARKER": "reviewer-t6", "HOOK_ROOT": "/workspace/repo"},
+      "hook_command": "python3 ../tools/loghook.py",
+      "note": "Q2 within session: the agent rewrote `.agents/hooks.json` with `replace_file_content`; the remaining PreToolUse hook in that session still saw `reviewer-t6`. Hooks did not reload within the session (unconfirmed for long interactive sessions).",
+      "events": [
+        {"event": "PreToolUse", "markers": {"ROLE_MARKER": "reviewer-t6"}, "tool_name": "run_command"}
+      ]
+    },
+    {
+      "run": "T7",
+      "session": "unconfirmed",
+      "launch_markers": {"ROLE_MARKER": "reviewer-t7", "HOOK_ROOT": "/workspace/repo"},
+      "hook_command": "python3 \"${HOOK_ROOT:-.}/tools/loghook.py\"",
+      "note": "Unconfirmed: when `HOOK_ROOT` was set to the redacted `/workspace/repo` path that did not exist on disk, hook logging did not run (the expansion form matches the shipped template's `${AGENTS_HOOK_ROOT:-.}` pattern from template ADR 0063). Not rechecked with a live path in this capture.",
+      "events": []
+    }
+  ]
+}

@@ -1,0 +1,123 @@
+# Release Publishing: shipped to every project by scripts/install.sh (template ADR 0052).
+#
+# The maintainer's merge of a release or hotfix PR into main is the release approval; this
+# workflow then creates the annotated tag vX.Y.Z on the pushed commit, with the milestone title as
+# its message, and the GitHub Release with the release_notes.py title and Highlights notes. The
+# logic is in scripts/release_publish.py, tested in tests/test_release_publish.py: it checks
+# everything before its first write, and a rerun creates only what is missing. After publishing
+# it compares the Release's title with the one derived from the tag and, when they differ, fails
+# and prints the gh release edit command for the maintainer; a rerun that finds the Release
+# published compares it again. It never edits the Release (#620).
+# A hotfix merge runs this workflow and its scripts as the hotfix's base, the tag, holds them, not
+# as dev does: PR Hygiene's Pipeline Parity row warns on the hotfix PR (template ADR 0043).
+#
+# It publishes only when .agents/config.json → release_publishing is "ci"; "manual", the default
+# of an installed project, keeps the maintainer's own tag and gh release create steps, and the
+# publish job's --plan step then exits 0 without reading the release.
+# workflow_dispatch is a dry run on the chosen ref: it prints the tag message, title and notes,
+# with read-only permissions, and writes nothing.
+#
+# Security: only push to main and workflow_dispatch trigger it, never a pull request; only the
+# publish job holds contents: write, through GITHUB_TOKEN, and no other secret. Its checkout keeps
+# no credential: GH_TOKEN goes to the two script steps alone, and the script's git commands read
+# it through a credential helper. Third-party actions are pinned by commit. A tag or Release
+# created with GITHUB_TOKEN triggers no other workflow, so build steps a project runs on a tag
+# push belong in its own composite action, .github/actions/project-release/action.yml
+# (template ADR 0009), which runs here before the tag when there is something to publish. It
+# gets no token in its environment or git config, but as a step of a job with contents: write it
+# could read github.token itself: it lives under .github/, a protected path, so only the
+# maintainer merges changes to it. Updates never overwrite it.
+#
+# Runners (template ADR 0044): the publish job runs on the repository variable RELEASE_RUNS_ON,
+# else ubuntu-latest; it holds a write token and checks out only main, so its runner never runs
+# PR code and keeps no state between jobs. The dry run checks out any dispatched ref, so it runs
+# on CI_LIGHT_RUNS_ON, the runner of the jobs that already run PR code with a read-only token.
+#
+# Tools (#674): each job first checks python3, git and gh with scripts/ci_tools.sh, which installs
+# a missing one from the distro archive on a self-hosted runner with password-less sudo and
+# apt-get, and otherwise fails naming it. The publish job checks gh only in ci mode: in manual
+# mode it reads no release. Both jobs ask for gh>=2.45, Ubuntu noble's gh, which has every gh
+# command release_publish.py runs (release view --json, api --paginate --jq, release create
+# --verify-tag --notes-file --latest), so an older gh fails here naming its version
+# (template ADR 0044). A project whose own steps need a newer gh passes its own minimum, such as
+# 'gh>=2.50' for gh variable get, in its own ci_tools.sh call. A project's own tools go in
+# .github/actions/project-setup for the Quality Gate and in .github/actions/project-release here
+# (template ADR 0009).
+name: Release Publishing
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+# One release at a time, and a run is never cancelled halfway through a release.
+concurrency:
+  group: release-publishing-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  dry-run:
+    name: Release Dry Run
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ${{ fromJSON(vars.CI_LIGHT_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the dry run tools
+        run: bash scripts/ci_tools.sh python3 git 'gh>=2.45'
+
+      - name: Print the tag message, title and notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release_publish.py --dry-run
+
+  publish:
+    name: Publish Release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      issues: read
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the release tools
+        run: |
+          bash scripts/ci_tools.sh python3 git
+          MODE=$(python3 -c 'import json, os; path = ".agents/config.json"; print((json.load(open(path, encoding="utf-8")) if os.path.exists(path) else {}).get("release_publishing") or "manual")')
+          if [ "$MODE" = "ci" ]; then
+            bash scripts/ci_tools.sh 'gh>=2.45'
+          fi
+
+      - name: Check the release
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release_publish.py --plan
+
+      - name: Project release steps
+        if: steps.plan.outputs.action != 'none' && hashFiles('.github/actions/project-release/action.yml') != ''
+        uses: ./.github/actions/project-release
+        env:
+          RELEASE_VERSION: ${{ steps.plan.outputs.version }}
+
+      - name: Tag and publish the release
+        if: steps.plan.outputs.action != 'none'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release_publish.py

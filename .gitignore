@@ -1,0 +1,27 @@
+# >>> agent-orchestration template >>>
+# Managed by scripts/install.sh; edits between these markers are replaced on update.
+# Ephemeral agent state (never commit; CI rejects tracked files here).
+.agents/memory/
+docs/tasks/
+docs/research/
+docs/drafts/
+__pycache__/
+*.py[cod]
+# Per-user runtime permissions (Claude Code); never shared through git.
+.claude/settings.local.json
+# Parallel agent sessions and subagents work in worktrees here (Claude Code).
+.claude/worktrees/
+# Worktrees of role sessions scripts/agent_launch.py starts (template ADR 0063).
+.agents/worktrees/
+# Shipped template code: a project lib/ rule (GitHub's Python .gitignore) must not hide it.
+!scripts/lib/
+# The project's copies of template files an update overwrote with --force (#295).
+.agents/update-backup/
+# Agent session and policy decision records (#584), summarised by scripts/agent_records.py.
+.agents/state/
+# <<< agent-orchestration template <<<
+
+# Development plans: local references for the maintainer and agents, never committed.
+docs/development-plan.md
+docs/development-plan-mvp.md
+docs/development-plan.pdf

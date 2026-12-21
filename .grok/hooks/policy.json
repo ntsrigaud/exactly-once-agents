@@ -1,0 +1,72 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|monitor|workflow|scheduler_create|kill_command_or_subagent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${AGENTS_HOOK_ROOT:-.}/.agents/policy/adapter_grok.py\"",
+            "timeout": 10,
+            "failClosed": true
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|search_replace|hashline_edit|write|StrReplace|EditNotebook|Delete|CallDynamicTool",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${AGENTS_HOOK_ROOT:-.}/.agents/policy/adapter_grok.py\" file-tools",
+            "timeout": 10,
+            "failClosed": true
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.agents/policy/gate_on_stop.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.agents/policy/gate_on_stop.py\"",
+            "timeout": 600
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.agents/policy/gate_on_stop.py\"",
+            "timeout": 600
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.agents/policy/turn_budget.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

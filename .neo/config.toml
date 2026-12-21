@@ -1,0 +1,13 @@
+# The template's command policy as a Neo PreToolUse hook (.agents/policy/adapter_neo.py).
+# scripts/install.sh writes it only when it is missing: it is the project's, never overwritten.
+# Neo runs a project's hooks only after `neo trust` in the repository. `required` makes a hook
+# that did not load (no grant, a stale grant, a missing command) deny every tool call instead of
+# being skipped. Editing this file makes the grant stale: run `neo trust` again.
+# Gaps under Neo: README.md, Shared Policy, Native Enforcement.
+
+[hooks]
+required = true
+
+[[hooks.pre_tool_use]]
+command = "python3"
+args = [".agents/policy/adapter_neo.py"]

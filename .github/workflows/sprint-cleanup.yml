@@ -1,0 +1,96 @@
+# Sprint Branch Cleanup: shipped to every project by scripts/install.sh (#1494).
+#
+# When a sprint PR merges into dev or a proto/* branch, its tickets close (or are integrated),
+# and this workflow deletes every branch the sprint merged: each ticket head (the lettered heads
+# of split tickets included), the changelog head, and the sprint branch at the sprint PR's head
+# SHA. The maintainer's merge of the sprint PR is the confirmation, as the merge of a release PR
+# is for Release Publishing (template ADR 0052). Each delete is proved safe and leased: its PR
+# merged, origin's tip still equals that PR's head, its name matches a ticket, changelog or
+# sprint pattern of scripts/lib/branches.py, and no open PR uses it as head or base. dev, main,
+# proto/*, release and hotfix branches are never deleted. The logic is `scripts/agents_clean.py
+# --ci`, tested in .agents/policy/tests/test_agents_clean.py; this file's properties are pinned
+# by test_ci_workflow.py.
+#
+# It acts only when .agents/config.json -> remote_cleanup is "ci"; with any other value every run
+# logs why and deletes nothing. A PR closed into any base but dev or proto/* starts no run (a
+# ticket PR into its sprint branch, a release or hotfix PR into main), and a PR into dev or
+# proto/* closed without merging, or from a branch other than feat/sprint-*, skips the job;
+# whatever still reaches it but is no merged same-repository sprint PR deletes nothing and
+# logs why.
+# workflow_dispatch sweeps every closed sprint that left a branch on origin: it lists them and
+# deletes only when the maintainer starts it with `delete` true, which is the confirmation. The
+# weekly schedule only lists.
+#
+# Record: the job summary, and for a run that deleted, one comment on the sprint issue the
+# sprint PR closes, list each deleted ref with its SHA and restore command, and each kept ref
+# with its reason. A ref already gone counts as done, so a rerun of the same cleanup deletes
+# nothing and posts no second comment; a run that never started covers nothing, which is why
+# no other run may replace it (the concurrency comment below). A delete that fails fails the job, naming each ref and its leased hand command.
+#
+# Security: `pull_request_target` runs this file and the script as they are on the default
+# branch, and the checkout takes the default branch on every event, so no PR code runs with the
+# write token, and no PR text reaches a command line (the script reads the event payload as
+# data). The token is GITHUB_TOKEN with contents: write (the deletes) and issues: write (the
+# record), nothing else; the checkout keeps no credential, and git reads GH_TOKEN through a
+# credential helper. Third-party actions are pinned by commit.
+#
+# Runner (template ADR 0044): the repository variable RELEASE_RUNS_ON, else ubuntu-latest, the
+# runner of the other job that holds a write token and checks out only the default branch; it
+# never runs PR code and keeps no state between jobs. It needs python3, git and gh>=2.45, which
+# scripts/ci_tools.sh checks first.
+name: Sprint Branch Cleanup
+
+on:
+  pull_request_target:
+    types: [closed]
+    # Only a PR into dev or a proto branch can be a sprint PR.
+    branches: [dev, 'proto/**']
+  workflow_dispatch:
+    inputs:
+      delete:
+        description: Delete the listed branches (false lists them only)
+        type: boolean
+        default: false
+  # Weekly, Monday: lists what is left, deletes nothing.
+  schedule:
+    - cron: '41 5 * * 1'
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  cleanup:
+    name: Sprint Branch Cleanup
+    # A closed PR reaches the job only when it merged from a sprint branch; the script judges
+    # the rest (base, fork, remote_cleanup). A skipped job takes no concurrency group.
+    if: github.event_name != 'pull_request_target' || (github.event.pull_request.merged && startsWith(github.event.pull_request.head.ref, 'feat/sprint-'))
+    # GitHub keeps one pending run per group and cancels it when a newer run queues, even with
+    # cancel-in-progress false, and only the event run knows its sprint PR: so no run shares a
+    # group with another target's. One group per sprint PR keeps two cleanups of that sprint
+    # (a rerun) apart and never cancels the running one; a deleting dispatch has its own, and
+    # the listing runs (the schedule, a dispatch without delete) share one, as they delete
+    # nothing. A deleting sweep may run beside a sprint's own cleanup: each delete is leased
+    # on the judged tip, and a ref the other run deleted first counts as already gone.
+    concurrency:
+      group: sprint-cleanup-${{ github.event_name == 'pull_request_target' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'workflow_dispatch' && inputs.delete && 'sweep-delete' || 'sweep-list' }}
+      cancel-in-progress: false
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout cleanup script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Never the event's ref: this job holds a write token.
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Check the cleanup tools
+        run: bash scripts/ci_tools.sh python3 git 'gh>=2.45'
+
+      - name: Clean the merged sprint's branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/agents_clean.py --ci
