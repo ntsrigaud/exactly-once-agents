@@ -6,5 +6,7 @@
 !docker/
 !src/
 !tests/
+# The ADRs only: tests/integration/test_langgraph_facts.py reads ADR 0002 inside the image.
+!docs/adr/
 **/__pycache__
 **/*.pyc
