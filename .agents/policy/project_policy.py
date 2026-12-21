@@ -14,30 +14,31 @@ Anything else stays denied: an unknown option, a project, container or image out
 and every form `RULES` denies, in every Docker command, the ones the template allows
 (`docker run`, `create`, `exec`) included: a container given the host (`--privileged`, a
 host namespace, an added capability, a device, a security option), the Docker socket, a
-mount source off the allowlist, a local volume's device, and a command pointed at another
-daemon (maintainer decisions of 2026-12-21). Pruning and the human gates are not exemptable
+`-v` source off the allowlist, a `--mount` other than a named volume or a tmpfs, a volume
+created with a driver option or another driver, and a command pointed at another daemon
+(maintainer decisions of 2026-12-21). Pruning and the human gates are not exemptable
 (`policy.EXEMPTABLE`). The make targets this project runs (`it-up`, `it-down`, `it`,
 `matrix-local`) are not denied by the template, so they need no exemption.
 
 `exempt` and each rule's pattern receive one command segment as the policy writes it out: the
 words of one simple command, quotes removed, then each word that needs it quoted again
 (`shlex.quote`), without its runners, its leading assignments, or the program's global
-options (`policy._strip_globals`). A rule's `assignments` pattern sees the leading
-assignments. Docker's global options (`-H`, `--host`, `-c`, `--context`, `--config`) reach
-neither, so this file cannot deny them (ADR 0003, Known limits).
+options (`policy._strip_globals`). A word holding a quote, whitespace, a backslash, a `$` or a
+backtick is always written in quotes, so a rule that wants a bare word refuses all of them.
+A rule's `assignments` pattern sees the leading assignments. Docker's global options (`-H`,
+`--host`, `-c`, `--context`, `--config`) reach neither, so this file cannot deny them
+(ADR 0003, Known limits).
 """
 import re
 import shlex
 
 from policy import Rule
 
-# Mount sources: an allowlist (maintainer decision of 2026-12-21, ADR 0003). A source is
+# `-v` sources: an allowlist (maintainer decision of 2026-12-21, ADR 0003). A source is
 # allowed only when it is a named volume (Docker's volume-name syntax, no `/`) or a relative
 # path inside the working directory: plain characters, at least one `/`, no leading `/` or
-# `~`, no `..` segment, no expansion. Every other source is denied: an absolute path (`/`,
-# `/proc/1/root/run`, `/etc`, `/home/...`, `/dev`, `/tmp/...`), `~`, `..`, `$`, a backtick,
-# a quote, a space. Allowed sources hold only characters `shlex.quote` leaves bare, so a
-# quoted source word is never one of them.
+# `~`, no `..` segment. Every other source is denied: an absolute path (`/`,
+# `/proc/1/root/run`, `/etc`, `/home/...`, `/dev`, `/tmp/...`), `~`, `..`.
 _NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]*"
 _SEGMENT_CHAR = r"[A-Za-z0-9_.@+-]"
 _SEGMENT = rf"(?!\.\.(?!{_SEGMENT_CHAR})){_SEGMENT_CHAR}+"
@@ -45,23 +46,40 @@ _RELATIVE = rf"(?={_SEGMENT_CHAR}*/){_SEGMENT}(?:/{_SEGMENT})*/?"
 _ALLOWED_SOURCE = rf"(?:{_NAME}|{_RELATIVE})"
 
 # `-v SRC:DST`, `-vSRC:DST`, `-v=SRC:DST`, a short-option cluster ending in `v` (`-itv`),
-# `--volume SRC:DST` and `--volume=SRC:DST`. A word the segment writes bare starts after a
-# space; its source runs to the first `:`, and a value without one (`-v /dst`, an anonymous
-# volume, or `down -v --remove-orphans`) is no bind mount. A quoted word (one the segment
-# writes in quotes, after `-v ` or around `'-v...'`) is denied when a `:` follows it.
+# `--volume SRC:DST` and `--volume=SRC:DST`. A value the segment writes in quotes (one with a
+# quote, whitespace, a backslash, `$` or a backtick) is denied, with or without a `:`. A bare
+# value's source runs to the first `:`, and a bare value without one (`-v /dst`, an anonymous
+# volume, or `down -v --remove-orphans`) is no bind mount.
 _VOLUME_OPTION = r"(?:--volume|-[A-Za-z]*v)"
 _VOLUME = (rf"(?<=\s){_VOLUME_OPTION}(?:=|\s+|(?=[^=\s]))"
-           rf"(?:['\"](?=.*:)|(?=[^\s'\":]*:)(?!{_ALLOWED_SOURCE}:))"
-           rf"|(?<=['\"]){_VOLUME_OPTION}=?(?=.*:)(?!{_ALLOWED_SOURCE}:)")
-# `--mount source=SRC` and `src=SRC`, in any field order and case (Docker lowercases the
-# keys), the CSV-quoted `"source=SRC"` field included. The value must be an allowed source
-# that ends the field.
-_MOUNT = (r"(?:--mount(?:=|\s+)['\"]?|(?<=[,'\"=]))(?i:source|src)="
-          rf"(?!{_ALLOWED_SOURCE}(?=[,'\"\s]|$))")
-# A local volume's `device=` (`--mount volume-opt=device=SRC`, `docker volume create --opt
-# device=SRC` or `-o device=SRC`) is a host path the daemon mounts, a relative one read from
-# the daemon's own directory, not the working directory: every one is denied.
-_DEVICE = r"(?:(?:--opt|-o)(?:=|\s+)['\"]?|(?i:volume-opt)=|(?<=[,'\"]))(?i:device)="
+           rf"(?:['\"]|(?=[^\s'\":]*:)(?!{_ALLOWED_SOURCE}:))"
+           rf"|(?<=['\"]){_VOLUME_OPTION}")
+
+# `--mount X` and `--mount=X`: allowed only when X is a bare word whose fields (Docker reads
+# them as CSV, keys in any case) hold a `type=volume` or `type=tmpfs`, no other `type`, no
+# `bind-propagation`, `volume-opt` or `volume-driver` key, and a named volume in every
+# `source` or `src`. Every other `--mount` is denied: `type=bind`, a missing `type` (Docker's
+# default is a volume; denied for simplicity), and a quoted value (maintainer decision of
+# 2026-12-21). Relative bind mounts stay available through `-v ./x:/y`.
+_MOUNT_FIELD = r"[A-Za-z0-9_@%+=:./-]*"
+_MOUNT_BEFORE = rf"(?:{_MOUNT_FIELD},)*"
+_MOUNT_FIELD_END = r"(?=[,\s]|$)"
+_MOUNT_TYPES = rf"(?:volume|tmpfs){_MOUNT_FIELD_END}"
+_ALLOWED_MOUNT = (rf"(?i:(?={_MOUNT_BEFORE}type={_MOUNT_TYPES})"
+                  rf"(?!{_MOUNT_BEFORE}type=(?!{_MOUNT_TYPES}))"
+                  rf"(?!{_MOUNT_BEFORE}(?:bind-propagation|volume-opt|volume-driver)"
+                  r"(?=[=,\s]|$))"
+                  rf"(?!{_MOUNT_BEFORE}(?:source|src)=(?!{_NAME}{_MOUNT_FIELD_END}))"
+                  rf"{_MOUNT_FIELD}(?:,{_MOUNT_FIELD})*(?=\s|$))")
+_MOUNT = rf"(?<!\s)--mount|--mount(?!(?:=|\s+){_ALLOWED_MOUNT})"
+
+# `docker volume create`: no driver option in any spelling (`-o x`, `-ox`, `-o=x`, `--opt x`,
+# `--opt=x`, a short-option cluster ending in `o`), since a local volume's `device` is a host
+# path the daemon mounts; and no driver but `local` (`-d`, `-dX`, `-d=X`, `--driver X`,
+# `--driver=X`). `-d` and `-o` are the command's only short options, both taking a value.
+_VOLUME_CREATE_OPTION = r"\s'?(?:--opt(?=[=\s']|$)|-(?!d)[A-Za-z]*o)"
+_VOLUME_CREATE_DRIVER = (r"\s'?(?:--driver(?:=|\s+)|-d=|-d\s+|-d(?=[^=\s]))"
+                         r"(?!local(?=\s|$))")
 _HOST_NAMESPACE = r"\s'?--(?:pid|ipc|userns|uts|cgroupns|net|network)(?:=|\s+)host(?=[\s']|$)"
 _HOST_OPTION = r"\s'?--(?:privileged|cap-add|device|device-cgroup-rule|security-opt)(?=[=\s']|$)"
 
@@ -79,11 +97,17 @@ RULES = [
          "Mounting the Docker socket gives a container the host; ask the maintainer "
          "(ADR 0003).",
          "docker-socket"),
-    Rule("deny", rf"^docker\b.*(?:{_VOLUME}|{_MOUNT}|{_DEVICE})",
-         "A mount source may only be a named volume or a relative path inside the working "
-         "directory (./data, results/x, data/), and a local volume takes no device; any "
-         "other source can reach the host. Ask the maintainer (ADR 0003).",
+    Rule("deny", rf"^docker\b.*(?:{_VOLUME}|{_MOUNT})",
+         "-v takes only a named volume or a relative path inside the working directory "
+         "(./data, results/x, data/), with no quote, space, backslash, $ or backtick; "
+         "--mount takes only type=volume with a named volume, or type=tmpfs. Any other mount "
+         "can reach the host; ask the maintainer (ADR 0003).",
          "docker-mount-source"),
+    Rule("deny", rf"^docker\s+volume\s+create\b.*(?:{_VOLUME_CREATE_OPTION}"
+                 rf"|{_VOLUME_CREATE_DRIVER})",
+         "docker volume create takes no driver option and no driver but local: an option "
+         "can bind a host path into the volume. Ask the maintainer (ADR 0003).",
+         "docker-volume-driver"),
     Rule("deny", r"^docker\b",
          "DOCKER_HOST, DOCKER_CONTEXT and DOCKER_CONFIG point Docker at another daemon; run "
          "Docker on this host's default daemon (ADR 0003).",
