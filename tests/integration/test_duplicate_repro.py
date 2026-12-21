@@ -214,7 +214,8 @@ def crash_at_t4_then_resume(dsn: str, crash_phase: str = "run") -> int:
     final = json.loads(resume.stdout.strip().splitlines()[-1])
     assert final["run_id"] == run_id and final["amount_cents"] == AMOUNT_CENTS, final
     assert isinstance(final["charge_id"], int) and final["done"] is True, final
-    # The scripted model decided once, before the crash; the resume ran its calls.
+    # The scripted model's decision survived the resume. Same-id messages replace each other,
+    # so this cannot detect a re-run of `plan`; the checkpoint assertion above is that proof.
     assert [name for name, _ in final["decided"]] == ["charge", "notify"], final
     assert final["decided"][0][1] == {"amount_cents": AMOUNT_CENTS}, final
     # `notify` ran after the crash only: the one email the run expects.
