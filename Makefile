@@ -29,11 +29,15 @@ IT_PROJECT := eoa-it-$(IT_ID)
 COMPOSE := EOA_TAG=$(EOA_TAG) docker compose -p $(IT_PROJECT) -f deploy/compose.yaml
 LOCK_CONTAINER := eoa-lock-$(IT_ID)
 LEFTOVER_FILTER := -q --filter label=com.docker.compose.project=$(IT_PROJECT)
+IT_UP = $(COMPOSE) up --detach --wait --wait-timeout 180
 # it-down: remove the stack with its volumes, then fail while anything of the project remains.
+# Each listing is its own assignment, so a failing docker command fails the check.
 IT_DOWN = $(COMPOSE) down --volumes --remove-orphans && \
-	leftover="$$(docker ps -a $(LEFTOVER_FILTER); docker network ls $(LEFTOVER_FILTER); \
-	docker volume ls $(LEFTOVER_FILTER))" && \
-	if [ -n "$$leftover" ]; then echo "it-down: $(IT_PROJECT) still has: $$leftover" >&2; exit 1; fi && \
+	containers="$$(docker ps -a $(LEFTOVER_FILTER))" && \
+	networks="$$(docker network ls $(LEFTOVER_FILTER))" && \
+	volumes="$$(docker volume ls $(LEFTOVER_FILTER))" && \
+	if [ -n "$$containers$$networks$$volumes" ]; then \
+	echo "it-down: $(IT_PROJECT) still has: $$containers $$networks $$volumes" >&2; exit 1; fi && \
 	echo "it-down: no container, network or volume of $(IT_PROJECT) remains"
 
 help:
@@ -80,13 +84,15 @@ image-check:
 	docker run --rm --read-only --tmpfs /tmp --cap-drop ALL eoa-app:$(EOA_TAG) allinone hello
 
 it-up: image
-	$(COMPOSE) up --detach --wait --wait-timeout 180
+	$(IT_UP)
 
 it-down:
 	$(IT_DOWN)
 
-# The integration run, then the steps of it-down whatever its outcome, with the run's exit
-# status. No recursive $(MAKE): `make -n it` must print the recipe, never run it.
-it: it-up
-	status=0; $(COMPOSE) exec -T runner /app/docker/entrypoint.sh it || status=$$?; \
+# The steps of it-up and the integration run, then the steps of it-down whatever their outcome,
+# with the first failing status. A failed start is taken down too, so it never depends on it-up.
+# No recursive $(MAKE): `make -n it` must print the recipe, never run it.
+it: image
+	status=0; { $(IT_UP) && \
+	$(COMPOSE) exec -T runner /app/docker/entrypoint.sh it; } || status=$$?; \
 	$(IT_DOWN) || exit 1; exit $$status
