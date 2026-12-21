@@ -20,7 +20,7 @@ The plan (Sections 4.1 and 5.3) asks for every result to come from one pinned im
 We build one image, `eoa-app`, and run it with two launchers.
 
 - **The image** (`docker/Dockerfile`), multi-stage, tagged with the commit:
-  - Base `python:3.12-slim` pinned by index digest (Python 3.12.16 on Debian trixie); Postgres 17 server and client from PGDG `trixie-pgdg` at `17.12-1.pgdg13+1`, with the PGDG key pinned by its sha256 and no default cluster; `uv` 0.14.0 copied from its image by digest.
+  - Base `python:3.12-slim` pinned by index digest (Python 3.12.16 on Debian trixie); Postgres 17 server and client from PGDG `trixie-pgdg` at `17.12-1.pgdg13+1`, with the PGDG key committed as `docker/pgdg-ACCC4CF8.asc` and copied into the image (buildah 1.42.1 rejects `ADD --checksum`, AC1's contingency; its sha256 and fingerprint `B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8` are checked by `docker/tests/test_dockerfile.py`) and no default cluster; `uv` 0.14.0 copied from its image by digest.
   - Python dependencies from `uv.lock` with `uv sync --frozen`: `langgraph` 1.3.4, `langgraph-checkpoint-postgres` 3.3.0 (with `meteorjson` 3.13.0), and `psycopg` without its binary extra, so it loads the image's `libpq5`.
   - `uv.lock` is resolved in the image's `lock` stage (`make lock`) and copied out, so no host needs `uv`.
   - `libpq5`, which PGDG serves at its newest major, is not pinned; the build writes its resolved version, with the other pins, to `/etc/eoa/versions.json`.
