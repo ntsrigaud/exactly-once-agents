@@ -1,27 +1,244 @@
-"""Runs of docker/entrypoint.sh's `it` role with a stub `python`: ticket 1.4, AC4.
+"""Runs of docker/entrypoint.sh's roles: `it` (ticket 1.4, AC4), `check` and `unit` (ticket 2.4).
 
-`make it` under Compose and the GB10 CI step `allinone it` both run this role. The script is
-copied into a temporary `app/docker/`, as in the image's /app, so the integration tests
-directory beside it can be present or missing; the stub logs each call and runs nothing.
+`make it` under Compose and the GB10 CI step `allinone it` run the `it` role; `make check` and
+`make unit` inside eoa-app, and the native CI jobs on the runner itself, run `check` and `unit`.
+The script is copied into a temporary `app/docker/`, as in the image's /app, so the test
+directories beside it can be present or missing. A stub `python` logs each call and runs
+nothing, except in `RealPytest`, where `python` is the interpreter running these tests.
 """
 
+import importlib.util
 import os
+import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ENTRYPOINT = ROOT / "docker" / "entrypoint.sh"
+PYPROJECT = ROOT / "pyproject.toml"
 
 STUB = """#!/bin/sh
 printf '%s\\n' "$*" >> "$STUB_LOG"
 exit 0
 """
 
+# The stub of the native roles: logs its working directory and arguments, and fails the calls
+# whose arguments contain STUB_FAIL.
+NATIVE_STUB = """#!/bin/sh
+printf '%s|%s\\n' "$PWD" "$*" >> "$STUB_LOG"
+if [ -n "${STUB_FAIL:-}" ]; then
+  case "$*" in
+    *"$STUB_FAIL"*) echo "stub python: $* fails" >&2; exit 1 ;;
+  esac
+fi
+exit 0
+"""
+
 DSN = "postgresql://postgres@postgres:5432/postgres"
+
+RUFF = "-m ruff check --no-cache src tests"
+MYPY = "-m mypy --cache-dir=/dev/null"
+
+
+class AppTree(unittest.TestCase):
+    """A temporary /app holding a copy of the entrypoint and a bin directory for `python`."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.bin_dir = self.root / "bin"
+        self.bin_dir.mkdir()
+        self.app = self.root / "app"
+        (self.app / "docker").mkdir(parents=True)
+        self.entrypoint = self.app / "docker" / "entrypoint.sh"
+        shutil.copy2(ENTRYPOINT, self.entrypoint)
+        self.log = self.root / "python.log"
+        self.env = dict(os.environ, PATH=f"{self.bin_dir}{os.pathsep}{os.environ['PATH']}",
+                        STUB_LOG=str(self.log))
+
+    def stub_python(self, text):
+        python = self.bin_dir / "python"
+        python.write_text(text, encoding="utf-8")
+        python.chmod(python.stat().st_mode | stat.S_IXUSR)
+
+    def run_role(self, *args, **env):
+        result = subprocess.run(
+            ["bash", str(self.entrypoint), *args],
+            capture_output=True, text=True, env=dict(self.env, **env), check=False,
+            cwd=self.root,
+        )
+        calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+        return result, calls
+
+
+class CheckRole(AppTree):
+    def setUp(self):
+        super().setUp()
+        self.stub_python(NATIVE_STUB)
+
+    def test_check_runs_ruff_then_mypy_from_the_app_directory(self):
+        result, calls = self.run_role("check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [f"{self.app}|{RUFF}", f"{self.app}|{MYPY}"])
+
+    def test_check_fails_when_ruff_fails_and_still_runs_mypy(self):
+        result, calls = self.run_role("check", STUB_FAIL="ruff")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(calls, [f"{self.app}|{RUFF}", f"{self.app}|{MYPY}"])
+
+    def test_check_fails_when_mypy_fails(self):
+        result, calls = self.run_role("check", STUB_FAIL="mypy")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(calls, [f"{self.app}|{RUFF}", f"{self.app}|{MYPY}"])
+
+
+class UnitRole(AppTree):
+    def setUp(self):
+        super().setUp()
+        self.stub_python(NATIVE_STUB)
+
+    def suite(self, name):
+        (self.app / "tests" / name).mkdir(parents=True)
+
+    def test_unit_runs_pytest_on_tests_unit_alone_while_tests_property_is_missing(self):
+        self.suite("unit")
+        result, calls = self.run_role("unit")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [f"{self.app}|-m pytest tests/unit"])
+        self.assertIn("tests/property", result.stderr)
+
+    def test_unit_runs_pytest_once_per_suite_and_forwards_its_arguments(self):
+        # One run per directory: pytest exits 5 when a run collects no test, so an existing
+        # suite that collects nothing fails, even beside a suite that has tests.
+        self.suite("unit")
+        self.suite("property")
+        result, calls = self.run_role("unit", "-x", "-q")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [f"{self.app}|-m pytest tests/unit -x -q",
+                                 f"{self.app}|-m pytest tests/property -x -q"])
+
+    def test_unit_fails_when_a_suite_fails_and_still_runs_the_other(self):
+        self.suite("unit")
+        self.suite("property")
+        result, calls = self.run_role("unit", STUB_FAIL="tests/unit")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(len(calls), 2, calls)
+
+    def test_unit_fails_when_the_property_suite_fails(self):
+        self.suite("unit")
+        self.suite("property")
+        result, _ = self.run_role("unit", STUB_FAIL="tests/property")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+
+    def test_unit_names_each_missing_suite_and_runs_nothing_without_them(self):
+        result, calls = self.run_role("unit")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [])
+        for suite in ("tests/unit", "tests/property"):
+            with self.subTest(suite=suite):
+                self.assertIn(suite, result.stderr)
+
+
+@unittest.skipIf(importlib.util.find_spec("pytest") is None,
+                 "pytest is absent from this interpreter: the native CI jobs run these")
+class RealPytest(AppTree):
+    """The `unit` role with the real pytest: what pytest's own exit codes make of each tree."""
+
+    def setUp(self):
+        super().setUp()
+        (self.bin_dir / "python").symlink_to(sys.executable)
+
+    def write(self, relative, text):
+        path = self.app / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def test_a_passing_unit_suite_passes_without_a_property_suite(self):
+        self.write("tests/unit/test_ok.py", "def test_ok():\n    assert True\n")
+        result, _ = self.run_role("unit", "-p", "no:cacheprovider")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_failing_unit_test_fails(self):
+        self.write("tests/unit/test_red.py", "def test_red():\n    assert False\n")
+        result, _ = self.run_role("unit", "-p", "no:cacheprovider")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+
+    def test_a_collection_error_fails(self):
+        self.write("tests/unit/test_ok.py", "def test_ok():\n    assert True\n")
+        self.write("tests/unit/test_broken.py", "import eoa_no_such_module\n")
+        result, _ = self.run_role("unit", "-p", "no:cacheprovider")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+
+    def test_an_existing_suite_that_collects_no_test_fails(self):
+        self.write("tests/unit/test_ok.py", "def test_ok():\n    assert True\n")
+        self.write("tests/property/conftest.py", "")
+        result, _ = self.run_role("unit", "-p", "no:cacheprovider")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+
+
+class CheckConfiguration(unittest.TestCase):
+    """pyproject.toml configures ruff and mypy for the `check` role (ticket 2.4, AC4)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = PYPROJECT.read_text(encoding="utf-8")
+        cls.tool = tomllib.loads(cls.text)["tool"]
+
+    def test_ruff_targets_py312_and_selects_rules_beyond_the_default(self):
+        ruff = self.tool["ruff"]
+        self.assertEqual(ruff["target-version"], "py312")
+        selected = set(ruff["lint"]["select"])
+        # pyflakes (undefined names, unused imports), pycodestyle, import order, bugbear,
+        # pyupgrade, and the blanket-ignore checks (PGH, RUF100).
+        self.assertLessEqual({"E", "W", "F", "I", "B", "UP", "PGH", "RUF"}, selected)
+        self.assertNotIn("ignore", ruff["lint"])
+        self.assertNotIn("extend-ignore", ruff["lint"])
+
+    def test_mypy_is_strict_on_src_eoa_and_reports_missing_imports(self):
+        mypy = self.tool["mypy"]
+        self.assertEqual(mypy["python_version"], "3.12")
+        self.assertIs(mypy["strict"], True)
+        self.assertEqual(mypy["files"], ["src/eoa"])
+        self.assertNotIn("ignore_missing_imports", mypy)
+        self.assertIn("ignore-without-code", mypy["enable_error_code"])
+
+    def comment_above(self, pattern):
+        """The comment lines directly above the one line that matches `pattern`."""
+        lines = self.text.splitlines()
+        found = [index for index, line in enumerate(lines) if re.match(pattern, line)]
+        self.assertEqual(len(found), 1, pattern)
+        comments = []
+        index = found[0] - 1
+        while index >= 0 and lines[index].startswith("#"):
+            comments.insert(0, lines[index])
+            index -= 1
+        return "\n".join(comments)
+
+    def test_every_per_file_ignore_names_its_rules_and_a_reason(self):
+        per_file = self.tool["ruff"]["lint"].get("per-file-ignores", {})
+        for pattern, rules in per_file.items():
+            with self.subTest(pattern=pattern):
+                self.assertTrue(rules)
+                comment = self.comment_above(rf'"{re.escape(pattern)}"\s*=')
+                for rule in rules:
+                    self.assertIn(rule, comment)
+
+    def test_every_mypy_override_disables_named_codes_with_a_reason(self):
+        for override in self.tool["mypy"].get("overrides", []):
+            with self.subTest(module=override["module"]):
+                self.assertNotIn("ignore_errors", override)
+                self.assertNotIn("ignore_missing_imports", override)
+                self.assertTrue(override["disable_error_code"])
+                comment = self.comment_above(rf'module = "{re.escape(override["module"])}"')
+                for code in override["disable_error_code"]:
+                    self.assertIn(code, comment)
 
 
 class ItRole(unittest.TestCase):
