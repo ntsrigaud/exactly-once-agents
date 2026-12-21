@@ -99,6 +99,37 @@ class ComposeStack(unittest.TestCase):
         )
         self.assertEqual(env["PGHOST"], "postgres")
 
+    # The tool services of ticket 2.1 and their ports (ADR 0005, eoa.services.contract).
+    TOOL_SERVICES = {"payments": 8001, "email": 8002}
+
+    def each_tool_service(self):
+        for name, port in self.TOOL_SERVICES.items():
+            with self.subTest(service=name):
+                self.assertIn(name, self.services)
+                yield name, port, self.services[name]
+
+    def test_each_tool_service_runs_the_service_role(self):
+        for name, _, service in self.each_tool_service():
+            self.assertEqual(service["command"], ["service", name])
+
+    def test_each_tool_service_listens_on_its_frozen_port_on_the_stack_network(self):
+        for _, port, service in self.each_tool_service():
+            env = service["environment"]
+            self.assertEqual(env["EOA_SERVICE_HOST"], "0.0.0.0")
+            self.assertEqual(env["EOA_SERVICE_PORT"], str(port))
+            self.assertNotIn("ports", service)
+
+    def test_each_tool_service_keeps_its_ledger_in_the_stack_postgres(self):
+        runner_dsn = self.services["runner"]["environment"]["EOA_PG_DSN"]
+        for _, _, service in self.each_tool_service():
+            self.assertEqual(service["environment"]["EOA_PG_DSN"], runner_dsn)
+            self.assertEqual(service["depends_on"]["postgres"]["condition"], "service_healthy")
+
+    def test_each_tool_service_health_is_its_health_command(self):
+        for name, _, service in self.each_tool_service():
+            self.assertEqual(service["healthcheck"]["test"],
+                             ["CMD", "python", "-m", f"eoa.services.{name}", "health"])
+
     def test_postgres_keeps_its_data_on_tmpfs_with_fsync_on(self):
         postgres = self.services["postgres"]
         self.assertEqual(postgres["command"][0], "postgres")
