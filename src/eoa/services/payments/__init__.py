@@ -1,36 +1,27 @@
-"""The payments service, minimal (ticket 1.3): each charge commits one row to its ledger.
+"""The payments service (plan Section 4.2): each charge commits one row to its ledger.
 
-This is the smallest service the canonical reproduction needs: a call is an effect, and the
-effect is a committed ledger row. Ticket 2.1 puts it behind FastAPI, adds the contract variants
-(`dedup`, `readback`, `lost_reply`, `late_commit`) and freezes the schema in ADR 0005; nothing
-here is a frozen interface yet.
+`python -m eoa.services.payments` serves it over HTTP (`eoa.services.app`, ADR 0005). The
+functions below write the same ledger in process, without the HTTP hop: the canonical
+reproduction (`tests/integration/test_duplicate_repro.py`) binds W1's charge tool to `charge`.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
+from eoa.services.contract import TOOLS
+from eoa.services.ledger import PostgresLedger
 
-import psycopg
+SERVICE = "payments"
+TOOL = TOOLS[SERVICE]
 
-TOOL = "payments.charge"
 
-LEDGER_DDL = """
-CREATE TABLE IF NOT EXISTS payments_ledger (
-    effect_id BIGSERIAL PRIMARY KEY,
-    tool TEXT NOT NULL,
-    args_hash TEXT NOT NULL,
-    idempotency_key TEXT NULL,
-    run_id TEXT NOT NULL,
-    committed_at TIMESTAMPTZ NOT NULL DEFAULT now()
-)
-"""
+def ledger(dsn: str) -> PostgresLedger:
+    """The payments ledger in the Postgres database `dsn` names."""
+    return PostgresLedger(dsn, SERVICE)
 
 
 def ensure_ledger(dsn: str) -> None:
     """Create the ledger table when it does not exist."""
-    with psycopg.connect(dsn, autocommit=True) as conn:
-        conn.execute(LEDGER_DDL)
+    ledger(dsn).ensure()
 
 
 def charge(dsn: str, run_id: str, amount_cents: int) -> int:
@@ -38,25 +29,9 @@ def charge(dsn: str, run_id: str, amount_cents: int) -> int:
 
     Every call is a new charge: without the fix nothing deduplicates a repeated call.
     """
-    args = json.dumps({"amount_cents": amount_cents}, sort_keys=True)
-    args_hash = hashlib.sha256(args.encode()).hexdigest()
-    with psycopg.connect(dsn, autocommit=True) as conn:
-        row = conn.execute(
-            "INSERT INTO payments_ledger (tool, args_hash, run_id) VALUES (%s, %s, %s)"
-            " RETURNING effect_id",
-            (TOOL, args_hash, run_id),
-        ).fetchone()
-    if row is None:
-        raise RuntimeError("the ledger INSERT returned no effect id")
-    return int(row[0])
+    return ledger(dsn).record(run_id, {"amount_cents": amount_cents}, None).effect_id
 
 
 def charges(dsn: str, run_id: str) -> int:
     """The number of charges the ledger holds for `run_id`."""
-    with psycopg.connect(dsn, autocommit=True) as conn:
-        row = conn.execute(
-            "SELECT count(*) FROM payments_ledger WHERE run_id = %s", (run_id,)
-        ).fetchone()
-    if row is None:
-        raise RuntimeError("the ledger count returned no row")
-    return int(row[0])
+    return ledger(dsn).count(run_id)
