@@ -42,6 +42,8 @@ fi
 trap stop_postgres EXIT
 
 export PGHOST=127.0.0.1 PGPORT="${port}" PGUSER=postgres PGDATABASE=postgres
+# The integration tests' Postgres (the `it` role): this launcher's, with its trust auth.
+export EOA_PG_DSN="${EOA_PG_DSN:-postgresql://postgres@127.0.0.1:${port}/postgres}"
 export EOA_LAUNCHER="${EOA_LAUNCHER:-allinone}"
 
 if [ "$#" -eq 0 ]; then
