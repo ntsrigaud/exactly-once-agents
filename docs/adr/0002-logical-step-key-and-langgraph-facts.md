@@ -94,4 +94,4 @@ Runs of node `a` in total, the crashed run included:
 
 ## Validation
 
-`tests/integration/test_langgraph_facts.py` passes on the pinned versions against Postgres (11 tests). Ticket 1.3's reproduction shows two charges at T4 without the fix; the fix's acceptance test in Sprint 4 shows one charge with this key under `exit`, `async` and `sync`.
+`tests/integration/test_langgraph_facts.py` passes on the pinned versions against Postgres (12 tests: 11 on Postgres, and one that checks this ADR keys only on the fields those tests found stable). Ticket 1.3's reproduction shows two charges at T4 without the fix; the fix's acceptance test in Sprint 4 shows one charge with this key under `exit`, `async` and `sync`.
