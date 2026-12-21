@@ -7,9 +7,9 @@ model and declares its expected-effect multiset; nothing here is a frozen interf
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
-from typing_extensions import TypedDict
 
 from eoa.services import payments
 
