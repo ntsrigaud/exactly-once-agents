@@ -1,0 +1,12 @@
+# Build context of docker/Dockerfile: an allowlist. Docker reads this file by itself for
+# `-f docker/Dockerfile`; buildah is given it with `--ignorefile`.
+*
+!pyproject.toml
+!uv.lock
+!docker/
+!src/
+!tests/
+# The ADRs only: tests/integration/test_langgraph_facts.py reads ADR 0002 inside the image.
+!docs/adr/
+**/__pycache__
+**/*.pyc

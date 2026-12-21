@@ -18,12 +18,35 @@
 # skips it too (#1462). Never set either by hand.
 # =============================================================================
 
-.PHONY: help lint test
+.PHONY: help lint test docker-test lock image image-check it-up it-down it
+
+# eoa-app and its Compose stack (ADR 0009). Every Compose command names an `eoa-` project and
+# deploy/compose.yaml, the one form the command policy exempts (ADR 0003). The image is tagged
+# with the commit; IT_ID names the stack, so stacks of several sessions run side by side.
+EOA_TAG ?= $(shell git rev-parse --short=12 HEAD)
+IT_ID ?= local
+IT_PROJECT := eoa-it-$(IT_ID)
+COMPOSE := EOA_TAG=$(EOA_TAG) docker compose -p $(IT_PROJECT) -f deploy/compose.yaml
+LOCK_CONTAINER := eoa-lock-$(IT_ID)
+LEFTOVER_FILTER := -q --filter label=com.docker.compose.project=$(IT_PROJECT)
+# it-down: remove the stack with its volumes, then fail while anything of the project remains.
+IT_DOWN = $(COMPOSE) down --volumes --remove-orphans && \
+	leftover="$$(docker ps -a $(LEFTOVER_FILTER); docker network ls $(LEFTOVER_FILTER); \
+	docker volume ls $(LEFTOVER_FILTER))" && \
+	if [ -n "$$leftover" ]; then echo "it-down: $(IT_PROJECT) still has: $$leftover" >&2; exit 1; fi && \
+	echo "it-down: no container, network or volume of $(IT_PROJECT) remains"
 
 help:
 	@echo "Available targets:"
-	@echo "  lint   Validate agent configuration, policy sources, and the Claude skill mirror"
-	@echo "  test   Run the agent policy test suite (POLICY_TESTS=<pattern> runs only those modules)"
+	@echo "  lint         Validate agent configuration, policy sources, and the Claude skill mirror"
+	@echo "  test         Run the agent policy test suite (POLICY_TESTS=<pattern> runs only those modules)"
+	@echo "  docker-test  Static checks of the image, lock, Compose stack, Makefile and CI workflow"
+	@echo "  lock         Resolve uv.lock from pyproject.toml in the image's lock stage (no host uv)"
+	@echo "  image        Build eoa-app:<commit> (EOA_TAG) from docker/Dockerfile"
+	@echo "  image-check  Print versions.json and run the all-in-one hello-world in the built image"
+	@echo "  it-up        Build the image, start the stack eoa-it-<IT_ID> and wait until it is healthy"
+	@echo "  it           it-up, the integration run in the runner, then it-down whatever the outcome"
+	@echo "  it-down      Remove the stack with its volumes, then fail on any leftover"
 
 lint:
 	python3 -m json.tool .agents/config.json > /dev/null
@@ -38,3 +61,32 @@ else ifeq ($(AGENT_POLICY_TESTS_SKIPPED),1)
 else
 	python3 -m unittest discover -s .agents/policy/tests$(if $(POLICY_TESTS), -p '$(POLICY_TESTS)')
 endif
+
+docker-test:
+	python3 -m unittest discover -s docker/tests -p 'test_*.py'
+
+# uv.lock is resolved in the image's lock stage and copied out, so no host needs uv.
+lock:
+	docker build -f docker/Dockerfile --target lock -t eoa-app:lock .
+	docker create --name $(LOCK_CONTAINER) eoa-app:lock
+	status=0; docker cp $(LOCK_CONTAINER):/app/uv.lock uv.lock || status=$$?; \
+	docker rm $(LOCK_CONTAINER); exit $$status
+
+image:
+	docker build -f docker/Dockerfile -t eoa-app:$(EOA_TAG) .
+
+image-check:
+	docker run --rm --read-only --tmpfs /tmp --cap-drop ALL eoa-app:$(EOA_TAG) versions
+	docker run --rm --read-only --tmpfs /tmp --cap-drop ALL eoa-app:$(EOA_TAG) allinone hello
+
+it-up: image
+	$(COMPOSE) up --detach --wait --wait-timeout 180
+
+it-down:
+	$(IT_DOWN)
+
+# The integration run, then the steps of it-down whatever its outcome, with the run's exit
+# status. No recursive $(MAKE): `make -n it` must print the recipe, never run it.
+it: it-up
+	status=0; $(COMPOSE) exec -T runner /app/docker/entrypoint.sh it || status=$$?; \
+	$(IT_DOWN) || exit 1; exit $$status
