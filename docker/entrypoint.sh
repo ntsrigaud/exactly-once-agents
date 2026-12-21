@@ -11,9 +11,20 @@
 #   it                  hello, then the integration tests under tests/integration; fails without
 #                       EOA_PG_DSN or without those tests
 #   versions            print /etc/eoa/versions.json
+#   check               ruff on src and tests, then mypy on src/eoa (pyproject.toml configures
+#                       both); fails when either fails
+#   unit [pytest args]  pytest on tests/unit, then on tests/property, one run per suite that
+#                       exists, so a suite that collects no test fails (pytest exits 5); fails
+#                       when any run fails
+#
+# check and unit are the native tier (ticket 2.4): `make check` and `make unit` run them inside
+# eoa-app, and the native CI jobs run them on the runner, in the locked environment of uv.
+# Both run from the directory above docker/ (/app in the image, the checkout in CI), and write
+# no cache there, since /app is read-only in a hardened container. Bash 3.2 compatible (macOS).
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+app="$(dirname "${here}")"
 role="${1:-hello}"
 if [ "$#" -gt 0 ]; then
   shift
@@ -65,8 +76,27 @@ case "${role}" in
   versions)
     exec cat /etc/eoa/versions.json
     ;;
+  check)
+    cd "${app}"
+    status=0
+    python -m ruff check --no-cache src tests || status=1
+    python -m mypy --cache-dir=/dev/null || status=1
+    exit "${status}"
+    ;;
+  unit)
+    cd "${app}"
+    status=0
+    for suite in tests/unit tests/property; do
+      if [ ! -d "${suite}" ]; then
+        echo "unit: ${suite} does not exist yet; no run for it" >&2
+        continue
+      fi
+      python -m pytest "${suite}" "$@" || status=1
+    done
+    exit "${status}"
+    ;;
   *)
-    echo "entrypoint: unknown role '${role}' (postgres, service, agent-host, runner, allinone, hello, it, versions)" >&2
+    echo "entrypoint: unknown role '${role}' (postgres, service, agent-host, runner, allinone, hello, it, versions, check, unit)" >&2
     exit 64
     ;;
 esac
