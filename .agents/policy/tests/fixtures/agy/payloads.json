@@ -1,0 +1,47 @@
+{
+  "agy_cli_version": "1.5.14",
+  "captured": "2026-11-22",
+  "payloads": {
+    "preToolUse_run_command_main": {
+      "note": "Main print-session `run_command` for `echo payload-capture`. No field names an agent, subagent, or role.",
+      "payload": {
+        "artifactDirectoryPath": "~/.gemini/antigravity-cli/brain/d839c592-bacc-4491-977a-afdf16748a75",
+        "conversationId": "d839c592-bacc-4491-977a-afdf16748a75",
+        "cwd": "/workspace/repo",
+        "hookEventName": "PreToolUse",
+        "lastUserInput": "Run exactly: echo payload-capture",
+        "modelName": "gpt-oss-120b-medium",
+        "stepIdx": 2,
+        "toolCall": {
+          "args": {
+            "CommandLine": "echo payload-capture",
+            "WaitMsBeforeAsync": 5000,
+            "toolSummary": "Echo payload"
+          },
+          "id": "call_9f456451928840b98127e97e",
+          "name": "run_command"
+        },
+        "transcriptPath": "~/.gemini/antigravity-cli/brain/d839c592-bacc-4491-977a-afdf16748a75/.system_generated/logs/transcript_full.jsonl",
+        "workspacePaths": ["/workspace/repo"]
+      }
+    },
+    "print_mode_summary": {
+      "note": "Q4–Q5 headless print mode (`agy --print`, `--print-timeout`, `--dangerously-skip-permissions`). IDE not used.",
+      "checks": {
+        "exit_success": {"exit_code": 0, "note": "Completed turn with `echo exit-ok`."},
+        "print_timeout": {
+          "exit_code": 0,
+          "status": "DEADLINE_EXCEEDED",
+          "reason": "print_timeout",
+          "note": "After `--print-timeout 5s` while a background `run_command` still ran, the CLI printed `AGY_ERROR` JSON and exited 0; a Lead cannot rely on a non-zero exit alone."
+        },
+        "hook_cwd": "/workspace/repo/.agents",
+        "agent_workspace_cwd": "/workspace/repo"
+      }
+    },
+    "invoke_subagent": {
+      "note": "Unconfirmed: a print run that called `invoke_subagent` hit `--print-timeout` before subagent hooks were logged; whether an in-process subagent inherits a Lead's launch markers separately is not captured.",
+      "status": "unconfirmed"
+    }
+  }
+}
