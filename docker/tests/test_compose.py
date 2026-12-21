@@ -1,0 +1,101 @@
+"""Checks of deploy/compose.yaml: the hardened reference stack of ticket 1.1, AC4 (ADR 0009).
+
+The stack itself is brought up healthy and removed again by `make it-up` and `make it-down`;
+these checks pin what every service must declare, so a later service cannot join without it.
+"""
+
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+COMPOSE = ROOT / "deploy" / "compose.yaml"
+
+
+class ComposeStack(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.compose = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))
+        cls.services = cls.compose["services"]
+
+    def each_service(self):
+        self.assertTrue(self.services)
+        for name, service in self.services.items():
+            with self.subTest(service=name):
+                yield name, service
+
+    def test_postgres_and_runner_are_defined(self):
+        self.assertIn("postgres", self.services)
+        self.assertIn("runner", self.services)
+
+    def test_every_service_runs_the_one_local_image(self):
+        for _, service in self.each_service():
+            self.assertRegex(service["image"], r"^eoa-app:\$\{EOA_TAG:\?[^}]+\}$")
+            self.assertEqual(service.get("pull_policy"), "never")
+            self.assertNotIn("build", service)
+
+    def test_every_service_is_hardened(self):
+        for _, service in self.each_service():
+            self.assertEqual(service.get("user"), "10001:10001")
+            self.assertIs(service.get("read_only"), True)
+            self.assertEqual(service.get("cap_drop"), ["ALL"])
+            self.assertIn("no-new-privileges:true", service.get("security_opt", []))
+            self.assertIs(service.get("init"), True)
+            self.assertNotIn("privileged", service)
+            self.assertNotIn("cap_add", service)
+            self.assertNotIn("network_mode", service)
+
+    def test_every_service_has_cpu_memory_and_pid_limits(self):
+        for _, service in self.each_service():
+            limits = service["deploy"]["resources"]["limits"]
+            self.assertGreater(float(limits["cpus"]), 0)
+            self.assertRegex(str(limits["memory"]), r"^\d+[mg]$")
+            self.assertGreater(int(limits["pids"]), 0)
+
+    def test_every_service_writes_only_to_a_sized_tmpfs(self):
+        for _, service in self.each_service():
+            self.assertTrue(service.get("tmpfs"))
+            for mount in service["tmpfs"]:
+                self.assertRegex(mount, r"^/tmp:.*size=\d+[mk]")
+            self.assertNotIn("volumes", service)
+
+    def test_every_service_has_a_healthcheck(self):
+        for _, service in self.each_service():
+            check = service["healthcheck"]
+            self.assertEqual(check["test"][0], "CMD")
+            self.assertIn("timeout", check)
+            self.assertIn("retries", check)
+
+    def test_no_port_is_published(self):
+        for _, service in self.each_service():
+            self.assertNotIn("ports", service)
+
+    def test_the_network_is_internal(self):
+        networks = self.compose["networks"]
+        self.assertTrue(networks)
+        for name, network in networks.items():
+            with self.subTest(network=name):
+                self.assertIs(network.get("internal"), True)
+        for _, service in self.each_service():
+            self.assertTrue(set(service["networks"]) <= set(networks))
+
+    def test_no_named_volume_or_bind_mount(self):
+        self.assertNotIn("volumes", self.compose)
+
+    def test_runner_waits_for_a_healthy_postgres(self):
+        depends = self.services["runner"]["depends_on"]
+        self.assertEqual(depends["postgres"]["condition"], "service_healthy")
+
+    def test_runner_health_is_the_hello_world_run(self):
+        self.assertIn("/app/docker/hello.py", self.services["runner"]["healthcheck"]["test"])
+
+    def test_postgres_keeps_its_data_on_tmpfs_with_fsync_on(self):
+        postgres = self.services["postgres"]
+        self.assertEqual(postgres["command"][0], "postgres")
+        self.assertTrue(postgres["environment"]["PGDATA"].startswith("/tmp/"))
+        self.assertNotIn("fsync=off", " ".join(postgres["command"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
