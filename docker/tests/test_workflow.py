@@ -92,6 +92,20 @@ class EoaWorkflow(unittest.TestCase):
             with self.subTest(uses=uses):
                 self.assertRegex(uses, r"^(\./|[\w.-]+/[\w.-]+@[0-9a-f]{40}$)")
 
+    def test_no_job_uses_setup_python(self):
+        # actions/setup-python is for GitHub-hosted runners only (template ADR 0044): on the
+        # self-hosted Mac it cannot create /Users/runner.
+        uses = [step.get("uses", "") for job in self.jobs.values() for step in job["steps"]]
+        self.assertFalse([action for action in uses if action.startswith("actions/setup-python")])
+
+    def test_macos_python_312_comes_from_uv_pinned_by_sha256(self):
+        script = scripts(self.jobs["native-macos"])
+        self.assertRegex(script, r"https://github\.com/astral-sh/uv/releases/download/0\.14\.0/")
+        self.assertRegex(script, r"\b[0-9a-f]{64}\b")
+        self.assertIn("shasum -a 256 -c", script)
+        self.assertRegex(script, r"uv\" venv --python 3\.12\b")
+        self.assertIn("--require-hashes", script)
+
     def test_permissions_are_read_only(self):
         self.assertEqual(self.workflow["permissions"], {"contents": "read"})
 
