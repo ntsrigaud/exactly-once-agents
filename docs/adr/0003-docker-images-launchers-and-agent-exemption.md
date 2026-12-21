@@ -1,7 +1,7 @@
 # 0003: Docker Images, Launchers and the Agent Exemption for eoa- Projects
 
 **Date**: 2026-12-21
-**Status**: Proposed
+**Status**: Accepted
 
 ## Context
 
@@ -12,6 +12,8 @@ The template's command policy (`.agents/policy/policy.py`) treats container life
 Every Docker ticket of the MVP starts and stops Compose stacks many times a session (integration tests per session, the matrix per shard). With those denies, each such command waits on the maintainer. On 2026-12-18 the maintainer decided that agents run this project's Docker commands themselves, for `eoa-` names only (plan Section 5.4). Template ADR 0009 provides the means: `.agents/policy/project_policy.py` may exempt commands on the project's own services from exactly the three rules above (`policy.EXEMPTABLE`), never from a human gate, and `.agents/config.json → permission_exemptions` lists the template settings rules a project removed on purpose, so template updates do not restore them.
 
 Every Compose project of this repository is named `eoa-<purpose>-<id>` (`eoa-dev`, `eoa-it-<session>`, `eoa-mx-<shard>`), its containers inherit the prefix, its Compose files live under `deploy/`, and its one image is `eoa-app` (plan Section 5.3). That naming is what makes "this project's own" checkable from the command line alone.
+
+The maintainer accepted this decision on 2026-12-21 with the approving review of PR #35 (https://github.com/ntsrigaud/exactly-once-agents/pull/35#pullrequestreview-6438687291).
 
 ## Decision
 
