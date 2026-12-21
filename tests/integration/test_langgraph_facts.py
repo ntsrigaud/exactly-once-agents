@@ -213,10 +213,13 @@ if __name__ == "__main__":
 
 import pytest  # noqa: E402  (the child process above never needs pytest)
 
-pytestmark = [
-    pytest.mark.skipif(not HAVE_LANGGRAPH, reason="langgraph or psycopg is not importable"),
-    pytest.mark.skipif(not os.environ.get(DSN_ENV), reason=f"{DSN_ENV} is not set"),
-]
+from pathlib import Path  # noqa: E402
+
+ADR_0002 = Path(__file__).resolve().parents[2] / "docs" / "adr" / (
+    "0002-logical-step-key-and-langgraph-facts.md")
+KEY_FIELDS = ("thread_id", "langgraph_step", "langgraph_node", "langgraph_path")
+NEVER_KEY_FIELDS = ("task_id", "checkpoint_id", "checkpoint_ns", "langgraph_checkpoint_ns",
+                    "node_attempt", "run_id")
 
 STABLE_FIELDS = ("thread_id", "langgraph_step", "langgraph_node", "langgraph_path",
                  "langgraph_triggers")
@@ -226,7 +229,11 @@ ID_FIELDS = ("exec_task_id", "pregel_task_id", "exec_checkpoint_id", "checkpoint
 
 @pytest.fixture(scope="module")
 def dsn() -> str:
-    url = os.environ[DSN_ENV]
+    if not HAVE_LANGGRAPH:
+        pytest.skip("langgraph or psycopg is not importable")
+    url = os.environ.get(DSN_ENV)
+    if not url:
+        pytest.skip(f"{DSN_ENV} is not set")
     with PostgresSaver.from_conn_string(url) as saver:
         saver.setup()
     with psycopg.connect(url, autocommit=True) as conn:
@@ -369,3 +376,35 @@ def test_ac3_rerun_after_crash(dsn: str, durability: str, point: str) -> None:
         assert outcome["rows_after_crash"] == (0, 0)
     assert outcome["runs"]["a"] == runs_of_a, outcome["runs"]
     assert outcome["runs"]["c"] == 1, outcome["runs"]
+
+
+# AC4 ----------------------------------------------------------------------------------------
+
+
+def _section(text: str, heading: str) -> str:
+    start = text.index(heading)
+    end = text.find("\n## ", start + len(heading))
+    return text[start:] if end == -1 else text[start:end]
+
+
+def test_ac4_adr_0002_names_the_key_fields_and_quotes_each_fact() -> None:
+    """ADR 0002 keys on the fields the tests above found stable, and sources each fact."""
+    assert set(KEY_FIELDS) <= set(STABLE_FIELDS)
+    text = ADR_0002.read_text(encoding="utf-8")
+    assert "**Status**: " in text
+    decision = _section(text, "## Decision")
+    key_table, _, never = decision.partition("The key never reads")
+    for field in KEY_FIELDS:
+        assert f"`{field}`" in key_table or f'["{field}"]' in key_table, field
+    never = never.split("\n\n", 1)[0]
+    for field in NEVER_KEY_FIELDS:
+        assert field in never, field
+    for field in NEVER_KEY_FIELDS:
+        assert f"`{field}`" not in key_table.split("|---|", 1)[1].split("\n\n", 1)[0], field
+    # Every fact of plan Section 2.3 has a row with a result and a source; the versions are named.
+    for version in ("langgraph==1.3.4", "langgraph-checkpoint-postgres==3.3.0"):
+        assert version in text, version
+    for fact in ("F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8"):
+        row = next(line for line in decision.splitlines() if line.startswith(f"| {fact} |"))
+        cells = [cell.strip() for cell in row.strip("|").split("|")]
+        assert len(cells) == 4 and all(cells), row
