@@ -78,7 +78,9 @@ NOTIFY_TOOL: dict[str, Any] = {
     },
 }
 
-# Connection errors only: the request may have reached the service, and no reply came back.
+# Connection errors only. Such an error does not say whether the request reached the service:
+# a refused connect did not, but a reset or a connection closed after sending may have, so the
+# retry can repeat an effect the service already committed (T3's duplicate).
 CONNECTION_ERRORS: tuple[type[Exception], ...] = (
     ConnectionError,  # reset, refused, aborted, broken pipe
     httpx.NetworkError,  # connect, read, write, close
