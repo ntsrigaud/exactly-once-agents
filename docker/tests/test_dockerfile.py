@@ -115,5 +115,26 @@ class DockerfilePins(unittest.TestCase):
         self.assertEqual(users[-1:], ["USER 10001:10001"])
 
 
+class BuildContext(unittest.TestCase):
+    """docker/Dockerfile.dockerignore: an allowlist that still carries what the image's tests read."""
+
+    @classmethod
+    def setUpClass(cls):
+        text = (ROOT / "docker" / "Dockerfile.dockerignore").read_text(encoding="utf-8")
+        cls.lines = [line.strip() for line in text.splitlines()
+                     if line.strip() and not line.lstrip().startswith("#")]
+
+    def test_context_is_an_allowlist(self):
+        self.assertEqual(self.lines[0], "*")
+
+    def test_the_adrs_are_in_the_context_for_the_integration_tests(self):
+        # tests/integration/test_langgraph_facts.py reads docs/adr/0002-*.md inside the image.
+        self.assertIn("!docs/adr/", self.lines)
+
+    def test_the_rest_of_docs_stays_out(self):
+        self.assertNotIn("!docs/", self.lines)
+        self.assertNotIn("!docs", self.lines)
+
+
 if __name__ == "__main__":
     unittest.main()
