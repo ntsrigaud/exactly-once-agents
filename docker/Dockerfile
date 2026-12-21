@@ -9,7 +9,8 @@
 # Docker reads docker/Dockerfile.dockerignore by itself; buildah is given it.
 #
 # No `# syntax=` line: the builder's own Dockerfile frontend is used, so no unpinned
-# frontend image is pulled. Every RUN stays free of heredocs for buildah 1.42.
+# frontend image is pulled. Every RUN stays free of heredocs for the runner's buildah 1.33.7
+# (Ubuntu 24.04, ADR 0009).
 
 # python:3.12-slim = Python 3.12.16 on Debian trixie (multi-arch index digest, 2026-11-24 build)
 ARG PYTHON_IMAGE=docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
