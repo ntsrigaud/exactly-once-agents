@@ -11,27 +11,80 @@ Agents run this project's own Docker commands, and no other (maintainer decision
 - images: `docker image rm` of `eoa-app` tags only.
 
 Anything else stays denied: an unknown option, a project, container or image outside `eoa-`,
-`--privileged`, and a word that names the Docker socket, which `RULES` also denies in every
-Docker command, the ones the template allows included. Pruning and the human gates are not
-exemptable (`policy.EXEMPTABLE`). The make targets this project runs (`it-up`, `it-down`,
-`it`, `matrix-local`) are not denied by the template, so they need no exemption.
+and every form `RULES` denies, in every Docker command, the ones the template allows
+(`docker run`, `create`, `exec`) included: a container given the host (`--privileged`, a
+host namespace, an added capability, a device, a security option), the Docker socket or a
+host directory that holds it mounted, and a command pointed at another daemon (maintainer
+decisions of 2026-12-21). Pruning and the human gates are not exemptable
+(`policy.EXEMPTABLE`). The make targets this project runs (`it-up`, `it-down`, `it`,
+`matrix-local`) are not denied by the template, so they need no exemption.
 
-`exempt` receives one command segment as the policy writes it out: the words of one simple
-command, quotes removed, without its runners or leading assignments.
+`exempt` and each rule's pattern receive one command segment as the policy writes it out: the
+words of one simple command, quotes removed, without its runners, its leading assignments,
+or the program's global options (`policy._strip_globals`). A rule's `assignments` pattern
+sees the leading assignments. Docker's global options (`-H`, `--host`, `-c`, `--context`)
+reach neither, so this file cannot deny them (ADR 0003, Known limits).
 """
 import re
 import shlex
 
 from policy import Rule
 
-# The template allows `docker run`, `create` and `exec`; this project denies any Docker or
-# Compose command that gives a container the host: `--privileged`, or the Docker socket.
+# A word of a host path: no `:`, `,` or `=` (they end the source in `-v` and `--mount`), no
+# space or quote (they end the word in the segment).
+_PATH = r"[^:,=\s'\"]"
+# A host source that reaches the Docker socket or the host: the root, /var, /run, /var/run
+# or a path under the last two (where the socket lives, the rootless one under /run/user
+# included), and a path the policy cannot read as written: `..`, a `.` segment, an expansion.
+_HOST_SOURCE = (
+    rf"(?:{_PATH}*(?:\.\.|\$|`){_PATH}*"
+    rf"|/(?:{_PATH}*/)?\.(?=[/:,=\s'\"]|$){_PATH}*"
+    r"|/+"
+    r"|/+var/*"
+    rf"|/+(?:var/+)?run(?:/{_PATH}*)?)"
+)
+# `-v SRC:DST`, `-vSRC:DST`, `-v=SRC:DST`, `--volume SRC:DST`, `--volume=SRC:DST`, at the
+# start of a word (after a space, or the quote the segment puts around a word).
+_VOLUME = rf"(?<=[\s'])(?:--volume=|-[A-Za-z]*v=?)?{_HOST_SOURCE}:"
+# `--mount source=SRC`, `src=SRC` (Docker lowercases the keys) and a local volume's
+# `device=SRC` (`--mount volume-opt=device=SRC`, `docker volume create --opt device=SRC`).
+_MOUNT = rf"(?<=[\s'\",=])(?i:source|src|device)={_HOST_SOURCE}(?=[,\s'\"]|$)"
+_HOST_NAMESPACE = r"\s'?--(?:pid|ipc|userns|uts|cgroupns|net|network)(?:=|\s+)host(?=[\s']|$)"
+_HOST_OPTION = r"\s'?--(?:privileged|cap-add|device|device-cgroup-rule|security-opt)(?=[=\s']|$)"
+
+# Variables that point Docker at another daemon, or a name the policy cannot read
+# (`DOCKER_$x=`, `$(cmd)=`).
+_DAEMON_VARIABLES = (r"\ADOCKER_(?:HOST|CONTEXT|CONFIG)(?:\[|\+?=|\Z)"
+                     r"|\A(?![A-Za-z_][A-Za-z0-9_]*(?:\[|\+?=|\Z))")
+
 RULES = [
-    Rule("deny", r"^docker\b.*(\s--privileged(=|\s|$)|docker\.sock)",
-         "A privileged container or a mounted Docker socket gives a container the host; "
-         "ask the maintainer (ADR 0003).",
+    Rule("deny", rf"^docker\b.*(?:{_HOST_OPTION}|{_HOST_NAMESPACE})",
+         "A privileged container, a host namespace, an added capability, a device or a "
+         "security option gives a container the host; ask the maintainer (ADR 0003).",
          "docker-host-access"),
+    Rule("deny", rf"^docker\b.*(?:docker\.sock|{_VOLUME}|{_MOUNT})",
+         "Mounting the Docker socket, or a host directory that holds it (/, /var, /run, "
+         "/var/run, or a path the policy cannot read), gives a container the host; ask the "
+         "maintainer (ADR 0003).",
+         "docker-host-mount"),
+    Rule("deny", r"^docker\b",
+         "DOCKER_HOST, DOCKER_CONTEXT and DOCKER_CONFIG point Docker at another daemon; run "
+         "Docker on this host's default daemon (ADR 0003).",
+         "docker-other-daemon", assignments=_DAEMON_VARIABLES),
+    # `export DOCKER_HOST=x; docker ...` is two statements: the export's words are its
+    # arguments, not assignments, so a segment rule denies it.
+    Rule("deny", r"^(?:export|declare|typeset|readonly|local)\s"
+                 r".*\bDOCKER_(?:HOST|CONTEXT|CONFIG)\b",
+         "Exporting DOCKER_HOST, DOCKER_CONTEXT or DOCKER_CONFIG points every later Docker "
+         "command at another daemon (ADR 0003).",
+         "docker-other-daemon-export"),
+    Rule("deny", r"^docker\s+context\s+(?:use|create|update|import|rm|remove)(?=\s|$)",
+         "Changing the Docker contexts points later Docker commands at another daemon; ask "
+         "the maintainer (ADR 0003).",
+         "docker-other-daemon-context"),
 ]
+# The segment rules, which `exempt` checks too, so it never exempts a segment they deny.
+_SEGMENT_RULES = tuple(re.compile(rule.pattern) for rule in RULES if rule.assignments is None)
 
 PROJECT_NAME = re.compile(r"eoa-[a-z0-9][a-z0-9_-]*\Z")
 COMPOSE_FILE = re.compile(r"(\./)?deploy/compose[A-Za-z0-9_.-]*\.ya?ml\Z")
@@ -57,22 +110,17 @@ IMAGE_FLAGS = frozenset({"-f", "--force", "--no-prune"})
 
 def exempt(rule_id, segment, config):
     """True when `segment` is one of this project's own Docker commands (module docstring)."""
+    if any(rule.search(segment) for rule in _SEGMENT_RULES):
+        return False
     try:
         words = shlex.split(segment)
     except ValueError:
-        return False
-    if any(_escalates(word) for word in words):
         return False
     if rule_id == "compose-lifecycle":
         return _own_compose(words)
     if rule_id == "container-termination":
         return _own_container(words) or _own_image(words)
     return False
-
-
-def _escalates(word):
-    """True for a word that gives a container the host: `--privileged` or the Docker socket."""
-    return word.startswith("--privileged") or "docker.sock" in word
 
 
 def _own_compose(words):
