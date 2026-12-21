@@ -7,8 +7,12 @@ reproduction (`tests/integration/test_duplicate_repro.py`) binds W1's charge too
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from eoa.services.contract import TOOLS
-from eoa.services.ledger import PostgresLedger
+
+if TYPE_CHECKING:
+    from eoa.services.postgres import PostgresLedger
 
 SERVICE = "payments"
 TOOL = TOOLS[SERVICE]
@@ -16,6 +20,9 @@ TOOL = TOOLS[SERVICE]
 
 def ledger(dsn: str) -> PostgresLedger:
     """The payments ledger in the Postgres database `dsn` names."""
+    # psycopg needs libpq: imported on first use, so this module loads without it.
+    from eoa.services.postgres import PostgresLedger
+
     return PostgresLedger(dsn, SERVICE)
 
 
