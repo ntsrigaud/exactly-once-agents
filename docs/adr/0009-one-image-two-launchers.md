@@ -15,7 +15,7 @@ The plan (Sections 4.1 and 5.3) asks for every result to come from one pinned im
 - The previous round of ticket 1.1 met the `docker-host-access` deny of ADR 0003 when it put `--security-opt no-new-privileges` on a `docker run` line. The maintainer decided on 2026-12-21 that hardening lives in `deploy/compose.yaml` only, where the reviewed file sets it and the command line does not need it.
 - `langgraph-checkpoint-postgres` 3.3.0 replaced `orjson` with `meteorjson`, a fork of orjson 3.13.0 by Trail of Bits, which states support until 2027-05-31.
 
-The maintainer accepted this decision on 2026-12-21, after PR #39 merged with the approving review https://github.com/ntsrigaud/exactly-once-agents/pull/39#issuecomment-7914501377 and the maintainer's passing `make it` on the MacBook (https://github.com/ntsrigaud/exactly-once-agents/pull/39#issuecomment-7914569870).
+The maintainer accepted this decision on 2026-12-21, after PR #39 merged with the approving review https://github.com/ntsrigaud/exactly-once-agents/pull/39#issuecomment-7914501377 and the maintainer's passing `make it` on the MacBook, which the maintainer ran and the Lead session recorded on the PR (https://github.com/ntsrigaud/exactly-once-agents/pull/39#issuecomment-7914569870).
 
 ## Decision
 
