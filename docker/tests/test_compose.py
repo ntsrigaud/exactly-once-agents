@@ -90,6 +90,15 @@ class ComposeStack(unittest.TestCase):
     def test_runner_health_is_the_hello_world_run(self):
         self.assertIn("/app/docker/hello.py", self.services["runner"]["healthcheck"]["test"])
 
+    def test_runner_dsn_reaches_the_stack_postgres(self):
+        # tests/integration/test_langgraph_facts.py skips without EOA_PG_DSN.
+        env = self.services["runner"]["environment"]
+        self.assertEqual(
+            env["EOA_PG_DSN"],
+            f"postgresql://{env['PGUSER']}@postgres:{env['PGPORT']}/{env['PGDATABASE']}",
+        )
+        self.assertEqual(env["PGHOST"], "postgres")
+
     def test_postgres_keeps_its_data_on_tmpfs_with_fsync_on(self):
         postgres = self.services["postgres"]
         self.assertEqual(postgres["command"][0], "postgres")
