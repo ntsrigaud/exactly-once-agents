@@ -4,6 +4,8 @@ Run on any host with `make docker-test`; the image build itself is checked by
 `make image` here and by the buildah job of `.github/workflows/eoa-ci.yml`.
 """
 
+import base64
+import hashlib
 import re
 import unittest
 from pathlib import Path
@@ -16,6 +18,27 @@ UV_DIGEST = "sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f
 PG_VERSION = "17.12-1.pgdg13+1"
 PGDG_KEY_SHA256 = "0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76"
 PGDG_KEY_FINGERPRINT = "B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8"
+PGDG_KEY = ROOT / "docker" / "pgdg-ACCC4CF8.asc"
+PGDG_KEY_TARGET = "/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc"
+
+
+def primary_key_fingerprint(armored):
+    """The v4 fingerprint of the first packet of an armored OpenPGP key (RFC 4880, 12.2)."""
+    lines = armored.strip().splitlines()
+    body = lines[lines.index("") + 1:]
+    data = base64.b64decode("".join(line for line in body if not line.startswith(("=", "-"))))
+    tag = data[0]
+    if tag & 0x40:
+        raise AssertionError("new-format packet header: not handled")
+    if (tag >> 2) & 0x0F != 6:
+        raise AssertionError("the first packet is not a public key")
+    length_size = {0: 1, 1: 2, 2: 4}[tag & 0x03]
+    length = int.from_bytes(data[1:1 + length_size], "big")
+    packet = data[1 + length_size:1 + length_size + length]
+    if packet[0] != 4:
+        raise AssertionError(f"key version {packet[0]}, not 4")
+    digest = hashlib.sha1(b"\x99" + length.to_bytes(2, "big") + packet, usedforsecurity=False)
+    return digest.hexdigest().upper()
 
 
 def instructions(text):
@@ -63,12 +86,17 @@ class DockerfilePins(unittest.TestCase):
         self.assertIn('"postgresql-${PG_MAJOR}=${PG_VERSION}"', self.text)
         self.assertIn('"postgresql-client-${PG_MAJOR}=${PG_VERSION}"', self.text)
 
-    def test_pgdg_key_is_verified(self):
-        adds = [line for line in self.instructions if line.startswith("ADD ")]
-        self.assertEqual(len(adds), 1, adds)
-        self.assertIn(f"--checksum=sha256:{PGDG_KEY_SHA256}", adds[0])
-        self.assertIn("https://www.postgresql.org/media/keys/ACCC4CF8.asc", adds[0])
+    def test_pgdg_key_is_committed_and_copied(self):
+        # buildah 1.42.1 rejects `ADD --checksum` (AC1's contingency), so the key is committed.
+        self.assertFalse([line for line in self.instructions if line.startswith("ADD ")])
+        self.assertIn(f"COPY docker/{PGDG_KEY.name} {PGDG_KEY_TARGET}", self.instructions)
+        self.assertIn(f"chmod 0644 {PGDG_KEY_TARGET}", self.text)
         self.assertIn(PGDG_KEY_FINGERPRINT, self.text)
+
+    def test_committed_pgdg_key_has_the_pinned_digest_and_fingerprint(self):
+        data = PGDG_KEY.read_bytes()
+        self.assertEqual(hashlib.sha256(data).hexdigest(), PGDG_KEY_SHA256)
+        self.assertEqual(primary_key_fingerprint(data.decode("ascii")), PGDG_KEY_FINGERPRINT)
 
     def test_default_cluster_is_disabled(self):
         self.assertIn("create_main_cluster = false", self.text)
