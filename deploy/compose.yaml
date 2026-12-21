@@ -1,0 +1,85 @@
+# The reference topology of eoa-app (ADR 0009, plan Section 5.3): every service runs the one
+# image, picked by its role, on one internal network with no published port.
+#
+# Run it only through the Makefile, which names the project `eoa-it-<id>` and this file, the
+# form the command policy exempts (ADR 0003):
+#   make it-up      build eoa-app:<commit>, start the stack and wait until every service is healthy
+#   make it         it-up, the integration run in the runner, then it-down
+#   make it-down    remove the stack with its volumes, then fail on any leftover
+#
+# Hardening (maintainer decision of 2026-12-21: it lives here, not on a command line): every
+# service runs as UID 10001, read-only, with all capabilities dropped, no-new-privileges, an
+# init process, a sized tmpfs for /tmp as its only writable path, and CPU, memory and PID
+# limits. Postgres keeps its cluster on that tmpfs with fsync on: the agent's durability is
+# under test, not Postgres's.
+#
+# The tool services (payments, email) and the agent host join as services of the same shape
+# when their modules exist (tickets 1.3 and 2.x).
+
+name: eoa-it-local
+
+x-hardening: &hardening
+  image: eoa-app:${EOA_TAG:?set EOA_TAG, or run it through make it-up}
+  pull_policy: never
+  user: "10001:10001"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  init: true
+  networks: [stack]
+
+services:
+  postgres:
+    <<: *hardening
+    command: ["postgres"]
+    environment:
+      PGDATA: /tmp/pgdata
+      EOA_PG_SOCKET_DIR: /tmp
+    tmpfs:
+      - /tmp:size=384m,mode=1777
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512m
+          pids: 256
+    healthcheck:
+      test: ["CMD", "pg_isready", "--host=/tmp", "--username=postgres", "--dbname=postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  runner:
+    <<: *hardening
+    command: ["runner"]
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGDATABASE: postgres
+      # The integration tests' Postgres (tests/integration/test_langgraph_facts.py): the same
+      # server, user and trust auth as the hello-world run.
+      EOA_PG_DSN: postgresql://postgres@postgres:5432/postgres
+      EOA_LAUNCHER: compose
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512m
+          pids: 256
+    healthcheck:
+      test: ["CMD", "python", "/app/docker/hello.py"]
+      interval: 5s
+      timeout: 10s
+      retries: 12
+      start_period: 10s
+
+networks:
+  stack:
+    internal: true
