@@ -14,8 +14,8 @@ Anything else stays denied: an unknown option, a project, container or image out
 and every form `RULES` denies, in every Docker command, the ones the template allows
 (`docker run`, `create`, `exec`) included: a container given the host (`--privileged`, a
 host namespace, an added capability, a device, a security option), the Docker socket, a
-`-v` source off the allowlist, a `--mount` other than a named volume or a tmpfs, a volume
-created with a driver option or another driver, and a command pointed at another daemon
+`-v` bind source (relative ones included), a `--mount` other than a named volume or a tmpfs,
+a volume created with a driver option or another driver, and a command pointed at another daemon
 (maintainer decisions of 2026-12-21). Pruning and the human gates are not exemptable
 (`policy.EXEMPTABLE`). The make targets this project runs (`it-up`, `it-down`, `it`,
 `matrix-local`) are not denied by the template, so they need no exemption.
@@ -34,16 +34,14 @@ import shlex
 
 from policy import Rule
 
-# `-v` sources: an allowlist (maintainer decision of 2026-12-21, ADR 0003). A source is
-# allowed only when it is a named volume (Docker's volume-name syntax, no `/`) or a relative
-# path inside the working directory: plain characters, at least one `/`, no leading `/` or
-# `~`, no `..` segment. Every other source is denied: an absolute path (`/`,
-# `/proc/1/root/run`, `/etc`, `/home/...`, `/dev`, `/tmp/...`), `~`, `..`.
+# `-v` sources: named volumes only (maintainer decisions of 2026-12-21, ADR 0003). A source
+# is allowed only when it is a named volume (Docker's volume-name syntax, no `/`). Every bind
+# source is denied: an absolute path (`/`, `/proc/1/root/run`, `/etc`, `/dev`, `/tmp/...`),
+# `~`, `..`, and a relative path (`./`, `.`, `./data`, `data/x`), which resolves against the
+# shell's working directory, one a `cd`, `pushd` or `env -C` before the command moves
+# anywhere. The bind mounts the experiments need are declared in `deploy/compose*.yaml`.
 _NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]*"
-_SEGMENT_CHAR = r"[A-Za-z0-9_.@+-]"
-_SEGMENT = rf"(?!\.\.(?!{_SEGMENT_CHAR})){_SEGMENT_CHAR}+"
-_RELATIVE = rf"(?={_SEGMENT_CHAR}*/){_SEGMENT}(?:/{_SEGMENT})*/?"
-_ALLOWED_SOURCE = rf"(?:{_NAME}|{_RELATIVE})"
+_ALLOWED_SOURCE = _NAME
 
 # `-v SRC:DST`, `-vSRC:DST`, `-v=SRC:DST`, a short-option cluster ending in `v` (`-itv`),
 # `--volume SRC:DST` and `--volume=SRC:DST`. A value the segment writes in quotes (one with a
@@ -60,7 +58,7 @@ _VOLUME = (rf"(?<=\s){_VOLUME_OPTION}(?:=|\s+|(?=[^=\s]))"
 # `bind-propagation`, `volume-opt` or `volume-driver` key, and a named volume in every
 # `source` or `src`. Every other `--mount` is denied: `type=bind`, a missing `type` (Docker's
 # default is a volume; denied for simplicity), and a quoted value (maintainer decision of
-# 2026-12-21). Relative bind mounts stay available through `-v ./x:/y`.
+# 2026-12-21). Bind mounts belong in `deploy/compose*.yaml`.
 _MOUNT_FIELD = r"[A-Za-z0-9_@%+=:./-]*"
 _MOUNT_BEFORE = rf"(?:{_MOUNT_FIELD},)*"
 _MOUNT_FIELD_END = r"(?=[,\s]|$)"
@@ -98,10 +96,10 @@ RULES = [
          "(ADR 0003).",
          "docker-socket"),
     Rule("deny", rf"^docker\b.*(?:{_VOLUME}|{_MOUNT})",
-         "-v takes only a named volume or a relative path inside the working directory "
-         "(./data, results/x, data/), with no quote, space, backslash, $ or backtick; "
-         "--mount takes only type=volume with a named volume, or type=tmpfs. Any other mount "
-         "can reach the host; ask the maintainer (ADR 0003).",
+         "-v takes only a named volume (eoa-cache:/c) or an anonymous one (/c), with no "
+         "quote, space, backslash, $ or backtick; --mount takes only type=volume with a "
+         "named volume, or type=tmpfs. A bind mount, relative ones included, can reach the "
+         "host: declare it in deploy/compose*.yaml, or ask the maintainer (ADR 0003).",
          "docker-mount-source"),
     Rule("deny", rf"^docker\s+volume\s+create\b.*(?:{_VOLUME_CREATE_OPTION}"
                  rf"|{_VOLUME_CREATE_DRIVER})",
