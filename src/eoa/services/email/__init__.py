@@ -7,8 +7,12 @@ functions below write the same ledger in process, without the HTTP hop, like
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from eoa.services.contract import TOOLS
-from eoa.services.ledger import PostgresLedger
+
+if TYPE_CHECKING:
+    from eoa.services.postgres import PostgresLedger
 
 SERVICE = "email"
 TOOL = TOOLS[SERVICE]
@@ -16,6 +20,9 @@ TOOL = TOOLS[SERVICE]
 
 def ledger(dsn: str) -> PostgresLedger:
     """The email ledger in the Postgres database `dsn` names."""
+    # psycopg needs libpq: imported on first use, so this module loads without it.
+    from eoa.services.postgres import PostgresLedger
+
     return PostgresLedger(dsn, SERVICE)
 
 
