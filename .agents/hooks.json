@@ -1,0 +1,17 @@
+{
+  "command-policy": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${AGENTS_HOOK_ROOT:-$(git rev-parse --show-toplevel)}/.agents/policy/adapter_agy.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

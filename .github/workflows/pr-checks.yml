@@ -1,0 +1,65 @@
+# PR hygiene, shipped to every project by scripts/install.sh (template ADR 0009).
+#
+# Runs scripts/pr_checks.py (title format, scopes that repeat the type or are not in
+# .agents/config.json git_scopes, commit subject length, AI attribution in the commits and
+# body, AI commit identities, the issue the body names) on every PR event, including title
+# and body edits. It is a small job of its
+# own, so an edit never restarts the full Quality Gate (ci.yml), which runs the same script on
+# PRs, except those whose pull_request run it skips (template ADR 0055): only this job checks them.
+#
+# It runs on ubuntu-latest unless the optional repository variable CI_LIGHT_RUNS_ON names another
+# runner: a JSON runner spec, a quoted label ("self-hosted") or a list of labels
+# (["self-hosted", "linux"]), shared with the CI Settings job in ci.yml (template ADR 0012).
+# This job checks out and runs PR code, so that runner must keep no state between jobs (no
+# persistent cache volumes) and hold no secrets.
+#
+# Its first step checks python3 and git with scripts/ci_tools.sh, which installs a missing one on
+# a self-hosted runner with password-less sudo and apt-get and otherwise fails naming it (#674).
+# This job runs no project hook, so a runner that cannot install them needs them in its image; a
+# project's own tools go in .github/actions/project-setup, which the Quality Gate runs (template
+# ADR 0009).
+name: PR Hygiene
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+concurrency:
+  group: pr-hygiene-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+jobs:
+  hygiene:
+    name: PR Hygiene
+    runs-on: ${{ fromJSON(vars.CI_LIGHT_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 5
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Check the hygiene tools
+        run: bash scripts/ci_tools.sh python3 git
+
+      - name: Check the title, commits, and body
+        # The PR title and body are attacker-controlled text; pass them through the
+        # environment so they are never interpolated into the script itself.
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GITHUB_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          echo "### PR Hygiene" >> $GITHUB_STEP_SUMMARY
+          echo "| Check | Status | Details |" >> $GITHUB_STEP_SUMMARY
+          echo "|---|---|---|" >> $GITHUB_STEP_SUMMARY
+          python3 scripts/pr_checks.py

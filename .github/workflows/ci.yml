@@ -1,0 +1,452 @@
+# Universal Quality Gate: shipped to every project by scripts/install.sh.
+#
+# Single owner of the universal checks: config JSON, ephemeral-file leaks, PR hygiene (through
+# scripts/pr_checks.py, also run on PR edits by pr-checks.yml), agent policy tests, Claude skill
+# mirror parity, and the configured lint/test/coverage commands.
+# In the template repository, template-only checks live in template-ci.yml.
+#
+# Projects extend it without editing this file (template ADR 0009), so updates never overwrite
+# their changes:
+#   .agents/config.json        ci_timeout_minutes, ci_setup_timeout_minutes
+#   .github/actions/project-setup/action.yml     runs after checkout (stack tools, images, checks)
+#   .github/actions/project-teardown/action.yml  runs last, even after a failure (cleanup)
+#   repository variable CI_RUNS_ON               runner of the Quality Gate (template ADR 0044)
+#   repository variable CI_LIGHT_RUNS_ON         runner of the CI Settings job (template ADR 0012)
+#
+# Third-party actions are pinned by commit; README "Action Pinning" says how to refresh them.
+name: Quality Gate & CI/CD Pipeline
+
+on:
+  # Hierarchical-sprint model: ticket → sprint → dev → main. A PR is gated whatever its base
+  # branch: by a pull_request run, or by the push run of the same commit when the push filter
+  # covers its head (the `settings` job, template ADR 0055). A head the `settings` condition
+  # skips and the filter misses has no gate run: the ADR lists them and what catches each.
+  # Pushes to the persistent branches re-validate the merged result. Pushes to a sprint branch
+  # verify its tip after each ticket merge: two tickets that pass alone can break together
+  # (agent-delivery Section 7: a red sprint tip is fixed or reverted first). Title and body
+  # edits re-run only pr-checks.yml, not this whole gate.
+  # `**` crosses `/`, as `startsWith` in the `settings` condition does; `*` would not.
+  push:
+    branches: [main, dev, 'feat/sprint-**']
+  pull_request:
+
+# One group per PR, or per branch for a push. A newer run cancels the older one for PRs and
+# sprint branches, where only the latest head or tip matters; runs on main and dev all finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/feat/sprint-') }}
+
+jobs:
+  # Reads ci_timeout_minutes and ci_setup_timeout_minutes for the gate. Every job's runner comes
+  # from an optional repository variable, never from committed code (template ADR 0044): a JSON
+  # runner spec, a quoted label
+  # ("self-hosted") or a list of labels (["self-hosted", "linux"]), else ubuntu-latest. This
+  # job reads CI_LIGHT_RUNS_ON (template ADR 0012). Rollback: deleting a variable in the
+  # repository settings moves its jobs back to hosted runners with no PR.
+  #
+  # One gate per commit (template ADR 0055): a PR whose head branch of this repository is in the
+  # push filter already has a push run on the same commit, so its pull_request run skips this
+  # job and, through `needs`, every other job. GitHub keeps both `Universal Quality Gate`
+  # entries and requires all of them, so the skip hides no red push run. Keep the branches equal
+  # to the push filter, and keep `branches` its only key (a test checks both): a PR the condition
+  # skips and the filter misses has no gate at all. A new form of the condition needs a new live
+  # test.
+  settings:
+    name: CI Settings
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name != github.repository ||
+      !(github.head_ref == 'main' || github.head_ref == 'dev' || startsWith(github.head_ref, 'feat/sprint-'))
+    runs-on: ${{ fromJSON(vars.CI_LIGHT_RUNS_ON || '"ubuntu-latest"') }}
+    outputs:
+      timeout-minutes: ${{ steps.read.outputs.timeout-minutes }}
+      setup-timeout-minutes: ${{ steps.read.outputs.setup-timeout-minutes }}
+    steps:
+      # A folder of its own (#1078): on a persistent self-hosted runner a sparse checkout at the
+      # workspace root stays sparse, and the next job there finds no full tree.
+      - name: Read the CI settings from .agents/config.json
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ci-settings
+          sparse-checkout: .agents/config.json
+          sparse-checkout-cone-mode: false
+
+      - name: Resolve the timeouts
+        id: read
+        working-directory: ci-settings
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" << 'PY'
+          import json, os
+          config = {}
+          if os.path.exists(".agents/config.json"):
+              config = json.load(open(".agents/config.json", encoding="utf-8"))
+          timeout = int(config.get("ci_timeout_minutes") or 60)
+          setup_timeout = int(config.get("ci_setup_timeout_minutes") or 15)
+          print(f"timeout-minutes={timeout}")
+          print(f"setup-timeout-minutes={setup_timeout}")
+          PY
+
+  # Its runner: the repository variable CI_RUNS_ON, else ubuntu-latest (template ADR 0044).
+  quality-gate:
+    name: Universal Quality Gate
+    needs: settings
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: ${{ fromJSON(needs.settings.outputs.timeout-minutes) }}
+    permissions:
+      contents: read
+      issues: read
+      packages: read
+      pull-requests: read
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      # Hosted runners get Python 3.11 here; a self-hosted runner's python3 is checked next.
+      - name: Set up Python
+        if: runner.environment == 'github-hosted'
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.11'
+
+      # The gate's own tools (#674): scripts/ci_tools.sh installs a missing one from the distro
+      # archive on a self-hosted runner with password-less sudo and apt-get, and otherwise fails
+      # naming it. python3 and git are required here; make, when a configured command runs it,
+      # may still come from Project setup, and the check after it fails naming make if not. Any
+      # other tool the project's commands need is the project's to install, in
+      # .github/actions/project-setup (template ADR 0009).
+      - name: Check the gate's tools
+        id: tools
+        run: |
+          bash scripts/ci_tools.sh python3 git
+          # The policy tests (Gate 1b) import tomllib, new in Python 3.11.
+          if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+            echo "::error::The Quality Gate needs Python 3.11 or later; python3 is $(python3 -V 2>&1)."
+            exit 1
+          fi
+          # Records the program of each configured command for the check after Project setup,
+          # and make when it runs make in any simple command (after an `env` prefix, or inside a
+          # shell's -c argument), and prints make when one of them does. It only parses the
+          # strings: nothing is run or expanded.
+          EXTRA_TOOLS=$(python3 - << 'PY'
+          import json, os, re, shlex, sys, uuid
+          KEYS = ("lint_command", "test_command", "coverage_command")
+          ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+          SHELLS = {"bash", "sh", "dash", "ksh", "zsh"}
+          SHELL_C = re.compile(r"-[A-Za-z]*c[A-Za-z]*")
+          ENV_ARGUMENT_OPTIONS = {"-u", "--unset", "-C", "--chdir"}
+          config = {}
+          if os.path.exists(".agents/config.json"):
+              config = json.load(open(".agents/config.json", encoding="utf-8"))
+
+          def simple_commands(command):
+              """The words of each simple command, split at ( ) ; & and |."""
+              lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+              lexer.whitespace_split = True
+              try:
+                  tokens = list(lexer)
+              except ValueError:
+                  tokens = command.split()
+              commands = [[]]
+              for token in tokens:
+                  if token and set(token) <= set("();&|"):
+                      commands.append([])
+                  else:
+                      commands[-1].append(token)
+              return [words for words in commands if words]
+
+          def programs(command, depth=0):
+              """The program of each simple command, after its variable assignments and an env
+              prefix, each followed by the programs of a shell's -c argument."""
+              found = []
+              for words in simple_commands(command):
+                  i = 0
+                  while i < len(words):
+                      if ASSIGNMENT.match(words[i]):
+                          i += 1
+                      elif os.path.basename(words[i]) == "env":
+                          i += 1
+                          while i < len(words) and words[i].startswith("-"):
+                              word = words[i]
+                              if word in ("-S", "--split-string") and i + 1 < len(words):
+                                  split, skip = words[i + 1], 2
+                              elif word.startswith("--split-string="):
+                                  split, skip = word.split("=", 1)[1], 1
+                              elif word.startswith("-S") and not word.startswith("--"):
+                                  split, skip = word[2:], 1
+                              else:
+                                  i += 2 if word in ENV_ARGUMENT_OPTIONS else 1
+                                  continue
+                              try:
+                                  parts = shlex.split(split)
+                              except ValueError:
+                                  parts = split.split()
+                              words = words[:i] + parts + words[i + skip:]
+                              break
+                      else:
+                          break
+                  if i >= len(words):
+                      continue
+                  found.append(words[i])
+                  if os.path.basename(words[i]) in SHELLS and depth < 3:
+                      rest = words[i + 1:]
+                      # Options end at the first word that is not one (a script path), and
+                      # -o takes an argument; -c's argument is the command string.
+                      n = 0
+                      while n < len(rest) and rest[n][:1] in "-+" and rest[n] not in ("-", "+"):
+                          if rest[n] == "--":
+                              break
+                          if SHELL_C.fullmatch(rest[n]):
+                              if n + 1 < len(rest):
+                                  found.extend(programs(rest[n + 1], depth + 1))
+                              break
+                          n += 2 if rest[n] in ("-o", "+o", "-O", "+O") else 1
+              return found
+
+          firsts, uses_make = [], False
+          for key in KEYS:
+              value = config.get(key)
+              if value is not None and not isinstance(value, str):
+                  print(f"::warning::{key} in .agents/config.json is not a string and is skipped by the program check.", file=sys.stderr)
+                  continue
+              command = (value or "").strip()
+              if not command or (command.startswith("{{") and command.endswith("}}")):
+                  continue
+              found = [" ".join(program.split()) for program in programs(command)]
+              runs_make = any(os.path.basename(p) == "make" for p in found)
+              if found:
+                  firsts.append(f"{key}\t{found[0]}")
+              if runs_make and os.path.basename(found[0]) != "make":
+                  firsts.append(f"{key}\tmake")
+              uses_make = uses_make or runs_make
+          delimiter = f"ghadelimiter_{uuid.uuid4().hex}"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"programs<<{delimiter}\n" + "".join(f"{line}\n" for line in firsts)
+                           + f"{delimiter}\n")
+          print("make" if uses_make else "")
+          PY
+          )
+          if [ "$EXTRA_TOOLS" = "make" ] && ! bash scripts/ci_tools.sh make; then
+            echo "::warning::make is missing and was not installed: the check after Project setup fails unless .github/actions/project-setup installs it."
+          fi
+
+      # A composite action's own steps cannot set timeout-minutes, so the calling step bounds a
+      # hang in the project's action (template ADR 0053).
+      - name: Project setup
+        if: hashFiles('.github/actions/project-setup/action.yml') != ''
+        timeout-minutes: ${{ fromJSON(needs.settings.outputs.setup-timeout-minutes) }}
+        uses: ./.github/actions/project-setup
+
+      # Each configured command's program must be on PATH now, so a tool nobody installed fails
+      # here, named, instead of deep inside a gate.
+      - name: Check the configured commands' programs
+        env:
+          PROGRAMS: ${{ steps.tools.outputs.programs }}
+        run: |
+          missing=0
+          while IFS=$'\t' read -r key program; do
+            if [ -n "$program" ] && ! command -v "$program" > /dev/null 2>&1; then
+              echo "::error::$key runs $program, which is not on PATH after Project setup: install it in .github/actions/project-setup/action.yml (template ADR 0009) or in the runner image."
+              missing=1
+            fi
+          done <<< "$PROGRAMS"
+          exit "$missing"
+
+      - name: Gate 1 — Repository & Agent Hygiene
+        id: hygiene
+        # The PR title and body are attacker-controlled text; pass them through the
+        # environment so they are never interpolated into the script itself.
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GITHUB_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          echo "### Quality Gate Summary" >> $GITHUB_STEP_SUMMARY
+          echo "| Check | Status | Details |" >> $GITHUB_STEP_SUMMARY
+          echo "|---|---|---|" >> $GITHUB_STEP_SUMMARY
+
+          # 1.1 Config JSON Syntax Check
+          if [ -f ".agents/config.json" ]; then
+            python3 -m json.tool .agents/config.json > /dev/null
+            echo "| Config JSON | Passed | .agents/config.json is valid |" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "::warning::.agents/config.json not found."
+            echo "| Config JSON | Skipped | No .agents/config.json |" >> $GITHUB_STEP_SUMMARY
+          fi
+
+          # 1.2 Ephemeral File Leak Detection
+          LEAKED_FILES=$(git ls-files -- .agents/memory docs/tasks docs/drafts docs/research)
+          if [ -n "$LEAKED_FILES" ]; then
+            echo "::error::Ephemeral agent files are tracked in git:"
+            echo "$LEAKED_FILES"
+            echo "| Leak Detection | FAILED | Leaked ephemeral files detected |" >> $GITHUB_STEP_SUMMARY
+            exit 1
+          fi
+          echo "| Leak Detection | Passed | Zero ephemeral files tracked |" >> $GITHUB_STEP_SUMMARY
+
+          # 1.3 PR hygiene: title format, scopes that repeat the type, commit subject length, AI
+          # attribution in the commits and body, and AI commit identities (AGENTS.md §8). The same
+          # script runs on PR edits, and alone on a PR this gate skips (pr-checks.yml).
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            python3 scripts/pr_checks.py
+          fi
+
+      # The policy suite runs on every run but one (#987): a pull request whose every changed
+      # path matches a glob in the optional policy_skip_paths of .agents/config.json, and none
+      # is an input of the suite (a file at the root, a governance or template folder, or a
+      # glob in the optional policy_test_paths). A push, a schedule, a dispatch, an unknown base
+      # or an unreadable key runs it. The diff compares the base commit of the event with the
+      # tested tree; it runs no code from the pull request beyond what this job already runs,
+      # with the job's read-only token. A run exports AGENT_POLICY_TESTS_RAN=1 to later steps,
+      # and a skip by that rule AGENT_POLICY_TESTS_SKIPPED=1 (#1462), so a test_command that
+      # also runs the suite can skip it (README, Continuous Integration). A failed step exports
+      # neither marker; every other run the rule does not skip runs the suite and exports only
+      # AGENT_POLICY_TESTS_RAN=1.
+      - name: Gate 1b — Agent Policy & Skill Mirror
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -d ".agents/policy/tests" ]; then
+            # Prints the rule that skips the suite, or nothing when it must run.
+            SKIP_RULE=$(python3 - << 'PY'
+          import fnmatch, json, os, subprocess, sys
+          # What the policy suite reads besides product code: every file at the root (README.md,
+          # CHANGELOG.md, AGENTS.md, a Makefile, ...) and these folders.
+          INPUT_FOLDERS = (".agents/", ".claude/", ".github/", ".grok/", ".neo/", "components/",
+                           "docs/", "scripts/", "tests/")
+
+          def globs(config, key):
+              value = config.get(key)
+              if value is None:
+                  return []
+              if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+                  print(f"::warning::{key} in .agents/config.json is not a list of globs; "
+                        "the policy suite runs.", file=sys.stderr)
+                  return None
+              return value
+
+          def skip_rule():
+              if os.environ.get("EVENT_NAME") != "pull_request":
+                  return None
+              base = os.environ.get("BASE_SHA", "")
+              config = {}
+              if os.path.exists(".agents/config.json"):
+                  config = json.load(open(".agents/config.json", encoding="utf-8"))
+              product, inputs = globs(config, "policy_skip_paths"), globs(config, "policy_test_paths")
+              if not base or not product or inputs is None:
+                  return None
+              diff = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", base, "HEAD"],
+                                    capture_output=True, text=True, check=False)
+              if diff.returncode != 0:
+                  print(f"::warning::No diff from the base {base}; the policy suite runs.", file=sys.stderr)
+                  return None
+              paths = [path for path in diff.stdout.split("\0") if path]
+              if not paths:
+                  return None
+              for path in paths:
+                  if ("/" not in path or path.startswith(INPUT_FOLDERS)
+                          or any(fnmatch.fnmatchcase(path, glob) for glob in inputs)
+                          or not any(fnmatch.fnmatchcase(path, glob) for glob in product)):
+                      return None
+              return (f"every one of the {len(paths)} changed paths matches policy_skip_paths "
+                      "and none is a policy suite input (#987)")
+
+          print(skip_rule() or "")
+          PY
+            )
+            if [ -n "$SKIP_RULE" ]; then
+              echo "Agent policy tests skipped: $SKIP_RULE."
+              echo "| Agent Policy Tests | Skipped | $SKIP_RULE |" >> $GITHUB_STEP_SUMMARY
+              echo "AGENT_POLICY_TESTS_SKIPPED=1" >> "$GITHUB_ENV"
+            else
+              python3 -m unittest discover -s .agents/policy/tests
+              echo "AGENT_POLICY_TESTS_RAN=1" >> "$GITHUB_ENV"
+              echo "| Agent Policy Tests | Passed | .agents/policy/tests |" >> $GITHUB_STEP_SUMMARY
+            fi
+          fi
+          # Optional components installed under .github/scripts/ (template ADR 0006) ship their tests.
+          if [ -d ".github/scripts/tests" ]; then
+            python3 -m unittest discover -s .github/scripts/tests
+            echo "| Component Tests | Passed | .github/scripts/tests |" >> $GITHUB_STEP_SUMMARY
+          fi
+          if [ -x "scripts/sync-claude-skills.sh" ]; then
+            ./scripts/sync-claude-skills.sh --check
+            echo "| Claude Skill Mirror | Passed | .claude/skills matches .agents/skills |" >> $GITHUB_STEP_SUMMARY
+          fi
+
+      - name: Gate 2 — Static Analysis (Linting)
+        id: lint
+        run: |
+          if [ -f ".agents/config.json" ]; then
+            LINT_CMD=$(python3 -c "import json; c=json.load(open('.agents/config.json')); print(c.get('lint_command') or '')")
+            # Skip if token placeholder or empty
+            if [ -n "$LINT_CMD" ] && [[ "$LINT_CMD" != \{\{*\}\} ]]; then
+              echo "Executing lint command: $LINT_CMD"
+              eval "$LINT_CMD"
+              echo "| Static Analysis | Passed | Executed '$LINT_CMD' |" >> $GITHUB_STEP_SUMMARY
+            else
+              echo "No lint command configured or placeholder present. Skipping."
+              echo "| Static Analysis | Skipped | No lint_command configured |" >> $GITHUB_STEP_SUMMARY
+            fi
+          fi
+
+      - name: Gate 3 — Unit & Integration Tests
+        id: test
+        run: |
+          if [ -f ".agents/config.json" ]; then
+            TEST_CMD=$(python3 -c "import json; c=json.load(open('.agents/config.json')); print(c.get('test_command') or '')")
+            if [ -n "$TEST_CMD" ] && [[ "$TEST_CMD" != \{\{*\}\} ]]; then
+              echo "Executing test command: $TEST_CMD"
+              eval "$TEST_CMD"
+              echo "| Automated Tests | Passed | Executed '$TEST_CMD' |" >> $GITHUB_STEP_SUMMARY
+            else
+              echo "No test command configured or placeholder present. Skipping."
+              echo "| Automated Tests | Skipped | No test_command configured |" >> $GITHUB_STEP_SUMMARY
+            fi
+          fi
+
+      - name: Gate 4 — Coverage Quality Gate
+        id: coverage
+        run: |
+          if [ -f ".agents/config.json" ]; then
+            COV_CMD=$(python3 -c "import json; c=json.load(open('.agents/config.json')); print(c.get('coverage_command') or '')")
+            if [ -n "$COV_CMD" ] && [[ "$COV_CMD" != \{\{*\}\} ]]; then
+              echo "Executing coverage command: $COV_CMD"
+              eval "$COV_CMD"
+              # The command must fail below coverage_threshold (template ADR 0005). Warn when that is not
+              # visible: the threshold is not in the command, or a make target never reads it.
+              THRESHOLD=$(python3 -c "import json; c=json.load(open('.agents/config.json')); print(c.get('coverage_threshold') or '')")
+              VISIBLE=false
+              if [[ "$COV_CMD" == make* ]]; then
+                for makefile in GNUmakefile makefile Makefile; do
+                  if [ -f "$makefile" ] && grep -q "coverage_threshold" "$makefile"; then
+                    VISIBLE=true
+                  fi
+                done
+              elif [ -n "$THRESHOLD" ] && [[ "$COV_CMD" =~ (^|[^0-9])${THRESHOLD}([^0-9]|$) ]]; then
+                VISIBLE=true
+              fi
+              if [ "$VISIBLE" = true ]; then
+                echo "| Coverage Gate | Passed | Executed '$COV_CMD' |" >> $GITHUB_STEP_SUMMARY
+              else
+                echo "::warning::coverage_command does not visibly enforce coverage_threshold (${THRESHOLD:-unset}); make it fail below the threshold (template ADR 0005)."
+                echo "| Coverage Gate | Unverified threshold | Executed '$COV_CMD'; threshold ${THRESHOLD:-unset} not visibly enforced |" >> $GITHUB_STEP_SUMMARY
+              fi
+            else
+              echo "No coverage command configured or placeholder present. Skipping."
+              echo "| Coverage Gate | Skipped | No coverage_command configured |" >> $GITHUB_STEP_SUMMARY
+            fi
+          fi
+
+      - name: Project teardown
+        if: always() && hashFiles('.github/actions/project-teardown/action.yml') != ''
+        timeout-minutes: ${{ fromJSON(needs.settings.outputs.setup-timeout-minutes) }}
+        uses: ./.github/actions/project-teardown
