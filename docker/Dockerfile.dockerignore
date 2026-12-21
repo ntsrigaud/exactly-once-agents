@@ -1,0 +1,10 @@
+# Build context of docker/Dockerfile: an allowlist. Docker reads this file by itself for
+# `-f docker/Dockerfile`; buildah is given it with `--ignorefile`.
+*
+!pyproject.toml
+!uv.lock
+!docker/
+!src/
+!tests/
+**/__pycache__
+**/*.pyc
