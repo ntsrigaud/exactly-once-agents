@@ -1,0 +1,868 @@
+"""Tests for this project's policy extension, .agents/policy/project_policy.py (ADR 0003).
+
+Agents run this project's own Docker commands, `eoa-` names only (plan Section 5.4, issue #4):
+each allowed form is allowed and each other case stays denied, one test per form or case,
+the host-reaching forms of the maintainer decisions of 2026-12-21 included, with `-v` limited
+to named and anonymous volumes, the `--mount` types and the `docker volume create` options.
+The module loads the project file by path, never the policy's default, so the template's
+isolation of its own tests (policy_isolation.py) does not reach it.
+
+Run: python3 -m unittest discover -s .agents/policy/tests -p 'test_project_policy.py'
+"""
+import sys
+import unittest
+from pathlib import Path
+
+POLICY_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(POLICY_DIR))
+
+import policy  # noqa: E402
+
+PROJECT_FILE = POLICY_DIR / "project_policy.py"
+COMPOSE = "docker compose -p eoa-probe -f deploy/compose.yaml"
+RUN = "docker run --rm"
+
+
+class ProjectPolicyTestCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.project = policy.load_project_policy(PROJECT_FILE)
+
+    def decide(self, command, agent=None):
+        return policy.evaluate(command, policy.load_config(), project=self.project,
+                               agent=agent).action
+
+    def assert_allowed(self, command):
+        for agent in (None, "implementer"):
+            with self.subTest(command=command, agent=agent):
+                self.assertEqual(self.decide(command, agent), "allow")
+
+    def assert_denied(self, command):
+        for agent in (None, "implementer"):
+            with self.subTest(command=command, agent=agent):
+                self.assertEqual(self.decide(command, agent), "deny")
+
+
+class ProjectFileTest(ProjectPolicyTestCase):
+    def test_the_project_file_defines_exempt(self):
+        self.assertIsNotNone(self.project, f"{PROJECT_FILE} is missing")
+        self.assertTrue(callable(getattr(self.project, "exempt", None)))
+
+
+class AllowedFormsTest(ProjectPolicyTestCase):
+    """AC1: every command plan Section 5.4 allows is allowed, one test per form."""
+
+    def test_compose_up(self):
+        self.assert_allowed(f"{COMPOSE} up -d --wait")
+
+    def test_compose_down(self):
+        self.assert_allowed(f"{COMPOSE} down -v --remove-orphans")
+
+    def test_compose_build(self):
+        self.assert_allowed(f"{COMPOSE} build")
+
+    def test_compose_stop(self):
+        self.assert_allowed(f"{COMPOSE} stop payments")
+
+    def test_compose_restart(self):
+        self.assert_allowed(f"{COMPOSE} restart email")
+
+    def test_compose_kill(self):
+        self.assert_allowed(f"{COMPOSE} kill agent-host")
+
+    def test_compose_rm(self):
+        self.assert_allowed(f"{COMPOSE} rm --stop --force runner")
+
+    def test_compose_create(self):
+        self.assert_allowed(f"{COMPOSE} create")
+
+    def test_compose_start(self):
+        self.assert_allowed(f"{COMPOSE} start postgres")
+
+    def test_compose_run(self):
+        self.assert_allowed(f"{COMPOSE} run --rm runner pytest")
+
+    def test_compose_with_long_options_and_two_deploy_files(self):
+        self.assert_allowed("docker compose --project-name=eoa-it-s1 --file deploy/compose.yaml "
+                            "-f deploy/compose.dev.yaml up -d")
+
+    def test_compose_after_cd_and_with_a_quoted_project(self):
+        self.assert_allowed(f"cd /tmp && docker compose -p 'eoa-mx-3' -f ./deploy/compose.yaml down")
+
+    def test_docker_stop(self):
+        self.assert_allowed("docker stop -t 5 eoa-dev-postgres-1 eoa-dev-payments-1")
+
+    def test_docker_kill(self):
+        self.assert_allowed("docker kill --signal=SIGKILL eoa-dev-runner-1")
+
+    def test_docker_rm(self):
+        self.assert_allowed("docker rm -fv eoa-dev-email-1")
+
+    def test_docker_start(self):
+        self.assert_allowed("docker start eoa-dev-postgres-1")
+
+    def test_docker_restart(self):
+        self.assert_allowed("docker restart eoa-dev-agent-host-1")
+
+    def test_docker_image_rm_of_eoa_app_tags(self):
+        self.assert_allowed("docker image rm eoa-app:6b2aa2a eoa-app")
+
+    def test_make_it_up(self):
+        self.assert_allowed("make it-up")
+
+    def test_make_it_down(self):
+        self.assert_allowed("make it-down")
+
+    def test_make_it(self):
+        self.assert_allowed("make it")
+
+    def test_make_matrix_local(self):
+        self.assert_allowed("make matrix-local")
+
+
+class StillDeniedTest(ProjectPolicyTestCase):
+    """AC2: the same verbs on anything else, pruning, `--privileged` and the Docker socket
+    stay denied, one test per case."""
+
+    def test_compose_on_another_project(self):
+        self.assert_denied("docker compose -p shared -f deploy/compose.yaml down")
+
+    def test_compose_on_a_project_that_only_contains_eoa(self):
+        self.assert_denied("docker compose -p my-eoa-dev -f deploy/compose.yaml down")
+
+    def test_compose_without_a_project_name(self):
+        self.assert_denied("docker compose -f deploy/compose.yaml down")
+
+    def test_compose_without_a_file(self):
+        self.assert_denied("docker compose -p eoa-probe down")
+
+    def test_compose_with_a_file_outside_deploy(self):
+        self.assert_denied("docker compose -p eoa-probe -f ../other/compose.yaml down")
+
+    def test_compose_with_a_second_file_outside_deploy(self):
+        self.assert_denied("docker compose -p eoa-probe -f deploy/compose.yaml "
+                           "-f /srv/compose.yaml up -d")
+
+    def test_compose_with_a_second_project_after_the_verb(self):
+        self.assert_denied(f"{COMPOSE} down -p shared")
+
+    def test_compose_with_an_unknown_global_option(self):
+        self.assert_denied("docker compose --project-directory /srv -p eoa-probe "
+                           "-f deploy/compose.yaml down")
+
+    def test_compose_verb_outside_the_list(self):
+        self.assert_denied(f"{COMPOSE} pause")
+
+    def test_compose_watch(self):
+        self.assert_denied(f"{COMPOSE} watch")
+
+    def test_legacy_docker_compose_binary(self):
+        self.assert_denied("docker-compose -p eoa-probe -f deploy/compose.yaml down")
+
+    def test_compose_down_then_another_project_in_the_same_line(self):
+        self.assert_denied(f"{COMPOSE} down && docker compose -p shared down")
+
+    def test_docker_stop_of_another_container(self):
+        self.assert_denied("docker stop shared-postgres")
+
+    def test_docker_kill_of_another_container(self):
+        self.assert_denied("docker kill shared-postgres")
+
+    def test_docker_rm_of_another_container(self):
+        self.assert_denied("docker rm -f shared-postgres")
+
+    def test_docker_start_of_another_container(self):
+        self.assert_denied("docker start shared-postgres")
+
+    def test_docker_restart_of_another_container(self):
+        self.assert_denied("docker restart shared-postgres")
+
+    def test_container_list_with_one_other_name(self):
+        self.assert_denied("docker stop eoa-dev-postgres-1 shared-postgres")
+
+    def test_container_by_id(self):
+        self.assert_denied("docker stop 3f2a9c1d7e4b")
+
+    def test_container_with_an_unknown_option(self):
+        self.assert_denied("docker rm --link eoa-dev-postgres-1")
+
+    def test_container_form_of_the_verbs(self):
+        self.assert_denied("docker container stop eoa-dev-postgres-1")
+
+    def test_docker_image_rm_of_another_image(self):
+        self.assert_denied("docker image rm postgres:17")
+
+    def test_docker_image_rm_of_an_image_that_only_starts_with_eoa_app(self):
+        self.assert_denied("docker image rm eoa-app-old:1")
+
+    def test_docker_rmi_of_eoa_app(self):
+        self.assert_denied("docker rmi eoa-app:6b2aa2a")
+
+    def test_docker_system_prune(self):
+        self.assert_denied("docker system prune -af")
+
+    def test_docker_image_prune(self):
+        self.assert_denied("docker image prune -a --filter label=eoa")
+
+    def test_docker_container_prune(self):
+        self.assert_denied("docker container prune -f")
+
+    def test_docker_volume_prune(self):
+        self.assert_denied("docker volume prune -f")
+
+    def test_docker_network_prune(self):
+        self.assert_denied("docker network prune -f")
+
+    def test_docker_builder_prune(self):
+        self.assert_denied("docker builder prune -af")
+
+    def test_compose_run_privileged(self):
+        self.assert_denied(f"{COMPOSE} run --privileged runner")
+
+    def test_docker_run_privileged(self):
+        self.assert_denied("docker run --rm --privileged eoa-app:6b2aa2a")
+
+    def test_compose_run_with_the_docker_socket(self):
+        self.assert_denied(f"{COMPOSE} run -v /var/run/docker.sock:/var/run/docker.sock runner")
+
+    def test_docker_run_with_the_docker_socket(self):
+        self.assert_denied("docker run --rm -v /var/run/docker.sock:/var/run/docker.sock eoa-app")
+
+    def test_make_infrastructure_targets(self):
+        self.assert_denied("make down")
+
+    def test_merge_gate(self):
+        self.assertEqual(self.decide("gh pr merge 12"), "ask")
+
+    def test_push_to_dev(self):
+        self.assertEqual(self.decide("git push origin HEAD:dev"), "ask")
+
+
+class HostMountTest(ProjectPolicyTestCase):
+    """AC2: a bind mount of the Docker socket's directory or the host root stays denied, on
+    `docker run`, `docker create` and the exempt `docker compose ... run`, in each spelling
+    of the option (review of PR #35, finding 1), one test per form. The allowlist of
+    MountSourceDeniedTest denies them all; these pin the directories that hold the socket."""
+
+    def test_compose_run_with_var_run(self):
+        self.assert_denied(f"{COMPOSE} run -v /var/run:/var/run runner")
+
+    def test_docker_run_with_var_run(self):
+        self.assert_denied(f"{RUN} -v /var/run:/var/run eoa-app")
+
+    def test_docker_run_with_the_host_root(self):
+        self.assert_denied(f"{RUN} -v /:/host eoa-app")
+
+    def test_compose_run_with_the_host_root(self):
+        self.assert_denied(f"{COMPOSE} run -v /:/host runner")
+
+    def test_docker_run_with_run(self):
+        self.assert_denied(f"{RUN} -v /run:/run eoa-app")
+
+    def test_compose_run_with_run(self):
+        self.assert_denied(f"{COMPOSE} run --volume /run:/run runner")
+
+    def test_docker_run_with_var(self):
+        self.assert_denied(f"{RUN} -v /var:/host-var eoa-app")
+
+    def test_docker_run_with_a_trailing_slash(self):
+        self.assert_denied(f"{RUN} -v /var/run/:/x eoa-app")
+
+    def test_docker_run_with_a_read_only_suffix(self):
+        self.assert_denied(f"{RUN} -v /var/run:/x:ro eoa-app")
+
+    def test_docker_run_with_an_attached_volume(self):
+        self.assert_denied(f"{RUN} -v/var/run:/x eoa-app")
+
+    def test_docker_run_with_a_clustered_volume(self):
+        self.assert_denied(f"{RUN} -itv /var/run:/x eoa-app")
+
+    def test_docker_run_with_long_volume_and_equals(self):
+        self.assert_denied(f"{RUN} --volume=/var/run:/x eoa-app")
+
+    def test_docker_run_with_long_volume_and_a_space(self):
+        self.assert_denied(f"{RUN} --volume /var/run:/x eoa-app")
+
+    def test_docker_run_with_the_rootless_socket_directory(self):
+        self.assert_denied(f"{RUN} -v /run/user/1000:/x eoa-app")
+
+    def test_docker_run_with_a_parent_segment(self):
+        self.assert_denied(f"{RUN} -v /srv/../var/run:/x eoa-app")
+
+    def test_docker_run_with_a_dot_segment(self):
+        self.assert_denied(f"{RUN} -v /var/./run:/x eoa-app")
+
+    def test_docker_run_with_a_doubled_slash(self):
+        self.assert_denied(f"{RUN} -v //var//run:/x eoa-app")
+
+    def test_docker_run_with_a_variable_source(self):
+        self.assert_denied(f'{RUN} -v "$SOCKET_DIR:/x" eoa-app')
+
+    def test_docker_run_with_mount_source(self):
+        self.assert_denied(f"{RUN} --mount type=bind,source=/var/run,target=/x eoa-app")
+
+    def test_docker_run_with_mount_src(self):
+        self.assert_denied(f"{RUN} --mount type=bind,src=/var/run,dst=/x eoa-app")
+
+    def test_docker_run_with_mount_equals_and_source_first(self):
+        self.assert_denied(f"{RUN} --mount=source=/,target=/host,type=bind eoa-app")
+
+    def test_docker_run_with_an_uppercase_mount_key(self):
+        self.assert_denied(f"{RUN} --mount type=bind,Source=/run,target=/x eoa-app")
+
+    def test_docker_create_with_mount_source(self):
+        self.assert_denied("docker create --mount type=bind,source=/,target=/host eoa-app")
+
+    def test_docker_run_with_a_volume_device(self):
+        self.assert_denied(f"{RUN} --mount type=volume,dst=/x,volume-opt=type=none,"
+                           "volume-opt=o=bind,volume-opt=device=/var/run eoa-app")
+
+    def test_docker_volume_create_with_a_device(self):
+        self.assert_denied("docker volume create --opt type=none --opt o=bind "
+                           "--opt device=/var/run eoa-sock")
+
+
+class MountSourceDeniedTest(ProjectPolicyTestCase):
+    """AC2: a mount source off the allowlist is denied, on `docker run`, `docker create` and
+    the exempt `docker compose ... run` (maintainer decision of 2026-12-21, which replaced
+    the host-source blocklist after review of PR #35, finding 1), one test per form: any
+    absolute path, `~`, a `..` segment, an expansion, a quoted source, and every local
+    volume device."""
+
+    def test_docker_run_with_proc_1_root_run(self):
+        self.assert_denied(f"{RUN} -v /proc/1/root/run:/x eoa-app")
+
+    def test_compose_run_with_proc_1_root_run(self):
+        self.assert_denied(f"{COMPOSE} run -v /proc/1/root/run:/x runner")
+
+    def test_docker_run_with_proc_self_root_var_run(self):
+        self.assert_denied(f"{RUN} -v /proc/self/root/var/run:/x eoa-app")
+
+    def test_compose_run_with_proc_self_root_var_run(self):
+        self.assert_denied(f"{COMPOSE} run -v /proc/self/root/var/run:/x runner")
+
+    def test_docker_run_with_etc(self):
+        self.assert_denied(f"{RUN} -v /etc:/x eoa-app")
+
+    def test_compose_run_with_etc(self):
+        self.assert_denied(f"{COMPOSE} run -v /etc:/x runner")
+
+    def test_docker_run_with_a_home_directory(self):
+        self.assert_denied(f"{RUN} -v /home/nvidia:/x eoa-app")
+
+    def test_compose_run_with_a_home_directory(self):
+        self.assert_denied(f"{COMPOSE} run -v /home/nvidia:/x runner")
+
+    def test_docker_run_with_dev(self):
+        self.assert_denied(f"{RUN} -v /dev:/x eoa-app")
+
+    def test_compose_run_with_dev(self):
+        self.assert_denied(f"{COMPOSE} run -v /dev:/x runner")
+
+    def test_docker_run_with_a_tmp_path(self):
+        self.assert_denied(f"{RUN} -v /tmp/x:/x eoa-app")
+
+    def test_compose_run_with_a_tmp_path(self):
+        self.assert_denied(f"{COMPOSE} run -v /tmp/x:/x runner")
+
+    def test_compose_run_with_a_bind_under_srv(self):
+        self.assert_denied(f"{COMPOSE} run --rm -v /srv/eoa/data:/data runner pytest")
+
+    def test_docker_create_with_etc(self):
+        self.assert_denied("docker create -v /etc:/x eoa-app")
+
+    def test_docker_container_run_with_etc(self):
+        self.assert_denied("docker container run --rm -v /etc:/x eoa-app")
+
+    def test_attached_volume(self):
+        self.assert_denied(f"{RUN} -v/etc:/x eoa-app")
+
+    def test_volume_with_equals(self):
+        self.assert_denied(f"{RUN} -v=/etc:/x eoa-app")
+
+    def test_clustered_volume(self):
+        self.assert_denied(f"{RUN} -itv /etc:/x eoa-app")
+
+    def test_long_volume_with_a_space(self):
+        self.assert_denied(f"{RUN} --volume /etc:/x eoa-app")
+
+    def test_long_volume_with_equals(self):
+        self.assert_denied(f"{COMPOSE} run --volume=/etc:/x runner")
+
+    def test_home_shorthand(self):
+        self.assert_denied(f"{RUN} -v ~/.ssh:/x eoa-app")
+
+    def test_home_shorthand_alone(self):
+        self.assert_denied(f"{RUN} -v ~:/x eoa-app")
+
+    def test_quoted_source_with_a_space(self):
+        self.assert_denied(f"{RUN} -v '/etc/a b:/x' eoa-app")
+
+    def test_quoted_attached_source_with_a_space(self):
+        self.assert_denied(f"{RUN} '-v/etc/a b:/x' eoa-app")
+
+    def test_quoted_source_with_an_apostrophe(self):
+        self.assert_denied(f"{RUN} -v \"/etc/a'b:/x\" eoa-app")
+
+    def test_a_backtick_source(self):
+        self.assert_denied(f"{RUN} -v \"`pwd`/data:/x\" eoa-app")
+
+    def test_the_working_directory_itself(self):
+        self.assert_denied(f"{RUN} -v .:/x eoa-app")
+
+    def test_mount_bind_with_proc(self):
+        self.assert_denied(f"{RUN} --mount type=bind,source=/proc/1/root/run,target=/x eoa-app")
+
+    def test_compose_run_mount_bind_with_etc(self):
+        self.assert_denied(f"{COMPOSE} run --mount type=bind,src=/etc,dst=/x runner")
+
+    def test_mount_with_an_uppercase_src_key(self):
+        self.assert_denied(f"{RUN} --mount type=bind,SRC=/home/nvidia,dst=/x eoa-app")
+
+    def test_mount_with_the_source_last(self):
+        self.assert_denied(f"{RUN} --mount target=/x,type=bind,source=/dev eoa-app")
+
+    def test_mount_with_a_csv_quoted_source(self):
+        self.assert_denied(f"{RUN} --mount 'type=bind,\"source=/etc\",target=/x' eoa-app")
+
+    def test_mount_with_a_home_source(self):
+        self.assert_denied(f"{RUN} --mount type=bind,source=~/x,target=/x eoa-app")
+
+    def test_relative_volume_device(self):
+        self.assert_denied(f"{RUN} --mount type=volume,dst=/x,volume-opt=type=none,"
+                           "volume-opt=o=bind,volume-opt=device=./data eoa-app")
+
+    def test_volume_create_with_a_relative_device(self):
+        self.assert_denied("docker volume create --opt type=none --opt o=bind "
+                           "--opt device=data/x eoa-data")
+
+    def test_volume_create_with_a_short_opt_device(self):
+        self.assert_denied("docker volume create -o type=none -o o=bind -o device=etc eoa-data")
+
+
+class RelativeVolumeDeniedTest(ProjectPolicyTestCase):
+    """AC2: `-v` and `--volume` take no bind source at all, relative ones included, on
+    `docker run` and the exempt `docker compose ... run` (maintainer decision of 2026-12-21,
+    named volumes only, after review of PR #35, round 4, finding 1): a relative source
+    resolves against the shell's working directory, which a `cd`, `pushd` or `env -C` before
+    the command moves anywhere, and the policy cannot track it. One test per form; the bind
+    mounts the experiments need are declared in `deploy/compose*.yaml`."""
+
+    def test_docker_run_with_the_working_directory_slash(self):
+        self.assert_denied(f"{RUN} -v ./:/x eoa-app")
+
+    def test_compose_run_with_the_working_directory_slash(self):
+        self.assert_denied(f"{COMPOSE} run --rm -v ./:/x runner")
+
+    def test_compose_run_with_the_working_directory(self):
+        self.assert_denied(f"{COMPOSE} run --rm -v .:/x runner")
+
+    def test_docker_run_with_a_dotted_relative_bind(self):
+        self.assert_denied(f"{RUN} -v ./data:/data eoa-app")
+
+    def test_compose_run_with_a_dotted_relative_bind(self):
+        self.assert_denied(f"{COMPOSE} run --rm -v ./data:/data runner pytest")
+
+    def test_docker_run_with_a_relative_bind_without_a_dot(self):
+        self.assert_denied(f"{RUN} -v data/x:/y eoa-app")
+
+    def test_compose_run_with_a_relative_bind_without_a_dot(self):
+        self.assert_denied(f"{COMPOSE} run --rm -v data/x:/y runner")
+
+    def test_docker_run_with_long_volume_and_equals(self):
+        self.assert_denied(f"{RUN} --volume=./x:/y eoa-app")
+
+    def test_compose_run_with_long_volume_and_equals(self):
+        self.assert_denied(f"{COMPOSE} run --rm --volume=./x:/y runner")
+
+    def test_docker_run_after_cd_to_run(self):
+        self.assert_denied(f"cd /run && {RUN} -v ./:/x eoa-app")
+
+    def test_compose_run_after_cd_to_run(self):
+        self.assert_denied(f"cd /run && {COMPOSE} run --rm -v ./:/x runner")
+
+    def test_docker_run_after_cd_to_the_host_root(self):
+        self.assert_denied(f"cd / && {RUN} -v ./:/host eoa-app")
+
+    def test_compose_run_after_cd_to_the_host_root(self):
+        self.assert_denied(f"cd / && {COMPOSE} run --rm -v ./:/host runner")
+
+    def test_docker_run_after_pushd(self):
+        self.assert_denied(f"pushd /run && {RUN} -v ./:/x eoa-app")
+
+    def test_compose_run_after_pushd(self):
+        self.assert_denied(f"pushd /run && {COMPOSE} run --rm -v ./:/x runner")
+
+    def test_docker_run_through_env_chdir(self):
+        self.assert_denied("env -C /run docker run -v ./:/x eoa-app")
+
+    def test_compose_run_through_env_chdir(self):
+        self.assert_denied(f"env -C /run {COMPOSE} run --rm -v ./:/x runner")
+
+    # Allowed until round 4 (OwnMountsAllowedTest, MountRulesAllowedTest), denied since.
+
+    def test_docker_run_with_a_relative_bind_under_deploy(self):
+        self.assert_denied(f"{RUN} -v ./deploy/data:/data eoa-app")
+
+    def test_relative_path_without_a_dot(self):
+        self.assert_denied(f"{RUN} -v results/x:/x eoa-app")
+
+    def test_directory_with_a_trailing_slash(self):
+        self.assert_denied(f"{RUN} -v data/:/data:ro eoa-app")
+
+    def test_attached_relative_volume(self):
+        self.assert_denied(f"{RUN} -v./data:/data eoa-app")
+
+    def test_relative_volume_with_equals(self):
+        self.assert_denied(f"{RUN} --volume=./data:/data eoa-app")
+
+    def test_clustered_relative_volume(self):
+        self.assert_denied(f"{RUN} -itv ./data:/data eoa-app")
+
+    def test_shell_quoted_relative_volume(self):
+        self.assert_denied(f"{RUN} -v './data:/data' eoa-app")
+
+    def test_a_verbose_flag_before_a_test_node_id(self):
+        # The policy reads a container command's `-v` like Docker's: write `--verbose`.
+        self.assert_denied(f"{COMPOSE} run --rm runner pytest -v tests/unit/test_x.py::T")
+
+
+class OwnMountsAllowedTest(ProjectPolicyTestCase):
+    """The mounts with no host source, a named or anonymous volume through `-v`, a volume or
+    tmpfs through `--mount`, and `--tmpfs`, stay allowed beside the denies above (maintainer
+    decisions of 2026-12-21), one test per form. Every bind source, relative ones included,
+    is denied since round 5: RelativeVolumeDeniedTest."""
+
+    def test_docker_run_with_a_named_volume(self):
+        self.assert_allowed(f"{RUN} -v eoa-cache:/cache eoa-app")
+
+    def test_compose_run_with_a_named_volume(self):
+        self.assert_allowed(f"{COMPOSE} run --rm -v eoa-cache:/cache runner pytest")
+
+    def test_named_volume_read_only(self):
+        self.assert_allowed(f"{RUN} -v eoa-cache:/cache:ro eoa-app")
+
+    def test_compose_run_with_an_anonymous_volume(self):
+        self.assert_allowed(f"{COMPOSE} run --rm -v /cache runner")
+
+    def test_anonymous_volume(self):
+        self.assert_allowed(f"{RUN} -v /cache eoa-app:6b2aa2a")
+
+    def test_tmpfs(self):
+        self.assert_allowed(f"{RUN} --tmpfs /run eoa-app")
+
+    def test_mount_tmpfs(self):
+        self.assert_allowed(f"{RUN} --mount type=tmpfs,target=/run eoa-app")
+
+    def test_mount_named_volume(self):
+        self.assert_allowed(f"{RUN} --mount type=volume,source=eoa-cache,target=/cache eoa-app")
+
+    def test_a_verbose_flag_in_the_container_command(self):
+        self.assert_allowed(f"{COMPOSE} run --rm runner pytest -v tests/unit/test_x.py")
+
+    def test_a_long_verbose_flag_before_a_test_node_id(self):
+        self.assert_allowed(f"{COMPOSE} run --rm runner pytest --verbose tests/unit/test_x.py::T")
+
+
+class MountTypeDeniedTest(ProjectPolicyTestCase):
+    """AC2: `--mount` is denied unless it is a bare `type=volume` with a named volume or a
+    `type=tmpfs`, in every spelling, on `docker run`, `docker create` and the exempt
+    `docker compose ... run` (maintainer decision of 2026-12-21, after review of PR #35,
+    round 3, finding 1), one test per form."""
+
+    def test_reviewer_source_with_a_space(self):
+        self.assert_denied(f'{RUN} --mount "type=bind,source=./ /../../../../../../run,'
+                           'target=/x" eoa-app')
+
+    def test_reviewer_source_with_an_apostrophe(self):
+        self.assert_denied(f"{RUN} --mount \"type=bind,source=./'/../../../../../../run,"
+                           "target=/x\" eoa-app")
+
+    def test_source_with_a_csv_escaped_quote(self):
+        self.assert_denied(f"{RUN} --mount 'type=bind,source=./\"\"/../../run,target=/x' "
+                           "eoa-app")
+
+    def test_relative_bind(self):
+        self.assert_denied(f"{RUN} --mount type=bind,source=./x,target=/y eoa-app")
+
+    def test_compose_run_relative_bind(self):
+        self.assert_denied(f"{COMPOSE} run --mount type=bind,src=./data,dst=/data runner")
+
+    def test_docker_create_relative_bind(self):
+        self.assert_denied("docker create --mount=type=bind,source=./x,target=/y eoa-app")
+
+    def test_without_a_type(self):
+        self.assert_denied(f"{RUN} --mount source=x,target=/y eoa-app")
+
+    def test_a_second_type(self):
+        self.assert_denied(f"{RUN} --mount type=volume,type=bind,source=x,target=/y eoa-app")
+
+    def test_a_volume_driver(self):
+        self.assert_denied(f"{RUN} --mount type=volume,source=x,target=/y,"
+                           "volume-driver=local eoa-app")
+
+    def test_a_volume_opt(self):
+        self.assert_denied(f"{RUN} --mount type=volume,source=x,target=/y,"
+                           "volume-opt=o=bind eoa-app")
+
+    def test_a_bind_propagation(self):
+        self.assert_denied(f"{RUN} --mount type=volume,source=x,target=/y,"
+                           "bind-propagation=shared eoa-app")
+
+    def test_a_volume_with_a_relative_source(self):
+        self.assert_denied(f"{RUN} --mount type=volume,source=./x,target=/y eoa-app")
+
+    def test_a_quoted_attached_value(self):
+        self.assert_denied(f'{RUN} "--mount=type=volume,source=eoa x,target=/c" eoa-app')
+
+    def test_without_a_value(self):
+        self.assert_denied(f"{RUN} --mount eoa-app")
+
+
+class QuotedVolumeTest(ProjectPolicyTestCase):
+    """AC2: a `-v` or `--volume` value with a quote, whitespace, a backslash, `$` or a
+    backtick is denied, with or without a `:` (maintainer decision of 2026-12-21), one test
+    per form."""
+
+    def test_value_with_a_space_and_no_colon(self):
+        self.assert_denied(f'{RUN} -v "/x y" eoa-app')
+
+    def test_long_value_with_a_space_and_no_colon(self):
+        self.assert_denied(f"{RUN} --volume 'x y' eoa-app")
+
+    def test_attached_value_with_a_space_and_no_colon(self):
+        self.assert_denied(f"{RUN} '-vx y' eoa-app")
+
+    def test_value_with_an_apostrophe_and_no_colon(self):
+        self.assert_denied(f"{RUN} -v \"x'y\" eoa-app")
+
+
+class VolumeCreateOptionTest(ProjectPolicyTestCase):
+    """AC2: `docker volume create` takes no driver option, in every spelling, and no driver
+    but `local` (maintainer decision of 2026-12-21, after review of PR #35, round 3,
+    finding 2), one test per form."""
+
+    def test_reviewer_attached_short_opts(self):
+        self.assert_denied("docker volume create -otype=none -oo=bind -odevice=/run eoa-sock")
+
+    def test_short_opt_with_a_space(self):
+        self.assert_denied("docker volume create -o type=none eoa-x")
+
+    def test_attached_short_opt(self):
+        self.assert_denied("docker volume create -otype=none eoa-x")
+
+    def test_short_opt_with_equals(self):
+        self.assert_denied("docker volume create -o=type=none eoa-x")
+
+    def test_long_opt_with_a_space(self):
+        self.assert_denied("docker volume create --opt type=none eoa-x")
+
+    def test_long_opt_with_equals(self):
+        self.assert_denied("docker volume create --opt=type=none eoa-x")
+
+    def test_short_option_cluster_ending_in_o(self):
+        self.assert_denied("docker volume create -ao type=none eoa-x")
+
+    def test_driver_with_a_space(self):
+        self.assert_denied("docker volume create --driver other eoa-x")
+
+    def test_driver_with_equals(self):
+        self.assert_denied("docker volume create --driver=other eoa-x")
+
+    def test_short_driver_with_a_space(self):
+        self.assert_denied("docker volume create -d other eoa-x")
+
+    def test_attached_short_driver(self):
+        self.assert_denied("docker volume create -dother eoa-x")
+
+    def test_short_driver_with_equals(self):
+        self.assert_denied("docker volume create -d=other eoa-x")
+
+
+class MountRulesAllowedTest(ProjectPolicyTestCase):
+    """The forms the round 4 mount and volume rules keep stay allowed (maintainer decision of
+    2026-12-21), one test per form."""
+
+    def test_compose_up(self):
+        self.assert_allowed(f"{COMPOSE} up -d --wait")
+
+    def test_compose_down_with_volumes(self):
+        self.assert_allowed(f"{COMPOSE} down -v --remove-orphans")
+
+    def test_compose_stop(self):
+        self.assert_allowed(f"{COMPOSE} stop payments")
+
+    def test_named_volume(self):
+        self.assert_allowed(f"{RUN} -v eoa-cache:/cache eoa-app")
+
+    def test_anonymous_volume(self):
+        self.assert_allowed(f"{RUN} -v /cache eoa-app")
+
+    def test_mount_named_volume(self):
+        self.assert_allowed(f"{RUN} --mount type=volume,source=eoa-cache,target=/c eoa-app")
+
+    def test_mount_named_volume_with_equals(self):
+        self.assert_allowed(f"{RUN} --mount=type=volume,source=eoa-cache,target=/c eoa-app")
+
+    def test_mount_with_uppercase_keys_and_readonly(self):
+        self.assert_allowed(f"{RUN} --mount Type=Volume,Source=eoa-cache,Target=/c,readonly "
+                            "eoa-app")
+
+    def test_mount_anonymous_volume(self):
+        self.assert_allowed(f"{RUN} --mount type=volume,target=/t eoa-app")
+
+    def test_mount_tmpfs(self):
+        self.assert_allowed(f"{RUN} --mount type=tmpfs,target=/t eoa-app")
+
+    def test_compose_run_mount_named_volume(self):
+        self.assert_allowed(f"{COMPOSE} run --rm --mount type=volume,source=eoa-cache,"
+                            "target=/c runner")
+
+    def test_volume_create(self):
+        self.assert_allowed("docker volume create eoa-cache")
+
+    def test_volume_create_with_the_local_driver(self):
+        self.assert_allowed("docker volume create --driver local eoa-cache")
+
+    def test_volume_create_with_the_local_driver_and_equals(self):
+        self.assert_allowed("docker volume create --driver=local --label a=b eoa-cache")
+
+    def test_volume_create_with_the_short_local_driver(self):
+        self.assert_allowed("docker volume create -d local eoa-cache")
+
+    def test_volume_create_with_the_attached_short_local_driver(self):
+        self.assert_allowed("docker volume create -dlocal eoa-cache")
+
+
+class HostOptionTest(ProjectPolicyTestCase):
+    """The run options that give a container the host stay denied, in both their
+    `--opt=value` and `--opt value` forms (maintainer decision of 2026-12-21), one test per
+    form."""
+
+    def test_pid_host_attached(self):
+        self.assert_denied(f"{RUN} --pid=host eoa-app")
+
+    def test_pid_host_separate(self):
+        self.assert_denied(f"{RUN} --pid host eoa-app")
+
+    def test_ipc_host_attached(self):
+        self.assert_denied(f"{RUN} --ipc=host eoa-app")
+
+    def test_ipc_host_separate(self):
+        self.assert_denied(f"{RUN} --ipc host eoa-app")
+
+    def test_userns_host_attached(self):
+        self.assert_denied(f"{RUN} --userns=host eoa-app")
+
+    def test_userns_host_separate(self):
+        self.assert_denied(f"{RUN} --userns host eoa-app")
+
+    def test_network_host_attached(self):
+        self.assert_denied(f"{RUN} --network=host eoa-app")
+
+    def test_network_host_separate(self):
+        self.assert_denied(f"{RUN} --network host eoa-app")
+
+    def test_net_host_attached(self):
+        self.assert_denied(f"{RUN} --net=host eoa-app")
+
+    def test_net_host_separate(self):
+        self.assert_denied(f"{RUN} --net host eoa-app")
+
+    def test_cap_add_attached(self):
+        self.assert_denied(f"{RUN} --cap-add=SYS_ADMIN eoa-app")
+
+    def test_cap_add_separate(self):
+        self.assert_denied(f"{RUN} --cap-add SYS_ADMIN eoa-app")
+
+    def test_device_attached(self):
+        self.assert_denied(f"{RUN} --device=/dev/sda eoa-app")
+
+    def test_device_separate(self):
+        self.assert_denied(f"{RUN} --device /dev/sda eoa-app")
+
+    def test_security_opt_attached(self):
+        self.assert_denied(f"{RUN} --security-opt=apparmor=unconfined eoa-app")
+
+    def test_security_opt_separate(self):
+        self.assert_denied(f"{RUN} --security-opt seccomp=unconfined eoa-app")
+
+    def test_docker_create_with_cap_add(self):
+        self.assert_denied("docker create --cap-add ALL eoa-app")
+
+    def test_docker_container_run_with_network_host(self):
+        self.assert_denied("docker container run --rm --network host eoa-app")
+
+    def test_compose_run_with_pid_host(self):
+        self.assert_denied(f"{COMPOSE} run --pid=host runner")
+
+    def test_compose_run_with_cap_add(self):
+        self.assert_denied(f"{COMPOSE} run --cap-add SYS_PTRACE runner")
+
+    def test_compose_create_with_a_device(self):
+        self.assert_denied(f"{COMPOSE} create --device /dev/sda")
+
+
+class OtherDaemonTest(ProjectPolicyTestCase):
+    """A Docker command pointed at another daemon stays denied (maintainer decision of
+    2026-12-21), one test per form. `-H`, `--host`, `-c`, `--context` and `--config` are
+    Docker global options, which the policy strips before the project rules and `exempt`
+    see: ADR 0003, Known limits."""
+
+    def test_docker_host_assignment_on_compose(self):
+        self.assert_denied(f"DOCKER_HOST=ssh://other {COMPOSE} down")
+
+    def test_docker_host_assignment_on_a_container_verb(self):
+        self.assert_denied("DOCKER_HOST=tcp://other:2375 docker stop eoa-dev-postgres-1")
+
+    def test_docker_context_assignment(self):
+        self.assert_denied("DOCKER_CONTEXT=other docker stop eoa-dev-postgres-1")
+
+    def test_docker_config_assignment(self):
+        self.assert_denied("DOCKER_CONFIG=/tmp/other docker stop eoa-dev-postgres-1")
+
+    def test_docker_host_through_env(self):
+        self.assert_denied("env DOCKER_HOST=tcp://other:2375 docker run --rm eoa-app")
+
+    def test_export_docker_host(self):
+        self.assert_denied("export DOCKER_HOST=ssh://other && docker stop eoa-dev-postgres-1")
+
+    def test_docker_context_use(self):
+        self.assert_denied("docker context use other")
+
+    def test_docker_context_create(self):
+        self.assert_denied("docker context create other --docker host=ssh://other")
+
+
+class SettingsExemptionsTest(unittest.TestCase):
+    """AC3: `.agents/config.json → permission_exemptions` lists the lifted settings rules, and
+    `.claude/settings.json` no longer denies or asks for any of them."""
+
+    def test_settings_no_longer_deny_the_exempted_rules(self):
+        import json
+        root = POLICY_DIR.parents[1]
+        exemptions = json.loads((root / ".agents" / "config.json").read_text())["permission_exemptions"]
+        self.assertTrue(exemptions, "permission_exemptions is empty")
+        permissions = json.loads((root / ".claude" / "settings.json").read_text())["permissions"]
+        for rule in exemptions:
+            with self.subTest(rule=rule):
+                self.assertNotIn(rule, permissions.get("deny", []))
+                self.assertNotIn(rule, permissions.get("ask", []))
+
+
+class TemplateAllowedFormsTest(ProjectPolicyTestCase):
+    """The read forms the template allows stay allowed (plan Section 5.4, AC4's `config`)."""
+
+    def test_compose_config(self):
+        self.assert_allowed(f"{COMPOSE} config")
+
+    def test_compose_ps_and_logs(self):
+        self.assert_allowed(f"{COMPOSE} ps")
+        self.assert_allowed(f"{COMPOSE} logs --tail 50 payments")
+
+    def test_docker_build(self):
+        self.assert_allowed("docker build -t eoa-app:dev -f docker/Dockerfile .")
+
+
+if __name__ == "__main__":
+    unittest.main()
