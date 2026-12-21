@@ -15,7 +15,7 @@ Constraints this decision works within:
 - The canonical reproduction (`tests/integration/test_duplicate_repro.py`) calls `eoa.services.payments.ensure_ledger`, `charge` and `charges` in process, and must keep passing unchanged (#8, AC5).
 - The `late_commit(d)` fault (L) is cut: plan Section 10.2, cut 2, maintainer decision of 2026-12-21 (#25).
 
-Everything below is code in `src/eoa/services/contract.py` (the constants and the `Variants`, `RunConfig` and `Verdict` types), `src/eoa/services/ledger.py` and `src/eoa/services/app.py`. `tests/unit/services/test_contract.py` pins each value and checks that this ADR names it, so the two cannot drift. The interfaces live in `eoa.services` because ticket 2.1 owns that package; a later ticket imports them from there.
+Everything below is code in `src/eoa/services/contract.py` (the constants and the `Variants`, `RunConfig` and `Verdict` types), `src/eoa/services/ledger.py`, `src/eoa/services/postgres.py` and `src/eoa/services/app.py`. Only `postgres.py` imports psycopg, which needs libpq: the native CI runners have none (ticket 2.4), so every other module loads there and the unit tests run on all three classes (`tests/unit/services/test_no_libpq.py`). `tests/unit/services/test_contract.py` pins each value and checks that this ADR names it, so the two cannot drift. The interfaces live in `eoa.services` because ticket 2.1 owns that package; a later ticket imports them from there.
 
 ## Decision
 
