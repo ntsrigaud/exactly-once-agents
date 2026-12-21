@@ -20,7 +20,7 @@ The plan (Sections 4.1 and 5.3) asks for every result to come from one pinned im
 We build one image, `eoa-app`, and run it with two launchers.
 
 - **The image** (`docker/Dockerfile`), multi-stage, tagged with the commit:
-  - Base `python:3.12-slim` pinned by index digest (Python 3.12.16 on Debian trixie); Postgres 17 server and client from PGDG `trixie-pgdg` at `17.12-1.pgdg13+1`, with the PGDG key committed as `docker/pgdg-ACCC4CF8.asc` and copied into the image (buildah 1.42.1 rejects `ADD --checksum`, AC1's contingency; its sha256 and fingerprint `B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8` are checked by `docker/tests/test_dockerfile.py`) and no default cluster; `uv` 0.14.0 copied from its image by digest.
+  - Base `python:3.12-slim` pinned by index digest (Python 3.12.16 on Debian trixie); Postgres 17 server and client from PGDG `trixie-pgdg` at `17.12-1.pgdg13+1`, with the PGDG key committed as `docker/pgdg-ACCC4CF8.asc` and copied into the image (the Paddock jobs' buildah, 1.33.7 on Ubuntu 24.04, rejects `ADD --checksum`: AC1's contingency; its sha256 and fingerprint `B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8` are checked by `docker/tests/test_dockerfile.py`) and no default cluster; `uv` 0.14.0 copied from its image by digest.
   - Python dependencies from `uv.lock` with `uv sync --frozen`: `langgraph` 1.3.4, `langgraph-checkpoint-postgres` 3.3.0 (with `meteorjson` 3.13.0), and `psycopg` without its binary extra, so it loads the image's `libpq5`.
   - `uv.lock` is resolved in the image's `lock` stage (`make lock`) and copied out, so no host needs `uv`.
   - `libpq5`, which PGDG serves at its newest major, is not pinned; the build writes its resolved version, with the other pins, to `/etc/eoa/versions.json`.
@@ -31,8 +31,8 @@ We build one image, `eoa-app`, and run it with two launchers.
   - `make it-down` removes the stack with its volumes and fails while any container, network or volume of the project remains.
   - The tool services and the agent host join as services of the same shape when their code exists (tickets 1.3 and 2.x).
 - **All-in-one, in Paddock jobs** (`docker/allinone.sh`): the stack's processes in one container. It starts Postgres as a process of the container, as the current user, in a fresh cluster under a temporary directory, runs the given role (default `hello`), and stops Postgres whatever the outcome. `.github/workflows/eoa-ci.yml` builds the image with buildah on the GB10 and on the x86_64 pair, and in the GB10 job runs `sudo buildah run --isolation chroot` on the built image with `/app/docker/entrypoint.sh allinone hello`.
-- **The spike's outcome**: pending. The first run of `eoa-ci.yml` on the PR of ticket 1.1 decides it, and this section records the run before the ADR is accepted.
-- **The fallback** (plan Section 5.3), if `buildah run` cannot run the image in a default job: the job installs the same pinned Postgres packages and the same `uv.lock` into the job container itself and runs `allinone.sh` there. `versions.json` and the hello line's `launcher` field record which way each run went.
+- **The spike's outcome**: `buildah run` works, so the fallback below is not taken. In `eoa-ci.yml` run 50801781123 on the PR of ticket 1.1 (head `899d78d`), the GB10 job (Paddock, Ubuntu 24.04.5 runner image, buildah 1.33.7) built the image with `--isolation chroot --storage-driver vfs` and ran `sudo buildah run --isolation chroot --user 10001:10001` on it with `allinone hello`, which printed `"hello": "postgres reached"`, `"launcher": "allinone-buildah-run"`, `"uid": 10001` and server `17.12 (Debian 17.12-1.pgdg13+1)`.
+- **The fallback** (plan Section 5.3), kept for a runner image on which `buildah run` stops working: the job installs the same pinned Postgres packages and the same `uv.lock` into the job container itself and runs `allinone.sh` there. `versions.json` and the hello line's `launcher` field record which way each run went.
 - **`meteorjson`**: kept for `langgraph-checkpoint-postgres` 3.3.0 after the supply-chain check recorded on the PR of ticket 1.1. Its stated support ends on 2027-05-31; before then, ADR 0002 re-checks the pins and either follows the checkpointer to its next serializer or pins `langgraph-checkpoint-postgres` 3.2.0, which uses `orjson`.
 
 ## Alternatives Considered
@@ -57,7 +57,7 @@ We build one image, `eoa-app`, and run it with two launchers.
 - The vfs storage driver makes each buildah build slow, worst on the dual-core laptops.
 - `libpq5` moves with PGDG; a change shows only in `versions.json`.
 - `meteorjson` is maintained by one organisation until 2027-05-31; the pins need a re-check before that date.
-- Until the spike has run, CI's all-in-one route is unproven.
+- The all-in-one route is proven on the GB10 only; the x86_64 pair builds the image but does not run it.
 
 ## Validation
 
