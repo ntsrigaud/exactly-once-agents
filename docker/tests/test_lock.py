@@ -1,8 +1,7 @@
 """Checks of pyproject.toml and uv.lock: the LangGraph pins of ticket 1.1, AC2 (ADR 0009).
 
-`make lock` resolves uv.lock inside the image's `lock` stage, so no host needs uv;
-`uv lock --check` in the native tier of .github/workflows/eoa-ci.yml checks that the
-lock still matches pyproject.toml.
+`make lock` resolves uv.lock inside the image's `lock` stage, so no host needs uv; the image
+build of .github/workflows/eoa-ci.yml installs from it with `uv sync --frozen`.
 """
 
 import tomllib
