@@ -2,8 +2,8 @@
 
 Agents run this project's own Docker commands, `eoa-` names only (plan Section 5.4, issue #4):
 each allowed form is allowed and each other case stays denied, one test per form or case,
-the host-reaching forms of the maintainer decisions of 2026-12-21 included, with the `-v`
-source allowlist, the `--mount` types and the `docker volume create` options.
+the host-reaching forms of the maintainer decisions of 2026-12-21 included, with `-v` limited
+to named and anonymous volumes, the `--mount` types and the `docker volume create` options.
 The module loads the project file by path, never the policy's default, so the template's
 isolation of its own tests (policy_isolation.py) does not reach it.
 
@@ -440,38 +440,110 @@ class MountSourceDeniedTest(ProjectPolicyTestCase):
         self.assert_denied("docker volume create -o type=none -o o=bind -o device=etc eoa-data")
 
 
-class OwnMountsAllowedTest(ProjectPolicyTestCase):
-    """The mount sources the allowlist keeps, a named volume or a relative path inside the
-    working directory through `-v`, and the mounts with no host source, stay allowed beside
-    the denies above (maintainer decisions of 2026-12-21), one test per form. A relative bind
-    through `--mount` is denied since round 4: MountTypeDeniedTest."""
+class RelativeVolumeDeniedTest(ProjectPolicyTestCase):
+    """AC2: `-v` and `--volume` take no bind source at all, relative ones included, on
+    `docker run` and the exempt `docker compose ... run` (maintainer decision of 2026-12-21,
+    named volumes only, after review of PR #35, round 4, finding 1): a relative source
+    resolves against the shell's working directory, which a `cd`, `pushd` or `env -C` before
+    the command moves anywhere, and the policy cannot track it. One test per form; the bind
+    mounts the experiments need are declared in `deploy/compose*.yaml`."""
 
-    def test_docker_run_with_a_relative_bind(self):
-        self.assert_allowed(f"{RUN} -v ./deploy/data:/data eoa-app")
+    def test_docker_run_with_the_working_directory_slash(self):
+        self.assert_denied(f"{RUN} -v ./:/x eoa-app")
+
+    def test_compose_run_with_the_working_directory_slash(self):
+        self.assert_denied(f"{COMPOSE} run --rm -v ./:/x runner")
+
+    def test_compose_run_with_the_working_directory(self):
+        self.assert_denied(f"{COMPOSE} run --rm -v .:/x runner")
+
+    def test_docker_run_with_a_dotted_relative_bind(self):
+        self.assert_denied(f"{RUN} -v ./data:/data eoa-app")
+
+    def test_compose_run_with_a_dotted_relative_bind(self):
+        self.assert_denied(f"{COMPOSE} run --rm -v ./data:/data runner pytest")
+
+    def test_docker_run_with_a_relative_bind_without_a_dot(self):
+        self.assert_denied(f"{RUN} -v data/x:/y eoa-app")
+
+    def test_compose_run_with_a_relative_bind_without_a_dot(self):
+        self.assert_denied(f"{COMPOSE} run --rm -v data/x:/y runner")
+
+    def test_docker_run_with_long_volume_and_equals(self):
+        self.assert_denied(f"{RUN} --volume=./x:/y eoa-app")
+
+    def test_compose_run_with_long_volume_and_equals(self):
+        self.assert_denied(f"{COMPOSE} run --rm --volume=./x:/y runner")
+
+    def test_docker_run_after_cd_to_run(self):
+        self.assert_denied(f"cd /run && {RUN} -v ./:/x eoa-app")
+
+    def test_compose_run_after_cd_to_run(self):
+        self.assert_denied(f"cd /run && {COMPOSE} run --rm -v ./:/x runner")
+
+    def test_docker_run_after_cd_to_the_host_root(self):
+        self.assert_denied(f"cd / && {RUN} -v ./:/host eoa-app")
+
+    def test_compose_run_after_cd_to_the_host_root(self):
+        self.assert_denied(f"cd / && {COMPOSE} run --rm -v ./:/host runner")
+
+    def test_docker_run_after_pushd(self):
+        self.assert_denied(f"pushd /run && {RUN} -v ./:/x eoa-app")
+
+    def test_compose_run_after_pushd(self):
+        self.assert_denied(f"pushd /run && {COMPOSE} run --rm -v ./:/x runner")
+
+    def test_docker_run_through_env_chdir(self):
+        self.assert_denied("env -C /run docker run -v ./:/x eoa-app")
+
+    def test_compose_run_through_env_chdir(self):
+        self.assert_denied(f"env -C /run {COMPOSE} run --rm -v ./:/x runner")
+
+    # Allowed until round 4 (OwnMountsAllowedTest, MountRulesAllowedTest), denied since.
+
+    def test_docker_run_with_a_relative_bind_under_deploy(self):
+        self.assert_denied(f"{RUN} -v ./deploy/data:/data eoa-app")
+
+    def test_relative_path_without_a_dot(self):
+        self.assert_denied(f"{RUN} -v results/x:/x eoa-app")
+
+    def test_directory_with_a_trailing_slash(self):
+        self.assert_denied(f"{RUN} -v data/:/data:ro eoa-app")
+
+    def test_attached_relative_volume(self):
+        self.assert_denied(f"{RUN} -v./data:/data eoa-app")
+
+    def test_relative_volume_with_equals(self):
+        self.assert_denied(f"{RUN} --volume=./data:/data eoa-app")
+
+    def test_clustered_relative_volume(self):
+        self.assert_denied(f"{RUN} -itv ./data:/data eoa-app")
+
+    def test_shell_quoted_relative_volume(self):
+        self.assert_denied(f"{RUN} -v './data:/data' eoa-app")
+
+    def test_a_verbose_flag_before_a_test_node_id(self):
+        # The policy reads a container command's `-v` like Docker's: write `--verbose`.
+        self.assert_denied(f"{COMPOSE} run --rm runner pytest -v tests/unit/test_x.py::T")
+
+
+class OwnMountsAllowedTest(ProjectPolicyTestCase):
+    """The mounts with no host source, a named or anonymous volume through `-v`, a volume or
+    tmpfs through `--mount`, and `--tmpfs`, stay allowed beside the denies above (maintainer
+    decisions of 2026-12-21), one test per form. Every bind source, relative ones included,
+    is denied since round 5: RelativeVolumeDeniedTest."""
 
     def test_docker_run_with_a_named_volume(self):
         self.assert_allowed(f"{RUN} -v eoa-cache:/cache eoa-app")
 
-    def test_compose_run_with_a_relative_bind(self):
-        self.assert_allowed(f"{COMPOSE} run --rm -v ./data:/data runner pytest")
-
     def test_compose_run_with_a_named_volume(self):
         self.assert_allowed(f"{COMPOSE} run --rm -v eoa-cache:/cache runner pytest")
 
-    def test_relative_path_without_a_dot(self):
-        self.assert_allowed(f"{RUN} -v results/x:/x eoa-app")
+    def test_named_volume_read_only(self):
+        self.assert_allowed(f"{RUN} -v eoa-cache:/cache:ro eoa-app")
 
-    def test_directory_with_a_trailing_slash(self):
-        self.assert_allowed(f"{RUN} -v data/:/data:ro eoa-app")
-
-    def test_attached_relative_volume(self):
-        self.assert_allowed(f"{RUN} -v./data:/data eoa-app")
-
-    def test_relative_volume_with_equals(self):
-        self.assert_allowed(f"{RUN} --volume=./data:/data eoa-app")
-
-    def test_clustered_relative_volume(self):
-        self.assert_allowed(f"{RUN} -itv ./data:/data eoa-app")
+    def test_compose_run_with_an_anonymous_volume(self):
+        self.assert_allowed(f"{COMPOSE} run --rm -v /cache runner")
 
     def test_anonymous_volume(self):
         self.assert_allowed(f"{RUN} -v /cache eoa-app:6b2aa2a")
@@ -486,7 +558,10 @@ class OwnMountsAllowedTest(ProjectPolicyTestCase):
         self.assert_allowed(f"{RUN} --mount type=volume,source=eoa-cache,target=/cache eoa-app")
 
     def test_a_verbose_flag_in_the_container_command(self):
-        self.assert_allowed(f"{COMPOSE} run --rm runner pytest -v tests/unit/test_x.py::T")
+        self.assert_allowed(f"{COMPOSE} run --rm runner pytest -v tests/unit/test_x.py")
+
+    def test_a_long_verbose_flag_before_a_test_node_id(self):
+        self.assert_allowed(f"{COMPOSE} run --rm runner pytest --verbose tests/unit/test_x.py::T")
 
 
 class MountTypeDeniedTest(ProjectPolicyTestCase):
@@ -617,17 +692,11 @@ class MountRulesAllowedTest(ProjectPolicyTestCase):
     def test_compose_stop(self):
         self.assert_allowed(f"{COMPOSE} stop payments")
 
-    def test_relative_bind(self):
-        self.assert_allowed(f"{RUN} -v ./data:/data eoa-app")
-
     def test_named_volume(self):
         self.assert_allowed(f"{RUN} -v eoa-cache:/cache eoa-app")
 
     def test_anonymous_volume(self):
         self.assert_allowed(f"{RUN} -v /cache eoa-app")
-
-    def test_shell_quoted_plain_volume(self):
-        self.assert_allowed(f"{RUN} -v './data:/data' eoa-app")
 
     def test_mount_named_volume(self):
         self.assert_allowed(f"{RUN} --mount type=volume,source=eoa-cache,target=/c eoa-app")
