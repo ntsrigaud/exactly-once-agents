@@ -2,7 +2,10 @@ name: eoa CI
 
 # The project's own tiers (ADR 0009; plan Section 5.5). The template's ci.yml, which is
 # template-owned and never edited, runs the Quality Gate; this workflow adds:
-#   native  the static and unit checks, with no container, on the three runner classes
+#   native  with no container, on the three runner classes, in the locked environment of a
+#           pinned uv: the static checks of docker/tests, then ruff and mypy (the entrypoint's
+#           `check` role), then pytest on tests/unit and tests/property (its `unit` role);
+#           `make check` and `make unit` run the same roles inside eoa-app (ticket 2.4)
 #   image   eoa-app built with buildah on the two Linux classes; in the GB10 job, the
 #           all-in-one hello-world run inside the built image with `buildah run` (the spike of
 #           ticket 1.1, AC5)
@@ -25,93 +28,80 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  native-linux:
+  native:
     name: native ${{ matrix.variable }}
     strategy:
       fail-fast: false
       matrix:
-        variable: [CI_RUNS_ON, AMD64_RUNS_ON]
+        variable: [CI_RUNS_ON, AMD64_RUNS_ON, MACOS_RUNS_ON]
     runs-on: ${{ fromJSON(vars[matrix.variable]) }}
     timeout-minutes: 20
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # The runner image's own archive, as scripts/ci_tools.sh installs the gate's tools.
-      - name: Install the native tier's tools
+      # A Linux job's container lacks make and perhaps curl: the runner image's own archive,
+      # as scripts/ci_tools.sh installs the gate's tools. The Mac has both.
+      - name: Install make, git and curl
+        if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          bash scripts/ci_tools.sh python3 make git
-          python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'
-          if ! python3 -c 'import yaml' 2> /dev/null; then
-            sudo apt-get update
-            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-yaml
-          fi
-          python3 --version
-
-      - name: Static checks of the image, lock, stack, Makefile and workflow
-        run: make docker-test
-
-  native-macos:
-    name: native MACOS_RUNS_ON
-    runs-on: ${{ fromJSON(vars.MACOS_RUNS_ON) }}
-    timeout-minutes: 20
-    steps:
-      - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          bash scripts/ci_tools.sh make git curl
 
       # Python 3.12 from uv, not actions/setup-python: that action serves GitHub-hosted runners
-      # only (template ADR 0044) and on this Mac cannot create /Users/runner, while the host's
-      # python3 is not 3.12. The uv 0.14.0 release archive is pinned by its sha256; uv then
-      # installs its managed CPython 3.12, which it checks against the hashes it carries.
+      # only (template ADR 0044) and on the Mac cannot create /Users/runner, while no host's
+      # python3 is sure to be 3.12. The uv 0.14.0 release archive of each class is pinned by the
+      # sha256 the release publishes; uv then installs its managed CPython 3.12, which it checks
+      # against the hashes it carries, and the dependencies and dev group of uv.lock, which it
+      # checks against the lock's hashes (`--frozen`: the lock as committed, never re-resolved).
       # Everything lands in RUNNER_TEMP, which the job's end removes.
-      - name: Set up Python 3.12 with uv
+      - name: Set up Python 3.12 and the locked dependencies with uv
         run: |
           set -euo pipefail
-          case "${RUNNER_ARCH}" in
-            ARM64)
+          case "${RUNNER_OS}-${RUNNER_ARCH}" in
+            Linux-ARM64)
+              target=aarch64-unknown-linux-gnu
+              sha256=8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef ;;
+            Linux-X64)
+              target=x86_64-unknown-linux-gnu
+              sha256=5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9 ;;
+            macOS-ARM64)
               target=aarch64-apple-darwin
               sha256=9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1 ;;
-            X64)
+            macOS-X64)
               target=x86_64-apple-darwin
               sha256=07fdb9ee2c47f75a690aa112499a47795d16f4d4c6003e1fb039d129a7f75f45 ;;
             *)
-              echo "::error::no pinned uv for RUNNER_ARCH=${RUNNER_ARCH}"
+              echo "::error::no pinned uv for ${RUNNER_OS}-${RUNNER_ARCH}"
               exit 1 ;;
           esac
           archive="${RUNNER_TEMP}/uv-${target}.tar.gz"
           curl -fsSL --proto '=https' -o "${archive}" \
             "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-${target}.tar.gz"
-          echo "${sha256}  ${archive}" | shasum -a 256 -c -
+          if command -v sha256sum > /dev/null; then
+            echo "${sha256}  ${archive}" | sha256sum -c -
+          else
+            echo "${sha256}  ${archive}" | shasum -a 256 -c -
+          fi
           mkdir -p "${RUNNER_TEMP}/uv"
           tar -xzf "${archive}" -C "${RUNNER_TEMP}/uv" --strip-components 1
-          export UV_CACHE_DIR="${RUNNER_TEMP}/uv-cache" UV_PYTHON_INSTALL_DIR="${RUNNER_TEMP}/uv-python"
+          export UV_CACHE_DIR="${RUNNER_TEMP}/uv-cache" \
+            UV_PYTHON_INSTALL_DIR="${RUNNER_TEMP}/uv-python" \
+            UV_PROJECT_ENVIRONMENT="${RUNNER_TEMP}/venv"
           "${RUNNER_TEMP}/uv/uv" --version
-          "${RUNNER_TEMP}/uv/uv" venv --python 3.12 --python-preference only-managed \
-            "${RUNNER_TEMP}/venv"
-          echo "${RUNNER_TEMP}/venv/bin" >> "${GITHUB_PATH}"
+          "${RUNNER_TEMP}/uv/uv" sync --frozen --python 3.12 --python-preference only-managed
+          echo "${UV_PROJECT_ENVIRONMENT}/bin" >> "${GITHUB_PATH}"
           echo "UV_CACHE_DIR=${UV_CACHE_DIR}" >> "${GITHUB_ENV}"
-
-      # PyYAML at the version and wheel hashes of uv.lock, nothing else.
-      - name: Install the native tier's tools
-        run: |
-          set -euo pipefail
-          command -v make
-          python3 -c 'import sys; print(sys.version); sys.exit(sys.version_info[:2] != (3, 12))'
-          python - > "${RUNNER_TEMP}/native-requirements.txt" << 'PY'
-          import tomllib
-          with open("uv.lock", "rb") as lock_file:
-              lock = tomllib.load(lock_file)
-          package = next(p for p in lock["package"] if p["name"] == "pyyaml")
-          hashes = " ".join(f"--hash={wheel['hash']}" for wheel in package["wheels"])
-          print(f"pyyaml=={package['version']} {hashes}")
-          PY
-          "${RUNNER_TEMP}/uv/uv" pip install --python "${RUNNER_TEMP}/venv/bin/python" \
-            --only-binary :all: --require-hashes -r "${RUNNER_TEMP}/native-requirements.txt"
-          python3 -c 'import yaml; print("PyYAML", yaml.__version__)'
+          "${UV_PROJECT_ENVIRONMENT}/bin/python" -c 'import sys; print(sys.version); sys.exit(sys.version_info[:2] != (3, 12))'
 
       - name: Static checks of the image, lock, stack, Makefile and workflow
         run: make docker-test
+
+      - name: Lint and type-check (ruff, mypy)
+        run: bash docker/entrypoint.sh check
+
+      - name: Unit and property tests (pytest)
+        run: bash docker/entrypoint.sh unit
 
   image:
     name: image ${{ matrix.arch }}
