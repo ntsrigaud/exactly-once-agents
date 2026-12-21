@@ -18,7 +18,7 @@
 # skips it too (#1462). Never set either by hand.
 # =============================================================================
 
-.PHONY: help lint test docker-test lock image image-check it-up it-down it
+.PHONY: help lint test docker-test lock image image-check unit check it-up it-down it
 
 # eoa-app and its Compose stack (ADR 0009). Every Compose command names an `eoa-` project and
 # deploy/compose.yaml, the one form the command policy exempts (ADR 0003). The image is tagged
@@ -48,6 +48,8 @@ help:
 	@echo "  lock         Resolve uv.lock from pyproject.toml in the image's lock stage (no host uv)"
 	@echo "  image        Build eoa-app:<commit> (EOA_TAG) from docker/Dockerfile"
 	@echo "  image-check  Print versions.json and run the all-in-one hello-world in the built image"
+	@echo "  unit         Build the image, then pytest tests/unit and tests/property inside it"
+	@echo "  check        Build the image, then ruff on src and tests and mypy on src/eoa inside it"
 	@echo "  it-up        Build the image, start the stack eoa-it-<IT_ID> and wait until it is healthy"
 	@echo "  it           it-up, the integration run in the runner, then it-down whatever the outcome"
 	@echo "  it-down      Remove the stack with its volumes, then fail on any leftover"
@@ -82,6 +84,18 @@ image:
 image-check:
 	docker run --rm --read-only --tmpfs /tmp --cap-drop ALL eoa-app:$(EOA_TAG) versions
 	docker run --rm --read-only --tmpfs /tmp --cap-drop ALL eoa-app:$(EOA_TAG) allinone hello
+
+# The native tier (ticket 2.4) inside eoa-app, built from this tree, so no host needs uv, ruff,
+# mypy or pytest: the entrypoint's `unit` and `check` roles, the commands the native CI jobs run
+# on the runner. `docker run --rm` (a form the template allows, ADR 0003) leaves no container,
+# and the run has no network and no host mount.
+NATIVE_RUN := docker run --rm --read-only --tmpfs /tmp --cap-drop ALL --network none
+
+unit: image
+	$(NATIVE_RUN) eoa-app:$(EOA_TAG) unit
+
+check: image
+	$(NATIVE_RUN) eoa-app:$(EOA_TAG) check
 
 it-up: image
 	$(IT_UP)
