@@ -1,13 +1,15 @@
 # 0004: Self-Hosted Runner Classes on Four Paddock Hosts
 
 **Date**: 2026-12-18
-**Status**: Proposed
+**Status**: Accepted
 
 ## Context
 
 The experiment matrix takes hours per architecture, and every PR runs native, image-build and integration tiers on two CPU architectures. Hosted runners bill minutes for a private repository and offer no arm64 host of the kind the record needs. The maintainer runs Paddock (`ntsrigaud/paddock`), a self-hosted runner manager, on four machines that already serve other repositories. Paddock registers single-use (JIT) runners only for queued jobs, as one system user per subscription, and serves private repositories only (its contract C8).
 
 A Linux Paddock job runs in a fresh rootless Podman container of the runner image: `sudo` inside, no Docker socket, no nested container; images build only with `sudo buildah build --isolation chroot --storage-driver vfs` (paddock ADR 0037). A macOS job runs as the subscription's hidden user, with the host's tools and no container.
+
+The maintainer accepted this decision on 2026-12-21 with the approving review of PR #34 (https://github.com/ntsrigaud/exactly-once-agents/pull/34#pullrequestreview-6434130651).
 
 ## Decision
 
