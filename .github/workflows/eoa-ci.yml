@@ -1,0 +1,134 @@
+name: eoa CI
+
+# The project's own tiers (ADR 0009; plan Section 5.5). The template's ci.yml, which is
+# template-owned and never edited, runs the Quality Gate; this workflow adds:
+#   native  the static and unit checks, with no container, on the three runner classes
+#   image   eoa-app built with buildah on the two Linux classes; in the GB10 job, the
+#           all-in-one hello-world run inside the built image with `buildah run` (the spike of
+#           ticket 1.1, AC5)
+# Every job reads its runner from a repository variable (ADR 0004). There is no fallback to a
+# GitHub-hosted runner: an unset variable fails its job. A Linux job runs in a fresh rootless
+# Podman container with sudo and no Docker socket, so images build and run only with
+# `sudo buildah --isolation chroot --storage-driver vfs` (paddock ADR 0037).
+
+on:
+  pull_request:
+  push:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eoa-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-linux:
+    name: native ${{ matrix.variable }}
+    strategy:
+      fail-fast: false
+      matrix:
+        variable: [CI_RUNS_ON, AMD64_RUNS_ON]
+    runs-on: ${{ fromJSON(vars[matrix.variable]) }}
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The runner image's own archive, as scripts/ci_tools.sh installs the gate's tools.
+      - name: Install the native tier's tools
+        run: |
+          set -euo pipefail
+          bash scripts/ci_tools.sh python3 make git
+          python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'
+          if ! python3 -c 'import yaml' 2> /dev/null; then
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-yaml
+          fi
+          python3 --version
+
+      - name: Static checks of the image, lock, stack, Makefile and workflow
+        run: make docker-test
+
+  native-macos:
+    name: native MACOS_RUNS_ON
+    runs-on: ${{ fromJSON(vars.MACOS_RUNS_ON) }}
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+
+      # PyYAML at the version and wheel hashes of uv.lock, nothing else.
+      - name: Install the native tier's tools
+        run: |
+          set -euo pipefail
+          command -v make
+          python - > "${RUNNER_TEMP}/native-requirements.txt" << 'PY'
+          import tomllib
+          with open("uv.lock", "rb") as lock_file:
+              lock = tomllib.load(lock_file)
+          package = next(p for p in lock["package"] if p["name"] == "pyyaml")
+          hashes = " ".join(f"--hash={wheel['hash']}" for wheel in package["wheels"])
+          print(f"pyyaml=={package['version']} {hashes}")
+          PY
+          python -m pip install --only-binary=:all: --require-hashes \
+            -r "${RUNNER_TEMP}/native-requirements.txt"
+          python --version
+
+      - name: Static checks of the image, lock, stack, Makefile and workflow
+        run: make docker-test
+
+  image:
+    name: image ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            variable: BUILD_RUNS_ON
+          - arch: amd64
+            variable: AMD64_RUNS_ON
+    runs-on: ${{ fromJSON(vars[matrix.variable]) }}
+    timeout-minutes: 120
+    env:
+      IMAGE: localhost/eoa-app:${{ github.sha }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install buildah
+        run: |
+          set -euo pipefail
+          if ! command -v buildah > /dev/null; then
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends buildah
+          fi
+          sudo buildah version
+          . /etc/os-release && echo "runner image: ${PRETTY_NAME}"
+
+      - name: Build eoa-app
+        run: |
+          set -euo pipefail
+          sudo buildah build --isolation chroot --storage-driver vfs --layers=false --ignorefile docker/Dockerfile.dockerignore -f docker/Dockerfile -t "${IMAGE}" .
+
+      - name: Record versions.json
+        run: |
+          set -euo pipefail
+          container="$(sudo buildah from --storage-driver vfs "${IMAGE}")"
+          echo "container=${container}" >> "${GITHUB_ENV}"
+          sudo buildah run --isolation chroot --storage-driver vfs "${container}" -- cat /etc/eoa/versions.json
+
+      # Spike (ticket 1.1, AC5): run the image's all-in-one launcher inside the built image,
+      # as UID 10001, and reach its Postgres with the hello-world run.
+      - name: All-in-one hello-world with buildah run (spike)
+        if: matrix.arch == 'arm64'
+        run: |
+          set -euo pipefail
+          sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- /usr/bin/env EOA_LAUNCHER=allinone-buildah-run /app/docker/entrypoint.sh allinone hello
