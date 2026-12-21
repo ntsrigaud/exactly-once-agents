@@ -87,7 +87,8 @@ class DockerfilePins(unittest.TestCase):
         self.assertIn('"postgresql-client-${PG_MAJOR}=${PG_VERSION}"', self.text)
 
     def test_pgdg_key_is_committed_and_copied(self):
-        # buildah 1.42.1 rejects `ADD --checksum` (AC1's contingency), so the key is committed.
+        # The runner's buildah 1.33.7 (Ubuntu 24.04) rejects `ADD --checksum` (AC1's
+        # contingency, ADR 0009), so the key is committed.
         self.assertFalse([line for line in self.instructions if line.startswith("ADD ")])
         self.assertIn(f"COPY docker/{PGDG_KEY.name} {PGDG_KEY_TARGET}", self.instructions)
         self.assertIn(f"chmod 0644 {PGDG_KEY_TARGET}", self.text)
@@ -97,6 +98,14 @@ class DockerfilePins(unittest.TestCase):
         data = PGDG_KEY.read_bytes()
         self.assertEqual(hashlib.sha256(data).hexdigest(), PGDG_KEY_SHA256)
         self.assertEqual(primary_key_fingerprint(data.decode("ascii")), PGDG_KEY_FINGERPRINT)
+
+    def test_comments_name_the_runner_buildah_of_adr_0009(self):
+        # ADR 0009: the Paddock runner builds with buildah 1.33.7 on Ubuntu 24.04.
+        for path in (DOCKERFILE, Path(__file__)):
+            with self.subTest(path=path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertNotRegex(text, r"buildah 1\.4\d")
+                self.assertIn("buildah 1.33.7", text)
 
     def test_default_cluster_is_disabled(self):
         self.assertIn("create_main_cluster = false", self.text)
