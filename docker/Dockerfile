@@ -65,6 +65,7 @@ RUN set -eux; \
       --shell /usr/sbin/nologin eoa
 
 ENV EOA_BASE_IMAGE=${PYTHON_IMAGE} \
+    EOA_PG_MAJOR=${PG_MAJOR} \
     PATH=/usr/lib/postgresql/${PG_MAJOR}/bin:${PATH}
 
 # app: the locked environment and the project's files.
