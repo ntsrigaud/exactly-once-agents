@@ -5,3 +5,4 @@ This project's own decisions. Template decisions live in `.agents/decisions/`, a
 | # | Title | Status | Date |
 |---|---|---|---|
 | 0001 | [MVP Scope, Template Version and Delivery Mode](./0001-mvp-scope-and-delivery.md) | Accepted | 2026-12-18 |
+| 0004 | [Self-Hosted Runner Classes on Four Paddock Hosts](./0004-self-hosted-runner-classes.md) | Proposed | 2026-12-18 |
