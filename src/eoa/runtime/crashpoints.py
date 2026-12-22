@@ -25,8 +25,10 @@ checkpoint is saved (T2, T4), or until the node's writes are (T5), and only then
 of a cell takes the same path (plan Section 4.1, rule 4). The wait delays the crash only; the
 node has still not returned, and its checkpoint is still unsaved. For the same reason, under
 `async` the next node would start while a tool node's checkpoint is still being saved in the
-background: while the worker is to die at T5 or T6, the run's stream holds the loop at that
-checkpoint until its save has passed both crossings, so nothing after the node runs first.
+background: when the worker dies at T5 or T6, the run's stream holds the loop at that checkpoint
+until its save has passed both crossings. When the save died at one of them instead, the loop's
+thread dies there too, as the save thread's SIGKILL may not have landed yet: nothing after the
+node runs before the crash.
 """
 
 from __future__ import annotations
@@ -60,9 +62,17 @@ PULL = "__pregel_pull"
 
 Die = Callable[[str, str, int], None]
 
+# Taken by the first thread that dies and never released: the crash is reported once.
+_DYING = threading.Lock()
+
 
 def crash(point: str, node: str, occurrence: int) -> None:
-    """Die here: report the crossing on stdout as one JSON line, then SIGKILL this process."""
+    """Die here: report the crossing on stdout as one JSON line, then SIGKILL this process.
+
+    A second thread that dies while the first one's SIGKILL lands (`CrashPoints.die_again`)
+    blocks here until it lands, so the supervisor reads one whole report.
+    """
+    _DYING.acquire()
     print(json.dumps({"crashpoint": point, "node": node, "occurrence": occurrence}), flush=True)
     sys.stderr.flush()
     os.kill(os.getpid(), signal.SIGKILL)
@@ -85,10 +95,16 @@ class CrashPoints:
         self.crossings: Counter[str] = Counter()
         self.fired: tuple[str, str, int] | None = None
 
-    def pending(self, points: Sequence[str]) -> bool:
-        """Whether this worker is still to die at one of `points`."""
+    def dies_at(self, points: Sequence[str]) -> bool:
+        """Whether this worker is to die, or has died, at one of `points`."""
+        return self.armed and self.fault in points
+
+    def die_again(self) -> None:
+        """Die where this worker already died, from another thread that must not go on."""
         with self._lock:
-            return self.armed and self.fired is None and self.fault in points
+            fired = self.fired
+        if fired is not None:
+            self._die(*fired)
 
     def fires_next(self, point: str) -> bool:
         """Whether the next crossing of `point` is the one that dies."""
@@ -208,14 +224,15 @@ class Placement:
         """One item of the run's stream (`tasks` and `checkpoints` modes).
 
         Under `exit` it places T5 and T6. Under `async` the next node would start while the
-        super-step checkpoint is still being saved, so while this worker is to die at T5 or T6
-        the stream holds the loop at each tool node's checkpoint until its save has passed
-        both crossings: nothing after the node runs before the crash.
+        super-step checkpoint is still being saved, so when this worker dies at T5 or T6 the
+        stream holds the loop at each tool node's checkpoint until its save has passed both
+        crossings; when the save died there instead, the loop's thread dies too, as the SIGKILL
+        may not have landed yet: nothing after the node runs before the crash.
         """
         if not isinstance(payload, Mapping):
             return
         if self.durability != "exit":
-            if mode == "checkpoints" and self.points.pending(("T5", "T6")):
+            if mode == "checkpoints" and self.points.dies_at(("T5", "T6")):
                 node = self._tool_node(payload.get("metadata"))
                 checkpoint_id = payload.get("config", {}).get("configurable", {}).get(
                     "checkpoint_id")
@@ -223,6 +240,9 @@ class Placement:
                     self._wait(lambda: (checkpoint_id in self._closed
                                         or self.points.fired is not None),
                                f"the checkpoint after {node}")
+                    if checkpoint_id not in self._closed:
+                        # The save died at T5 or T6; its SIGKILL may not have landed yet.
+                        self.points.die_again()
             return
         if mode == "tasks" and "result" in payload and payload.get("error") is None:
             node = payload.get("name")
