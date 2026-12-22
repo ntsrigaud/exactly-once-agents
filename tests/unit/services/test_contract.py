@@ -209,10 +209,11 @@ def test_adr_0005_records_every_frozen_value() -> None:
     assert not missing, missing
 
 
-def test_adr_0005_is_proposed_and_indexed() -> None:
-    assert "\n**Status**: Proposed\n" in adr_0005()
+def test_adr_0005_is_accepted_and_indexed() -> None:
+    assert "\n**Status**: Accepted\n" in adr_0005()
     index = (ADR_DIR / "README.md").read_text(encoding="utf-8")
-    assert "| 0005 | [" in index
+    row = next(line for line in index.splitlines() if line.startswith("| 0005 | ["))
+    assert "| Accepted |" in row
 
 
 def test_service_url_fails_without_an_address() -> None:
