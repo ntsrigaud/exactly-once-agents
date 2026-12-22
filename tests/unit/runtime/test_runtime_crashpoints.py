@@ -18,7 +18,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import ChannelVersions, Checkpoint, CheckpointMetadata
 from langgraph.checkpoint.memory import InMemorySaver
 
-from eoa.runtime.crashpoints import TOOL_NODES, CrashPointSaver, CrashPoints
+from eoa.runtime.crashpoints import TOOL_NODES, CrashPoints, CrashPointSaver
 from eoa.runtime.worker import run
 from eoa.services.contract import RunConfig
 from eoa.workloads import w1
