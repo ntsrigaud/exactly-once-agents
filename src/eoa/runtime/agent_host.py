@@ -184,7 +184,8 @@ def _stop(signum: int, frame: FrameType | None) -> None:
     raise SystemExit(0)
 
 
-def serve(env: Mapping[str, str]) -> None:
+def serve(env: Mapping[str, str], *, argv: supervisor.WorkerArgv = supervisor.worker_argv) -> None:
+    """Serve until SIGTERM; `argv` is the command of a run's worker, as for `AgentHost`."""
     dsn = env.get("EOA_PG_DSN")
     if not dsn:
         raise SystemExit("agent-host: EOA_PG_DSN must name the checkpointer's Postgres database")
@@ -194,7 +195,9 @@ def serve(env: Mapping[str, str]) -> None:
     setup(dsn)
     host = env.get("EOA_AGENT_HOST_HOST") or "127.0.0.1"
     state = Path(env.get("EOA_AGENT_HOST_DIR") or STATE_DIR)
-    agent = AgentHost(state, env, max_runs=int(env.get("EOA_AGENT_HOST_RUNS") or MAX_RUNS))
+    agent = AgentHost(
+        state, env, argv=argv, max_runs=int(env.get("EOA_AGENT_HOST_RUNS") or MAX_RUNS)
+    )
     server = make_server(host, port(env), agent)
     signal.signal(signal.SIGTERM, _stop)
     print(
