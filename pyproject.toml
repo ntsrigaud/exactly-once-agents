@@ -39,6 +39,25 @@ package = false
 pythonpath = ["src"]
 addopts = "-p no:cacheprovider"
 
+# Coverage of the `unit` role (ADR 0010): pytest-cov measures the lines and branches of eoa
+# over every suite the role runs, then `coverage report` fails under fail_under, which equals
+# coverage_threshold in .agents/config.json (docker/tests/test_entrypoint.py checks both).
+[tool.coverage.run]
+source = ["eoa"]
+branch = true
+omit = [
+    # Imports psycopg, which needs libpq: the unit tests run natively without it and must not
+    # import this module (tests/unit/services/test_no_libpq.py); tests/integration covers it.
+    "src/eoa/services/postgres.py",
+    # Imports psycopg, as above (tests/unit/runtime/test_runtime_no_libpq.py).
+    "src/eoa/runtime/postgres.py",
+]
+
+[tool.coverage.report]
+fail_under = 85
+show_missing = true
+skip_covered = true
+
 # The native tier (ticket 2.4): `docker/entrypoint.sh check` runs `ruff check src tests`, then
 # `mypy` on the files below; `make check` runs it inside eoa-app, the native CI jobs on the runner.
 [tool.ruff]
