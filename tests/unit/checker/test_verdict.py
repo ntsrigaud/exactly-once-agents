@@ -227,6 +227,13 @@ def test_events_without_a_start_or_an_end_cannot_be_judged(
         judge(make_run(events=events))
 
 
+def test_a_config_that_is_not_a_run_config_cannot_be_judged(make_run: MakeRun) -> None:
+    run = make_run()
+    (run / "config.json").write_text('{"run_id": "r-1"}', encoding="utf-8")
+    with pytest.raises(ValueError, match=r"config\.json"):
+        judge(run)
+
+
 def test_a_ledger_row_of_another_run_cannot_be_judged(make_run: MakeRun) -> None:
     run = make_run()
     with (run / "ledger.csv").open("a", encoding="utf-8", newline="") as out:
