@@ -505,6 +505,52 @@ class RunnerRole(AppTree):
         self.assertIn("runner", result.stderr)
 
 
+class MatrixRole(AppTree):
+    """`matrix <name> [options]`: the harness of ticket 3.2, `python -m eoa.harness matrix`.
+
+    `make matrix` and `make cell` run it in the Compose stack's runner; `allinone matrix` runs it
+    beside the stack's processes (docker/allinone.sh). The harness itself refuses to run
+    without EOA_GIT_SHA (tests/unit/harness/test_run.py)."""
+
+    def setUp(self):
+        super().setUp()
+        self.stub_python(STUB)
+
+    def test_matrix_runs_the_harness_with_its_arguments(self):
+        result, calls = self.run_role("matrix", "smoke", "--shard", "3/8", "--prefix", "p1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["-m eoa.harness matrix smoke --shard 3/8 --prefix p1"])
+
+    def test_matrix_forwards_a_cell(self):
+        result, calls = self.run_role("matrix", "baseline", "--cell", "sync/none/T4")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["-m eoa.harness matrix baseline --cell sync/none/T4"])
+
+    def test_matrix_needs_the_name_of_a_matrix(self):
+        result, calls = self.run_role("matrix")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("matrix needs", result.stderr)
+        self.assertEqual(calls, [])
+
+    def test_matrix_returns_the_harness_status(self):
+        # 1: a run off its cell's expectation; 2: the shard could not be run.
+        for status in (1, 2):
+            with self.subTest(status=status):
+                self.stub_python(f"#!/bin/sh\nexit {status}\n")
+                result, _ = self.run_role("matrix", "smoke")
+                self.assertEqual(result.returncode, status)
+
+    def test_the_roles_named_for_an_unknown_role_include_matrix(self):
+        result, _ = self.run_role("no-such-role")
+        self.assertEqual(result.returncode, 64)
+        self.assertRegex(result.stderr, r"\(.*\bmatrix\b.*\)")
+
+    def test_the_header_describes_the_matrix_role(self):
+        header = ENTRYPOINT.read_text(encoding="utf-8").split("set -euo pipefail")[0]
+        self.assertRegex(header, r"(?m)^#   matrix <name> ")
+        self.assertIn("EOA_GIT_SHA", header)
+
+
 class ItRole(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
