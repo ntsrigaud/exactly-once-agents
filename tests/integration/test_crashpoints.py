@@ -74,12 +74,21 @@ def run_worker(config: RunConfig, attempt: int) -> subprocess.CompletedProcess[s
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(SRC)] + ([path] if path else []))}
     return subprocess.run(
         [sys.executable, "-m", "eoa.runtime.worker", json.dumps(config.to_json()), str(attempt)],
-        capture_output=True, text=True, timeout=WORKER_TIMEOUT_S, check=False, env=env)
+        capture_output=True,
+        text=True,
+        timeout=WORKER_TIMEOUT_S,
+        check=False,
+        env=env,
+    )
 
 
 def new_config(durability: str, fault: str, occurrence: int = 1) -> RunConfig:
-    return RunConfig(run_id=f"cp-{fault}-{durability}-{uuid.uuid4().hex[:10]}",
-                     durability=durability, fault=fault, occurrence=occurrence)
+    return RunConfig(
+        run_id=f"cp-{fault}-{durability}-{uuid.uuid4().hex[:10]}",
+        durability=durability,
+        fault=fault,
+        occurrence=occurrence,
+    )
 
 
 def effects(dsn: str, run_id: str) -> tuple[int, int]:
@@ -90,14 +99,19 @@ def checkpoint_steps(dsn: str, run_id: str) -> list[int]:
     with psycopg.connect(dsn, autocommit=True) as conn:
         rows = conn.execute(
             "SELECT (metadata->>'step')::int FROM checkpoints"
-            " WHERE thread_id = %s AND checkpoint_ns = '' ORDER BY 1", (run_id,)).fetchall()
+            " WHERE thread_id = %s AND checkpoint_ns = '' ORDER BY 1",
+            (run_id,),
+        ).fetchall()
     return [step for (step,) in rows]
 
 
 def saved_write_channels(dsn: str, run_id: str) -> set[str]:
     with psycopg.connect(dsn, autocommit=True) as conn:
-        rows = conn.execute("SELECT DISTINCT channel FROM checkpoint_writes"
-                            " WHERE thread_id = %s AND checkpoint_ns = ''", (run_id,)).fetchall()
+        rows = conn.execute(
+            "SELECT DISTINCT channel FROM checkpoint_writes"
+            " WHERE thread_id = %s AND checkpoint_ns = ''",
+            (run_id,),
+        ).fetchall()
     return {channel for (channel,) in rows}
 
 
@@ -119,9 +133,9 @@ def crash(dsn: str, config: RunConfig) -> dict[str, Any]:
 @pytest.mark.parametrize("durability", ["exit", "async", "sync"])
 @pytest.mark.parametrize("occurrence", [1, 2])
 @pytest.mark.parametrize("point", ["T2", "T4", "T5", "T6"])
-def test_ac1_the_worker_dies_at_its_crash_point_and_only_there(dsn: str, point: str,
-                                                                occurrence: int,
-                                                                durability: str) -> None:
+def test_ac1_the_worker_dies_at_its_crash_point_and_only_there(
+    dsn: str, point: str, occurrence: int, durability: str
+) -> None:
     config = new_config(durability, point, occurrence)
     node = NODES[occurrence]
     report = crash(dsn, config)
@@ -164,8 +178,9 @@ def test_ac1_a_run_without_a_worker_fault_never_dies(dsn: str, fault: str) -> No
 
 
 @pytest.mark.parametrize("durability", ["async", "sync"])
-def test_ac2_under_async_and_sync_attempt_1_resumes_with_invoke_none(dsn: str,
-                                                                     durability: str) -> None:
+def test_ac2_under_async_and_sync_attempt_1_resumes_with_invoke_none(
+    dsn: str, durability: str
+) -> None:
     config = new_config(durability, "T4")
     crash(dsn, config)
     assert checkpoint_steps(dsn, config.run_id) == [-1, 0, 1]
@@ -187,8 +202,7 @@ def test_ac2_under_exit_attempt_1_resubmits_the_input_on_the_same_thread(dsn: st
     with PostgresSaver.from_conn_string(dsn) as saver:
         graph = w1.build(model, tools).compile(checkpointer=saver)
         with pytest.raises(EmptyInputError):
-            graph.invoke(None, {"configurable": {"thread_id": config.run_id}},
-                         durability="exit")
+            graph.invoke(None, {"configurable": {"thread_id": config.run_id}}, durability="exit")
     resubmitted = run_worker(config, 1)
     assert resubmitted.returncode == 0, resubmitted.stderr
     final = last_json(resubmitted.stdout)
