@@ -69,11 +69,17 @@ def _json(status: int, data: Any) -> Reply:
 class AgentHost:
     """What the agent host does for each request, apart from HTTP."""
 
-    def __init__(self, state_dir: Path, env: Mapping[str, str], *,
-                 argv: supervisor.WorkerArgv = supervisor.worker_argv,
-                 services: Callable[[], dict[str, str]] | None = None,
-                 max_runs: int = MAX_RUNS, max_restarts: int = supervisor.MAX_RESTARTS,
-                 timeout_s: float = supervisor.WORKER_TIMEOUT_S) -> None:
+    def __init__(
+        self,
+        state_dir: Path,
+        env: Mapping[str, str],
+        *,
+        argv: supervisor.WorkerArgv = supervisor.worker_argv,
+        services: Callable[[], dict[str, str]] | None = None,
+        max_runs: int = MAX_RUNS,
+        max_restarts: int = supervisor.MAX_RESTARTS,
+        timeout_s: float = supervisor.WORKER_TIMEOUT_S,
+    ) -> None:
         self.state_dir = state_dir
         self.env = dict(env)
         self.argv = argv
@@ -95,8 +101,10 @@ class AgentHost:
     def health(self) -> Reply:
         services = self.services()
         ok = all(status == "ok" for status in services.values())
-        return _json(200 if ok else 503, {"service": SERVICE, "status": "ok" if ok else "down",
-                                          "services": services})
+        return _json(
+            200 if ok else 503,
+            {"service": SERVICE, "status": "ok" if ok else "down", "services": services},
+        )
 
     def run(self, body: bytes) -> Reply:
         try:
@@ -112,10 +120,16 @@ class AgentHost:
             self._started.add(config.run_id)
         with self._slots:
             events = supervisor.Events(self.events_path(config.run_id), config.run_id)
-            outcome = supervisor.supervise(config, events, self.state_dir / "workers",
-                                           self.env, argv=self.argv,
-                                           max_restarts=self.max_restarts,
-                                           timeout_s=self.timeout_s, workers=self._workers)
+            outcome = supervisor.supervise(
+                config,
+                events,
+                self.state_dir / "workers",
+                self.env,
+                argv=self.argv,
+                max_restarts=self.max_restarts,
+                timeout_s=self.timeout_s,
+                workers=self._workers,
+            )
         return _json(200, outcome.to_json())
 
     def events(self, run_id: str) -> Reply:
@@ -183,8 +197,9 @@ def serve(env: Mapping[str, str]) -> None:
     agent = AgentHost(state, env, max_runs=int(env.get("EOA_AGENT_HOST_RUNS") or MAX_RUNS))
     server = make_server(host, port(env), agent)
     signal.signal(signal.SIGTERM, _stop)
-    print(json.dumps({"service": SERVICE, "host": host, "port": server.server_address[1]}),
-          flush=True)
+    print(
+        json.dumps({"service": SERVICE, "host": host, "port": server.server_address[1]}), flush=True
+    )
     try:
         server.serve_forever()
     finally:
@@ -219,8 +234,7 @@ def main(argv: Sequence[str]) -> int:
         from eoa.runtime import launch
 
         return launch.main(argv[1:])
-    print("usage: python -m eoa.runtime.agent_host [health | launch <command...>]",
-          file=sys.stderr)
+    print("usage: python -m eoa.runtime.agent_host [health | launch <command...>]", file=sys.stderr)
     return 64
 
 
