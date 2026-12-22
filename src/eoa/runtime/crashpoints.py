@@ -81,8 +81,9 @@ def crash(point: str, node: str, occurrence: int) -> None:
 class CrashPoints:
     """The run's worker crash point: which crossing of which point dies, in this worker."""
 
-    def __init__(self, fault: str, occurrence: int = 1, *, armed: bool = True,
-                 die: Die = crash) -> None:
+    def __init__(
+        self, fault: str, occurrence: int = 1, *, armed: bool = True, die: Die = crash
+    ) -> None:
         if fault not in FAULTS:
             raise ValueError(f"fault {fault!r} is not one of {FAULTS}")
         if occurrence < 1:
@@ -109,8 +110,12 @@ class CrashPoints:
     def fires_next(self, point: str) -> bool:
         """Whether the next crossing of `point` is the one that dies."""
         with self._lock:
-            return (self.armed and self.fired is None and point == self.fault
-                    and self.crossings[point] + 1 == self.occurrence)
+            return (
+                self.armed
+                and self.fired is None
+                and point == self.fault
+                and self.crossings[point] + 1 == self.occurrence
+            )
 
     def cross(self, point: str, node: str) -> None:
         """Count a crossing of `point` in `node`; die when it is the run's selected one."""
@@ -119,8 +124,12 @@ class CrashPoints:
         with self._lock:
             self.crossings[point] += 1
             count = self.crossings[point]
-            dies = (self.armed and self.fired is None and point == self.fault
-                    and count == self.occurrence)
+            dies = (
+                self.armed
+                and self.fired is None
+                and point == self.fault
+                and count == self.occurrence
+            )
             if dies:
                 self.fired = (point, node, count)
         if dies:
@@ -136,8 +145,7 @@ def node_of(task_path: str) -> str | None:
 class Placement:
     """Where the crash points sit in one worker's run of W1 (see the module docstring)."""
 
-    def __init__(self, points: CrashPoints, durability: str,
-                 wait_s: float = SAVE_WAIT_S) -> None:
+    def __init__(self, points: CrashPoints, durability: str, wait_s: float = SAVE_WAIT_S) -> None:
         if durability not in DURABILITIES:
             raise ValueError(f"durability {durability!r} is not one of {DURABILITIES}")
         self.points = points
@@ -159,8 +167,10 @@ class Placement:
     def _wait(self, ready: Callable[[], bool], what: str) -> None:
         with self._cond:
             if not self._cond.wait_for(ready, timeout=self.wait_s):
-                raise RuntimeError(f"{what} was not saved within {self.wait_s} s;"
-                                   " the crash cannot fire at its point")
+                raise RuntimeError(
+                    f"{what} was not saved within {self.wait_s} s;"
+                    " the crash cannot fire at its point"
+                )
 
     def _tool_node(self, metadata: Mapping[str, Any] | None) -> str | None:
         """The tool node whose super-step a loop checkpoint closes, if any."""
@@ -195,8 +205,7 @@ class Placement:
             self._written.add((start, node))
             self._cond.notify_all()
 
-    def saving_checkpoint(self, config: RunnableConfig,
-                          metadata: CheckpointMetadata) -> str | None:
+    def saving_checkpoint(self, config: RunnableConfig, metadata: CheckpointMetadata) -> str | None:
         """Before a checkpoint is saved: T5 when it closes a tool node's super-step."""
         node = self._tool_node(metadata)
         if node is None or self.durability == "exit":
@@ -234,12 +243,14 @@ class Placement:
         if self.durability != "exit":
             if mode == "checkpoints" and self.points.dies_at(("T5", "T6")):
                 node = self._tool_node(payload.get("metadata"))
-                checkpoint_id = payload.get("config", {}).get("configurable", {}).get(
-                    "checkpoint_id")
+                checkpoint_id = (
+                    payload.get("config", {}).get("configurable", {}).get("checkpoint_id")
+                )
                 if node is not None:
-                    self._wait(lambda: (checkpoint_id in self._closed
-                                        or self.points.fired is not None),
-                               f"the checkpoint after {node}")
+                    self._wait(
+                        lambda: checkpoint_id in self._closed or self.points.fired is not None,
+                        f"the checkpoint after {node}",
+                    )
                     if checkpoint_id not in self._closed:
                         # The save died at T5 or T6; its SIGKILL may not have landed yet.
                         self.points.die_again()
@@ -263,8 +274,13 @@ class CrashPointSaver(BaseCheckpointSaver[str]):
 
     placement: Placement | None = None
 
-    def put(self, config: RunnableConfig, checkpoint: Checkpoint, metadata: CheckpointMetadata,
-            new_versions: ChannelVersions) -> RunnableConfig:
+    def put(
+        self,
+        config: RunnableConfig,
+        checkpoint: Checkpoint,
+        metadata: CheckpointMetadata,
+        new_versions: ChannelVersions,
+    ) -> RunnableConfig:
         placement = self.placement
         if placement is None:
             return super().put(config, checkpoint, metadata, new_versions)
@@ -273,8 +289,13 @@ class CrashPointSaver(BaseCheckpointSaver[str]):
         placement.saved_checkpoint(checkpoint["id"], node)
         return saved
 
-    def put_writes(self, config: RunnableConfig, writes: Sequence[tuple[str, Any]],
-                   task_id: str, task_path: str = "") -> None:
+    def put_writes(
+        self,
+        config: RunnableConfig,
+        writes: Sequence[tuple[str, Any]],
+        task_id: str,
+        task_path: str = "",
+    ) -> None:
         super().put_writes(config, writes, task_id, task_path)
         if self.placement is not None:
             self.placement.saved_writes(config, task_path)
