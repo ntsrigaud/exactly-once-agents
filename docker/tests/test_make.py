@@ -5,10 +5,15 @@ command policy exempts (ADR 0003), and `it-down` fails while any container, netw
 of the project remains. `make -n` prints the recipes without running them.
 """
 
+import json
+import os
 import re
 import subprocess
+import sys
 import unittest
 from pathlib import Path
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -83,6 +88,165 @@ class MakeTargets(unittest.TestCase):
         # The Quality Gate warns when a `make` coverage_command's Makefile never names
         # coverage_threshold; this one compares it with pyproject.toml's fail_under.
         self.assertIn("coverage_threshold", recipe("coverage", "GITHUB_ACTIONS=true"))
+
+
+class MatrixTargets(unittest.TestCase):
+    """`make matrix MATRIX=<name> SHARD=i/n` and `make cell CELL=<durability>/<fix>/<fault>`
+    (ticket 3.2, AC4 and AC5): a shard of a matrix, or one cell, in the runner of a stack of its
+    own. docker/tests/test_makefile.py runs both against a stub `docker`."""
+
+    CELL = "CELL=sync/none/T4"
+
+    def test_the_targets_exist(self):
+        recipe("matrix")
+        recipe("cell", self.CELL)
+
+    def test_compose_commands_name_an_eoa_project_and_the_deploy_file(self):
+        for target in ("matrix", "cell"):
+            lines = compose_lines(recipe(target, self.CELL))
+            self.assertTrue(lines, target)
+            for line in lines:
+                with self.subTest(target=target, line=line):
+                    self.assertRegex(
+                        line, r"docker compose -p eoa-[a-z0-9][a-z0-9_-]* -f deploy/compose\.yaml ")
+
+    def test_the_stack_is_named_after_the_session_and_the_shard(self):
+        # Shards of one matrix run side by side on a host, each in a stack of its own, apart
+        # from the stack of `make it`.
+        text = recipe("matrix", "IT_ID=s42", "SHARD=3/8")
+        for line in compose_lines(text):
+            self.assertIn("-p eoa-mx-s42-3of8 ", line)
+        self.assertIn("label=com.docker.compose.project=eoa-mx-s42-3of8", text)
+        self.assertIn("-p eoa-it-s42 ", compose_lines(recipe("it", "IT_ID=s42"))[0])
+
+    def test_the_default_is_the_whole_baseline_matrix(self):
+        self.assertIn(" exec -T runner /app/docker/entrypoint.sh matrix baseline "
+                      "--file /dev/stdin --shard 1/1 < experiments/matrix.yaml",
+                      recipe("matrix"))
+
+    def test_matrix_names_the_matrix_the_shard_and_the_prefix(self):
+        self.assertIn(" exec -T runner /app/docker/entrypoint.sh matrix smoke "
+                      "--file /dev/stdin --shard 3/8 --prefix p1 < experiments/matrix.yaml",
+                      recipe("matrix", "MATRIX=smoke", "SHARD=3/8", "RUN_PREFIX=p1"))
+
+    def test_cell_runs_that_cell_of_the_baseline_matrix(self):
+        self.assertIn(" exec -T runner /app/docker/entrypoint.sh matrix baseline "
+                      "--file /dev/stdin --shard 1/1 --cell sync/none/T4 < experiments/matrix.yaml",
+                      recipe("cell", self.CELL))
+
+    def test_the_stack_is_given_the_commit_of_the_checkout(self):
+        # deploy/compose.yaml hands EOA_GIT_SHA to the runner; the harness records it in each
+        # run's versions.json and refuses to run without it.
+        self.assertRegex(recipe("matrix"), r"EOA_GIT_SHA=[0-9a-f]{40} EOA_TAG=\S+ docker compose ")
+        self.assertIn("EOA_GIT_SHA=abc1234 EOA_TAG=t1 docker compose ",
+                      recipe("matrix", "EOA_GIT_SHA=abc1234", "EOA_TAG=t1"))
+
+    def test_the_stack_is_built_started_and_taken_down_whatever_the_outcome(self):
+        for target in ("matrix", "cell"):
+            with self.subTest(target=target):
+                text = recipe(target, self.CELL, "EOA_TAG=abc123")
+                self.assertIn("-t eoa-app:abc123 ", text)
+                self.assertRegex(text, r" up --detach --wait\b")
+                self.assertRegex(text, r" down --volumes --remove-orphans\b")
+                self.assertRegex(text, re.compile(r"it-down.*exit", re.S))
+
+    def test_the_runs_are_copied_out_of_the_runner_as_an_archive(self):
+        # The runner's /tmp is a tmpfs, which `docker cp` cannot read: tar writes the run
+        # directories and the aggregate to a file of the host, unpacked under experiments/runs.
+        text = recipe("matrix")
+        self.assertIn(" exec -T runner tar -C /tmp/eoa-harness/experiments/runs -cf - . >", text)
+        self.assertRegex(text, r"tar -C experiments/runs -xf ")
+
+
+class MatrixFile(unittest.TestCase):
+    """experiments/matrix.yaml (ticket 3.2, AC2): the cells actually run.
+
+    Checked here, on the checkout: the image's build context is an allowlist that does not hold
+    experiments/ (docker/Dockerfile.dockerignore), so the unit tests in the image, which pin the
+    file's form and the reader (tests/unit/harness/test_matrix.py), cannot read the file. The
+    harness reads it here with the standard library alone, as it does at run time."""
+
+    FILE = ROOT / "experiments" / "matrix.yaml"
+    DURABILITIES = ("exit", "async", "sync")
+    FAULTS = ("none", "T2", "T3", "T4", "T5", "T6")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.matrices = yaml.safe_load(cls.FILE.read_text(encoding="utf-8"))["matrices"]
+
+    def harness(self, *args):
+        result = subprocess.run(
+            [sys.executable, "-m", "eoa.harness", *args, "--file", str(self.FILE)],
+            capture_output=True, text=True, check=False, cwd=ROOT,
+            env=dict(os.environ, PYTHONPATH=str(ROOT / "src")),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_the_file_defines_baseline_and_smoke(self):
+        self.assertEqual(sorted(self.matrices), ["baseline", "smoke"])
+
+    def test_baseline_is_every_durability_and_fault_without_a_fix_thirty_times(self):
+        baseline = self.matrices["baseline"]
+        self.assertEqual(baseline["cells"], [f"{durability}/none/{fault}"
+                                             for durability in self.DURABILITIES
+                                             for fault in self.FAULTS])
+        self.assertEqual(len(baseline["cells"]), 18)
+        self.assertEqual(baseline["runs"], 30)
+        self.assertNotIn("expect_duplicates", baseline)
+
+    def test_smoke_is_five_cells_of_baseline_three_times(self):
+        smoke = self.matrices["smoke"]
+        self.assertEqual(len(smoke["cells"]), 5)
+        self.assertEqual(len(set(smoke["cells"])), 5)
+        self.assertLessEqual(set(smoke["cells"]), set(self.matrices["baseline"]["cells"]))
+        self.assertEqual(smoke["runs"], 3)
+        for cell in ("sync/none/none", "sync/none/T4"):
+            self.assertIn(cell, smoke["cells"])
+
+    def test_smoke_expects_what_adr_0002_established(self):
+        # No duplicate without a fault, one duplicate charge in every run that crashes at T4
+        # (ticket 3.2, AC6); the other expectations are those tests/integration/
+        # test_w1_faults.py asserts.
+        expected = self.matrices["smoke"]["expect_duplicates"]
+        self.assertEqual(expected["sync/none/none"], 0)
+        self.assertEqual(expected["sync/none/T4"], 1)
+        self.assertLessEqual(set(expected), set(self.matrices["smoke"]["cells"]))
+        for cell, duplicates in expected.items():
+            fault = cell.rsplit("/", 1)[1]
+            self.assertIn(fault, ("none", "T4", "T5", "T6"), "T2 and T3 are recorded, not asserted")
+            self.assertIn(duplicates, (0, 1))
+
+    def test_the_harness_reads_the_file_as_pyyaml_does(self):
+        for name, matrix in self.matrices.items():
+            with self.subTest(matrix=name):
+                shown = json.loads(self.harness("show", name))
+                self.assertEqual(shown["name"], name)
+                self.assertEqual(shown["cells"], matrix["cells"])
+                self.assertEqual((shown["runs"], shown["shards"]),
+                                 (matrix["runs"], matrix["shards"]))
+                self.assertEqual(shown["total_runs"], matrix["runs"] * len(matrix["cells"]))
+                self.assertEqual(shown["expect_duplicates"], matrix.get("expect_duplicates", {}))
+
+    def test_the_matrices_have_540_and_15_runs(self):
+        self.assertEqual(json.loads(self.harness("show", "baseline"))["total_runs"], 540)
+        self.assertEqual(json.loads(self.harness("show", "smoke"))["total_runs"], 15)
+
+    def test_the_shards_the_file_names_split_each_matrix_whole(self):
+        for name, matrix in self.matrices.items():
+            count = matrix["shards"]
+            whole = self.harness("list", name, "--prefix", "p1").splitlines()
+            shards = [self.harness("list", name, "--prefix", "p1", "--shard", f"{index}/{count}")
+                      .splitlines() for index in range(1, count + 1)]
+            with self.subTest(matrix=name):
+                self.assertEqual(len(whole), matrix["runs"] * len(matrix["cells"]))
+                self.assertEqual(sorted(run for shard in shards for run in shard), sorted(whole))
+                self.assertEqual(len(set(whole)), len(whole))
+                self.assertTrue(all(shards))
+
+    def test_the_default_matrix_of_the_makefile_is_in_the_file(self):
+        self.assertIn(" matrix baseline ", recipe("matrix"))
+        self.assertIn("baseline", self.matrices)
 
 
 if __name__ == "__main__":
