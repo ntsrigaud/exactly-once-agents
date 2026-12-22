@@ -17,7 +17,8 @@
 # =============================================================================
 
 .PHONY: help lint test docker-test lock image image-check unit check it-up it-down it \
-	gate-lint gate-test coverage coverage-threshold native-check-elsewhere native-unit-elsewhere
+	gate-lint gate-test coverage coverage-threshold gate-check gate-unit \
+	native-check-elsewhere native-unit-elsewhere
 
 # eoa-app and its Compose stack (ADR 0009). Every Compose command names an `eoa-` project and
 # deploy/compose.yaml, the one form the command policy exempts (ADR 0003). The image is tagged
@@ -41,8 +42,8 @@ IT_DOWN = $(COMPOSE) down --volumes --remove-orphans && \
 
 help:
 	@echo "Available targets:"
-	@echo "  gate-lint    lint, then the check role in eoa-app (in GitHub Actions: names eoa CI's native job)"
-	@echo "  gate-test    test, then the unit role in eoa-app (in GitHub Actions: names eoa CI's native job)"
+	@echo "  gate-lint    lint, then the check role in the gate-check stage, no image (in GitHub Actions: names eoa CI's native job)"
+	@echo "  gate-test    test, then the unit role in the gate-unit stage, no image (in GitHub Actions: names eoa CI's native job)"
 	@echo "  coverage     Check fail_under against coverage_threshold, then the unit role, which enforces it"
 	@echo "  lint         Validate agent configuration, policy sources, and the Claude skill mirror"
 	@echo "  test         Run the agent policy test suite (POLICY_TESTS=<pattern> runs only those modules)"
@@ -114,8 +115,12 @@ it: image
 	$(IT_DOWN) || exit 1; exit $$status
 
 # The configured gates (ADR 0010; .agents/config.json names them, ticket 2b.2): the template's
-# checks, then the project's own. On a host, the project's run inside eoa-app built from the tree
-# (`check`, `unit`), so no host needs uv. In GitHub Actions (GITHUB_ACTIONS=true) the template's
+# checks, then the project's own. On a host, the project's run as RUN steps of a gate stage of
+# docker/Dockerfile (gate-check, gate-unit), on the image's environment built from the tree, so
+# no host needs uv. The build has a cache-only output, so a gate run creates no image, tagged or
+# untagged, which agents may be denied the right to remove (ADR 0003); the stage is never taken
+# from the cache, so each run prints the role's results, and a failing role fails the build.
+# In GitHub Actions (GITHUB_ACTIONS=true) the template's
 # Quality Gate runs these on a runner without Docker or the locked environment: there the
 # project's part prints the eoa CI job that runs it, as a notice, and only that part passes
 # without running. The native job of .github/workflows/eoa-ci.yml runs the same roles on the
@@ -124,9 +129,18 @@ ifeq ($(GITHUB_ACTIONS),true)
 GATE_CHECK := native-check-elsewhere
 GATE_UNIT := native-unit-elsewhere
 else
-GATE_CHECK := check
-GATE_UNIT := unit
+GATE_CHECK := gate-check
+GATE_UNIT := gate-unit
 endif
+
+GATE_BUILD = docker buildx build -f docker/Dockerfile --progress=plain --output type=cacheonly \
+	--no-cache-filter gate-$(1) --target gate-$(1) .
+
+gate-check:
+	$(call GATE_BUILD,check)
+
+gate-unit:
+	$(call GATE_BUILD,unit)
 
 gate-lint: lint $(GATE_CHECK)
 
