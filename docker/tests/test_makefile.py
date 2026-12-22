@@ -13,6 +13,7 @@ import os
 import shutil
 import stat
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -184,6 +185,147 @@ class ImageAndItTargets(StubDocker):
         runs = [call for call in calls if " exec -T runner " in call]
         self.assertEqual(len(runs), 1, calls)
         self.assertTrue(runs[0].endswith(" exec -T runner /app/docker/entrypoint.sh it"), runs[0])
+
+
+# `make matrix` and `make cell` (ticket 3.2, AC4 and AC5). This stub also plays the runner: the
+# harness's call keeps what it is given on stdin, and the archive call prints a tar archive.
+MATRIX_STUB = STUB.replace("exit 0\n", """case "$*" in
+  *"entrypoint.sh matrix "*) cat > "$STUB_STDIN" ;;
+  *" tar -C "*) cat "$STUB_TAR" ;;
+esac
+exit 0
+""")
+MX_CLEAN = "it-down: no container, network or volume of eoa-mx-stub-1of1 remains"
+RUN_ID = "p1-w1-sync-none-T4-s000"
+HARNESS = " exec -T runner /app/docker/entrypoint.sh matrix "
+ARCHIVE = " exec -T runner tar -C /tmp/eoa-harness/experiments/runs -cf - ."
+DOWN = " down --volumes --remove-orphans"
+
+
+class MatrixTargets(StubDocker):
+    def setUp(self):
+        super().setUp()
+        tmp = Path(self.tmp.name)
+        docker = tmp / "bin" / "docker"
+        docker.write_text(MATRIX_STUB, encoding="utf-8")
+        # What the runner holds after a shard: a run directory and the shard's aggregate.
+        runs = tmp / "in-the-runner"
+        (runs / RUN_ID).mkdir(parents=True)
+        (runs / RUN_ID / "verdict.json").write_text('{"duplicates": 1}\n', encoding="utf-8")
+        (runs / "p1-cells-1of1.csv").write_text("workload,durability\n", encoding="utf-8")
+        self.archive = tmp / "runs.tar"
+        with tarfile.open(self.archive, "w") as archive:
+            archive.add(runs, arcname=".")
+        self.stdin = tmp / "stdin"
+        self.out = tmp / "out" / "runs"
+        self.env.update(STUB_STDIN=str(self.stdin), STUB_TAR=str(self.archive))
+
+    def matrix(self, target="matrix", fail="", *variables):
+        return self.make(target, fail, f"RUNS_OUT={self.out}", *variables)
+
+    def copied(self):
+        return sorted(str(path.relative_to(self.out)) for path in self.out.rglob("*")) \
+            if self.out.exists() else []
+
+    def test_matrix_runs_the_shard_in_the_runner_of_a_stack_of_its_own(self):
+        result, calls = self.matrix("matrix", "", "MATRIX=smoke", "SHARD=3/8", "RUN_PREFIX=p1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(calls[0], BUILD)
+        compose = "compose -p eoa-mx-stub-3of8 -f deploy/compose.yaml"
+        self.assertEqual(calls[1:5], [
+            f"{compose} up --detach --wait --wait-timeout 180",
+            f"{compose}{HARNESS}smoke --file /dev/stdin --shard 3/8 --prefix p1",
+            f"{compose}{ARCHIVE}",
+            f"{compose}{DOWN}",
+        ])
+        self.assertIn(MX_CLEAN.replace("1of1", "3of8"), result.lines)
+
+    def test_matrix_gives_the_harness_the_matrix_file_of_the_checkout(self):
+        result, _ = self.matrix()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.stdin.read_text(encoding="utf-8"),
+                         (ROOT / "experiments" / "matrix.yaml").read_text(encoding="utf-8"))
+
+    def test_matrix_copies_the_run_directories_and_the_aggregate_to_the_host(self):
+        result, _ = self.matrix()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.copied(), ["p1-cells-1of1.csv", RUN_ID, f"{RUN_ID}/verdict.json"])
+
+    def test_matrix_without_a_prefix_leaves_it_to_the_harness(self):
+        _, calls = self.matrix()
+        run = [call for call in calls if HARNESS in call]
+        self.assertEqual(len(run), 1, calls)
+        self.assertTrue(run[0].endswith(f"{HARNESS}baseline --file /dev/stdin --shard 1/1"), run[0])
+
+    def test_cell_runs_one_cell_of_the_baseline_matrix(self):
+        result, calls = self.matrix("cell", "", "CELL=sync/none/T4")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = [call for call in calls if HARNESS in call]
+        self.assertEqual(len(run), 1, calls)
+        self.assertTrue(run[0].endswith(
+            f"{HARNESS}baseline --file /dev/stdin --shard 1/1 --cell sync/none/T4"), run[0])
+        self.assertIn(MX_CLEAN, result.lines)
+        self.assertIn(RUN_ID, self.copied())
+
+    def test_cell_without_a_cell_fails_before_anything_runs(self):
+        result, calls = self.matrix("cell")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("CELL=", result.stderr)
+        self.assertEqual(calls, [])
+
+    def test_a_failing_shard_fails_the_target_and_its_runs_are_still_copied(self):
+        # Status 1 of the harness: a run off its cell's expectation, the evidence one wants.
+        result, calls = self.matrix("matrix", "entrypoint.sh matrix")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(RUN_ID, self.copied())
+        self.assertTrue(any(DOWN in call for call in calls), calls)
+        self.assertIn(MX_CLEAN, result.lines)
+
+    def test_a_failing_copy_fails_the_target(self):
+        result, calls = self.matrix("matrix", "tar -C")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("matrix: the runs of this shard were not copied", result.stderr)
+        self.assertEqual(self.copied(), [])
+        self.assertIn(MX_CLEAN, result.lines)
+
+    def test_the_stack_is_taken_down_when_it_does_not_start(self):
+        result, calls = self.matrix("matrix", "up --detach")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertFalse(any(" exec " in call for call in calls), calls)
+        self.assertTrue(any(DOWN in call for call in calls), calls)
+        self.assertIn(MX_CLEAN, result.lines)
+
+    def test_matrix_fails_when_the_leftover_check_fails(self):
+        result, _ = self.matrix("matrix", "ps -a")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn(MX_CLEAN, result.lines)
+
+    def test_matrix_runs_nothing_when_the_image_build_fails(self):
+        result, calls = self.matrix("matrix", "build -f")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertFalse([call for call in calls if call.startswith("compose ")], calls)
+
+    def test_matrix_and_cell_mount_nothing_and_add_no_privilege(self):
+        for target in ("matrix", "cell"):
+            with self.subTest(target=target):
+                self.log.unlink(missing_ok=True)
+                _, calls = self.matrix(target, "", "CELL=sync/none/T4")
+                self.assertTrue(calls, target)
+                for call in calls:
+                    self.assertNotRegex(
+                        call, r"(^| )(-v|--volume|--mount|--privileged|--cap-add|--security-opt"
+                              r"|--device|--pid|--userns|--network[ =]host)\b")
+
+    def test_matrix_leaves_no_archive_behind(self):
+        before = set(Path(tempfile.gettempdir()).glob("eoa-runs.*"))
+        for fail in ("", "tar -C"):
+            self.matrix("matrix", fail)
+        self.assertEqual(set(Path(tempfile.gettempdir()).glob("eoa-runs.*")), before)
+
+    def test_help_names_matrix_and_cell(self):
+        result, _ = self.make("help")
+        self.assertRegex(result.stdout, r"\n  matrix +\S")
+        self.assertRegex(result.stdout, r"\n  cell +\S")
 
 
 # The configured gates (ticket 2b.1, ADR 0010; ticket 2b.2 points .agents/config.json at them).
