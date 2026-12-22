@@ -11,15 +11,23 @@ the axes:
 
 It returns nothing when they agree. The intervals follow from the counts, and the times differ
 between hosts by nature, so neither is compared. Every line it returns is a difference the
-report must explain. This module imports no psycopg.
+report must explain.
+
+A file that is not such an aggregate raises `ValueError` naming it, so a damaged artifact is
+never reported as a difference between the architectures, nor as their agreement: an empty or
+damaged file (`eoa.checker.files`), a header that lacks a compared column or names a column
+twice, a row with a value too few or too many (a truncated file; the error gives its line and
+values), a cell listed twice, a count that is not a decimal integer as the aggregate writes
+one (`30`: no sign, no space, no leading zero), and a file without any cell. This module
+imports no psycopg.
 """
 
 from __future__ import annotations
 
-import csv
 from pathlib import Path
 
 from eoa.checker.aggregate import CELL_COLUMNS, Cell, cell_label, cell_order
+from eoa.checker.files import decimal, read_table
 
 COUNT_COLUMNS = (
     "runs",
@@ -33,18 +41,27 @@ COUNT_COLUMNS = (
 
 def read_cells(path: Path) -> dict[Cell, tuple[int, ...]]:
     """The counts of each cell of the aggregate `path`, in the order of `COUNT_COLUMNS`."""
+    header, rows = read_table(path)
+    absent = [name for name in (*CELL_COLUMNS, *COUNT_COLUMNS) if name not in header]
+    if absent:
+        raise ValueError(f"{path} is not an aggregate: it lacks the column {', '.join(absent)}")
+    if not rows:
+        raise ValueError(f"{path} holds no cell: an aggregate has a row for each cell it covers")
     cells: dict[Cell, tuple[int, ...]] = {}
-    with path.open(encoding="utf-8", newline="") as source:
-        reader = csv.DictReader(source)
-        header = reader.fieldnames or ()
-        absent = [name for name in (*CELL_COLUMNS, *COUNT_COLUMNS) if name not in header]
-        if absent:
-            raise ValueError(f"{path} is not an aggregate: it lacks the column {', '.join(absent)}")
-        for row in reader:
-            cell: Cell = (row["workload"], row["durability"], row["fix"], row["fault"])
-            if cell in cells:
-                raise ValueError(f"{path} lists the cell {cell_label(cell)} more than once")
-            cells[cell] = tuple(int(row[name]) for name in COUNT_COLUMNS)
+    for line, row in rows:
+        cell: Cell = (row["workload"], row["durability"], row["fix"], row["fault"])
+        if cell in cells:
+            raise ValueError(f"{path} lists the cell {cell_label(cell)} more than once")
+        counts: list[int] = []
+        for name in COUNT_COLUMNS:
+            count = decimal(row[name])
+            if count is None:
+                raise ValueError(
+                    f"{path} line {line}, cell {cell_label(cell)}: {name} {row[name]!r} is not a"
+                    " count as the aggregate writes one"
+                )
+            counts.append(count)
+        cells[cell] = tuple(counts)
     return cells
 
 
