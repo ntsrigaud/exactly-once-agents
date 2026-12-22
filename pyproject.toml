@@ -61,7 +61,8 @@ show_missing = true
 skip_covered = true
 
 # The native tier (ticket 2.4): `docker/entrypoint.sh check` runs `ruff check src tests`, then
-# `mypy` on the files below; `make check` runs it inside eoa-app, the native CI jobs on the runner.
+# `ruff format --check src tests` (ticket 2b.1, ADR 0010), then `mypy` on the files below;
+# `make check` runs it inside eoa-app, the native CI jobs on the runner.
 [tool.ruff]
 target-version = "py312"
 line-length = 100
