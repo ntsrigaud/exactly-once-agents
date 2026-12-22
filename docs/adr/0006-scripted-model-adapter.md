@@ -1,13 +1,15 @@
 # 0006: The Scripted Model Adapter Is the Only Model of the MVP
 
 **Date**: 2026-12-22
-**Status**: Proposed
+**Status**: Accepted
 
 ## Context
 
 The project measures what an agent runtime does with a tool call the model has already decided to make (plan Section 3.1): the faults are runtime faults (a worker killed at T2 to T6, a lost reply, a late commit; plan Section 4.3), not model faults. The matrix runs 84 cells of 30 runs on arm64 and again on x86_64 (plan Section 4.5), compares the two architectures cell by cell, and places each fault at an exact point of the run (plan Section 4.1, rule 4). A live model would add variance in its decisions, a GPU or a paid API to every run, and runs that differ between the two architectures for reasons the study does not measure.
 
 Workload W1 (`src/eoa/workloads/w1.py`, ticket 2.2) is the LangGraph graph `plan` -> `charge` -> `notify` -> `done`: `plan` asks the model for its decision, and the two tool nodes run the tool calls it returned. The graph must stay the graph a live model would drive, so that the results say something about agents built the usual way.
+
+The maintainer accepted this decision on 2026-12-22 with the approving review of PR #59 (https://github.com/ntsrigaud/exactly-once-agents/pull/59#pullrequestreview-6450698967).
 
 ## Decision
 
