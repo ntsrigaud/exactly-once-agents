@@ -145,11 +145,14 @@ def script(amount_cents: int = 1250, email: str = "customer@example.test") -> Sc
     return {
         ("plan", PLAN_STEP): (
             ScriptedCall("charge", {"amount_cents": amount_cents}),
-            ScriptedCall("notify", {
-                "to": email,
-                "subject": "Payment received",
-                "body": f"We charged {amount_cents} cents to your card.",
-            }),
+            ScriptedCall(
+                "notify",
+                {
+                    "to": email,
+                    "subject": "Payment received",
+                    "body": f"We charged {amount_cents} cents to your card.",
+                },
+            ),
         ),
     }
 
@@ -169,12 +172,14 @@ def _reply(call: ToolCall, effect_id: int) -> ToolMessage:
     call_id = call["id"]
     if call_id is None:
         raise ValueError(f"the model's call of {call['name']!r} has no id")
-    return ToolMessage(content=str(effect_id), tool_call_id=call_id, name=call["name"],
-                       id=f"result-{call_id}")
+    return ToolMessage(
+        content=str(effect_id), tool_call_id=call_id, name=call["name"], id=f"result-{call_id}"
+    )
 
 
-def build(model: BaseChatModel, tools: Tools,
-          crashpoint: CrashPoint | None = None) -> StateGraph[State]:
+def build(
+    model: BaseChatModel, tools: Tools, crashpoint: CrashPoint | None = None
+) -> StateGraph[State]:
     """The W1 graph, uncompiled; the caller compiles it with its checkpointer."""
     planner = model.bind_tools([CHARGE_TOOL, NOTIFY_TOOL])
 
@@ -185,8 +190,10 @@ def build(model: BaseChatModel, tools: Tools,
     def plan(state: State) -> State:
         run_id = state["run_id"]
         task = HumanMessage(
-            content=(f"Run {run_id}: charge the customer {state['amount_cents']} cents, then"
-                     f" email a confirmation to {state['email']}."),
+            content=(
+                f"Run {run_id}: charge the customer {state['amount_cents']} cents, then"
+                f" email a confirmation to {state['email']}."
+            ),
             id=f"task-{run_id}",
         )
         return {"messages": [task, planner.invoke([task])]}
@@ -202,8 +209,9 @@ def build(model: BaseChatModel, tools: Tools,
         call = _decided_call(state, "notify")
         args = call["args"]
         point("T2", "notify")
-        email_id = tools.notify(state["run_id"], str(args["to"]), str(args["subject"]),
-                                str(args["body"]))
+        email_id = tools.notify(
+            state["run_id"], str(args["to"]), str(args["subject"]), str(args["body"])
+        )
         point("T4", "notify")
         return {"email_id": email_id, "messages": [_reply(call, email_id)]}
 
