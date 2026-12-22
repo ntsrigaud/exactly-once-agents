@@ -2,12 +2,18 @@
 
 The agent host serves on a free port of 127.0.0.1 in a thread of the test; its workers are the
 fake of `conftest.py`, real child processes. The services' health is injected.
+
+The SIGTERM test (ticket 3.4, AC1) is the exception: a signal handler needs a main thread, so
+`agent_host.serve` runs there in a child process, with a worker that hangs.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import signal
+import subprocess
 import sys
 import threading
 import time
@@ -210,6 +216,96 @@ def test_a_stop_kills_and_reaps_the_workers_of_the_runs_in_flight(
         json.loads(agent.run(json.dumps(late.to_json()).encode("utf-8"))[2])["status"]
         == "run_failed"
     )
+
+
+# `agent_host.serve` in a child process, with a worker that hangs. psycopg needs libpq, which the
+# unit tier lacks, so the checkpointer's `setup` is a stub. Once `serve` is over, the child says
+# whether it still has a child of its own, running or not yet reaped.
+SERVING_HOST = """
+import json, os, sys, types
+postgres = types.ModuleType("eoa.runtime.postgres")
+postgres.setup = lambda dsn: None
+sys.modules["eoa.runtime.postgres"] = postgres
+from eoa.runtime import agent_host
+def hang(config, attempt):
+    return [sys.executable, "-c", "import time; time.sleep(60)"]
+try:
+    agent_host.serve(os.environ, argv=hang)
+finally:
+    try:
+        os.waitpid(-1, os.WNOHANG)
+        left = True
+    except ChildProcessError:
+        left = False
+    print(json.dumps({"children_left": left}), flush=True)
+"""
+
+
+def process_exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_sigterm_to_a_serving_agent_host_kills_and_reaps_its_worker_then_exits_0(
+    tmp_path: Path,
+) -> None:
+    """Ticket 3.4, AC1 (#71): the SIGTERM handler of `serve` and the stop in its `finally`."""
+    state = tmp_path / "agent-host"
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(Path(agent_host.__file__).resolve().parents[2]),
+        "EOA_PG_DSN": "postgresql://stubbed",
+        "EOA_AGENT_HOST_HOST": "127.0.0.1",
+        "EOA_AGENT_HOST_PORT": "0",
+        "EOA_AGENT_HOST_DIR": str(state),
+    }
+    events = state / "experiments" / "runs" / "t-1" / "events.jsonl"
+
+    def worker_pid() -> int | None:
+        if not events.is_file():
+            return None
+        for line in events.read_text(encoding="utf-8").splitlines():
+            event = json.loads(line)
+            if event["event"] == "worker_start":
+                pid: int = event["pid"]
+                return pid
+        return None
+
+    def request_run(url: str) -> None:
+        # The run is in flight when the agent host exits: its reply may never come.
+        with contextlib.suppress(httpx.HTTPError):
+            httpx.post(url + "/runs", json=run_config("t-1").to_json(), timeout=30)
+
+    host = subprocess.Popen(
+        [sys.executable, "-c", SERVING_HOST], env=env, stdout=subprocess.PIPE, text=True
+    )
+    pid = None
+    try:
+        assert host.stdout is not None
+        serving = json.loads(host.stdout.readline())
+        assert "port" in serving, serving
+        with ThreadPoolExecutor(1) as pool:
+            pool.submit(request_run, f"http://127.0.0.1:{serving['port']}")
+            deadline = time.monotonic() + 10
+            while (pid := worker_pid()) is None and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert pid is not None, "the run started no worker"
+            assert process_exists(pid)
+            host.send_signal(signal.SIGTERM)
+            status = host.wait(timeout=10)
+        assert status == 0
+        assert json.loads(host.stdout.read()) == {"children_left": False}
+        assert not process_exists(pid)
+    finally:
+        if host.poll() is None:
+            host.kill()
+        host.wait()
+        host.stdout.close()
+        if pid is not None and process_exists(pid):
+            os.kill(pid, signal.SIGKILL)
 
 
 def test_the_agent_host_address() -> None:
