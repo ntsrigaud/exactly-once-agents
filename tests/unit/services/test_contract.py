@@ -21,14 +21,19 @@ def test_the_tool_names_are_those_w1_counts() -> None:
 
 
 def test_each_service_has_its_ledger_table_and_port() -> None:
-    assert dict(contract.LEDGER_TABLES) == {"payments": "payments_ledger",
-                                            "email": "email_ledger"}
+    assert dict(contract.LEDGER_TABLES) == {"payments": "payments_ledger", "email": "email_ledger"}
     assert dict(contract.SERVICE_PORTS) == {"payments": 8001, "email": 8002}
 
 
 def test_the_ledger_columns_are_frozen_in_order() -> None:
-    assert contract.LEDGER_COLUMNS == ("effect_id", "tool", "args_hash", "idempotency_key",
-                                       "run_id", "committed_at")
+    assert contract.LEDGER_COLUMNS == (
+        "effect_id",
+        "tool",
+        "args_hash",
+        "idempotency_key",
+        "run_id",
+        "committed_at",
+    )
 
 
 def test_the_crash_points_are_those_of_plan_section_4_3() -> None:
@@ -54,8 +59,13 @@ def test_the_service_api_paths_are_frozen() -> None:
 
 def test_the_run_directory_layout_is_frozen() -> None:
     assert contract.RUNS_ROOT == "experiments/runs"
-    assert contract.RUN_DIR_FILES == ("config.json", "versions.json", "events.jsonl",
-                                      "ledger.csv", "verdict.json")
+    assert contract.RUN_DIR_FILES == (
+        "config.json",
+        "versions.json",
+        "events.jsonl",
+        "ledger.csv",
+        "verdict.json",
+    )
     assert contract.run_dir(Path("/data"), "r-1") == Path("/data/experiments/runs/r-1")
 
 
@@ -69,40 +79,62 @@ def test_a_run_id_that_is_not_a_plain_directory_name_is_refused(run_id: str) -> 
 
 def test_the_events_are_frozen() -> None:
     assert contract.EVENT_FIELDS == ("ts", "run_id", "event")
-    assert contract.EVENTS == ("run_start", "worker_start", "crash", "restart",
-                               "run_complete", "run_failed")
+    assert contract.EVENTS == (
+        "run_start",
+        "worker_start",
+        "crash",
+        "restart",
+        "run_complete",
+        "run_failed",
+    )
 
 
 def test_the_verdict_fields_are_those_of_plan_section_4_2() -> None:
-    assert contract.VERDICT_FIELDS == ("duplicates", "missing", "belief_mismatch",
-                                       "restarts", "recovery_ms", "run_ms")
+    assert contract.VERDICT_FIELDS == (
+        "duplicates",
+        "missing",
+        "belief_mismatch",
+        "restarts",
+        "recovery_ms",
+        "run_ms",
+    )
 
 
 def test_a_verdict_serialises_its_fields_in_order() -> None:
-    verdict = Verdict(duplicates=1, missing=0, belief_mismatch=False, restarts=1,
-                      recovery_ms=812.5, run_ms=2405.0)
+    verdict = Verdict(
+        duplicates=1, missing=0, belief_mismatch=False, restarts=1, recovery_ms=812.5, run_ms=2405.0
+    )
     assert list(verdict.to_json()) == list(contract.VERDICT_FIELDS)
     assert verdict.to_json()["recovery_ms"] == 812.5
     assert Verdict.from_json(verdict.to_json()) == verdict
 
 
 def test_a_verdict_without_a_crash_has_no_recovery_time() -> None:
-    verdict = Verdict(duplicates=0, missing=0, belief_mismatch=False, restarts=0,
-                      recovery_ms=None, run_ms=900.0)
+    verdict = Verdict(
+        duplicates=0, missing=0, belief_mismatch=False, restarts=0, recovery_ms=None, run_ms=900.0
+    )
     assert verdict.to_json()["recovery_ms"] is None
 
 
 @pytest.mark.parametrize("field", ["duplicates", "missing", "restarts", "run_ms"])
 def test_a_verdict_refuses_a_negative_count_or_time(field: str) -> None:
-    fields = {"duplicates": 0, "missing": 0, "belief_mismatch": False, "restarts": 0,
-              "recovery_ms": None, "run_ms": 1.0, field: -1}
+    fields = {
+        "duplicates": 0,
+        "missing": 0,
+        "belief_mismatch": False,
+        "restarts": 0,
+        "recovery_ms": None,
+        "run_ms": 1.0,
+        field: -1,
+    }
     with pytest.raises(ValueError, match=field):
         Verdict(**fields)  # type: ignore[arg-type]
 
 
 def test_a_verdict_refuses_unknown_or_missing_fields() -> None:
-    fields = Verdict(duplicates=0, missing=0, belief_mismatch=False, restarts=0,
-                     recovery_ms=None, run_ms=1.0).to_json()
+    fields = Verdict(
+        duplicates=0, missing=0, belief_mismatch=False, restarts=0, recovery_ms=None, run_ms=1.0
+    ).to_json()
     with pytest.raises(ValueError, match="extra"):
         Verdict.from_json({**fields, "extra": 1})
     del fields["missing"]
@@ -112,15 +144,29 @@ def test_a_verdict_refuses_unknown_or_missing_fields() -> None:
 
 def test_a_run_config_round_trips_through_json() -> None:
     config = RunConfig(run_id="r-1", durability="sync", fault="T4", occurrence=2, seed=7)
-    assert config.to_json() == {"run_id": "r-1", "workload": "w1", "durability": "sync",
-                                "fault": "T4", "occurrence": 2, "fix": "none", "seed": 7}
+    assert config.to_json() == {
+        "run_id": "r-1",
+        "workload": "w1",
+        "durability": "sync",
+        "fault": "T4",
+        "occurrence": 2,
+        "fix": "none",
+        "seed": 7,
+    }
     assert RunConfig.from_json(config.to_json()) == config
 
 
-@pytest.mark.parametrize(("field", "value"), [
-    ("durability", "eventually"), ("fault", "L"), ("fault", "late_commit"),
-    ("fix", "magic"), ("workload", "w9"), ("occurrence", 0),
-])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("durability", "eventually"),
+        ("fault", "L"),
+        ("fault", "late_commit"),
+        ("fix", "magic"),
+        ("workload", "w9"),
+        ("occurrence", 0),
+    ],
+)
 def test_a_run_config_refuses_a_value_outside_its_axis(field: str, value: object) -> None:
     fields: dict[str, object] = {"run_id": "r-1", "durability": "async", "fault": "none"}
     fields[field] = value
@@ -130,8 +176,9 @@ def test_a_run_config_refuses_a_value_outside_its_axis(field: str, value: object
 
 def test_a_run_config_refuses_an_unknown_field() -> None:
     with pytest.raises(ValueError, match="colour"):
-        RunConfig.from_json({"run_id": "r-1", "durability": "async", "fault": "none",
-                             "colour": "red"})
+        RunConfig.from_json(
+            {"run_id": "r-1", "durability": "async", "fault": "none", "colour": "red"}
+        )
 
 
 def test_t3_loses_the_reply_of_the_selected_charge_only() -> None:
@@ -148,25 +195,41 @@ def test_a_worker_fault_leaves_the_services_at_their_defaults(fault: str) -> Non
     assert config.service_variants() == {"payments": Variants(), "email": Variants()}
 
 
-@pytest.mark.parametrize(("fix", "dedup", "readback"), [
-    ("none", "off", "off"), ("client", "off", "on"), ("server", "on", "off"),
-    ("both", "on", "on"),
-])
+@pytest.mark.parametrize(
+    ("fix", "dedup", "readback"),
+    [
+        ("none", "off", "off"),
+        ("client", "off", "on"),
+        ("server", "on", "off"),
+        ("both", "on", "on"),
+    ],
+)
 def test_the_fix_selects_dedup_and_readback_on_both_services(
-        fix: str, dedup: str, readback: str) -> None:
+    fix: str, dedup: str, readback: str
+) -> None:
     config = RunConfig(run_id="r-1", durability="sync", fault="none", fix=fix)
     expected = Variants(dedup=dedup, readback=readback)  # type: ignore[arg-type]
     assert config.service_variants() == {"payments": expected, "email": expected}
 
 
 def test_variants_default_to_the_plain_service() -> None:
-    assert Variants().to_json() == {"dedup": "off", "readback": "off", "fault": "none",
-                                    "occurrence": 1}
+    assert Variants().to_json() == {
+        "dedup": "off",
+        "readback": "off",
+        "fault": "none",
+        "occurrence": 1,
+    }
 
 
-@pytest.mark.parametrize(("field", "value"), [
-    ("dedup", "maybe"), ("readback", "yes"), ("fault", "late_commit"), ("occurrence", 0),
-])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("dedup", "maybe"),
+        ("readback", "yes"),
+        ("fault", "late_commit"),
+        ("occurrence", 0),
+    ],
+)
 def test_variants_refuse_a_value_outside_their_axis(field: str, value: object) -> None:
     fields: dict[str, object] = {field: value}
     with pytest.raises(ValueError, match=field):
@@ -196,14 +259,28 @@ def adr_0005() -> str:
 def test_adr_0005_records_every_frozen_value() -> None:
     text = adr_0005()
     frozen = [
-        *contract.SERVICES, *contract.TOOLS.values(), *contract.LEDGER_TABLES.values(),
-        *contract.LEDGER_COLUMNS, *(str(port) for port in contract.SERVICE_PORTS.values()),
-        contract.HEALTH_PATH, contract.EFFECTS_PATH, contract.VARIANTS_PATH,
-        contract.IDEMPOTENCY_HEADER, *contract.FAULTS, *contract.DURABILITIES,
-        *contract.FIXES, contract.RUNS_ROOT, *contract.RUN_DIR_FILES, *contract.EVENT_FIELDS,
-        *contract.EVENTS, *contract.VERDICT_FIELDS, *Variants().to_json(),
+        *contract.SERVICES,
+        *contract.TOOLS.values(),
+        *contract.LEDGER_TABLES.values(),
+        *contract.LEDGER_COLUMNS,
+        *(str(port) for port in contract.SERVICE_PORTS.values()),
+        contract.HEALTH_PATH,
+        contract.EFFECTS_PATH,
+        contract.VARIANTS_PATH,
+        contract.IDEMPOTENCY_HEADER,
+        *contract.FAULTS,
+        *contract.DURABILITIES,
+        *contract.FIXES,
+        contract.RUNS_ROOT,
+        *contract.RUN_DIR_FILES,
+        *contract.EVENT_FIELDS,
+        *contract.EVENTS,
+        *contract.VERDICT_FIELDS,
+        *Variants().to_json(),
         *RunConfig(run_id="r", durability="async", fault="none").to_json(),
-        "lost_reply", "readback", "dedup",
+        "lost_reply",
+        "readback",
+        "dedup",
     ]
     missing = [value for value in frozen if f"`{value}`" not in text]
     assert not missing, missing
