@@ -6,7 +6,9 @@
 order of the axes, with the columns of `COLUMNS`:
 
 - `runs`, the cell's run count, and `failed_runs`, those that ended with `run_failed`. A failed
-  run is counted in every other column like any run: it is never dropped.
+  run is counted in every other column like any run: it is never dropped. `runs` is the run
+  count it finds: the aggregation requires no number of runs per cell (the matrix makes 30, ADR
+  0008, Section 2), so a cell with fewer or more is reported with its own count and interval.
 - For the runs with at least one duplicate (`duplicate_runs`), with at least one missing effect
   (`missing_runs`) and with a belief mismatch (`belief_mismatch_runs`): the count, and the
   Wilson 95% bounds of its rate over `runs` (`*_low`, `*_high`, 4 decimals).
@@ -16,18 +18,22 @@ order of the axes, with the columns of `COLUMNS`:
 
 A run directory without a `verdict.json` raises `ValueError` naming it, as does a directory
 with no run directory at all: an aggregate never silently covers fewer runs than were made.
-ADR 0008 records these rules. This module imports no psycopg.
+Nor does it cover more: a run directory whose `config.json` is not the configuration of the run
+the directory is named after (a copied directory) raises, and so does a run id seen twice (a
+link to a run directory), so no run is counted twice. A `verdict.json` that is not a verdict,
+an event of another run, and any file that is empty or damaged (`eoa.checker.files`) raise
+`ValueError` naming the file. ADR 0008 records these rules. This module imports no psycopg.
 """
 
 from __future__ import annotations
 
 import csv
-import json
 import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from eoa.checker.files import read_object
 from eoa.checker.stats import wilson
 from eoa.checker.verdict import read_config, read_events
 from eoa.services.contract import DURABILITIES, FAULTS, FIXES, WORKLOADS, RunConfig, Verdict
@@ -78,12 +84,16 @@ def read_run(run_dir: Path) -> Run:
     path = run_dir / "verdict.json"
     if not path.is_file():
         raise ValueError(f"run directory {run_dir} has no verdict.json")
+    data = read_object(path, "the run's verdict")
     try:
-        verdict = Verdict.from_json(json.loads(path.read_text(encoding="utf-8")))
-    except (TypeError, ValueError) as error:
+        verdict = Verdict.from_json(data)
+        # The cell's mean divides the duplicates: a count no float holds cannot be summarised.
+        float(verdict.duplicates)
+    except (TypeError, ValueError, OverflowError) as error:
         raise ValueError(f"{path} is not a verdict: {error}") from error
-    failed = any(event.get("event") == "run_failed" for event in read_events(run_dir))
-    return Run(config=read_config(run_dir), verdict=verdict, failed=failed)
+    config = read_config(run_dir)
+    failed = any(event.name == "run_failed" for event in read_events(run_dir, config.run_id))
+    return Run(config=config, verdict=verdict, failed=failed)
 
 
 def _ms(values: Sequence[float]) -> tuple[str, str]:
@@ -122,9 +132,17 @@ def cell_row(cell: Cell, runs: Sequence[Run]) -> dict[str, str]:
 def aggregate(runs: Path) -> list[dict[str, str]]:
     """One row per cell of the run directories under `runs`, in the order of the axes."""
     cells: dict[Cell, list[Run]] = {}
+    seen: dict[str, Path] = {}
     for run_dir in sorted(path for path in runs.iterdir() if path.is_dir()):
         run = read_run(run_dir)
         config = run.config
+        first = seen.get(config.run_id)
+        if first is not None:
+            raise ValueError(
+                f"run {config.run_id!r} is listed twice under {runs}, as {first.name} and as"
+                f" {run_dir.name}: a run is counted once"
+            )
+        seen[config.run_id] = run_dir
         cell = (config.workload, config.durability, config.fix, config.fault)
         cells.setdefault(cell, []).append(run)
     if not cells:
