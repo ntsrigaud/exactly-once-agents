@@ -25,3 +25,7 @@ __pycache__/
 docs/development-plan.md
 docs/development-plan-mvp.md
 docs/development-plan.pdf
+
+# Run directories and shard aggregates `make matrix` and `make cell` copy out of the runner
+# (ADR 0005, Section 5): evidence of one execution, published by the matrix workflow, not here.
+experiments/runs/
