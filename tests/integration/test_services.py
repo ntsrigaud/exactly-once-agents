@@ -34,8 +34,11 @@ if HAVE_DEPS:
 DSN_ENV = "EOA_PG_DSN"
 ARGS: dict[str, dict[str, Any]] = {
     "payments": {"amount_cents": 1250},
-    "email": {"to": "customer@example.test", "subject": "Payment received",
-              "body": "We charged 1250 cents to your card."},
+    "email": {
+        "to": "customer@example.test",
+        "subject": "Payment received",
+        "body": "We charged 1250 cents to your card.",
+    },
 }
 
 
@@ -61,7 +64,8 @@ def rows(dsn: str, name: str, run: str) -> list[tuple[Any, ...]]:
     """The run's rows of service `name`'s ledger table, read from Postgres directly."""
     columns = sql.SQL(", ").join(sql.Identifier(column) for column in contract.LEDGER_COLUMNS)
     query = sql.SQL("SELECT {} FROM {} WHERE run_id = %s ORDER BY effect_id").format(
-        columns, sql.Identifier(contract.LEDGER_TABLES[name]))
+        columns, sql.Identifier(contract.LEDGER_TABLES[name])
+    )
     with psycopg.connect(dsn, autocommit=True) as conn:
         return conn.execute(query, (run,)).fetchall()
 
@@ -69,8 +73,7 @@ def rows(dsn: str, name: str, run: str) -> list[tuple[Any, ...]]:
 @pytest.mark.parametrize("name", ["payments", "email"])
 def test_ac3_the_service_runs_under_the_launcher_and_is_healthy(dsn: str, name: str) -> None:
     with client(name) as service:
-        assert service.health() == {"service": name, "tool": contract.TOOLS[name],
-                                    "status": "ok"}
+        assert service.health() == {"service": name, "tool": contract.TOOLS[name], "status": "ok"}
 
 
 @pytest.mark.parametrize("name", ["payments", "email"])
