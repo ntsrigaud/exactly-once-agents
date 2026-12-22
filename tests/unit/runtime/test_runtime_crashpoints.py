@@ -241,6 +241,29 @@ def test_under_async_t5_waits_for_the_nodes_writes_when_they_lag() -> None:
     assert "charge" in death.writes[1]
 
 
+@pytest.mark.parametrize("fault", ["T5", "T6"])
+def test_under_async_nothing_runs_while_a_background_save_is_dying(fault: str) -> None:
+    # T5 and T6 die in a background save; the SIGKILL takes a moment to land. Meanwhile the
+    # loop must not go on to `notify`: a slow death shows any effect it would let through.
+    config = RunConfig(run_id=f"u-slow-death-{fault}", durability="async", fault=fault)
+    recorder = Recorder()
+    seen: list[list[str]] = []
+
+    def die(point: str, node: str, count: int) -> None:
+        if not seen:
+            with recorder.lock:
+                seen.append(list(recorder.effects))
+            time.sleep(DELAY_S)
+            with recorder.lock:
+                seen.append(list(recorder.effects))
+        raise Died
+
+    with pytest.raises(Died):
+        run(config, 0, MemoryCrashSaver(),
+            w1.Tools(charge=recorder.charge, notify=recorder.notify), die=die)
+    assert seen == [[w1.CHARGE_EFFECT], [w1.CHARGE_EFFECT]]
+
+
 @pytest.mark.parametrize("durability", DURABILITIES)
 def test_without_a_fault_w1_completes_with_its_expected_effects(durability: str) -> None:
     config = RunConfig(run_id=f"u-{durability}-none", durability=durability, fault="none")
