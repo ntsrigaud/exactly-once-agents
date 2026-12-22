@@ -75,6 +75,7 @@ def test_the_checker_has_its_modules() -> None:
         "eoa.checker.__main__",
         "eoa.checker.aggregate",
         "eoa.checker.compare",
+        "eoa.checker.files",
         "eoa.checker.stats",
         "eoa.checker.verdict",
     ]
