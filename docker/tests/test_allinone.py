@@ -61,6 +61,19 @@ class AllInOne(unittest.TestCase):
         self.assertLess(self.text.index("set -- hello"), agent_host.start())
         self.assertLess(agent_host.start(), launch.start())
 
+    # The harness of ticket 3.2: `allinone matrix <name>` runs a shard beside these processes.
+    # The launcher passes its environment on, so the caller sets what the harness records.
+    def test_the_header_names_the_matrix_role_and_what_the_caller_sets_for_it(self):
+        header = self.text.split("set -euo pipefail")[0]
+        self.assertRegex(header, r"allinone\.sh matrix <name>")
+        for name in ("EOA_GIT_SHA", "EOA_RUN_PREFIX", "EOA_HARNESS_ROOT", "EOA_MATRIX_FILE"):
+            with self.subTest(name=name):
+                self.assertIn(name, header)
+
+    def test_the_launcher_sets_none_of_the_harness_variables(self):
+        body = self.text.split("set -euo pipefail")[1]
+        self.assertNotRegex(body, r"EOA_(GIT_SHA|RUN_PREFIX|HARNESS_ROOT|MATRIX_FILE)")
+
     def test_postgres_is_stopped_after_the_services(self):
         # No exec: the EXIT trap stops Postgres once the launcher has stopped the services.
         self.assertNotRegex(self.text, re.compile(r"^exec python -m eoa\.services\.launch", re.M))
