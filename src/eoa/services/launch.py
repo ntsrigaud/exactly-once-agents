@@ -51,35 +51,41 @@ def _stop(process: subprocess.Popen[bytes]) -> None:
         process.wait()
 
 
-def launch(command: Sequence[str], env: Mapping[str, str],
-           argv: ServiceArgv = service_argv) -> int:
+def launch(command: Sequence[str], env: Mapping[str, str], argv: ServiceArgv = service_argv) -> int:
     """Run `command` beside both services; its exit status, or 1 when a service failed."""
-    ports = {name: int(env.get(f"EOA_{name.upper()}_PORT") or SERVICE_PORTS[name])
-             for name in SERVICES}
+    ports = {
+        name: int(env.get(f"EOA_{name.upper()}_PORT") or SERVICE_PORTS[name]) for name in SERVICES
+    }
     urls = {name: f"http://127.0.0.1:{port}" for name, port in ports.items()}
     processes: dict[str, subprocess.Popen[bytes]] = {}
     try:
         for name in SERVICES:
-            processes[name] = subprocess.Popen(argv(name), env={
-                **env, "EOA_SERVICE_HOST": "127.0.0.1", "EOA_SERVICE_PORT": str(ports[name])})
+            processes[name] = subprocess.Popen(
+                argv(name),
+                env={**env, "EOA_SERVICE_HOST": "127.0.0.1", "EOA_SERVICE_PORT": str(ports[name])},
+            )
         deadline = time.monotonic() + START_TIMEOUT_S
         for name, process in processes.items():
             while not _healthy(urls[name]):
                 if process.poll() is not None:
-                    print(f"launch: service {name} exited with {process.returncode}"
-                          " before it was healthy", file=sys.stderr)
+                    print(
+                        f"launch: service {name} exited with {process.returncode}"
+                        " before it was healthy",
+                        file=sys.stderr,
+                    )
                     return 1
                 if time.monotonic() >= deadline:
-                    print(f"launch: service {name} not healthy within {START_TIMEOUT_S} s",
-                          file=sys.stderr)
+                    print(
+                        f"launch: service {name} not healthy within {START_TIMEOUT_S} s",
+                        file=sys.stderr,
+                    )
                     return 1
                 time.sleep(POLL_S)
         exported = {f"EOA_{name.upper()}_URL": url for name, url in urls.items()}
         status = subprocess.run(list(command), env={**env, **exported}, check=False).returncode
         died = [name for name, process in processes.items() if process.poll() is not None]
         if died:
-            print(f"launch: service {', '.join(died)} exited during the command",
-                  file=sys.stderr)
+            print(f"launch: service {', '.join(died)} exited during the command", file=sys.stderr)
             return status or 1
         return status
     finally:

@@ -50,27 +50,39 @@ def _stop(process: subprocess.Popen[bytes]) -> None:
         process.wait()
 
 
-def launch(command: Sequence[str], env: Mapping[str, str], *,
-           argv: Sequence[str] | None = None, port: int | None = None) -> int:
+def launch(
+    command: Sequence[str],
+    env: Mapping[str, str],
+    *,
+    argv: Sequence[str] | None = None,
+    port: int | None = None,
+) -> int:
     """Run `command` beside the agent host; its exit status, or 1 when the agent host failed."""
     port = port if port is not None else int(env.get("EOA_AGENT_HOST_PORT") or PORT)
     url = f"http://127.0.0.1:{port}"
-    host = subprocess.Popen(list(argv or agent_host_argv()), env={
-        **env, "EOA_AGENT_HOST_HOST": "127.0.0.1", "EOA_AGENT_HOST_PORT": str(port)})
+    host = subprocess.Popen(
+        list(argv or agent_host_argv()),
+        env={**env, "EOA_AGENT_HOST_HOST": "127.0.0.1", "EOA_AGENT_HOST_PORT": str(port)},
+    )
     try:
         deadline = time.monotonic() + START_TIMEOUT_S
         while not _healthy(url):
             if host.poll() is not None:
-                print(f"launch: the agent host exited with {host.returncode} before it was"
-                      " healthy", file=sys.stderr)
+                print(
+                    f"launch: the agent host exited with {host.returncode} before it was healthy",
+                    file=sys.stderr,
+                )
                 return 1
             if time.monotonic() >= deadline:
-                print(f"launch: the agent host not healthy within {START_TIMEOUT_S} s",
-                      file=sys.stderr)
+                print(
+                    f"launch: the agent host not healthy within {START_TIMEOUT_S} s",
+                    file=sys.stderr,
+                )
                 return 1
             time.sleep(POLL_S)
-        status = subprocess.run(list(command), env={**env, "EOA_AGENT_HOST_URL": url},
-                                check=False).returncode
+        status = subprocess.run(
+            list(command), env={**env, "EOA_AGENT_HOST_URL": url}, check=False
+        ).returncode
         if host.poll() is not None:
             print("launch: the agent host exited during the command", file=sys.stderr)
             return status or 1
@@ -82,7 +94,9 @@ def launch(command: Sequence[str], env: Mapping[str, str], *,
 def main(argv: Sequence[str]) -> int:
     command = list(argv[1:] if argv and argv[0] == "--" else argv)
     if not command:
-        print("usage: python -m eoa.runtime.agent_host launch [--] <command> [args...]",
-              file=sys.stderr)
+        print(
+            "usage: python -m eoa.runtime.agent_host launch [--] <command> [args...]",
+            file=sys.stderr,
+        )
         return 64
     return launch(command, os.environ)

@@ -58,9 +58,13 @@ IMAGE_VERSIONS = Path("/etc/eoa/versions.json")
 ESTABLISHED: dict[tuple[str, str], tuple[int | None, int | None]] = {
     **{("none", mode): (1, 1) for mode in DURABILITIES},
     **{("T4", mode): (2, None) for mode in DURABILITIES},
-    ("T5", "exit"): (2, 1), ("T5", "async"): (1, 1), ("T5", "sync"): (1, 1),
+    ("T5", "exit"): (2, 1),
+    ("T5", "async"): (1, 1),
+    ("T5", "sync"): (1, 1),
     # Under `exit` T6 fires with nothing persisted yet, like T5 (#10, amended 2026-12-22).
-    ("T6", "exit"): (2, 1), ("T6", "async"): (1, 1), ("T6", "sync"): (1, 1),
+    ("T6", "exit"): (2, 1),
+    ("T6", "async"): (1, 1),
+    ("T6", "sync"): (1, 1),
 }
 RECORDED = ("T2", "T3")
 
@@ -93,10 +97,15 @@ def agent_host(dsn: str) -> str:
 
 def versions() -> dict[str, Any]:
     """The image's versions, plus the launcher and host of this run (plan Section 4.5)."""
-    image = json.loads(IMAGE_VERSIONS.read_text(encoding="utf-8")) if IMAGE_VERSIONS.is_file() \
-        else {}
-    return {**image, "launcher": os.environ.get("EOA_LAUNCHER"), "host": socket.gethostname(),
-            "git_sha": os.environ.get("EOA_GIT_SHA")}
+    image = (
+        json.loads(IMAGE_VERSIONS.read_text(encoding="utf-8")) if IMAGE_VERSIONS.is_file() else {}
+    )
+    return {
+        **image,
+        "launcher": os.environ.get("EOA_LAUNCHER"),
+        "host": socket.gethostname(),
+        "git_sha": os.environ.get("EOA_GIT_SHA"),
+    }
 
 
 def run_once(dsn: str, url: str, root: Path, config: RunConfig) -> Run:
@@ -114,17 +123,30 @@ def run_once(dsn: str, url: str, root: Path, config: RunConfig) -> Run:
         seconds = time.monotonic() - started
         text = client.events(config.run_id)
     (directory / "events.jsonl").write_text(text, encoding="utf-8")
-    return Run(config, directory, reply, seconds, payments.charges(dsn, config.run_id),
-               email.sends(dsn, config.run_id), [json.loads(line) for line in text.splitlines()])
+    return Run(
+        config,
+        directory,
+        reply,
+        seconds,
+        payments.charges(dsn, config.run_id),
+        email.sends(dsn, config.run_id),
+        [json.loads(line) for line in text.splitlines()],
+    )
 
 
 @pytest.fixture(scope="module")
-def matrix(dsn: str, agent_host: str, tmp_path_factory: pytest.TempPathFactory,
-           ) -> dict[tuple[str, str], Run]:
+def matrix(
+    dsn: str,
+    agent_host: str,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> dict[tuple[str, str], Run]:
     root = tmp_path_factory.mktemp("harness")
     tag = uuid.uuid4().hex[:8]
-    configs = [RunConfig(run_id=f"w1-{fault}-{mode}-{tag}", durability=mode, fault=fault)
-               for fault in FAULTS for mode in DURABILITIES]
+    configs = [
+        RunConfig(run_id=f"w1-{fault}-{mode}-{tag}", durability=mode, fault=fault)
+        for fault in FAULTS
+        for mode in DURABILITIES
+    ]
     with ThreadPoolExecutor(PARALLEL_RUNS) as pool:
         runs = list(pool.map(lambda config: run_once(dsn, agent_host, root, config), configs))
     return {(run.config.fault, run.config.durability): run for run in runs}
@@ -132,21 +154,26 @@ def matrix(dsn: str, agent_host: str, tmp_path_factory: pytest.TempPathFactory,
 
 def test_ac5_the_agent_host_is_healthy_and_reaches_both_services(agent_host: str) -> None:
     with AgentHostClient(agent_host) as client:
-        assert client.health() == {"service": "agent-host", "status": "ok",
-                                   "services": {"payments": "ok", "email": "ok"}}
+        assert client.health() == {
+            "service": "agent-host",
+            "status": "ok",
+            "services": {"payments": "ok", "email": "ok"},
+        }
 
 
 @pytest.mark.parametrize("durability", DURABILITIES)
 @pytest.mark.parametrize("fault", FAULTS)
 def test_ac6_the_run_completes_within_its_bound_and_leaves_its_run_directory(
-        matrix: dict[tuple[str, str], Run], fault: str, durability: str) -> None:
+    matrix: dict[tuple[str, str], Run], fault: str, durability: str
+) -> None:
     run = matrix[(fault, durability)]
     assert run.reply["status"] == "run_complete", run.reply
     assert run.seconds < RUN_BOUND_S
     for name in ("config.json", "versions.json", "events.jsonl"):
         assert (run.directory / name).is_file(), name
-    assert RunConfig.from_json(json.loads((run.directory / "config.json").read_text())) \
-        == run.config
+    assert (
+        RunConfig.from_json(json.loads((run.directory / "config.json").read_text())) == run.config
+    )
     for event in run.events:
         assert set(contract.EVENT_FIELDS) <= set(event) and event["event"] in contract.EVENTS
     names = [event["event"] for event in run.events]
@@ -161,8 +188,9 @@ def test_ac6_the_run_completes_within_its_bound_and_leaves_its_run_directory(
 
 
 @pytest.mark.parametrize(("fault", "durability"), sorted(ESTABLISHED))
-def test_ac6_the_established_counts_hold(matrix: dict[tuple[str, str], Run], fault: str,
-                                         durability: str) -> None:
+def test_ac6_the_established_counts_hold(
+    matrix: dict[tuple[str, str], Run], fault: str, durability: str
+) -> None:
     run = matrix[(fault, durability)]
     charges, emails = ESTABLISHED[(fault, durability)]
     assert run.charges == charges, (fault, durability, run.charges, run.emails, run.events)
@@ -170,15 +198,19 @@ def test_ac6_the_established_counts_hold(matrix: dict[tuple[str, str], Run], fau
         assert run.emails == emails, (fault, durability, run.charges, run.emails)
 
 
-def test_ac6_records_every_count(matrix: dict[tuple[str, str], Run],
-                                 capsys: pytest.CaptureFixture[str]) -> None:
+def test_ac6_records_every_count(
+    matrix: dict[tuple[str, str], Run], capsys: pytest.CaptureFixture[str]
+) -> None:
     """Prints the matrix: the T2 and T3 rows are the record the PR carries."""
-    lines = [f"W1 fault matrix ({os.environ.get('EOA_LAUNCHER')}): charges/emails, restarts,"
-             " seconds"]
+    lines = [
+        f"W1 fault matrix ({os.environ.get('EOA_LAUNCHER')}): charges/emails, restarts, seconds"
+    ]
     for fault in FAULTS:
-        cells = [f"{mode} {run.charges}/{run.emails} r{run.reply['restarts']}"
-                 f" {run.seconds:.1f}s" for mode in DURABILITIES
-                 for run in [matrix[(fault, mode)]]]
+        cells = [
+            f"{mode} {run.charges}/{run.emails} r{run.reply['restarts']} {run.seconds:.1f}s"
+            for mode in DURABILITIES
+            for run in [matrix[(fault, mode)]]
+        ]
         marker = "recorded" if fault in RECORDED else "asserted"
         lines.append(f"  {fault:<4} {marker:<8} | " + " | ".join(cells))
     with capsys.disabled():

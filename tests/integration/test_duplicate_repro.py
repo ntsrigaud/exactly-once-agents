@@ -43,8 +43,9 @@ import pytest
 
 # Skip only when the packages are absent (the host gates run without them); once they are
 # installed, a missing `eoa` module or a renamed API must fail the module, not skip it.
-HAVE_LANGGRAPH = all(importlib.util.find_spec(name) is not None
-                     for name in ("langgraph", "psycopg"))
+HAVE_LANGGRAPH = all(
+    importlib.util.find_spec(name) is not None for name in ("langgraph", "psycopg")
+)
 
 if HAVE_LANGGRAPH:
     from langgraph.checkpoint.postgres import PostgresSaver
@@ -94,7 +95,13 @@ def crash_at_t4_then_resume(dsn: str, client: AgentHostClient) -> int:
     assert reply == {"run_id": run_id, "status": "run_complete", "restarts": 1}, reply
     events = [json.loads(line) for line in client.events(run_id).splitlines()]
     assert [event["event"] for event in events] == [
-        "run_start", "worker_start", "crash", "restart", "worker_start", "run_complete"], events
+        "run_start",
+        "worker_start",
+        "crash",
+        "restart",
+        "worker_start",
+        "run_complete",
+    ], events
     crash, restart = events[2], events[3]
     # The worker died at T4 of `charge`, by SIGKILL; the new one resumed with invoke(None).
     assert (crash["signal"], crash["point"], crash["node"]) == ("SIGKILL", "T4", "charge"), crash

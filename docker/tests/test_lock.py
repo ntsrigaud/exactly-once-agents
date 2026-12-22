@@ -1,4 +1,5 @@
-"""Checks of pyproject.toml and uv.lock: the LangGraph pins of ticket 1.1, AC2 (ADR 0009).
+"""Checks of pyproject.toml and uv.lock: the LangGraph pins of ticket 1.1, AC2 (ADR 0009), and
+langchain-core and pytest-cov (ticket 2b.1, AC5).
 
 `make lock` resolves uv.lock inside the image's `lock` stage, so no host needs uv; the image
 build of .github/workflows/eoa-ci.yml installs from it with `uv sync --frozen`.
@@ -13,6 +14,9 @@ ROOT = Path(__file__).resolve().parents[2]
 PINS = {
     "langgraph": "1.3.4",
     "langgraph-checkpoint-postgres": "3.3.0",
+    # The code imports langchain_core itself (the model, worker, crash points and W1), so it
+    # is declared at the version langgraph already brought in, not left to arrive with it (#69).
+    "langchain-core": "1.9.6",
 }
 
 
@@ -48,6 +52,13 @@ class LockPins(unittest.TestCase):
         # image records in /etc/eoa/versions.json (AC3).
         self.assertIn("psycopg", self.locked)
         self.assertNotIn("psycopg-binary", self.locked)
+
+    def test_pytest_cov_is_a_declared_and_locked_dev_dependency(self):
+        # The `unit` role measures coverage with pytest-cov (ticket 2b.1, AC3 and AC5).
+        dev = self.project["dependency-groups"]["dev"]
+        self.assertTrue([spec for spec in dev if spec.startswith("pytest-cov")], dev)
+        self.assertIn("pytest-cov", self.locked)
+        self.assertIn("coverage", self.locked)
 
     def test_project_is_not_built_as_a_package(self):
         self.assertIs(self.project["tool"]["uv"]["package"], False)

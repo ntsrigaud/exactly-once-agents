@@ -72,8 +72,9 @@ ENV EOA_BASE_IMAGE=${PYTHON_IMAGE} \
     EOA_PG_MAJOR=${PG_MAJOR} \
     PATH=/usr/lib/postgresql/${PG_MAJOR}/bin:${PATH}
 
-# app: the locked environment and the project's files.
-FROM base AS app
+# project: the locked environment and the project's files, which the image and the gate
+# stages share.
+FROM base AS project
 COPY --from=uv /uv /uvx /bin/
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -96,6 +97,21 @@ RUN set -eux; \
     python /app/docker/versions.py > /etc/eoa/versions.json; \
     cat /etc/eoa/versions.json
 
+# gate-check, gate-unit: the host gates (ADR 0010). `make gate-lint`, `make gate-test` and
+# `make coverage` build one of them with `--output type=cacheonly`, so the role runs as a RUN
+# step in the image's environment, as UID 10001 and without network, a failing role fails the
+# build, and no image is created. Neither is the default target, so `make image` and the
+# buildah job of eoa CI never run them.
+FROM project AS gate-check
+USER 10001:10001
+RUN --network=none /app/docker/entrypoint.sh check
+
+FROM project AS gate-unit
+USER 10001:10001
+RUN --network=none /app/docker/entrypoint.sh unit
+
+# app: the image, the last stage and so the default target.
+FROM project AS app
 USER 10001:10001
 ENTRYPOINT ["/app/docker/entrypoint.sh"]
 CMD ["hello"]

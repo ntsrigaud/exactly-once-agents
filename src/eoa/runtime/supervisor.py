@@ -75,8 +75,7 @@ def read_events(path: Path) -> list[dict[str, Any]]:
 
 def worker_argv(config: RunConfig, attempt: int) -> list[str]:
     """The command of the run's worker, attempt `attempt`."""
-    return [sys.executable, "-m", "eoa.runtime.worker", json.dumps(config.to_json()),
-            str(attempt)]
+    return [sys.executable, "-m", "eoa.runtime.worker", json.dumps(config.to_json()), str(attempt)]
 
 
 class Workers:
@@ -87,8 +86,9 @@ class Workers:
         self._live: set[subprocess.Popen[bytes]] = set()
         self.stopped = False
 
-    def start(self, args: list[str], out: IO[bytes],
-              env: Mapping[str, str]) -> subprocess.Popen[bytes] | None:
+    def start(
+        self, args: list[str], out: IO[bytes], env: Mapping[str, str]
+    ) -> subprocess.Popen[bytes] | None:
         """The started worker, or `None` once `stop` was called."""
         with self._lock:
             if self.stopped:
@@ -133,8 +133,11 @@ def crash_report(log: Path) -> dict[str, Any]:
         except ValueError:
             continue
         if isinstance(data, dict) and "crashpoint" in data:
-            report = {"point": data["crashpoint"], "node": data.get("node"),
-                      "occurrence": data.get("occurrence")}
+            report = {
+                "point": data["crashpoint"],
+                "node": data.get("node"),
+                "occurrence": data.get("occurrence"),
+            }
     return report
 
 
@@ -142,9 +145,17 @@ def signal_name(status: int) -> str | None:
     return signal.Signals(-status).name if status < 0 else None
 
 
-def supervise(config: RunConfig, events: Events, log_dir: Path, env: Mapping[str, str], *,
-              argv: WorkerArgv = worker_argv, max_restarts: int = MAX_RESTARTS,
-              timeout_s: float = WORKER_TIMEOUT_S, workers: Workers | None = None) -> Outcome:
+def supervise(
+    config: RunConfig,
+    events: Events,
+    log_dir: Path,
+    env: Mapping[str, str],
+    *,
+    argv: WorkerArgv = worker_argv,
+    max_restarts: int = MAX_RESTARTS,
+    timeout_s: float = WORKER_TIMEOUT_S,
+    workers: Workers | None = None,
+) -> Outcome:
     """Run `config` to its end through its workers; every child is reaped on return."""
     run_id = config.run_id
     workers = workers or Workers()
@@ -159,8 +170,9 @@ def supervise(config: RunConfig, events: Events, log_dir: Path, env: Mapping[str
             if worker is None:
                 events.emit("run_failed", restarts=restarts, reason="stopped")
                 return Outcome(run_id, "run_failed", restarts)
-            events.emit("worker_start", attempt=attempt, resume=resume_mode(config, attempt),
-                        pid=worker.pid)
+            events.emit(
+                "worker_start", attempt=attempt, resume=resume_mode(config, attempt), pid=worker.pid
+            )
             try:
                 status = worker.wait(timeout=timeout_s)
             except subprocess.TimeoutExpired:
@@ -176,12 +188,14 @@ def supervise(config: RunConfig, events: Events, log_dir: Path, env: Mapping[str
         if workers.stopped:
             events.emit("run_failed", restarts=restarts, reason="stopped")
             return Outcome(run_id, "run_failed", restarts)
-        events.emit("crash", attempt=attempt, exit=status, signal=signal_name(status),
-                    **crash_report(log))
+        events.emit(
+            "crash", attempt=attempt, exit=status, signal=signal_name(status), **crash_report(log)
+        )
         if restarts == max_restarts:
             events.emit("run_failed", restarts=restarts, reason="restart limit")
             return Outcome(run_id, "run_failed", restarts)
         restarts += 1
         attempt += 1
-        events.emit("restart", attempt=attempt, restarts=restarts,
-                    resume=resume_mode(config, attempt))
+        events.emit(
+            "restart", attempt=attempt, restarts=restarts, resume=resume_mode(config, attempt)
+        )

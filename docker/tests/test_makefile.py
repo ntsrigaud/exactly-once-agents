@@ -1,12 +1,16 @@
-"""Runs of the Makefile's Docker targets against a stub `docker`: ticket 1.4, AC1 and AC2, and
-the native tier's `unit` and `check` (ticket 2.4, AC3).
+"""Runs of the Makefile's Docker targets against a stub `docker`: ticket 1.4, AC1 and AC2, the
+native tier's `unit` and `check` (ticket 2.4, AC3), and the configured gates `gate-lint`,
+`gate-test` and `coverage`, which build no image, `image-check` and `make it PYTEST_ARGS=...`
+(ticket 2b.1, AC1, AC2, AC3 and AC6; ADR 0010).
 
 The stub on PATH logs every call and fails the calls whose arguments contain STUB_FAIL, so
 the leftover check of `it-down` and the teardown of `it` are shown to fail loudly without a
 broken Docker daemon. No real container, network or volume is touched.
 """
 
+import json
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -41,14 +45,16 @@ class StubDocker(unittest.TestCase):
         docker.write_text(STUB, encoding="utf-8")
         docker.chmod(docker.stat().st_mode | stat.S_IXUSR)
         self.log = Path(self.tmp.name) / "docker.log"
-        self.env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-                        STUB_LOG=str(self.log))
+        # GITHUB_ACTIONS picks where the gates run (ADR 0010): unset unless a test sets it, also
+        # when these tests themselves run in a CI job.
+        self.env = {key: value for key, value in os.environ.items() if key != "GITHUB_ACTIONS"}
+        self.env.update(PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}", STUB_LOG=str(self.log))
 
-    def make(self, target, fail=""):
-        env = dict(self.env, STUB_FAIL=fail)
+    def make(self, target, fail="", *variables, root=ROOT, **env):
+        env = dict(self.env, STUB_FAIL=fail, **env)
         result = subprocess.run(
-            ["make", "--no-print-directory", "-C", str(ROOT), target,
-             "IT_ID=stub", "EOA_TAG=stub"],
+            ["make", "--no-print-directory", "-C", str(root), target,
+             "IT_ID=stub", "EOA_TAG=stub", *variables],
             capture_output=True, text=True, env=env, check=False,
         )
         result.lines = result.stdout.splitlines()
@@ -145,6 +151,176 @@ class NativeTierTargets(StubDocker):
         result, _ = self.make("help")
         self.assertRegex(result.stdout, r"\n  unit +\S")
         self.assertRegex(result.stdout, r"\n  check +\S")
+
+
+BUILD = r"^build -f docker/Dockerfile -t eoa-app:stub \.$"
+
+
+class ImageAndItTargets(StubDocker):
+    def test_image_check_builds_the_image_it_checks(self):
+        # #70: the image of the checkout, never whatever carries the tag.
+        result, calls = self.make("image-check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(calls[0], BUILD)
+        self.assertEqual([call.split()[-1] for call in calls[1:]], ["versions", "hello"])
+
+    def test_image_check_runs_nothing_when_the_build_fails(self):
+        result, calls = self.make("image-check", "build -f")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertFalse([call for call in calls if call.startswith("run ")], calls)
+
+    def test_it_passes_pytest_args_to_the_it_role(self):
+        # #52: PYTEST_ARGS reach pytest in the runner, after the role's own arguments.
+        result, calls = self.make("it", "", "PYTEST_ARGS=-k repro -v")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        runs = [call for call in calls if " exec -T runner " in call]
+        self.assertEqual(len(runs), 1, calls)
+        self.assertTrue(runs[0].endswith(" exec -T runner /app/docker/entrypoint.sh it -k repro -v"),
+                        runs[0])
+
+    def test_it_without_pytest_args_runs_the_role_alone(self):
+        result, calls = self.make("it")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        runs = [call for call in calls if " exec -T runner " in call]
+        self.assertEqual(len(runs), 1, calls)
+        self.assertTrue(runs[0].endswith(" exec -T runner /app/docker/entrypoint.sh it"), runs[0])
+
+
+# The configured gates (ticket 2b.1, ADR 0010; ticket 2b.2 points .agents/config.json at them).
+# AGENT_POLICY_TESTS_RAN=1 skips the policy suite of `make test` here: test_make.py shows that
+# gate-test runs it, and its own run takes minutes.
+SKIP_POLICY = "AGENT_POLICY_TESTS_RAN=1"
+NATIVE_JOB = "eoa CI job native"
+
+
+# On a host the gates run a role as RUN steps of its gate stage of docker/Dockerfile, built with
+# a cache-only output, so a gate run creates no image, tagged or untagged: agents may be denied
+# `docker image rm`, so nothing could remove one (ADR 0010, ADR 0003). The stage is never cached,
+# so every run prints the role's results, and a failing role fails the build.
+GATE_BUILD = ("buildx build -f docker/Dockerfile --progress=plain --output type=cacheonly "
+              "--no-cache-filter gate-{role} --target gate-{role} .")
+# Every docker option that would create, load or push an image, or tag one.
+IMAGE_OUTPUT = r"(^| )(-t|--tag|--load|--push|-o|--output(?! type=cacheonly( |$)))( |=|$)"
+
+
+class GateTargetsOnAHost(StubDocker):
+    """Without GITHUB_ACTIONS: the project's checks run in the gate stages of eoa-app's
+    Dockerfile, built from the tree with no image output."""
+
+    def assert_one_gate_build(self, calls, role):
+        self.assertEqual(calls, [GATE_BUILD.format(role=role)])
+        for call in calls:
+            self.assertNotRegex(call, IMAGE_OUTPUT)
+            self.assertFalse(call.startswith(("run ", "build ", "create ", "image ")), call)
+
+    def test_gate_lint_runs_the_template_lint_then_the_check_stage_with_no_image(self):
+        result, calls = self.make("gate-lint")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("./scripts/sync-claude-skills.sh --check", result.stdout)
+        self.assert_one_gate_build(calls, "check")
+
+    def test_gate_lint_fails_when_the_check_stage_fails(self):
+        result, calls = self.make("gate-lint", "--target gate-check")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(calls[-1], GATE_BUILD.format(role="check"))
+
+    def test_gate_test_runs_the_unit_stage_with_no_image(self):
+        result, calls = self.make("gate-test", "", SKIP_POLICY)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Policy tests skipped", result.stdout)
+        self.assert_one_gate_build(calls, "unit")
+
+    def test_gate_test_fails_when_the_unit_stage_fails(self):
+        result, calls = self.make("gate-test", "--target gate-unit", SKIP_POLICY)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(calls[-1], GATE_BUILD.format(role="unit"))
+
+    def test_coverage_checks_the_threshold_then_runs_the_unit_stage_with_no_image(self):
+        result, calls = self.make("coverage")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("fail_under 85 is coverage_threshold 85", result.stdout)
+        self.assert_one_gate_build(calls, "unit")
+
+    def test_coverage_fails_when_the_unit_stage_fails(self):
+        result, calls = self.make("coverage", "--target gate-unit")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+
+    def test_the_image_output_pattern_catches_every_image_output(self):
+        # The guard of assert_one_gate_build, checked against the forms it must refuse.
+        for call in ("build -f docker/Dockerfile -t eoa-app:stub .",
+                     "buildx build --tag eoa-app:stub .", "buildx build --load .",
+                     "buildx build --push .", "buildx build -o type=docker .",
+                     "buildx build --output type=image .",
+                     "buildx build --output=type=docker ."):
+            with self.subTest(call=call):
+                self.assertRegex(call, IMAGE_OUTPUT)
+        self.assertNotRegex(GATE_BUILD.format(role="unit"), IMAGE_OUTPUT)
+
+    def test_gates_name_no_place_they_do_not_run(self):
+        for target in ("gate-lint", "gate-test", "coverage"):
+            with self.subTest(target=target):
+                result, _ = self.make(target, "", SKIP_POLICY)
+                self.assertNotIn(NATIVE_JOB, result.stdout + result.stderr)
+
+
+class GateTargetsInGitHubActions(StubDocker):
+    """With GITHUB_ACTIONS=true (the template's Quality Gate, no Docker): what can run runs,
+    and the rest names the eoa CI job that enforces it, never a silent skip."""
+
+    def test_gates_build_no_image_and_name_the_native_job_and_its_role(self):
+        for target, role in (("gate-lint", "check"), ("gate-test", "unit"),
+                             ("coverage", "unit")):
+            with self.subTest(target=target):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.make(target, "", SKIP_POLICY, GITHUB_ACTIONS="true")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calls, [])
+                self.assertRegex(result.stdout,
+                                 rf"(?m)^::notice[^\n]*{NATIVE_JOB}[^\n]*entrypoint\.sh {role}\b")
+
+    def test_gate_lint_still_runs_the_template_lint(self):
+        result, _ = self.make("gate-lint", "", GITHUB_ACTIONS="true")
+        self.assertIn("./scripts/sync-claude-skills.sh --check", result.stdout)
+
+    def test_coverage_still_checks_the_threshold(self):
+        result, _ = self.make("coverage", "", GITHUB_ACTIONS="true")
+        self.assertIn("fail_under 85 is coverage_threshold 85", result.stdout)
+
+
+class CoverageThreshold(StubDocker):
+    """`make coverage` fails when pyproject.toml's fail_under is not coverage_threshold."""
+
+    def tree(self, fail_under, threshold):
+        root = Path(self.tmp.name) / "tree"
+        (root / ".agents").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / "Makefile", root / "Makefile")
+        (root / ".agents" / "config.json").write_text(
+            json.dumps({"coverage_threshold": threshold}), encoding="utf-8")
+        (root / "pyproject.toml").write_text(
+            f"[tool.coverage.report]\nfail_under = {fail_under}\n", encoding="utf-8")
+        return root
+
+    def test_coverage_fails_on_a_threshold_mismatch_and_runs_nothing(self):
+        for actions in ("", "true"):
+            with self.subTest(GITHUB_ACTIONS=actions):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.make("coverage", "", root=self.tree(80, 85),
+                                          GITHUB_ACTIONS=actions)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("coverage_threshold 85", result.stdout + result.stderr)
+                self.assertEqual(calls, [])
+
+    def test_the_threshold_check_passes_when_they_match(self):
+        result, _ = self.make("coverage-threshold", "", root=self.tree(90, 90))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+class HelpNamesTheGates(StubDocker):
+    def test_help_names_the_gate_targets(self):
+        result, _ = self.make("help")
+        for target in ("gate-lint", "gate-test", "coverage"):
+            with self.subTest(target=target):
+                self.assertRegex(result.stdout, rf"\n  {target} +\S")
 
 
 if __name__ == "__main__":

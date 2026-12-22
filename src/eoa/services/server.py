@@ -25,9 +25,17 @@ HEALTH_TIMEOUT_S = 5.0
 
 def config(app: ASGIApp, host: str, port: int) -> uvicorn.Config:
     """The uvicorn configuration of every service: h11 on asyncio, which `LostReply` needs."""
-    return uvicorn.Config(app, host=host, port=port, http="h11", loop="asyncio",
-                          lifespan="off", access_log=False, log_level="warning",
-                          timeout_graceful_shutdown=5)
+    return uvicorn.Config(
+        app,
+        host=host,
+        port=port,
+        http="h11",
+        loop="asyncio",
+        lifespan="off",
+        access_log=False,
+        log_level="warning",
+        timeout_graceful_shutdown=5,
+    )
 
 
 def port(service: str, env: Mapping[str, str]) -> int:
@@ -62,8 +70,7 @@ def serve(service: str, env: Mapping[str, str]) -> None:
     ledger = PostgresLedger(dsn, service)
     ledger.ensure()
     host = env.get("EOA_SERVICE_HOST") or "127.0.0.1"
-    print(json.dumps({"service": service, "host": host, "port": port(service, env)}),
-          flush=True)
+    print(json.dumps({"service": service, "host": host, "port": port(service, env)}), flush=True)
     uvicorn.Server(config(create_app(service, ledger), host, port(service, env))).run()
 
 

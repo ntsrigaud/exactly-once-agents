@@ -69,6 +69,21 @@ class MakeTargets(unittest.TestCase):
         self.assertIn("python3 -m unittest discover -s .agents/policy/tests", recipe("test"))
         self.assertIn("./scripts/sync-claude-skills.sh --check", recipe("lint"))
 
+    def test_gate_targets_keep_the_template_checks(self):
+        # Ticket 2b.1, AC2: the configured test gate still runs the template's policy tests,
+        # and the lint gate the template's lint, wherever the project's checks run.
+        for actions in ("GITHUB_ACTIONS=", "GITHUB_ACTIONS=true"):
+            with self.subTest(variables=actions):
+                self.assertIn("python3 -m unittest discover -s .agents/policy/tests",
+                              recipe("gate-test", actions))
+                self.assertIn("./scripts/sync-claude-skills.sh --check",
+                              recipe("gate-lint", actions))
+
+    def test_coverage_reads_coverage_threshold(self):
+        # The Quality Gate warns when a `make` coverage_command's Makefile never names
+        # coverage_threshold; this one compares it with pyproject.toml's fail_under.
+        self.assertIn("coverage_threshold", recipe("coverage", "GITHUB_ACTIONS=true"))
+
 
 if __name__ == "__main__":
     unittest.main()

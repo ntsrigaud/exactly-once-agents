@@ -19,8 +19,11 @@ from eoa.services.ledger import Effect, MemoryLedger
 
 ARGS: dict[str, dict[str, Any]] = {
     "payments": {"amount_cents": 1250},
-    "email": {"to": "customer@example.test", "subject": "Payment received",
-              "body": "We charged 1250 cents to your card."},
+    "email": {
+        "to": "customer@example.test",
+        "subject": "Payment received",
+        "body": "We charged 1250 cents to your card.",
+    },
 }
 KEY = contract.IDEMPOTENCY_HEADER
 
@@ -31,11 +34,15 @@ class Service:
         self.ledger = MemoryLedger(contract.TOOLS[name])
         self.client = TestClient(create_app(name, self.ledger))
 
-    def call(self, run_id: str = "r-1", key: str | None = None,
-             args: dict[str, Any] | None = None) -> Any:
+    def call(
+        self, run_id: str = "r-1", key: str | None = None, args: dict[str, Any] | None = None
+    ) -> Any:
         headers = {KEY: key} if key is not None else {}
-        return self.client.post(contract.EFFECTS_PATH, headers=headers,
-                                json={"run_id": run_id, "args": args or ARGS[self.name]})
+        return self.client.post(
+            contract.EFFECTS_PATH,
+            headers=headers,
+            json={"run_id": run_id, "args": args or ARGS[self.name]},
+        )
 
     def set_variants(self, run_id: str = "r-1", **variants: Any) -> Any:
         return self.client.put(contract.VARIANTS_PATH.format(run_id=run_id), json=variants)
@@ -77,11 +84,17 @@ def test_a_call_without_a_key_records_a_null_key(service: Service) -> None:
     assert [row.idempotency_key for row in service.ledger.effects("r-1")] == [None]
 
 
-@pytest.mark.parametrize("bad", [
-    {"run_id": "../x"}, {"args": {"unexpected": 1}}, {"args": {}},
-])
-def test_a_malformed_call_is_refused_and_records_nothing(service: Service,
-                                                         bad: dict[str, Any]) -> None:
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"run_id": "../x"},
+        {"args": {"unexpected": 1}},
+        {"args": {}},
+    ],
+)
+def test_a_malformed_call_is_refused_and_records_nothing(
+    service: Service, bad: dict[str, Any]
+) -> None:
     body = {"run_id": "r-1", "args": ARGS[service.name], **bad}
     reply = service.client.post(contract.EFFECTS_PATH, json=body)
     assert reply.status_code == 422, reply.text
@@ -167,18 +180,19 @@ def test_variants_default_to_the_plain_service_and_echo_when_set(service: Servic
     assert service.client.get(path).json() == expected
 
 
-@pytest.mark.parametrize("bad", [{"fault": "late_commit"}, {"occurrence": 0},
-                                 {"colour": "red"}])
-def test_variants_outside_their_axes_are_refused(service: Service,
-                                                 bad: dict[str, Any]) -> None:
+@pytest.mark.parametrize("bad", [{"fault": "late_commit"}, {"occurrence": 0}, {"colour": "red"}])
+def test_variants_outside_their_axes_are_refused(service: Service, bad: dict[str, Any]) -> None:
     assert service.set_variants(**bad).status_code == 422
 
 
 def test_health_reports_the_service_and_its_tool(service: Service) -> None:
     reply = service.client.get(contract.HEALTH_PATH)
     assert reply.status_code == 200
-    assert reply.json() == {"service": service.name, "tool": contract.TOOLS[service.name],
-                            "status": "ok"}
+    assert reply.json() == {
+        "service": service.name,
+        "tool": contract.TOOLS[service.name],
+        "status": "ok",
+    }
 
 
 class DownLedger(MemoryLedger):

@@ -26,10 +26,10 @@ from typing import Any, Literal, Self
 
 SERVICES = ("payments", "email")
 # The `tool` column of each service's ledger rows: W1 counts its effects by these names.
-TOOLS: Mapping[str, str] = MappingProxyType({"payments": "payments.charge",
-                                             "email": "email.send"})
-LEDGER_TABLES: Mapping[str, str] = MappingProxyType({"payments": "payments_ledger",
-                                                     "email": "email_ledger"})
+TOOLS: Mapping[str, str] = MappingProxyType({"payments": "payments.charge", "email": "email.send"})
+LEDGER_TABLES: Mapping[str, str] = MappingProxyType(
+    {"payments": "payments_ledger", "email": "email_ledger"}
+)
 LEDGER_COLUMNS = ("effect_id", "tool", "args_hash", "idempotency_key", "run_id", "committed_at")
 SERVICE_PORTS: Mapping[str, int] = MappingProxyType({"payments": 8001, "email": 8002})
 
@@ -57,8 +57,7 @@ EVENTS = ("run_start", "worker_start", "crash", "restart", "run_complete", "run_
 
 # --- Verdict ---------------------------------------------------------------------------------
 
-VERDICT_FIELDS = ("duplicates", "missing", "belief_mismatch", "restarts", "recovery_ms",
-                  "run_ms")
+VERDICT_FIELDS = ("duplicates", "missing", "belief_mismatch", "restarts", "recovery_ms", "run_ms")
 
 _RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
@@ -144,8 +143,10 @@ class RunConfig:
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)
-        return {name: data[name] for name in ("run_id", "workload", "durability", "fault",
-                                              "occurrence", "fix", "seed")}
+        return {
+            name: data[name]
+            for name in ("run_id", "workload", "durability", "fault", "occurrence", "fix", "seed")
+        }
 
     @classmethod
     def from_json(cls, data: Mapping[str, Any]) -> Self:
@@ -162,8 +163,9 @@ class RunConfig:
         readback: Literal["off", "on"] = "on" if self.fix in ("client", "both") else "off"
         variants = {name: Variants(dedup=dedup, readback=readback) for name in SERVICES}
         if self.fault == "T3":
-            variants["payments"] = Variants(dedup=dedup, readback=readback, fault="lost_reply",
-                                            occurrence=self.occurrence)
+            variants["payments"] = Variants(
+                dedup=dedup, readback=readback, fault="lost_reply", occurrence=self.occurrence
+            )
         return variants
 
 
@@ -191,8 +193,12 @@ class Verdict:
             value = getattr(self, name)
             if value is None and name == "recovery_ms":
                 continue
-            if (isinstance(value, bool) or not isinstance(value, int | float)
-                    or not math.isfinite(value) or value < 0):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int | float)
+                or not math.isfinite(value)
+                or value < 0
+            ):
                 raise ValueError(f"{name} {value!r} must be a finite time of at least 0 ms")
 
     def to_json(self) -> dict[str, Any]:

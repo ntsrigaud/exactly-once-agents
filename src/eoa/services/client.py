@@ -35,8 +35,12 @@ class ServiceClient:
     def __enter__(self) -> Self:
         return self
 
-    def __exit__(self, kind: type[BaseException] | None, error: BaseException | None,
-                 trace: TracebackType | None) -> None:
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        trace: TracebackType | None,
+    ) -> None:
         self.close()
 
     def close(self) -> None:
@@ -45,8 +49,9 @@ class ServiceClient:
     def call(self, run_id: str, args: Mapping[str, Any], key: str | None = None) -> Effect:
         """Perform the tool call; return the committed ledger row the service replied with."""
         headers = {IDEMPOTENCY_HEADER: key} if key is not None else {}
-        reply = self._http.post(EFFECTS_PATH, json={"run_id": run_id, "args": dict(args)},
-                                headers=headers)
+        reply = self._http.post(
+            EFFECTS_PATH, json={"run_id": run_id, "args": dict(args)}, headers=headers
+        )
         reply.raise_for_status()
         return Effect.from_json(reply.json())
 

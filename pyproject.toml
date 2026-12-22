@@ -7,6 +7,9 @@ dependencies = [
     # Pinned exactly; a bump is re-checked in ADR 0002 (ticket 1.2).
     "langgraph==1.3.4",
     "langgraph-checkpoint-postgres==3.3.0",
+    # Imported by the code itself (model, worker, crash points, W1): declared at the version
+    # langgraph 1.3.4 resolved, so a langgraph bump cannot move it unseen (#69).
+    "langchain-core==1.9.6",
     # Without the [binary] extra, psycopg loads the image's libpq5 (versions.json records it).
     "psycopg>=3.2",
     "psycopg-pool>=3.2",
@@ -19,6 +22,8 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest>=8.3",
+    # Line and branch coverage of eoa in the `unit` role (ADR 0010).
+    "pytest-cov>=6.0",
     "hypothesis>=6.120",
     "pyyaml>=6.0",
     "ruff>=0.9",
@@ -34,8 +39,30 @@ package = false
 pythonpath = ["src"]
 addopts = "-p no:cacheprovider"
 
+# Coverage of the `unit` role (ADR 0010): pytest-cov measures the lines and branches of eoa
+# over every suite the role runs, then `coverage report` fails under fail_under, which equals
+# coverage_threshold in .agents/config.json (docker/tests/test_entrypoint.py checks both).
+[tool.coverage.run]
+source = ["eoa"]
+branch = true
+omit = [
+    # Imports psycopg, which needs libpq: the unit tests run natively without it and must not
+    # import this module (tests/unit/services/test_no_libpq.py); tests/integration covers it.
+    "src/eoa/services/postgres.py",
+    # Imports psycopg, as above (tests/unit/runtime/test_runtime_no_libpq.py).
+    "src/eoa/runtime/postgres.py",
+]
+
+[tool.coverage.report]
+fail_under = 85
+# The total is compared rounded to this many places: with 0, 84.6% would pass as 85%.
+precision = 2
+show_missing = true
+skip_covered = true
+
 # The native tier (ticket 2.4): `docker/entrypoint.sh check` runs `ruff check src tests`, then
-# `mypy` on the files below; `make check` runs it inside eoa-app, the native CI jobs on the runner.
+# `ruff format --check src tests` (ticket 2b.1, ADR 0010), then `mypy` on the files below;
+# `make check` runs it inside eoa-app, the native CI jobs on the runner.
 [tool.ruff]
 target-version = "py312"
 line-length = 100

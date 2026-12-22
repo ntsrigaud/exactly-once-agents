@@ -54,8 +54,9 @@ def resume_input(config: RunConfig, attempt: int) -> w1.State | None:
     return None if resume_mode(config, attempt) == "invoke_none" else graph_input(config)
 
 
-def run(config: RunConfig, attempt: int, saver: CrashPointSaver, tools: w1.Tools, *,
-        die: Die = crash) -> dict[str, Any]:
+def run(
+    config: RunConfig, attempt: int, saver: CrashPointSaver, tools: w1.Tools, *, die: Die = crash
+) -> dict[str, Any]:
     """Run (or resume) the run's thread of W1 to its end; return the final state.
 
     Attempt 0 is armed with the run's worker crash point, if it has one, and dies there.
@@ -67,8 +68,12 @@ def run(config: RunConfig, attempt: int, saver: CrashPointSaver, tools: w1.Tools
     model = ScriptedChatModel(script=w1.script(AMOUNT_CENTS, EMAIL), seed=config.seed)
     graph = w1.build(model, tools, crashpoint=placement.node_hook).compile(checkpointer=saver)
     thread: RunnableConfig = {"configurable": {"thread_id": config.run_id}}
-    for mode, payload in graph.stream(resume_input(config, attempt), thread,
-                                      durability=config.durability, stream_mode=STREAM_MODES):
+    for mode, payload in graph.stream(
+        resume_input(config, attempt),
+        thread,
+        durability=config.durability,
+        stream_mode=STREAM_MODES,
+    ):
         placement.observe(mode, payload)
     return dict(graph.get_state(thread).values)
 
@@ -92,26 +97,36 @@ def main(argv: Sequence[str]) -> int:
     dies by SIGKILL; any error exits non-zero. The supervisor restarts it either way.
     """
     if len(argv) != 2:
-        print("usage: python -m eoa.runtime.worker <run config JSON> <attempt>",
-              file=sys.stderr)
+        print("usage: python -m eoa.runtime.worker <run config JSON> <attempt>", file=sys.stderr)
         return 64
     config = RunConfig.from_json(json.loads(argv[0]))
     attempt = int(argv[1])
     env = os.environ
     dsn = env.get("EOA_PG_DSN")
     if not dsn:
-        print("worker: EOA_PG_DSN must name the checkpointer's Postgres database",
-              file=sys.stderr)
+        print("worker: EOA_PG_DSN must name the checkpointer's Postgres database", file=sys.stderr)
         return 64
     # psycopg needs libpq: imported only to run, so the unit tests load this module without it.
     from eoa.runtime.postgres import open_saver
 
-    with (ServiceClient(service_url("payments", env)) as payments,
-          ServiceClient(service_url("email", env)) as email, open_saver(dsn) as saver):
+    with (
+        ServiceClient(service_url("payments", env)) as payments,
+        ServiceClient(service_url("email", env)) as email,
+        open_saver(dsn) as saver,
+    ):
         final = run(config, attempt, saver, http_tools(payments, email))
-    print(json.dumps({"run_id": final.get("run_id"), "attempt": attempt,
-                      "resume": resume_mode(config, attempt), "done": final.get("done"),
-                      "charge_id": final.get("charge_id"), "email_id": final.get("email_id")}))
+    print(
+        json.dumps(
+            {
+                "run_id": final.get("run_id"),
+                "attempt": attempt,
+                "resume": resume_mode(config, attempt),
+                "done": final.get("done"),
+                "charge_id": final.get("charge_id"),
+                "email_id": final.get("email_id"),
+            }
+        )
+    )
     return 0 if final.get("done") is True else 1
 
 

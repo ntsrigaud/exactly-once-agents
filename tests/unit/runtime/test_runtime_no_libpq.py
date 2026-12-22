@@ -15,8 +15,13 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[3] / "src"
 
 MODULES = (
-    "eoa.runtime", "eoa.runtime.crashpoints", "eoa.runtime.worker", "eoa.runtime.supervisor",
-    "eoa.runtime.agent_host", "eoa.runtime.client", "eoa.runtime.launch",
+    "eoa.runtime",
+    "eoa.runtime.crashpoints",
+    "eoa.runtime.worker",
+    "eoa.runtime.supervisor",
+    "eoa.runtime.agent_host",
+    "eoa.runtime.client",
+    "eoa.runtime.launch",
 )
 
 # Fails the import of psycopg, as on a host without libpq, then imports every module.
@@ -44,34 +49,50 @@ def psycopg_imports_at_load(source: str) -> list[int]:
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
             continue
         if isinstance(node, ast.Import | ast.ImportFrom):
-            names = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
-                     else [node.module or ""])
-            if any(name.split(".")[0] == "psycopg"
-                   or name.startswith("langgraph.checkpoint.postgres")
-                   or name == "eoa.runtime.postgres" for name in names):
+            names = (
+                [alias.name for alias in node.names]
+                if isinstance(node, ast.Import)
+                else [node.module or ""]
+            )
+            if any(
+                name.split(".")[0] == "psycopg"
+                or name.startswith("langgraph.checkpoint.postgres")
+                or name == "eoa.runtime.postgres"
+                for name in names
+            ):
                 found.append(node.lineno)
         pending.extend(ast.iter_child_nodes(node))
     return sorted(found)
 
 
 def test_the_scan_sees_load_time_imports_only() -> None:
-    source = ("import psycopg\nfrom langgraph.checkpoint.postgres import PostgresSaver\n"
-              "from eoa.runtime.postgres import open_saver\n"
-              "def main():\n    import psycopg\n")
+    source = (
+        "import psycopg\nfrom langgraph.checkpoint.postgres import PostgresSaver\n"
+        "from eoa.runtime.postgres import open_saver\n"
+        "def main():\n    import psycopg\n"
+    )
     assert psycopg_imports_at_load(source) == [1, 2, 3]
 
 
 def test_only_the_postgres_module_imports_psycopg_at_load() -> None:
     package = SRC / "eoa" / "runtime"
-    offenders = {path.name: lines for path in sorted(package.glob("*.py"))
-                 if path.name != "postgres.py"
-                 if (lines := psycopg_imports_at_load(path.read_text(encoding="utf-8")))}
+    offenders = {
+        path.name: lines
+        for path in sorted(package.glob("*.py"))
+        if path.name != "postgres.py"
+        if (lines := psycopg_imports_at_load(path.read_text(encoding="utf-8")))
+    }
     assert offenders == {}
 
 
 def test_every_runtime_module_loads_without_psycopg() -> None:
-    result = subprocess.run([sys.executable, "-c", PROBE, *MODULES], capture_output=True,
-                            text=True, timeout=60, check=False,
-                            env={"PYTHONPATH": str(SRC), "PATH": ""})
+    result = subprocess.run(
+        [sys.executable, "-c", PROBE, *MODULES],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+        env={"PYTHONPATH": str(SRC), "PATH": ""},
+    )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == f"loaded {len(MODULES)}"

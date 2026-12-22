@@ -26,12 +26,14 @@ def config(durability: str = "async", fault: str = "T4") -> RunConfig:
     return RunConfig(run_id=f"sup-{durability}-{fault}", durability=durability, fault=fault)
 
 
-def supervise(tmp_path: Path, run: RunConfig, fake_worker: Any, env: dict[str, str],
-              **kwargs: Any) -> tuple[supervisor.Outcome, list[dict[str, Any]]]:
+def supervise(
+    tmp_path: Path, run: RunConfig, fake_worker: Any, env: dict[str, str], **kwargs: Any
+) -> tuple[supervisor.Outcome, list[dict[str, Any]]]:
     path = tmp_path / "events.jsonl"
     events = supervisor.Events(path, run.run_id)
-    outcome = supervisor.supervise(run, events, tmp_path / "workers", env, argv=fake_worker,
-                                   **kwargs)
+    outcome = supervisor.supervise(
+        run, events, tmp_path / "workers", env, argv=fake_worker, **kwargs
+    )
     return outcome, supervisor.read_events(path)
 
 
@@ -39,24 +41,32 @@ def names(events: list[dict[str, Any]]) -> list[str]:
     return [event["event"] for event in events]
 
 
-def test_a_worker_that_completes_is_one_start_and_no_restart(tmp_path: Path, fake_worker: Any,
-                                                              plan_env: Env) -> None:
+def test_a_worker_that_completes_is_one_start_and_no_restart(
+    tmp_path: Path, fake_worker: Any, plan_env: Env
+) -> None:
     outcome, events = supervise(tmp_path, config(), fake_worker, plan_env("ok"))
-    assert outcome.to_json() == {"run_id": "sup-async-T4", "status": "run_complete",
-                                 "restarts": 0}
+    assert outcome.to_json() == {"run_id": "sup-async-T4", "status": "run_complete", "restarts": 0}
     assert names(events) == ["run_start", "worker_start", "run_complete"]
 
 
-@pytest.mark.parametrize(("durability", "resume"), [("exit", "resubmit"),
-                                                    ("async", "invoke_none"),
-                                                    ("sync", "invoke_none")])
+@pytest.mark.parametrize(
+    ("durability", "resume"),
+    [("exit", "resubmit"), ("async", "invoke_none"), ("sync", "invoke_none")],
+)
 def test_a_killed_worker_is_restarted_and_resumes_the_thread(
-        tmp_path: Path, fake_worker: Any, plan_env: Env, durability: str, resume: str) -> None:
+    tmp_path: Path, fake_worker: Any, plan_env: Env, durability: str, resume: str
+) -> None:
     """AC2: under `async` and `sync` with `invoke(None, config)`; under `exit` by re-submitting."""
     outcome, events = supervise(tmp_path, config(durability), fake_worker, plan_env("kill,ok"))
     assert (outcome.status, outcome.restarts) == ("run_complete", 1)
-    assert names(events) == ["run_start", "worker_start", "crash", "restart", "worker_start",
-                             "run_complete"]
+    assert names(events) == [
+        "run_start",
+        "worker_start",
+        "crash",
+        "restart",
+        "worker_start",
+        "run_complete",
+    ]
     crash = events[2]
     assert crash["signal"] == "SIGKILL"
     assert (crash["point"], crash["node"], crash["occurrence"]) == ("T4", "charge", 1)
@@ -64,20 +74,26 @@ def test_a_killed_worker_is_restarted_and_resumes_the_thread(
     assert [event["attempt"] for event in events if event["event"] == "worker_start"] == [0, 1]
 
 
-@pytest.mark.parametrize(("durability", "resumed"), [("exit", True), ("async", False),
-                                                     ("sync", False)])
-def test_the_restarted_worker_passes_none_or_the_original_input(durability: str,
-                                                                 resumed: bool) -> None:
+@pytest.mark.parametrize(
+    ("durability", "resumed"), [("exit", True), ("async", False), ("sync", False)]
+)
+def test_the_restarted_worker_passes_none_or_the_original_input(
+    durability: str, resumed: bool
+) -> None:
     run = config(durability)
     assert resume_mode(run, 0) == "start"
-    assert resume_input(run, 0) == {"run_id": run.run_id, "amount_cents": 1250,
-                                    "email": "customer@example.test"}
+    assert resume_input(run, 0) == {
+        "run_id": run.run_id,
+        "amount_cents": 1250,
+        "email": "customer@example.test",
+    }
     assert (resume_input(run, 1) == resume_input(run, 0)) is resumed
     assert (resume_input(run, 2) is None) is not resumed
 
 
-def test_the_supervisor_restarts_at_most_three_times(tmp_path: Path, fake_worker: Any,
-                                                     plan_env: Env) -> None:
+def test_the_supervisor_restarts_at_most_three_times(
+    tmp_path: Path, fake_worker: Any, plan_env: Env
+) -> None:
     outcome, events = supervise(tmp_path, config(), fake_worker, plan_env("kill"))
     assert (outcome.status, outcome.restarts) == ("run_failed", 3)
     assert supervisor.MAX_RESTARTS == 3
@@ -87,8 +103,9 @@ def test_the_supervisor_restarts_at_most_three_times(tmp_path: Path, fake_worker
     assert names(events)[-1] == "run_failed"
 
 
-def test_a_worker_that_exits_with_an_error_is_restarted_too(tmp_path: Path, fake_worker: Any,
-                                                            plan_env: Env) -> None:
+def test_a_worker_that_exits_with_an_error_is_restarted_too(
+    tmp_path: Path, fake_worker: Any, plan_env: Env
+) -> None:
     outcome, events = supervise(tmp_path, config(), fake_worker, plan_env("fail,ok"))
     assert (outcome.status, outcome.restarts) == ("run_complete", 1)
     crash = events[2]
@@ -96,12 +113,11 @@ def test_a_worker_that_exits_with_an_error_is_restarted_too(tmp_path: Path, fake
     assert crash["point"] is None
 
 
-def test_a_worker_past_its_bound_is_killed_reaped_and_fails_the_run(tmp_path: Path,
-                                                                    fake_worker: Any,
-                                                                    plan_env: Env) -> None:
+def test_a_worker_past_its_bound_is_killed_reaped_and_fails_the_run(
+    tmp_path: Path, fake_worker: Any, plan_env: Env
+) -> None:
     started = time.monotonic()
-    outcome, events = supervise(tmp_path, config(), fake_worker, plan_env("hang"),
-                                timeout_s=1.0)
+    outcome, events = supervise(tmp_path, config(), fake_worker, plan_env("hang"), timeout_s=1.0)
     assert time.monotonic() - started < 10
     assert (outcome.status, outcome.restarts) == ("run_failed", 0)
     assert names(events) == ["run_start", "worker_start", "run_failed"]
@@ -109,7 +125,8 @@ def test_a_worker_past_its_bound_is_killed_reaped_and_fails_the_run(tmp_path: Pa
 
 
 def test_every_event_has_a_utc_timestamp_the_run_id_and_a_known_name(
-        tmp_path: Path, fake_worker: Any, plan_env: Env) -> None:
+    tmp_path: Path, fake_worker: Any, plan_env: Env
+) -> None:
     """AC4: every crash and restart is recorded with a timestamp."""
     before = datetime.now(UTC)
     _, events = supervise(tmp_path, config(), fake_worker, plan_env("kill,kill,ok"))
@@ -137,8 +154,9 @@ def test_events_are_appended_one_json_object_per_line(tmp_path: Path) -> None:
         events.emit("nap")
 
 
-def test_each_worker_writes_its_output_to_its_own_log(tmp_path: Path, fake_worker: Any,
-                                                      plan_env: Env) -> None:
+def test_each_worker_writes_its_output_to_its_own_log(
+    tmp_path: Path, fake_worker: Any, plan_env: Env
+) -> None:
     run = config()
     supervise(tmp_path, run, fake_worker, plan_env("kill,ok"))
     first = (tmp_path / "workers" / f"{run.run_id}-0.log").read_text(encoding="utf-8")

@@ -1,4 +1,5 @@
-"""Runs of docker/entrypoint.sh's roles: `it` (ticket 1.4, AC4), `check` and `unit` (ticket 2.4).
+"""Runs of docker/entrypoint.sh's roles: `it` (ticket 1.4, AC4), `check` and `unit` (ticket 2.4),
+and the `unit` role's coverage and expected suites (ticket 2b.1, AC3 and AC4).
 
 `make it` under Compose and the GB10 CI step `allinone it` run the `it` role; `make check` and
 `make unit` inside eoa-app, and the native CI jobs on the runner itself, run `check` and `unit`.
@@ -8,6 +9,7 @@ nothing, except in `RealPytest`, where `python` is the interpreter running these
 """
 
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -43,7 +45,17 @@ exit 0
 DSN = "postgresql://postgres@postgres:5432/postgres"
 
 RUFF = "-m ruff check --no-cache src tests"
+# The format check of the lint gate (ticket 2b.1, AC1): fails on a file ruff would reformat.
+FORMAT = "-m ruff format --check --no-cache src tests"
 MYPY = "-m mypy --cache-dir=/dev/null"
+
+# The unit role's coverage (ticket 2b.1, AC3): each suite's run adds to one data file, measured
+# as pyproject.toml's [tool.coverage.run] says; the report after the runs applies fail_under.
+COV = "--cov --cov-append --cov-report= --cov-fail-under=0"
+REPORT = "-m coverage report"
+
+# The one line of the unit role that declares the suites not yet present (#68).
+DECLARATION = re.compile(r'^    not_yet_present="[^"]*"$', re.M)
 
 
 class AppTree(unittest.TestCase):
@@ -62,6 +74,13 @@ class AppTree(unittest.TestCase):
         self.log = self.root / "python.log"
         self.env = dict(os.environ, PATH=f"{self.bin_dir}{os.pathsep}{os.environ['PATH']}",
                         STUB_LOG=str(self.log))
+
+    def declare_not_yet_present(self, suites):
+        """Rewrites the copy's one declaration line, as a later ticket would edit the script."""
+        text = self.entrypoint.read_text(encoding="utf-8")
+        text, count = DECLARATION.subn(f'    not_yet_present="{suites}"', text)
+        self.assertEqual(count, 1, "the unit role declares not_yet_present on one line")
+        self.entrypoint.write_text(text, encoding="utf-8")
 
     def stub_python(self, text):
         python = self.bin_dir / "python"
@@ -83,20 +102,63 @@ class CheckRole(AppTree):
         super().setUp()
         self.stub_python(NATIVE_STUB)
 
-    def test_check_runs_ruff_then_mypy_from_the_app_directory(self):
+    def expected(self):
+        return [f"{self.app}|{RUFF}", f"{self.app}|{FORMAT}", f"{self.app}|{MYPY}"]
+
+    def test_check_runs_ruff_its_format_check_then_mypy_from_the_app_directory(self):
         result, calls = self.run_role("check")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, [f"{self.app}|{RUFF}", f"{self.app}|{MYPY}"])
+        self.assertEqual(calls, self.expected())
 
     def test_check_fails_when_ruff_fails_and_still_runs_mypy(self):
-        result, calls = self.run_role("check", STUB_FAIL="ruff")
+        result, calls = self.run_role("check", STUB_FAIL="ruff check")
         self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertEqual(calls, [f"{self.app}|{RUFF}", f"{self.app}|{MYPY}"])
+        self.assertEqual(calls, self.expected())
+
+    def test_check_fails_when_the_format_check_fails_and_still_runs_mypy(self):
+        result, calls = self.run_role("check", STUB_FAIL="ruff format")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(calls, self.expected())
 
     def test_check_fails_when_mypy_fails(self):
         result, calls = self.run_role("check", STUB_FAIL="mypy")
         self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertEqual(calls, [f"{self.app}|{RUFF}", f"{self.app}|{MYPY}"])
+        self.assertEqual(calls, self.expected())
+
+
+@unittest.skipIf(importlib.util.find_spec("ruff") is None,
+                 "ruff is absent from this interpreter: the native CI jobs run these")
+class RealRuff(AppTree):
+    """The `check` role with the real ruff, under the project's pyproject.toml: a file that
+    passes `ruff check` but that ruff would reformat fails the role (ticket 2b.1, AC1). mypy is
+    stubbed: CheckConfiguration and the native jobs cover it."""
+
+    FORMATTED = 'VALUE = {"a": 1}\n'
+    UNFORMATTED = "VALUE = {'a': 1}\n"
+
+    def setUp(self):
+        super().setUp()
+        self.stub_python('#!/bin/sh\ncase "$*" in\n  "-m mypy"*) exit 0 ;;\nesac\n'
+                         f'exec "{sys.executable}" "$@"\n')
+        shutil.copy2(PYPROJECT, self.app / "pyproject.toml")
+        self.write("src/eoa/__init__.py", self.FORMATTED)
+
+    def write(self, relative, text):
+        path = self.app / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def test_a_formatted_tree_passes(self):
+        self.write("tests/unit/test_value.py", self.FORMATTED)
+        result, _ = self.run_role("check")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_an_unformatted_test_file_fails_naming_it(self):
+        self.write("tests/unit/test_value.py", self.UNFORMATTED)
+        result, _ = self.run_role("check")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("All checks passed", result.stdout)
+        self.assertIn("tests/unit/test_value.py", result.stdout + result.stderr)
 
 
 class UnitRole(AppTree):
@@ -107,87 +169,175 @@ class UnitRole(AppTree):
     def suite(self, name):
         (self.app / "tests" / name).mkdir(parents=True)
 
-    def test_unit_runs_pytest_on_tests_unit_alone_while_tests_property_is_missing(self):
+    def test_unit_runs_tests_unit_then_the_coverage_report_while_property_is_declared(self):
+        # tests/property is declared not yet present on dev: no run, a line naming it, a pass.
         self.suite("unit")
         result, calls = self.run_role("unit")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, [f"{self.app}|-m pytest tests/unit"])
+        self.assertEqual(calls, [f"{self.app}|-m pytest tests/unit {COV}", f"{self.app}|{REPORT}"])
         self.assertIn("tests/property", result.stderr)
+        self.assertIn("not yet present", result.stderr)
 
     def test_unit_runs_pytest_once_per_suite_and_forwards_its_arguments(self):
         # One run per directory: pytest exits 5 when a run collects no test, so an existing
         # suite that collects nothing fails, even beside a suite that has tests.
+        self.declare_not_yet_present("")
         self.suite("unit")
         self.suite("property")
         result, calls = self.run_role("unit", "-x", "-q")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, [f"{self.app}|-m pytest tests/unit -x -q",
-                                 f"{self.app}|-m pytest tests/property -x -q"])
+        self.assertEqual(calls, [f"{self.app}|-m pytest tests/unit {COV} -x -q",
+                                 f"{self.app}|-m pytest tests/property {COV} -x -q",
+                                 f"{self.app}|{REPORT}"])
 
-    def test_unit_fails_when_a_suite_fails_and_still_runs_the_other(self):
+    def test_unit_fails_when_a_suite_fails_and_still_runs_the_other_and_the_report(self):
+        self.declare_not_yet_present("")
         self.suite("unit")
         self.suite("property")
         result, calls = self.run_role("unit", STUB_FAIL="tests/unit")
         self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertEqual(len(calls), 2, calls)
+        self.assertEqual(len(calls), 3, calls)
+        self.assertEqual(calls[-1], f"{self.app}|{REPORT}")
 
     def test_unit_fails_when_the_property_suite_fails(self):
+        self.declare_not_yet_present("")
         self.suite("unit")
         self.suite("property")
         result, _ = self.run_role("unit", STUB_FAIL="tests/property")
         self.assertNotEqual(result.returncode, 0, result.stdout)
 
-    def test_unit_names_each_missing_suite_and_runs_nothing_without_them(self):
+    def test_unit_fails_when_the_coverage_report_fails(self):
+        # The report applies fail_under: coverage under the threshold fails the role (AC3).
+        self.suite("unit")
+        result, calls = self.run_role("unit", STUB_FAIL="coverage report")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(calls[-1], f"{self.app}|{REPORT}")
+
+    def test_unit_fails_naming_a_missing_suite_that_is_not_declared(self):
+        # #68, ticket 2b.1 AC4: a deleted or renamed suite no longer passes in silence.
+        self.declare_not_yet_present("")
+        self.suite("unit")
+        result, calls = self.run_role("unit")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("tests/property", result.stderr)
+        self.assertIn("missing", result.stderr)
+        self.assertIn(f"{self.app}|-m pytest tests/unit {COV}", calls)
+
+    def test_unit_fails_naming_tests_unit_when_it_is_missing(self):
+        result, calls = self.run_role("unit")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("tests/unit", result.stderr)
+        self.assertEqual(calls, [])
+
+    def test_unit_fails_while_a_suite_declared_not_yet_present_exists(self):
+        # The declaration cannot outlive the suite: once tests/property exists, it is run and
+        # the role fails until its declaration is removed.
+        self.suite("unit")
+        self.suite("property")
+        result, calls = self.run_role("unit")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("not_yet_present", result.stderr)
+        self.assertIn(f"{self.app}|-m pytest tests/property {COV}", calls)
+
+    def test_unit_keeps_its_coverage_data_out_of_the_app_directory_and_removes_it(self):
+        # /app is read-only in the image: the data file goes to a directory of its own under
+        # TMPDIR, which the role removes when it ends.
+        self.suite("unit")
+        self.stub_python('#!/bin/sh\nprintf \'%s\\n\' "$COVERAGE_FILE" >> "$STUB_LOG"\n')
         result, calls = self.run_role("unit")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, [])
-        for suite in ("tests/unit", "tests/property"):
-            with self.subTest(suite=suite):
-                self.assertIn(suite, result.stderr)
+        self.assertEqual(len(set(calls)), 1, calls)
+        data = Path(calls[0])
+        self.assertTrue(data.is_absolute(), data)
+        self.assertNotIn(self.app, data.parents)
+        self.assertFalse(data.parent.exists(), data.parent)
+
+    def test_unit_declares_the_suites_not_yet_present_on_one_line(self):
+        declared = DECLARATION.findall(ENTRYPOINT.read_text(encoding="utf-8"))
+        self.assertEqual(declared, ['    not_yet_present="tests/property"'])
 
 
-@unittest.skipIf(importlib.util.find_spec("pytest") is None,
-                 "pytest is absent from this interpreter: the native CI jobs run these")
+@unittest.skipIf(importlib.util.find_spec("pytest") is None
+                 or importlib.util.find_spec("pytest_cov") is None,
+                 "pytest or pytest-cov is absent from this interpreter: the native CI jobs run "
+                 "these")
 class RealPytest(AppTree):
-    """The `unit` role with the real pytest: what pytest's own exit codes make of each tree."""
+    """The `unit` role with the real pytest and pytest-cov, under the project's pyproject.toml:
+    what pytest's exit codes and the coverage report make of each tree."""
+
+    # A module of `eoa` with one branch: a test of covered(True) alone runs every line but takes
+    # one of the two branches, so line coverage is 100% (4/4) and line and branch coverage is
+    # (4 + 1) / (4 + 2), 83%.
+    MODULE = "def covered(flag):\n    if flag:\n        flag = 1\n    return flag\n"
 
     def setUp(self):
         super().setUp()
         # A wrapper, not a symlink: a symlinked venv interpreter outside its venv loses the
         # venv's packages, pytest among them.
         self.stub_python(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        # The project's own configuration (pythonpath, coverage source, branch, fail_under);
+        # the image's PYTHONPATH would put the real /app/src/eoa ahead of the tree's.
+        shutil.copy2(PYPROJECT, self.app / "pyproject.toml")
+        self.env.pop("PYTHONPATH", None)
+        self.write("src/eoa/__init__.py", self.MODULE)
 
     def write(self, relative, text):
         path = self.app / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
-    def test_a_passing_unit_suite_passes_without_a_property_suite(self):
-        self.write("tests/unit/test_ok.py", "def test_ok():\n    assert True\n")
-        result, _ = self.run_role("unit", "-p", "no:cacheprovider")
+    def write_test(self, relative, calls):
+        self.write(relative, "from eoa import covered\n\n\ndef test_ok():\n"
+                             + "".join(f"    covered({flag})\n" for flag in calls))
+
+    def test_a_passing_unit_suite_with_full_coverage_passes_without_a_property_suite(self):
+        self.write_test("tests/unit/test_ok.py", [True, False])
+        result, _ = self.run_role("unit")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("1 passed", result.stdout)
+        self.assertRegex(result.stdout, r"\nTOTAL +4 +0 +2 +0 +100\.00%")
 
     def test_a_failing_unit_test_fails(self):
+        self.write_test("tests/unit/test_ok.py", [True, False])
         self.write("tests/unit/test_red.py", "def test_red():\n    assert False\n")
-        result, _ = self.run_role("unit", "-p", "no:cacheprovider")
+        result, _ = self.run_role("unit")
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("1 failed", result.stdout)
 
     def test_a_collection_error_fails(self):
-        self.write("tests/unit/test_ok.py", "def test_ok():\n    assert True\n")
+        self.write_test("tests/unit/test_ok.py", [True, False])
         self.write("tests/unit/test_broken.py", "import eoa_no_such_module\n")
-        result, _ = self.run_role("unit", "-p", "no:cacheprovider")
+        result, _ = self.run_role("unit")
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("ERROR collecting tests/unit/test_broken.py", result.stdout)
 
     def test_an_existing_suite_that_collects_no_test_fails(self):
-        self.write("tests/unit/test_ok.py", "def test_ok():\n    assert True\n")
+        self.declare_not_yet_present("")
+        self.write_test("tests/unit/test_ok.py", [True, False])
         self.write("tests/property/conftest.py", "")
-        result, _ = self.run_role("unit", "-p", "no:cacheprovider")
+        result, _ = self.run_role("unit")
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("1 passed", result.stdout)
         self.assertIn("no tests ran", result.stdout)
+
+    def test_passing_tests_under_the_threshold_fail_on_branch_coverage(self):
+        # Every line runs, one branch is never taken: 5/6 = 83% < 85, a failure only because
+        # branches are measured (AC3).
+        self.write_test("tests/unit/test_ok.py", [True])
+        result, _ = self.run_role("unit")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("1 passed", result.stdout)
+        self.assertRegex(result.stdout, r"\nTOTAL +4 +0 +2 +1 +83\.33%")
+        self.assertIn("fail-under=85", result.stdout + result.stderr)
+
+    def test_coverage_adds_up_across_the_suites(self):
+        # Each suite takes one branch: neither reaches the threshold alone, both together do.
+        self.declare_not_yet_present("")
+        self.write_test("tests/unit/test_ok.py", [True])
+        self.write_test("tests/property/test_ok.py", [False])
+        result, _ = self.run_role("unit")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"\nTOTAL +4 +0 +2 +0 +100\.00%")
 
 
 class CheckConfiguration(unittest.TestCase):
@@ -246,6 +396,38 @@ class CheckConfiguration(unittest.TestCase):
                 comment = self.comment_above(rf'module = "{re.escape(override["module"])}"')
                 for code in override["disable_error_code"]:
                     self.assertIn(code, comment)
+
+
+class CoverageConfiguration(unittest.TestCase):
+    """pyproject.toml configures the `unit` role's coverage (ticket 2b.1, AC3; ADR 0010)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = PYPROJECT.read_text(encoding="utf-8")
+        cls.coverage = tomllib.loads(cls.text)["tool"]["coverage"]
+
+    def test_coverage_measures_lines_and_branches_of_eoa(self):
+        run = self.coverage["run"]
+        self.assertEqual(run["source"], ["eoa"])
+        self.assertIs(run["branch"], True)
+
+    def test_fail_under_is_the_configured_coverage_threshold(self):
+        config = json.loads((ROOT / ".agents" / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(self.coverage["report"]["fail_under"], config["coverage_threshold"])
+        self.assertEqual(self.coverage["report"]["fail_under"], 85)
+        # coverage compares the total rounded to `precision` places: with the default 0, 84.6%
+        # would round up to 85 and pass.
+        self.assertGreaterEqual(self.coverage["report"].get("precision", 0), 2)
+
+    def test_every_omitted_file_exists_and_has_a_reason(self):
+        lines = self.text.splitlines()
+        for path in self.coverage["run"].get("omit", []):
+            with self.subTest(path=path):
+                self.assertTrue((ROOT / path).is_file(), path)
+                found = [index for index, line in enumerate(lines)
+                         if line.strip().startswith(f'"{path}"')]
+                self.assertEqual(len(found), 1, path)
+                self.assertRegex(lines[found[0] - 1].strip(), r"^# \S")
 
 
 class ServiceRole(AppTree):

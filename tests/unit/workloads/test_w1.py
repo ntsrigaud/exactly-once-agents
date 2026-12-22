@@ -34,8 +34,9 @@ class Recorder:
         return 100 + len(self.effects)
 
     def notify(self, run_id: str, to: str, subject: str, body: str) -> int:
-        self.effects.append(("email.send", {"run_id": run_id, "to": to, "subject": subject,
-                                            "body": body}))
+        self.effects.append(
+            ("email.send", {"run_id": run_id, "to": to, "subject": subject, "body": body})
+        )
         return 200 + len(self.effects)
 
     def tools(self) -> w1.Tools:
@@ -45,8 +46,13 @@ class Recorder:
         return Counter(name for name, _ in self.effects)
 
 
-def run_w1(recorder: Recorder, *, seed: int = 0, amount_cents: int = AMOUNT_CENTS,
-           crashpoint: w1.CrashPoint | None = None) -> dict[str, Any]:
+def run_w1(
+    recorder: Recorder,
+    *,
+    seed: int = 0,
+    amount_cents: int = AMOUNT_CENTS,
+    crashpoint: w1.CrashPoint | None = None,
+) -> dict[str, Any]:
     model = ScriptedChatModel(script=w1.script(amount_cents=amount_cents, email=EMAIL), seed=seed)
     graph = w1.build(model, recorder.tools(), crashpoint=crashpoint)
     compiled = graph.compile(checkpointer=InMemorySaver())
@@ -69,8 +75,15 @@ def test_w1_runs_end_to_end_with_one_charge_and_one_email() -> None:
     result = run_w1(recorder)
     assert recorder.effects == [
         ("payments.charge", {"run_id": RUN_ID, "amount_cents": AMOUNT_CENTS}),
-        ("email.send", {"run_id": RUN_ID, "to": EMAIL, "subject": "Payment received",
-                        "body": f"We charged {AMOUNT_CENTS} cents to your card."}),
+        (
+            "email.send",
+            {
+                "run_id": RUN_ID,
+                "to": EMAIL,
+                "subject": "Payment received",
+                "body": f"We charged {AMOUNT_CENTS} cents to your card.",
+            },
+        ),
     ]
     assert result["charge_id"] == 101
     assert result["email_id"] == 202
@@ -94,8 +107,13 @@ def test_the_tool_nodes_execute_the_models_decisions() -> None:
 def test_the_graph_has_the_four_nodes_in_order() -> None:
     graph = w1.build(ScriptedChatModel(script=w1.script(), seed=0), Recorder().tools())
     assert set(graph.nodes) == {"plan", "charge", "notify", "done"}
-    assert graph.edges == {("__start__", "plan"), ("plan", "charge"), ("charge", "notify"),
-                           ("notify", "done"), ("done", "__end__")}
+    assert graph.edges == {
+        ("__start__", "plan"),
+        ("plan", "charge"),
+        ("charge", "notify"),
+        ("notify", "done"),
+        ("done", "__end__"),
+    }
 
 
 def test_same_seed_gives_identical_decisions_across_runs() -> None:
@@ -127,15 +145,23 @@ def test_crashpoint_hook_fires_before_and_after_each_tool_call() -> None:
         seen.append((point, node, len(recorder.effects)))
 
     run_w1(recorder, crashpoint=hook)
-    assert seen == [("T2", "charge", 0), ("T4", "charge", 1),
-                    ("T2", "notify", 1), ("T4", "notify", 2)]
+    assert seen == [
+        ("T2", "charge", 0),
+        ("T4", "charge", 1),
+        ("T2", "notify", 1),
+        ("T4", "notify", 2),
+    ]
 
 
-@pytest.mark.parametrize("error", [
-    ConnectionResetError("connection reset by peer"),
-    httpx.RemoteProtocolError("Server disconnected without sending a response."),
-    httpx.ReadError("read failed"),
-], ids=["reset", "remote-protocol", "read"])
+@pytest.mark.parametrize(
+    "error",
+    [
+        ConnectionResetError("connection reset by peer"),
+        httpx.RemoteProtocolError("Server disconnected without sending a response."),
+        httpx.ReadError("read failed"),
+    ],
+    ids=["reset", "remote-protocol", "read"],
+)
 def test_a_connection_error_is_retried_and_the_run_completes(error: Exception) -> None:
     """AC5: a tool call that fails with a connection error once is made again; the run finishes."""
     recorder = Recorder(charge_failures=[error])

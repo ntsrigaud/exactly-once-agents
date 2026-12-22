@@ -56,14 +56,23 @@ def refusing(port: int) -> bool:
 @pytest.fixture
 def env() -> dict[str, str]:
     ports = {name: free_port() for name in contract.SERVICES}
-    return {**os.environ, "EOA_PAYMENTS_PORT": str(ports["payments"]),
-            "EOA_EMAIL_PORT": str(ports["email"])}
+    return {
+        **os.environ,
+        "EOA_PAYMENTS_PORT": str(ports["payments"]),
+        "EOA_EMAIL_PORT": str(ports["email"]),
+    }
 
 
 def python_m(module: str, *args: str) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "PYTHONPATH": str(SRC), "EOA_SERVICE_PORT": str(free_port())}
-    return subprocess.run([sys.executable, "-m", module, *args], capture_output=True,
-                          text=True, env=env, timeout=60, check=False)
+    return subprocess.run(
+        [sys.executable, "-m", module, *args],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+        check=False,
+    )
 
 
 @pytest.mark.parametrize("name", contract.SERVICES)
@@ -82,24 +91,34 @@ def test_the_service_health_command_fails_without_a_service(name: str) -> None:
 
 def test_the_service_refuses_to_serve_without_a_dsn() -> None:
     env = {key: value for key, value in os.environ.items() if key != "EOA_PG_DSN"}
-    result = subprocess.run([sys.executable, "-m", "eoa.services.payments"],
-                            capture_output=True, text=True, timeout=60, check=False,
-                            env={**env, "PYTHONPATH": str(SRC)})
+    result = subprocess.run(
+        [sys.executable, "-m", "eoa.services.payments"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+        env={**env, "PYTHONPATH": str(SRC)},
+    )
     assert result.returncode != 0
     assert "EOA_PG_DSN" in result.stderr
 
 
 def test_launch_runs_the_command_with_healthy_services_and_stops_them(
-        env: dict[str, str], tmp_path: Path) -> None:
+    env: dict[str, str], tmp_path: Path
+) -> None:
     out = tmp_path / "urls"
-    command = [sys.executable, "-c",
-               "import os, sys; open(sys.argv[1], 'w').write("
-               "os.environ['EOA_PAYMENTS_URL'] + ' ' + os.environ['EOA_EMAIL_URL'])",
-               str(out)]
+    command = [
+        sys.executable,
+        "-c",
+        "import os, sys; open(sys.argv[1], 'w').write("
+        "os.environ['EOA_PAYMENTS_URL'] + ' ' + os.environ['EOA_EMAIL_URL'])",
+        str(out),
+    ]
     assert launch.launch(command, env, stand_in) == 0
     ports = {name: env[f"EOA_{name.upper()}_PORT"] for name in contract.SERVICES}
-    assert out.read_text() == (f"http://127.0.0.1:{ports['payments']}"
-                               f" http://127.0.0.1:{ports['email']}")
+    assert out.read_text() == (
+        f"http://127.0.0.1:{ports['payments']} http://127.0.0.1:{ports['email']}"
+    )
     for port in ports.values():
         assert refusing(int(port)), f"a service still listens on {port}"
 
@@ -110,7 +129,8 @@ def test_launch_returns_the_command_status(env: dict[str, str]) -> None:
 
 
 def test_launch_fails_without_running_the_command_when_a_service_dies(
-        env: dict[str, str], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    env: dict[str, str], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     marker = tmp_path / "ran"
 
     def broken(name: str) -> list[str]:

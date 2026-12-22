@@ -124,8 +124,10 @@ async def reset_connection(send: Send) -> None:
     cycle = getattr(send, "__self__", None)
     transport = getattr(cycle, "transport", None)
     if not isinstance(transport, asyncio.Transport):
-        raise RuntimeError("lost_reply: no TCP connection to reset; serve the app with"
-                           " eoa.services.server (uvicorn, h11)")
+        raise RuntimeError(
+            "lost_reply: no TCP connection to reset; serve the app with"
+            " eoa.services.server (uvicorn, h11)"
+        )
     sock = transport.get_extra_info("socket")
     if sock is not None:
         # SO_LINGER with a zero timeout: close() sends RST, not FIN.
@@ -165,22 +167,30 @@ def create_app(service: str, ledger: Ledger) -> ASGIApp:
         try:
             ledger.ping()
         except Exception as error:  # any failure to reach the ledger makes the service unhealthy
-            return JSONResponse(status_code=503, content={
-                "service": service, "tool": tool, "status": "unavailable", "error": str(error)})
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "service": service,
+                    "tool": tool,
+                    "status": "unavailable",
+                    "error": str(error),
+                },
+            )
         return JSONResponse(content={"service": service, "tool": tool, "status": "ok"})
 
     @app.post(EFFECTS_PATH)
-    def perform(body: EffectRequest, request: Request,
-                key: Annotated[str | None, Header(alias=IDEMPOTENCY_HEADER)] = None,
-                ) -> dict[str, Any]:
+    def perform(
+        body: EffectRequest,
+        request: Request,
+        key: Annotated[str | None, Header(alias=IDEMPOTENCY_HEADER)] = None,
+    ) -> dict[str, Any]:
         try:
             args = args_model.model_validate(body.args).model_dump()
         except ValidationError as error:
             raise HTTPException(status_code=422, detail=error.errors(include_url=False)) from None
         variants = runs.get(body.run_id)
         effect = ledger.record(body.run_id, args, key)
-        if (variants.fault == "lost_reply"
-                and ledger.count(body.run_id) == variants.occurrence):
+        if variants.fault == "lost_reply" and ledger.count(body.run_id) == variants.occurrence:
             control = request.scope.get(REPLY_CONTROL)
             if not isinstance(control, ReplyControl):
                 raise RuntimeError("lost_reply: the app is not wrapped in LostReply")
@@ -204,9 +214,13 @@ def create_app(service: str, ledger: Ledger) -> ASGIApp:
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from None
         if variants.dedup == "on":
-            raise HTTPException(status_code=501, detail=(
-                "dedup on is the fix's server middleware (plan Section 4.4, Sprint 4);"
-                " this service implements dedup off only"))
+            raise HTTPException(
+                status_code=501,
+                detail=(
+                    "dedup on is the fix's server middleware (plan Section 4.4, Sprint 4);"
+                    " this service implements dedup off only"
+                ),
+            )
         runs.set(check_path_run_id(run_id), variants)
         return variants.to_json()
 

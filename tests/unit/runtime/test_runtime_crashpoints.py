@@ -46,8 +46,13 @@ class MemoryCrashSaver(CrashPointSaver, InMemorySaver):
 class SlowCheckpointSaver(MemoryCrashSaver):
     """Every checkpoint lands `DELAY_S` late: forces the start-checkpoint race under `async`."""
 
-    def put(self, config: RunnableConfig, checkpoint: Checkpoint, metadata: CheckpointMetadata,
-            new_versions: ChannelVersions) -> RunnableConfig:
+    def put(
+        self,
+        config: RunnableConfig,
+        checkpoint: Checkpoint,
+        metadata: CheckpointMetadata,
+        new_versions: ChannelVersions,
+    ) -> RunnableConfig:
         time.sleep(DELAY_S)
         return super().put(config, checkpoint, metadata, new_versions)
 
@@ -55,8 +60,9 @@ class SlowCheckpointSaver(MemoryCrashSaver):
 class SlowWritesSaver(MemoryCrashSaver):
     """Every task's writes land `DELAY_S` late: the super-step checkpoint could pass them."""
 
-    def put_writes(self, config: RunnableConfig, writes: Any, task_id: str,
-                   task_path: str = "") -> None:
+    def put_writes(
+        self, config: RunnableConfig, writes: Any, task_id: str, task_path: str = ""
+    ) -> None:
         time.sleep(DELAY_S)
         super().put_writes(config, writes, task_id, task_path)
 
@@ -107,11 +113,16 @@ def durable(saver: InMemorySaver, run_id: str) -> tuple[list[int], dict[int, set
     return sorted(steps), writes
 
 
-def crash_run(durability: str, fault: str, occurrence: int = 1,
-              saver: MemoryCrashSaver | None = None) -> Death:
+def crash_run(
+    durability: str, fault: str, occurrence: int = 1, saver: MemoryCrashSaver | None = None
+) -> Death:
     """Run W1 as attempt 0 of a run with `fault`; return the snapshot taken where it died."""
-    config = RunConfig(run_id=f"u-{durability}-{fault}-{occurrence}", durability=durability,
-                       fault=fault, occurrence=occurrence)
+    config = RunConfig(
+        run_id=f"u-{durability}-{fault}-{occurrence}",
+        durability=durability,
+        fault=fault,
+        occurrence=occurrence,
+    )
     saver = saver if saver is not None else MemoryCrashSaver()
     recorder = Recorder()
     deaths: list[Death] = []
@@ -197,12 +208,18 @@ crashpoints.crash("T6", "charge", 1)
 
 def test_a_second_thread_dying_where_the_first_died_reports_no_second_crash() -> None:
     # The supervisor reads the crash from the worker's log; two reports could interleave.
-    result = subprocess.run([sys.executable, "-c", SECOND_DEATH], capture_output=True,
-                            text=True, timeout=30, check=False,
-                            env={**os.environ, "PYTHONPATH": str(SRC)})
+    result = subprocess.run(
+        [sys.executable, "-c", SECOND_DEATH],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+        env={**os.environ, "PYTHONPATH": str(SRC)},
+    )
     assert result.returncode == -signal.SIGKILL, result
     assert result.stdout.splitlines() == [
-        json.dumps({"crashpoint": "T6", "node": "charge", "occurrence": 1})]
+        json.dumps({"crashpoint": "T6", "node": "charge", "occurrence": 1})
+    ]
 
 
 # --- Where each point sits in a run of W1 -----------------------------------------------------
@@ -213,13 +230,14 @@ def test_a_second_thread_dying_where_the_first_died_reports_no_second_crash() ->
 def test_t2_dies_before_the_tool_call(durability: str, occurrence: int, node: str) -> None:
     death = crash_run(durability, "T2", occurrence)
     assert (death.point, death.node, death.occurrence) == ("T2", node, occurrence)
-    assert death.effects == list(w1.EXPECTED_EFFECTS)[:occurrence - 1]
+    assert death.effects == list(w1.EXPECTED_EFFECTS)[: occurrence - 1]
 
 
 @pytest.mark.parametrize("durability", DURABILITIES)
 @pytest.mark.parametrize(("occurrence", "node"), [(1, "charge"), (2, "notify")])
-def test_t4_dies_after_the_tool_call_before_the_node_returns(durability: str, occurrence: int,
-                                                             node: str) -> None:
+def test_t4_dies_after_the_tool_call_before_the_node_returns(
+    durability: str, occurrence: int, node: str
+) -> None:
     death = crash_run(durability, "T4", occurrence)
     assert (death.point, death.node, death.occurrence) == ("T4", node, occurrence)
     assert death.effects == list(w1.EXPECTED_EFFECTS)[:occurrence]
@@ -236,7 +254,8 @@ def test_t4_dies_after_the_tool_call_before_the_node_returns(durability: str, oc
 @pytest.mark.parametrize("durability", ["async", "sync"])
 @pytest.mark.parametrize(("occurrence", "node"), [(1, "charge"), (2, "notify")])
 def test_t5_dies_after_the_nodes_writes_are_saved_before_its_checkpoint(
-        durability: str, occurrence: int, node: str) -> None:
+    durability: str, occurrence: int, node: str
+) -> None:
     death = crash_run(durability, "T5", occurrence)
     assert (death.point, death.node, death.occurrence) == ("T5", node, occurrence)
     assert death.effects == list(w1.EXPECTED_EFFECTS)[:occurrence]
@@ -247,8 +266,9 @@ def test_t5_dies_after_the_nodes_writes_are_saved_before_its_checkpoint(
 
 @pytest.mark.parametrize("durability", ["async", "sync"])
 @pytest.mark.parametrize(("occurrence", "node"), [(1, "charge"), (2, "notify")])
-def test_t6_dies_after_the_super_step_checkpoint(durability: str, occurrence: int,
-                                                 node: str) -> None:
+def test_t6_dies_after_the_super_step_checkpoint(
+    durability: str, occurrence: int, node: str
+) -> None:
     death = crash_run(durability, "T6", occurrence)
     assert (death.point, death.node, death.occurrence) == ("T6", node, occurrence)
     assert death.effects == list(w1.EXPECTED_EFFECTS)[:occurrence]
@@ -258,7 +278,8 @@ def test_t6_dies_after_the_super_step_checkpoint(durability: str, occurrence: in
 @pytest.mark.parametrize("fault", ["T5", "T6"])
 @pytest.mark.parametrize(("occurrence", "node"), [(1, "charge"), (2, "notify")])
 def test_t5_and_t6_under_exit_die_after_the_node_returned_with_nothing_saved(
-        fault: str, occurrence: int, node: str) -> None:
+    fault: str, occurrence: int, node: str
+) -> None:
     # Plan Section 4.5: under `exit` they fire at the same code points, nothing persisted yet.
     death = crash_run("exit", fault, occurrence)
     assert (death.point, death.node, death.occurrence) == (fault, node, occurrence)
@@ -298,8 +319,13 @@ def test_under_async_nothing_runs_while_a_background_save_is_dying(fault: str) -
         raise Died
 
     with pytest.raises(Died):
-        run(config, 0, MemoryCrashSaver(),
-            w1.Tools(charge=recorder.charge, notify=recorder.notify), die=die)
+        run(
+            config,
+            0,
+            MemoryCrashSaver(),
+            w1.Tools(charge=recorder.charge, notify=recorder.notify),
+            die=die,
+        )
     assert seen == [[w1.CHARGE_EFFECT], [w1.CHARGE_EFFECT]]
 
 
@@ -307,7 +333,8 @@ def test_under_async_nothing_runs_while_a_background_save_is_dying(fault: str) -
 def test_without_a_fault_w1_completes_with_its_expected_effects(durability: str) -> None:
     config = RunConfig(run_id=f"u-{durability}-none", durability=durability, fault="none")
     recorder = Recorder()
-    final = run(config, 0, MemoryCrashSaver(),
-                w1.Tools(charge=recorder.charge, notify=recorder.notify))
+    final = run(
+        config, 0, MemoryCrashSaver(), w1.Tools(charge=recorder.charge, notify=recorder.notify)
+    )
     assert final["done"] is True
     assert recorder.effects == list(w1.EXPECTED_EFFECTS)
