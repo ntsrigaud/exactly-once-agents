@@ -1,12 +1,13 @@
-"""Checks of .github/workflows/eoa-ci.yml: ticket 1.1, AC5 and AC6 (ADR 0009), and ticket 2.4,
-AC1 and AC5 (the native tier).
+"""Checks of .github/workflows/eoa-ci.yml: ticket 1.1, AC5 and AC6 (ADR 0009), ticket 2.4,
+AC1 and AC5 (the native tier), and ticket 2b.3, AC1 and AC2 (sprint-branch pushes; ADR 0011).
 
 The project's own workflow (the template's ci.yml is template-owned and never edited) runs the
 native tier on the three runner classes (the static checks, then ruff and mypy, then the unit
 and property tests, in the locked environment of a pinned uv), builds eoa-app with buildah on
 the two Linux classes,
-and runs the all-in-one spike in the GB10 build job. Every job reads its runner from a
-repository variable, with no fallback to a GitHub-hosted runner (ADR 0004).
+and runs the all-in-one spike in the GB10 build job. It runs on pull requests and on pushes to
+dev, main and the sprint branches, and no job runs Compose (ADR 0011). Every job reads its
+runner from a repository variable, with no fallback to a GitHub-hosted runner (ADR 0004).
 """
 
 import re
@@ -48,6 +49,57 @@ def scripts(job):
     return "\n".join(step.get("run", "") for step in job["steps"])
 
 
+def github_glob(pattern):
+    """A branch filter pattern as GitHub reads it: `**` crosses `/`, `*` does not."""
+    parts = re.split(r"(\*\*|\*)", pattern)
+    body = "".join({"**": ".*", "*": "[^/]*"}.get(part, re.escape(part)) for part in parts)
+    return re.compile(rf"^{body}$")
+
+
+class _Null:
+    """GitHub's null: any property of it is null, and it reads as false and as ''."""
+
+    def __getattr__(self, name):
+        return self
+
+    def __bool__(self):
+        return False
+
+    def __str__(self):
+        return ""
+
+
+def _context(value):
+    if isinstance(value, dict):
+        return type("Context", (), {k: _context(v) for k, v in value.items()})()
+    return _Null() if value is None else value
+
+
+def _evaluate(expression, github):
+    """Evaluate the expressions the concurrency block uses: property paths, `==`, `||`,
+    `&&`, string literals and `format()`. Anything else fails the eval."""
+    python = expression.replace("||", " or ").replace("&&", " and ")
+    names = {"github": _context(github), "format": lambda f, *a: f.format(*map(str, a))}
+    return eval(python, {"__builtins__": {}}, names)  # noqa: S307 - a pinned repo file
+
+
+def concurrency(workflow, event, *, ref=None, sha, number=None):
+    """The (group, cancel-in-progress) a run of `event` resolves to."""
+    if event == "pull_request":
+        ref = f"refs/pull/{number}/merge"
+    github = {"event_name": event, "ref": ref, "sha": sha,
+              "event": {"pull_request": {"number": number} if number else None}}
+    block = workflow["concurrency"]
+    group = re.sub(r"\$\{\{(.*?)\}\}", lambda m: str(_evaluate(m.group(1), github)),
+                   block["group"])
+    cancel = block["cancel-in-progress"]
+    if isinstance(cancel, str):
+        whole = re.fullmatch(r"\$\{\{(.*)\}\}", cancel.strip())
+        assert whole, cancel
+        cancel = _evaluate(whole.group(1), github)
+    return group, bool(cancel)
+
+
 class EoaWorkflow(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -62,6 +114,40 @@ class EoaWorkflow(unittest.TestCase):
 
     def test_runs_on_pull_requests(self):
         self.assertIn("pull_request", self.workflow[True])
+
+    def test_runs_on_pushes_to_sprint_branches(self):
+        # Ticket 2b.3, AC1 (#54): a merge into a sprint branch runs eoa CI on the new tip, so
+        # a break between two ticket PRs that pass alone shows at the merge that caused it.
+        # The filter names the persistent branches and the sprint branches, never a ticket
+        # branch, whose PR run already covers it.
+        branches = self.workflow[True]["push"]["branches"]
+        for ref in ("dev", "main", "feat/sprint-3-checker", "feat/sprint-2b-debt",
+                    "feat/sprint-4/part"):
+            with self.subTest(ref=ref):
+                self.assertTrue(any(github_glob(pattern).match(ref) for pattern in branches))
+        for ref in ("feat/ticket-3.1-matrix", "ci/sprint-branch-ci", "docs/sprint-2-changelog",
+                    "feat/sprint", "proto/sprint-1"):
+            with self.subTest(ref=ref):
+                self.assertFalse(any(github_glob(pattern).match(ref) for pattern in branches))
+
+    def test_concurrency_never_cancels_a_push_run(self):
+        # Ticket 2b.3, AC1: a newer head of the same PR cancels the older PR run, since only
+        # the latest head matters there. A push run is never cancelled: each merge into a
+        # sprint branch keeps its own run, so a break shows at that merge and not only at a
+        # later tip, and the push run of a tip never shares a group with a PR run of the same
+        # commit (the sprint PR's head is its sprint branch's tip).
+        sprint = "refs/heads/feat/sprint-3-checker"
+        first = concurrency(self.workflow, "push", ref=sprint, sha="a" * 40)
+        second = concurrency(self.workflow, "push", ref=sprint, sha="b" * 40)
+        self.assertNotEqual(first[0], second[0])
+        self.assertFalse(first[1])
+        self.assertFalse(concurrency(self.workflow, "push", ref="refs/heads/dev", sha="c" * 40)[1])
+        older = concurrency(self.workflow, "pull_request", number=90, sha="a" * 40)
+        newer = concurrency(self.workflow, "pull_request", number=90, sha="b" * 40)
+        self.assertEqual(older[0], newer[0])
+        self.assertTrue(newer[1])
+        self.assertNotEqual(concurrency(self.workflow, "pull_request", number=91, sha="a" * 40)[0],
+                            first[0])
 
     def test_every_job_reads_its_runner_from_a_variable_without_fallback(self):
         for name, job in self.jobs.items():
@@ -114,6 +200,15 @@ class EoaWorkflow(unittest.TestCase):
         self.assertRegex(run, r"/app/docker/entrypoint\.sh allinone it\b")
         self.assertNotRegex(run, r"\|\|\s*true|--cap-add|--privileged|--security-opt")
         self.assertIn("arm64", steps[0]["if"])
+
+    def test_no_job_runs_compose(self):
+        # Ticket 2b.3, AC2 (#50; ADR 0011): no runner class of ADR 0004 can run Docker
+        # Compose, so the Compose launcher stays a local run (`make it`) and no job pretends
+        # to run it: the all-in-one step above is CI's form of the integration tier.
+        for name, job in self.jobs.items():
+            with self.subTest(job=name):
+                self.assertNotRegex(scripts(job), r"\b(docker|podman)[ -]compose\b"
+                                                  r"|\bmake (it|it-up|it-down)\b")
 
     def test_third_party_actions_are_pinned_by_commit(self):
         for uses in re.findall(r"uses:\s*(\S+)", self.text):

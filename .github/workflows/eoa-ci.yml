@@ -14,18 +14,26 @@ name: eoa CI
 # Podman container with sudo and no Docker socket, so images build and run only with
 # `sudo buildah --isolation chroot --storage-driver vfs` (paddock ADR 0037).
 
+# Pull requests, and pushes to dev, main and the sprint branches: a merge into a sprint branch
+# runs this workflow on the new tip, so two ticket PRs that pass alone but break together fail
+# at the merge that joins them (ticket 2b.3, #54). `**` crosses `/`, as in the template's ci.yml;
+# a ticket branch matches no pattern, since its PR run covers it.
 on:
   pull_request:
   push:
-    branches: [dev, main]
+    branches: [dev, main, 'feat/sprint-**']
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A newer head of a PR cancels the PR's older run, since only its latest head matters. A push
+# or dispatch run has a group of its own commit and branch, so it is never cancelled: each
+# merge keeps its own verdict, and the push run of a sprint tip never shares a group with the
+# sprint PR's run of the same commit.
 concurrency:
-  group: eoa-ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: eoa-ci-${{ github.event_name }}-${{ github.event.pull_request.number || format('{0}@{1}', github.ref, github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   native:
@@ -151,8 +159,9 @@ jobs:
           set -euo pipefail
           sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- /usr/bin/env EOA_LAUNCHER=allinone-buildah-run /app/docker/entrypoint.sh allinone hello
 
-      # The CI form of `make it` (Compose cannot run here, ADR 0003): the entrypoint's `it` role,
-      # hello then pytest /app/tests/integration, against the all-in-one Postgres, as UID 10001.
+      # The CI form of `make it` (no runner class can run Compose, ADR 0011): the entrypoint's
+      # `it` role, hello then pytest /app/tests/integration, against the all-in-one Postgres,
+      # as UID 10001.
       # A fresh EOA_ALLINONE_DIR: the spike's cluster directory stays in this container.
       - name: Integration tier in the all-in-one launcher with buildah run
         if: matrix.arch == 'arm64'
