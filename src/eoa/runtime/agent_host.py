@@ -11,7 +11,8 @@ its own worker: the agent host and the other runs go on.
 
 The agent host keeps its state under `EOA_AGENT_HOST_DIR` (default `/tmp/eoa-agent-host`): each
 run's `events.jsonl` in its run directory (`contract.run_dir`) and the workers' logs under
-`workers/`. It signals only its own children, from Python.
+`workers/`. It signals only its own children, from Python. On SIGTERM it kills and reaps the
+workers of the runs in flight before it exits, so none outlives it.
 
 `python -m eoa.runtime.agent_host health` checks the agent host on this host (the Compose
 healthcheck); `python -m eoa.runtime.agent_host launch <command...>` runs a command beside it
@@ -82,6 +83,11 @@ class AgentHost:
         self._slots = threading.BoundedSemaphore(max_runs)
         self._lock = threading.Lock()
         self._started: set[str] = set()
+        self._workers = supervisor.Workers()
+
+    def stop(self) -> None:
+        """Kill and reap the workers of every run in flight; later runs start none (AC4)."""
+        self._workers.stop()
 
     def events_path(self, run_id: str) -> Path:
         return run_dir(self.state_dir, run_id) / "events.jsonl"
@@ -109,7 +115,7 @@ class AgentHost:
             outcome = supervisor.supervise(config, events, self.state_dir / "workers",
                                            self.env, argv=self.argv,
                                            max_restarts=self.max_restarts,
-                                           timeout_s=self.timeout_s)
+                                           timeout_s=self.timeout_s, workers=self._workers)
         return _json(200, outcome.to_json())
 
     def events(self, run_id: str) -> Reply:
@@ -182,6 +188,9 @@ def serve(env: Mapping[str, str]) -> None:
     try:
         server.serve_forever()
     finally:
+        # The request threads are daemon threads: their workers die and are reaped here, not
+        # orphaned when this process exits.
+        agent.stop()
         server.server_close()
 
 
