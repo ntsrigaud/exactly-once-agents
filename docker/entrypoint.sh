@@ -2,7 +2,9 @@
 # Entrypoint of eoa-app (ADR 0009): the first argument picks the role.
 #
 #   postgres            the Postgres 17 server, as UID 10001, in a new cluster under $PGDATA
-#   service <name>      a tool service, `python -m eoa.services.<name>` (tickets 1.3 and 2.x)
+#   service <name> [health]
+#                       a tool service, payments or email: `python -m eoa.services.<name>`
+#                       serves it, `health` checks it (ticket 2.1, ADR 0005)
 #   agent-host          the agent host, `python -m eoa.runtime.agent_host` (ticket 2.x)
 #   runner [cmd...]     with no command, wait (the Compose stack's runner, for `compose run`);
 #                       with one, run it
@@ -43,8 +45,15 @@ case "${role}" in
     exec postgres -D "${PGDATA}" -c listen_addresses='*' -c unix_socket_directories="${socket_dir}" "$@"
     ;;
   service)
-    name="${1:?service needs a name, such as payments or email}"
+    name="${1:?service needs a name: payments or email}"
     shift
+    case "${name}" in
+      payments|email) ;;
+      *)
+        echo "entrypoint: unknown service '${name}' (payments, email)" >&2
+        exit 64
+        ;;
+    esac
     exec python -m "eoa.services.${name}" "$@"
     ;;
   agent-host)

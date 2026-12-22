@@ -248,6 +248,42 @@ class CheckConfiguration(unittest.TestCase):
                     self.assertIn(code, comment)
 
 
+class ServiceRole(AppTree):
+    """`service <name>`: a tool service of ticket 2.1, `python -m eoa.services.<name>`."""
+
+    def setUp(self):
+        super().setUp()
+        # Arguments only: the role keeps the caller's directory, which macOS reports resolved
+        # (/private/var for /var), so a logged working directory would differ from self.root.
+        self.stub_python(STUB)
+
+    def test_service_runs_each_tool_service_module(self):
+        for name in ("payments", "email"):
+            with self.subTest(service=name):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.run_role("service", name)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calls, [f"-m eoa.services.{name}"])
+
+    def test_service_forwards_its_arguments_such_as_the_health_check(self):
+        result, calls = self.run_role("service", "email", "health")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["-m eoa.services.email health"])
+
+    def test_service_refuses_a_name_that_is_not_a_tool_service(self):
+        for name in ("ledger", "launch", "payments.app", "../x"):
+            with self.subTest(service=name):
+                result, calls = self.run_role("service", name)
+                self.assertEqual(result.returncode, 64, result.stdout)
+                self.assertIn("payments", result.stderr)
+                self.assertEqual(calls, [])
+
+    def test_service_needs_a_name(self):
+        result, calls = self.run_role("service")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, [])
+
+
 class ItRole(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

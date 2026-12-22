@@ -13,8 +13,8 @@
 # limits. Postgres keeps its cluster on that tmpfs with fsync on: the agent's durability is
 # under test, not Postgres's.
 #
-# The tool services (payments, email) and the agent host join as services of the same shape
-# when their modules exist (tickets 1.3 and 2.x).
+# The tool services (payments, email; ticket 2.1) run here; the agent host joins as a service
+# of the same shape when its module exists (ticket 2.3).
 
 name: eoa-it-local
 
@@ -49,6 +49,59 @@ services:
       timeout: 5s
       retries: 30
       start_period: 30s
+
+  # The tool services (ticket 2.1, ADR 0005): each keeps its ledger table in the stack's
+  # Postgres and listens on its frozen port on the stack network, where the runner and the
+  # agent host reach it as http://<service>:<port>.
+  payments:
+    <<: *hardening
+    command: ["service", "payments"]
+    environment:
+      EOA_PG_DSN: postgresql://postgres@postgres:5432/postgres
+      EOA_SERVICE_HOST: 0.0.0.0
+      EOA_SERVICE_PORT: "8001"
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
+          pids: 128
+    healthcheck:
+      test: ["CMD", "python", "-m", "eoa.services.payments", "health"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  email:
+    <<: *hardening
+    command: ["service", "email"]
+    environment:
+      EOA_PG_DSN: postgresql://postgres@postgres:5432/postgres
+      EOA_SERVICE_HOST: 0.0.0.0
+      EOA_SERVICE_PORT: "8002"
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
+          pids: 128
+    healthcheck:
+      test: ["CMD", "python", "-m", "eoa.services.email", "health"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
 
   runner:
     <<: *hardening
