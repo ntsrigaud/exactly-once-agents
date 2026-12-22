@@ -7,7 +7,10 @@
   each cell only one of them holds; it prints nothing when they agree (`eoa.checker.compare`).
 
 Exit status: 0 on success; 1 when `compare` printed a difference, as `diff` does; 2 when the
-input cannot be read or judged, with the reason on stderr.
+input cannot be read or judged, with the reason on stderr, naming the file. Status 1 means a
+difference and nothing else: a missing, empty or damaged input file ends every command with 2,
+never with 1 and never with a traceback. `main` reports `ValueError` and `OSError` only, and
+the readers raise nothing else for any content of a file (`eoa.checker.files`).
 """
 
 from __future__ import annotations
