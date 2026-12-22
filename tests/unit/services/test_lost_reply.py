@@ -35,10 +35,12 @@ class Running:
         self.socket.bind(("127.0.0.1", 0))
         port = self.socket.getsockname()[1]
         self.url = f"http://127.0.0.1:{port}"
-        self.server = uvicorn.Server(server.config(create_app(name, self.ledger),
-                                                   "127.0.0.1", port))
-        self.thread = threading.Thread(target=self.server.run,
-                                       kwargs={"sockets": [self.socket]}, daemon=True)
+        self.server = uvicorn.Server(
+            server.config(create_app(name, self.ledger), "127.0.0.1", port)
+        )
+        self.thread = threading.Thread(
+            target=self.server.run, kwargs={"sockets": [self.socket]}, daemon=True
+        )
 
     def start(self) -> None:
         self.thread.start()
@@ -105,8 +107,7 @@ def test_the_client_reads_back_and_reports_health(payments: Running) -> None:
         assert client.set_variants("r-1", Variants(readback="on")) == Variants(readback="on")
         effect = client.call("r-1", {"amount_cents": 3}, key="k-1")
         assert client.read_back("r-1", "k-1") == [effect]
-        assert client.health() == {"service": "payments", "tool": "payments.charge",
-                                   "status": "ok"}
+        assert client.health() == {"service": "payments", "tool": "payments.charge", "status": "ok"}
 
 
 def test_the_client_raises_on_an_http_error(payments: Running) -> None:
