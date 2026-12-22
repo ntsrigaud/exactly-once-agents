@@ -11,3 +11,4 @@ This project's own decisions. Template decisions live in `.agents/decisions/`, a
 | 0005 | [Frozen Harness Interfaces: Ledger, Crash Points, Run Protocol, Run Directory, Verdict](./0005-frozen-harness-interfaces.md) | Accepted | 2026-12-22 |
 | 0006 | [The Scripted Model Adapter Is the Only Model of the MVP](./0006-scripted-model-adapter.md) | Accepted | 2026-12-22 |
 | 0009 | [One Image, Two Launchers: Compose and All-in-One](./0009-one-image-two-launchers.md) | Accepted | 2026-12-21 |
+| 0010 | [Where the Gates Run: the Host Through eoa-app, CI Through uv, Never a Silent Skip](./0010-where-the-gates-run.md) | Proposed | 2026-12-22 |
