@@ -36,27 +36,27 @@ class PostgresLedger:
         """Create the table when it does not exist."""
         columns = sql.SQL(", ").join(
             sql.SQL("{} {}").format(sql.Identifier(name), sql.SQL(kind))
-            for name, kind in COLUMN_TYPES)
+            for name, kind in COLUMN_TYPES
+        )
         with self._connect() as conn:
-            conn.execute(sql.SQL("CREATE TABLE IF NOT EXISTS {} ({})").format(self.table,
-                                                                              columns))
+            conn.execute(sql.SQL("CREATE TABLE IF NOT EXISTS {} ({})").format(self.table, columns))
 
-    def record(self, run_id: str, args: Mapping[str, Any],
-               idempotency_key: str | None) -> Effect:
+    def record(self, run_id: str, args: Mapping[str, Any], idempotency_key: str | None) -> Effect:
         check_run_id(run_id)
-        query = sql.SQL("INSERT INTO {} (tool, args_hash, idempotency_key, run_id)"
-                        " VALUES (%s, %s, %s, %s) RETURNING {}").format(self.table,
-                                                                        self._columns)
+        query = sql.SQL(
+            "INSERT INTO {} (tool, args_hash, idempotency_key, run_id)"
+            " VALUES (%s, %s, %s, %s) RETURNING {}"
+        ).format(self.table, self._columns)
         with self._connect() as conn:
-            row = conn.execute(query, (self.tool, args_hash(args), idempotency_key,
-                                       run_id)).fetchone()
+            row = conn.execute(
+                query, (self.tool, args_hash(args), idempotency_key, run_id)
+            ).fetchone()
         if row is None:
             raise RuntimeError("the ledger INSERT returned no row")
         return Effect(*row)
 
     def effects(self, run_id: str, idempotency_key: str | None = None) -> list[Effect]:
-        query = sql.SQL("SELECT {} FROM {} WHERE run_id = %s").format(self._columns,
-                                                                      self.table)
+        query = sql.SQL("SELECT {} FROM {} WHERE run_id = %s").format(self._columns, self.table)
         params: tuple[str, ...] = (run_id,)
         if idempotency_key is not None:
             query = query + sql.SQL(" AND idempotency_key = %s")
