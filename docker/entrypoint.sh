@@ -17,9 +17,11 @@
 #   versions            print /etc/eoa/versions.json
 #   check               ruff on src and tests, then mypy on src/eoa (pyproject.toml configures
 #                       both); fails when either fails
-#   unit [pytest args]  pytest on tests/unit, then on tests/property, one run per suite that
-#                       exists, so a suite that collects no test fails (pytest exits 5); fails
-#                       when any run fails
+#   unit [pytest args]  pytest on tests/unit, then on tests/property, one run per suite, so a
+#                       suite that collects no test fails (pytest exits 5); then the line and
+#                       branch coverage of eoa over those runs, failing under fail_under
+#                       (pyproject.toml, ADR 0010); fails when any run fails or an expected
+#                       suite is missing without being declared in not_yet_present (#68)
 #
 # check and unit are the native tier (ticket 2.4): `make check` and `make unit` run them inside
 # eoa-app, and the native CI jobs run them on the runner, in the locked environment of uv.
@@ -96,14 +98,42 @@ case "${role}" in
     ;;
   unit)
     cd "${app}"
+    # The suites declared not yet present, the one place that excuses a missing suite (#68):
+    # a ticket that adds one removes it here, and the role fails while both hold.
+    not_yet_present="tests/property"
     status=0
+    ran=no
+    # One data file for every suite, outside /app (read-only in the image), removed at exit.
+    coverage_dir="$(mktemp -d)"
+    trap 'rm -rf "${coverage_dir}"' EXIT
+    export COVERAGE_FILE="${coverage_dir}/coverage"
     for suite in tests/unit tests/property; do
+      declared=no
+      for pending in ${not_yet_present}; do
+        if [ "${pending}" = "${suite}" ]; then
+          declared=yes
+        fi
+      done
       if [ ! -d "${suite}" ]; then
-        echo "unit: ${suite} does not exist yet; no run for it" >&2
+        if [ "${declared}" = yes ]; then
+          echo "unit: ${suite} is declared not yet present (not_yet_present in docker/entrypoint.sh); no run for it" >&2
+        else
+          echo "unit: ${suite} is missing; every expected suite must exist unless declared in not_yet_present" >&2
+          status=1
+        fi
         continue
       fi
-      python -m pytest "${suite}" "$@" || status=1
+      if [ "${declared}" = yes ]; then
+        echo "unit: ${suite} exists but is declared not yet present: remove it from not_yet_present in docker/entrypoint.sh" >&2
+        status=1
+      fi
+      # Coverage adds up over the runs; the report below applies fail_under to the total.
+      python -m pytest "${suite}" --cov --cov-append --cov-report= --cov-fail-under=0 "$@" || status=1
+      ran=yes
     done
+    if [ "${ran}" = yes ]; then
+      python -m coverage report || status=1
+    fi
     exit "${status}"
     ;;
   *)
