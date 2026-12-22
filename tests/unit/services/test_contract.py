@@ -64,6 +64,8 @@ def test_the_run_directory_layout_is_frozen() -> None:
         "versions.json",
         "events.jsonl",
         "ledger.csv",
+        # The agent's final state, which the checker's belief_mismatch reads (ticket 3.1, #11).
+        "state.json",
         "verdict.json",
     )
     assert contract.run_dir(Path("/data"), "r-1") == Path("/data/experiments/runs/r-1")
@@ -284,6 +286,16 @@ def test_adr_0005_records_every_frozen_value() -> None:
     ]
     missing = [value for value in frozen if f"`{value}`" not in text]
     assert not missing, missing
+
+
+def test_adr_0005_is_amended_with_the_final_state_file() -> None:
+    text = adr_0005()
+    amended = [line for line in text.splitlines() if line.startswith("**Amended**: ")]
+    assert any("#11" in line and "`state.json`" in line for line in amended), amended
+    row = next(line for line in text.splitlines() if line.startswith("| `state.json` |"))
+    assert "| harness |" in row
+    assert "final checkpoint" in row
+    assert "`messages`" in row
 
 
 def test_adr_0005_is_accepted_and_indexed() -> None:
