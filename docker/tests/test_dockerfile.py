@@ -68,7 +68,7 @@ class DockerfilePins(unittest.TestCase):
         self.assertTrue(froms, "no FROM instruction")
         for line in froms:
             image = line.split()[1]
-            self.assertIn(image, ("${PYTHON_IMAGE}", "${UV_IMAGE}", "base"), line)
+            self.assertIn(image, ("${PYTHON_IMAGE}", "${UV_IMAGE}", "base", "project"), line)
 
     def test_uv_is_copied_from_its_image_by_digest(self):
         self.assertEqual(self.args["UV_IMAGE"], f"ghcr.io/astral-sh/uv@{UV_DIGEST}")
@@ -122,6 +122,58 @@ class DockerfilePins(unittest.TestCase):
     def test_image_runs_as_uid_10001(self):
         users = [line for line in self.instructions if line.startswith("USER ")]
         self.assertEqual(users[-1:], ["USER 10001:10001"])
+
+
+def stages(lines):
+    """{stage name: (its FROM image, its instructions after FROM)}, and the names in order."""
+    found, order = {}, []
+    for line in lines:
+        match = re.match(r"FROM (\S+) AS (\S+)$", line)
+        if line.startswith("FROM "):
+            if not match:
+                raise AssertionError(f"a stage without a name: {line}")
+            image, name = match.groups()
+            found[name] = (image, [])
+            order.append(name)
+        elif order:
+            found[order[-1]][1].append(line)
+    return found, order
+
+
+class GateStages(unittest.TestCase):
+    """The host gates (ADR 0010, ticket 2b.1): the `check` and `unit` roles as RUN steps of a
+    stage built on the image's own environment, which `make gate-lint`, `make gate-test` and
+    `make coverage` build with a cache-only output, so no image is left behind."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.stages, cls.order = stages(instructions(DOCKERFILE.read_text(encoding="utf-8")))
+
+    def test_each_role_has_a_gate_stage_on_the_image_environment(self):
+        for role in ("check", "unit"):
+            with self.subTest(role=role):
+                image, _ = self.stages[f"gate-{role}"]
+                self.assertEqual(image, "project")
+        self.assertEqual(self.stages["app"][0], "project")
+
+    def test_a_gate_stage_runs_its_role_as_uid_10001_without_network(self):
+        for role in ("check", "unit"):
+            with self.subTest(role=role):
+                _, lines = self.stages[f"gate-{role}"]
+                self.assertEqual(lines, ["USER 10001:10001",
+                                         f"RUN --network=none /app/docker/entrypoint.sh {role}"])
+
+    def test_the_image_is_still_the_default_target(self):
+        # `make image` and the buildah job of eoa CI build the last stage, never a gate.
+        self.assertEqual(self.order[-1], "app")
+        _, lines = self.stages["app"]
+        self.assertEqual(lines, ["USER 10001:10001", 'ENTRYPOINT ["/app/docker/entrypoint.sh"]',
+                                 'CMD ["hello"]'])
+
+    def test_the_gate_stages_come_before_the_image(self):
+        for role in ("check", "unit"):
+            with self.subTest(role=role):
+                self.assertLess(self.order.index(f"gate-{role}"), self.order.index("app"))
 
 
 class BuildContext(unittest.TestCase):
