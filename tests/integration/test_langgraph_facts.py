@@ -39,8 +39,9 @@ from typing import Any
 
 # Skip only when the packages are absent (the host gates run without them); once they are
 # installed, a renamed API below must fail the module, not skip it, so a pin move is guarded.
-HAVE_LANGGRAPH = all(importlib.util.find_spec(name) is not None
-                     for name in ("langgraph", "psycopg"))
+HAVE_LANGGRAPH = all(
+    importlib.util.find_spec(name) is not None for name in ("langgraph", "psycopg")
+)
 
 if HAVE_LANGGRAPH:
     import psycopg
@@ -192,9 +193,7 @@ def child_main(argv: list[str]) -> int:
     dsn, thread_id, durability, scenario, phase = argv
     with SpikeSaver.from_conn_string(dsn) as saver:
         saver.scenario = scenario if phase == "run" else "none"
-        graph = build_graph(dsn, thread_id, durability, scenario, phase).compile(
-            checkpointer=saver
-        )
+        graph = build_graph(dsn, thread_id, durability, scenario, phase).compile(checkpointer=saver)
         config = {"configurable": {"thread_id": thread_id}}
         graph_input = None if phase == "resume" else {"x_in": "go"}
         try:
@@ -217,16 +216,37 @@ from pathlib import Path  # noqa: E402
 
 import pytest  # noqa: E402  (the child process above never needs pytest)
 
-ADR_0002 = Path(__file__).resolve().parents[2] / "docs" / "adr" / (
-    "0002-logical-step-key-and-langgraph-facts.md")
+ADR_0002 = (
+    Path(__file__).resolve().parents[2]
+    / "docs"
+    / "adr"
+    / ("0002-logical-step-key-and-langgraph-facts.md")
+)
 KEY_FIELDS = ("thread_id", "langgraph_step", "langgraph_node", "langgraph_path")
-NEVER_KEY_FIELDS = ("task_id", "checkpoint_id", "checkpoint_ns", "langgraph_checkpoint_ns",
-                    "node_attempt", "run_id")
+NEVER_KEY_FIELDS = (
+    "task_id",
+    "checkpoint_id",
+    "checkpoint_ns",
+    "langgraph_checkpoint_ns",
+    "node_attempt",
+    "run_id",
+)
 
-STABLE_FIELDS = ("thread_id", "langgraph_step", "langgraph_node", "langgraph_path",
-                 "langgraph_triggers")
-ID_FIELDS = ("exec_task_id", "pregel_task_id", "exec_checkpoint_id", "checkpoint_map_root",
-             "checkpoint_ns", "langgraph_checkpoint_ns")
+STABLE_FIELDS = (
+    "thread_id",
+    "langgraph_step",
+    "langgraph_node",
+    "langgraph_path",
+    "langgraph_triggers",
+)
+ID_FIELDS = (
+    "exec_task_id",
+    "pregel_task_id",
+    "exec_checkpoint_id",
+    "checkpoint_map_root",
+    "checkpoint_ns",
+    "langgraph_checkpoint_ns",
+)
 
 
 @pytest.fixture(scope="module")
@@ -246,7 +266,10 @@ def dsn() -> str:
 def run_phase(dsn: str, thread_id: str, durability: str, scenario: str, phase: str):
     proc = subprocess.run(
         [sys.executable, __file__, dsn, thread_id, durability, scenario, phase],
-        capture_output=True, text=True, timeout=CHILD_TIMEOUT_S, check=False,
+        capture_output=True,
+        text=True,
+        timeout=CHILD_TIMEOUT_S,
+        check=False,
     )
     return proc
 
@@ -280,8 +303,12 @@ def crash_then_resume(dsn: str, durability: str, scenario: str) -> dict:
     resume = run_phase(dsn, thread_id, durability, scenario, "resume")
     assert resume.returncode == 0, resume.stderr
     resumed = json.loads(resume.stdout.strip().splitlines()[-1])
-    outcome = {"thread_id": thread_id, "rows_after_crash": rows_after_crash,
-               "empty_input": resumed["empty_input"], "resubmitted": False}
+    outcome = {
+        "thread_id": thread_id,
+        "rows_after_crash": rows_after_crash,
+        "empty_input": resumed["empty_input"],
+        "resubmitted": False,
+    }
     final = resumed.get("result")
     if resumed["empty_input"]:
         again = run_phase(dsn, thread_id, durability, scenario, "resubmit")
@@ -307,7 +334,7 @@ def test_ac1_fields_a_node_sees(dsn: str) -> None:
     thread_id = f"spike-fields-{uuid.uuid4().hex[:8]}"
     proc = run_phase(dsn, thread_id, "sync", "none", "run")
     assert proc.returncode == 0, proc.stderr
-    (_, a), = observations(dsn, thread_id, "a")
+    ((_, a),) = observations(dsn, thread_id, "a")
     assert a["thread_id"] == thread_id == a["exec_thread_id"]
     assert a["langgraph_step"] == 1
     assert a["langgraph_node"] == "a"
