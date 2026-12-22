@@ -10,8 +10,10 @@ The sprint's exit criterion as a test. The module plays the harness's part of th
    run's `events.jsonl` from the agent host into the run directory.
 
 The 18 runs go to the agent host a few at a time, so they also run side by side (AC3). The test
-then asserts what ADR 0002 and plan Section 4.3 establish: T4 charges twice; T5 charges twice
-under `exit` and once under `async` and `sync`; T6 and no fault charge once and email once. The
+then asserts what ADR 0002 and the plan establish: T4 charges twice; T5 and T6 charge twice
+under `exit`, where nothing is saved before the run ends (plan Section 3.2, RQ1 H1; #10's
+amendment of 2026-12-22), and once under `async` and `sync`; T6 and no fault email once, and no
+fault charges once. The
 T2 and T3 counts are printed, not asserted: they are recorded in the PR, not a hypothesis here.
 
 `make it` runs this module in the Compose stack's runner, which reaches the agent host as
@@ -57,7 +59,8 @@ ESTABLISHED: dict[tuple[str, str], tuple[int | None, int | None]] = {
     **{("none", mode): (1, 1) for mode in DURABILITIES},
     **{("T4", mode): (2, None) for mode in DURABILITIES},
     ("T5", "exit"): (2, None), ("T5", "async"): (1, None), ("T5", "sync"): (1, None),
-    **{("T6", mode): (1, 1) for mode in DURABILITIES},
+    # Under `exit` T6 fires with nothing persisted yet, like T5 (#10, amended 2026-12-22).
+    ("T6", "exit"): (2, 1), ("T6", "async"): (1, 1), ("T6", "sync"): (1, 1),
 }
 RECORDED = ("T2", "T3")
 
