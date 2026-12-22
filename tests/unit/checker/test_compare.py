@@ -112,8 +112,7 @@ def test_every_cell_whose_counts_differ_is_listed_with_the_counts(
     assert main(["compare", str(arm64), str(amd64)]) == 1
     assert capsys.readouterr().out.splitlines() == [
         "w1/async/none/T2: failed_runs 0 != 1, missing_runs 0 != 1",
-        "w1/sync/none/T4: duplicate_runs 30 != 0, belief_mismatch_runs 30 != 0,"
-        " duplicates 30 != 0",
+        "w1/sync/none/T4: duplicate_runs 30 != 0, belief_mismatch_runs 30 != 0, duplicates 30 != 0",
     ]
 
 
