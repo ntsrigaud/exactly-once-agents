@@ -250,7 +250,7 @@ class RealPytest(AppTree):
         result, _ = self.run_role("unit")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("1 passed", result.stdout)
-        self.assertRegex(result.stdout, r"\nTOTAL +\d+ +0 +2 +0 +100%")
+        self.assertRegex(result.stdout, r"\nTOTAL +4 +0 +2 +0 +100\.00%")
 
     def test_a_failing_unit_test_fails(self):
         self.write_test("tests/unit/test_ok.py", [True, False])
@@ -282,7 +282,7 @@ class RealPytest(AppTree):
         result, _ = self.run_role("unit")
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("1 passed", result.stdout)
-        self.assertRegex(result.stdout, r"\nTOTAL +\d+ +0 +2 +1 +83%")
+        self.assertRegex(result.stdout, r"\nTOTAL +4 +0 +2 +1 +83\.33%")
         self.assertIn("fail-under=85", result.stdout + result.stderr)
 
     def test_coverage_adds_up_across_the_suites(self):
@@ -292,7 +292,7 @@ class RealPytest(AppTree):
         self.write_test("tests/property/test_ok.py", [False])
         result, _ = self.run_role("unit")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertRegex(result.stdout, r"\nTOTAL +\d+ +0 +2 +0 +100%")
+        self.assertRegex(result.stdout, r"\nTOTAL +4 +0 +2 +0 +100\.00%")
 
 
 class CheckConfiguration(unittest.TestCase):
