@@ -1,0 +1,207 @@
+"""Unit tests of the agent host, its client and its launcher (ticket 2.3, AC3 to AC5).
+
+The agent host serves on a free port of 127.0.0.1 in a thread of the test; its workers are the
+fake of `conftest.py`, real child processes. The services' health is injected.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from eoa.runtime import agent_host, launch
+from eoa.runtime.client import AgentHostClient, agent_host_url
+from eoa.services.contract import RunConfig
+
+Env = Callable[[str], dict[str, str]]
+
+
+class Host:
+    def __init__(self, server: Any, state: Path) -> None:
+        self.server = server
+        self.state = state
+        self.url = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def client(self) -> AgentHostClient:
+        return AgentHostClient(self.url)
+
+
+def serve(tmp_path: Path, fake_worker: Any, env: dict[str, str],
+          healthy: Callable[[], dict[str, str]] | None = None) -> Iterator[Host]:
+    state = tmp_path / "agent-host"
+    host = agent_host.AgentHost(state, env, argv=fake_worker,
+                                services=healthy or (lambda: {"payments": "ok", "email": "ok"}))
+    server = agent_host.make_server("127.0.0.1", 0, host)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield Host(server, state)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+
+
+@pytest.fixture
+def host(tmp_path: Path, fake_worker: Any, plan_env: Env) -> Iterator[Host]:
+    yield from serve(tmp_path, fake_worker, plan_env("kill,ok"))
+
+
+def run_config(run_id: str, durability: str = "async") -> RunConfig:
+    return RunConfig(run_id=run_id, durability=durability, fault="T4")
+
+
+def test_health_is_ok_when_both_services_answer(host: Host) -> None:
+    with host.client() as client:
+        assert client.health() == {"service": "agent-host", "status": "ok",
+                                   "services": {"payments": "ok", "email": "ok"}}
+
+
+def test_health_fails_while_a_service_does_not_answer(tmp_path: Path, fake_worker: Any,
+                                                      plan_env: Env) -> None:
+    def down() -> dict[str, str]:
+        return {"payments": "ok", "email": "unreachable"}
+
+    for host in serve(tmp_path, fake_worker, plan_env("ok"), down):
+        reply = httpx.get(host.url + "/health", timeout=5)
+        assert reply.status_code == 503
+        assert reply.json()["services"]["email"] == "unreachable"
+
+
+def test_a_run_replies_with_the_frozen_fields_after_its_workers_are_reaped(host: Host) -> None:
+    with host.client() as client:
+        reply = client.run(run_config("h-1"))
+        assert reply == {"run_id": "h-1", "status": "run_complete", "restarts": 1}
+        events = [json.loads(line) for line in client.events("h-1").splitlines()]
+    assert [event["event"] for event in events] == [
+        "run_start", "worker_start", "crash", "restart", "worker_start", "run_complete"]
+    # The agent host keeps the run's events in its own run directory (ADR 0005, Section 5).
+    path = host.state / "experiments" / "runs" / "h-1" / "events.jsonl"
+    assert [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] == events
+
+
+def test_a_run_id_already_run_is_refused(host: Host) -> None:
+    with host.client() as client:
+        client.run(run_config("h-2"))
+        with pytest.raises(httpx.HTTPStatusError) as caught:
+            client.run(run_config("h-2"))
+    assert caught.value.response.status_code == 409
+
+
+@pytest.mark.parametrize("body", [{"run_id": "h-3", "durability": "eventually", "fault": "T4"},
+                                  {"run_id": "../x", "durability": "sync", "fault": "none"},
+                                  {"run_id": "h-3", "durability": "sync"},
+                                  {"run_id": "h-3", "durability": "sync", "fault": "T4",
+                                   "colour": "red"}])
+def test_an_invalid_run_request_is_refused_and_runs_nothing(host: Host,
+                                                            body: dict[str, Any]) -> None:
+    reply = httpx.post(host.url + "/runs", json=body, timeout=10)
+    assert reply.status_code == 422, reply.text
+    assert not (host.state / "experiments" / "runs").exists() or not any(
+        (host.state / "experiments" / "runs").iterdir())
+
+
+def test_the_events_of_an_unknown_run_are_not_found(host: Host) -> None:
+    reply = httpx.get(host.url + "/runs/nope/events", timeout=5)
+    assert reply.status_code == 404
+
+
+def test_concurrent_runs_run_side_by_side(tmp_path: Path, fake_worker: Any,
+                                          plan_env: Env) -> None:
+    """AC3: the agent host runs concurrent runs at once, each reaped before its reply."""
+    runs = [run_config(f"c-{index}") for index in range(3)]
+    for host in serve(tmp_path, fake_worker, plan_env("sleep:1.5")):
+        started = time.monotonic()
+        with host.client() as client, ThreadPoolExecutor(len(runs)) as pool:
+            replies = list(pool.map(client.run, runs))
+            events = {run.run_id: [json.loads(line)
+                                   for line in client.events(run.run_id).splitlines()]
+                      for run in runs}
+        elapsed = time.monotonic() - started
+    assert [reply["status"] for reply in replies] == ["run_complete"] * len(runs)
+    assert elapsed < 1.5 * len(runs), elapsed
+
+    def ts(run_id: str, name: str) -> datetime:
+        return next(datetime.fromisoformat(event["ts"]) for event in events[run_id]
+                    if event["event"] == name)
+
+    # Every worker started before any run completed: they ran side by side.
+    assert max(ts(run.run_id, "worker_start") for run in runs) < min(
+        ts(run.run_id, "run_complete") for run in runs)
+
+
+def test_the_agent_host_address() -> None:
+    assert agent_host_url({"EOA_AGENT_HOST_URL": "http://127.0.0.1:9"}) == "http://127.0.0.1:9"
+    assert agent_host_url({"EOA_LAUNCHER": "compose"}) == "http://agent-host:8003"
+    assert agent_host.PORT == 8003
+    with pytest.raises(LookupError, match="EOA_AGENT_HOST_URL"):
+        agent_host_url({"EOA_LAUNCHER": "allinone"})
+
+
+# --- The launcher of the all-in-one mode --------------------------------------------------
+
+FAKE_HOST = """
+import http.server, json, os
+class Health(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps({"status": "ok"}).encode()
+        self.send_response(200 if self.path == "/health" else 404)
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args):
+        pass
+server = http.server.HTTPServer(
+    (os.environ["EOA_AGENT_HOST_HOST"], int(os.environ["EOA_AGENT_HOST_PORT"])), Health)
+server.serve_forever()
+"""
+
+
+def test_launch_runs_the_command_beside_a_healthy_agent_host_then_stops_it(
+        tmp_path: Path) -> None:
+    seen = tmp_path / "seen.json"
+    command = [sys.executable, "-c",
+               "import json, os, sys, urllib.request;"
+               "url = os.environ['EOA_AGENT_HOST_URL'];"
+               "health = urllib.request.urlopen(url + '/health').status;"
+               f"open({str(seen)!r}, 'w').write(json.dumps([url, health]));"
+               "sys.exit(7)"]
+    env = {**os.environ, "EOA_AGENT_HOST_PORT": "0"}
+    env.pop("EOA_AGENT_HOST_URL", None)
+    status = launch.launch(command, env, argv=[sys.executable, "-c", FAKE_HOST],
+                           port=free_port())
+    assert status == 7
+    url, health = json.loads(seen.read_text(encoding="utf-8"))
+    assert url.startswith("http://127.0.0.1:") and health == 200
+
+
+def test_launch_fails_before_the_command_when_the_agent_host_dies(tmp_path: Path) -> None:
+    marker = tmp_path / "ran"
+    command = [sys.executable, "-c", f"open({str(marker)!r}, 'w')"]
+    status = launch.launch(command, dict(os.environ),
+                           argv=[sys.executable, "-c", "raise SystemExit(2)"], port=free_port())
+    assert status == 1
+    assert not marker.exists()
+
+
+def test_launch_runs_the_agent_host_module_by_default() -> None:
+    assert launch.agent_host_argv()[1:] == ["-m", "eoa.runtime.agent_host"]
+
+
+def free_port() -> int:
+    import socket
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port: int = probe.getsockname()[1]
+        return port
