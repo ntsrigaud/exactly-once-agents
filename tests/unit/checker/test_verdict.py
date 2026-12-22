@@ -116,6 +116,26 @@ def test_a_row_of_a_tool_the_workload_does_not_expect_is_a_duplicate(make_run: M
     assert judge(run).duplicates == 1
 
 
+def test_a_row_of_an_unexpected_tool_is_a_duplicate_only_never_a_belief_mismatch(
+    make_run: MakeRun,
+) -> None:
+    # The maintainer's decision of 2026-12-22 (ADR 0008, Section 1): the state holds no effect
+    # id for a tool the workload never expected, so there is nothing to compare. The clean
+    # state says done, and holds the only charge and the only email.
+    run = make_run(ledger=[(CHARGE, 1), (EMAIL, 1), ("payments.refund", 1), ("sms.send", 4)])
+    verdict = judge(run)
+    assert verdict.duplicates == 2
+    assert verdict.missing == 0
+    assert verdict.belief_mismatch is False
+    # A mismatch on an expected tool is still one, beside the unexpected row.
+    other = make_run(
+        "r-2",
+        ledger=[(CHARGE, 1), (EMAIL, 1), ("payments.refund", 1)],
+        state={"charge_id": 7, "email_id": 1, "done": True},
+    )
+    assert judge(other).belief_mismatch is True
+
+
 # --- AC3: belief mismatch ---------------------------------------------------------------------
 
 
