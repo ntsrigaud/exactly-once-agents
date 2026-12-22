@@ -242,6 +242,15 @@ def test_a_ledger_row_of_another_run_cannot_be_judged(make_run: MakeRun) -> None
         judge(run)
 
 
+def test_a_ledger_row_without_an_integer_effect_id_cannot_be_judged(make_run: MakeRun) -> None:
+    run = make_run()
+    row = ["seven", CHARGE, "0" * 64, "", "r-1", "2026-12-22T09:00:00+00:00"]
+    with (run / "ledger.csv").open("a", encoding="utf-8", newline="") as out:
+        csv.writer(out).writerow(row)
+    with pytest.raises(ValueError, match=r"ledger\.csv.*'seven'"):
+        judge(run)
+
+
 def test_a_ledger_without_the_frozen_header_cannot_be_judged(make_run: MakeRun) -> None:
     run = make_run()
     (run / "ledger.csv").write_text("tool,effect_id\npayments.charge,1\n", encoding="utf-8")
