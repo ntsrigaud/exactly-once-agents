@@ -5,7 +5,9 @@
 #   service <name> [health]
 #                       a tool service, payments or email: `python -m eoa.services.<name>`
 #                       serves it, `health` checks it (ticket 2.1, ADR 0005)
-#   agent-host          the agent host, `python -m eoa.runtime.agent_host` (ticket 2.x)
+#   agent-host [health | launch <command...>]
+#                       the agent host, `python -m eoa.runtime.agent_host` (ticket 2.3);
+#                       `health` checks it, `launch` runs a command beside it (allinone.sh)
 #   runner [cmd...]     with no command, wait (the Compose stack's runner, for `compose run`);
 #                       with one, run it
 #   allinone [role...]  Postgres as a process, then the given role (default: hello); see allinone.sh

@@ -284,6 +284,45 @@ class ServiceRole(AppTree):
         self.assertEqual(calls, [])
 
 
+class AgentHostRole(AppTree):
+    """`agent-host`: the agent host of ticket 2.3, `python -m eoa.runtime.agent_host`."""
+
+    def setUp(self):
+        super().setUp()
+        self.stub_python(STUB)
+
+    def test_agent_host_serves_the_agent_host_module(self):
+        result, calls = self.run_role("agent-host")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["-m eoa.runtime.agent_host"])
+
+    def test_agent_host_forwards_health_and_launch(self):
+        # `health` is the Compose healthcheck; `launch <command>` is the all-in-one startup.
+        for args in (["health"], ["launch", "/app/docker/entrypoint.sh", "it", "-x"]):
+            with self.subTest(args=args):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.run_role("agent-host", *args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calls, [" ".join(["-m eoa.runtime.agent_host", *args])])
+
+
+class RunnerRole(AppTree):
+    """`runner <command>`: the Compose runner runs the command it is given, as itself."""
+
+    def test_runner_runs_its_command_with_its_arguments(self):
+        self.stub_python(STUB)
+        result, calls = self.run_role("runner", "python", "-m", "eoa.runtime.agent_host",
+                                      "health")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["-m eoa.runtime.agent_host health"])
+
+    def test_runner_names_the_agent_host_role_among_the_roles(self):
+        result, _ = self.run_role("no-such-role")
+        self.assertEqual(result.returncode, 64)
+        self.assertIn("agent-host", result.stderr)
+        self.assertIn("runner", result.stderr)
+
+
 class ItRole(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

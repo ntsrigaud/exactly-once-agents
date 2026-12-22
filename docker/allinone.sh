@@ -5,8 +5,8 @@
 # `sudo buildah run --isolation chroot` (plan Section 5.3). It starts Postgres as a process of
 # this container, as the current user, in a fresh cluster under a temporary directory, runs the
 # given entrypoint role (default: hello) against it, and stops Postgres again, whatever the role's
-# outcome. The tool services run beside it as processes (ticket 2.1, eoa.services.launch); the
-# agent host joins here once it exists (ticket 2.3).
+# outcome. The tool services (ticket 2.1, eoa.services.launch) and the agent host (ticket 2.3,
+# eoa.runtime.launch) run beside it as processes.
 #
 #   allinone.sh [role [args...]]
 #
@@ -50,6 +50,11 @@ export EOA_LAUNCHER="${EOA_LAUNCHER:-allinone}"
 if [ "$#" -eq 0 ]; then
   set -- hello
 fi
+# The agent host (ticket 2.3): the role runs through the entrypoint's `agent-host launch`
+# (eoa.runtime.launch), which starts the agent host on 127.0.0.1 with the services' addresses,
+# waits until it is healthy and reaches both services, runs the role with EOA_AGENT_HOST_URL
+# exported, and stops it before the services stop.
+set -- agent-host launch "${here}/entrypoint.sh" "$@"
 # The tool services (ticket 2.1): the launcher starts payments and email on 127.0.0.1, waits
 # for their health checks, runs the role with EOA_PAYMENTS_URL and EOA_EMAIL_URL exported, and
 # stops them; the EXIT trap then stops Postgres.
