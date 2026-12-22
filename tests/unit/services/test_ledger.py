@@ -39,10 +39,14 @@ def test_a_record_writes_one_row_with_every_column() -> None:
     book = MemoryLedger("payments.charge")
     before = datetime.now(UTC)
     effect = book.record("r-1", {"amount_cents": 1250}, "k-1")
-    assert effect == Effect(effect_id=1, tool="payments.charge",
-                            args_hash=ledger.args_hash({"amount_cents": 1250}),
-                            idempotency_key="k-1", run_id="r-1",
-                            committed_at=effect.committed_at)
+    assert effect == Effect(
+        effect_id=1,
+        tool="payments.charge",
+        args_hash=ledger.args_hash({"amount_cents": 1250}),
+        idempotency_key="k-1",
+        run_id="r-1",
+        committed_at=effect.committed_at,
+    )
     assert before <= effect.committed_at <= datetime.now(UTC)
     assert book.effects("r-1") == [effect]
 
