@@ -1,7 +1,7 @@
 """Runs of the Makefile's Docker targets against a stub `docker`: ticket 1.4, AC1 and AC2, the
 native tier's `unit` and `check` (ticket 2.4, AC3), and the configured gates `gate-lint`,
-`gate-test` and `coverage`, `image-check` and `make it PYTEST_ARGS=...` (ticket 2b.1, AC1, AC2,
-AC3 and AC6; ADR 0010).
+`gate-test` and `coverage`, which build no image, `image-check` and `make it PYTEST_ARGS=...`
+(ticket 2b.1, AC1, AC2, AC3 and AC6; ADR 0010).
 
 The stub on PATH logs every call and fails the calls whose arguments contain STUB_FAIL, so
 the leftover check of `it-down` and the teardown of `it` are shown to fail loudly without a
@@ -193,49 +193,68 @@ SKIP_POLICY = "AGENT_POLICY_TESTS_RAN=1"
 NATIVE_JOB = "eoa CI job native"
 
 
-class GateTargetsOnAHost(StubDocker):
-    """Without GITHUB_ACTIONS: the project's checks run inside eoa-app, built from the tree."""
+# On a host the gates run a role as RUN steps of its gate stage of docker/Dockerfile, built with
+# a cache-only output, so a gate run creates no image, tagged or untagged: agents may be denied
+# `docker image rm`, so nothing could remove one (ADR 0010, ADR 0003). The stage is never cached,
+# so every run prints the role's results, and a failing role fails the build.
+GATE_BUILD = ("buildx build -f docker/Dockerfile --progress=plain --output type=cacheonly "
+              "--no-cache-filter gate-{role} --target gate-{role} .")
+# Every docker option that would create, load or push an image, or tag one.
+IMAGE_OUTPUT = r"(^| )(-t|--tag|--load|--push|-o|--output(?! type=cacheonly( |$)))( |=|$)"
 
-    def test_gate_lint_runs_the_template_lint_then_the_check_role_in_the_image(self):
+
+class GateTargetsOnAHost(StubDocker):
+    """Without GITHUB_ACTIONS: the project's checks run in the gate stages of eoa-app's
+    Dockerfile, built from the tree with no image output."""
+
+    def assert_one_gate_build(self, calls, role):
+        self.assertEqual(calls, [GATE_BUILD.format(role=role)])
+        for call in calls:
+            self.assertNotRegex(call, IMAGE_OUTPUT)
+            self.assertFalse(call.startswith(("run ", "build ", "create ", "image ")), call)
+
+    def test_gate_lint_runs_the_template_lint_then_the_check_stage_with_no_image(self):
         result, calls = self.make("gate-lint")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("./scripts/sync-claude-skills.sh --check", result.stdout)
-        self.assertEqual(len(calls), 2, calls)
-        self.assertRegex(calls[0], BUILD)
-        self.assertEqual(calls[1], f"{NATIVE_RUN} check")
+        self.assert_one_gate_build(calls, "check")
 
-    def test_gate_lint_fails_when_the_check_role_fails(self):
-        result, calls = self.make("gate-lint", "eoa-app:stub check")
+    def test_gate_lint_fails_when_the_check_stage_fails(self):
+        result, calls = self.make("gate-lint", "--target gate-check")
         self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertEqual(calls[-1], f"{NATIVE_RUN} check")
+        self.assertEqual(calls[-1], GATE_BUILD.format(role="check"))
 
-    def test_gate_test_runs_the_unit_role_in_the_image(self):
+    def test_gate_test_runs_the_unit_stage_with_no_image(self):
         result, calls = self.make("gate-test", "", SKIP_POLICY)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Policy tests skipped", result.stdout)
-        self.assertEqual(len(calls), 2, calls)
-        self.assertRegex(calls[0], BUILD)
-        self.assertEqual(calls[1], f"{NATIVE_RUN} unit")
+        self.assert_one_gate_build(calls, "unit")
 
-    def test_gate_test_fails_when_the_unit_role_fails(self):
-        result, calls = self.make("gate-test", "eoa-app:stub unit", SKIP_POLICY)
+    def test_gate_test_fails_when_the_unit_stage_fails(self):
+        result, calls = self.make("gate-test", "--target gate-unit", SKIP_POLICY)
         self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertEqual(calls[-1], f"{NATIVE_RUN} unit")
+        self.assertEqual(calls[-1], GATE_BUILD.format(role="unit"))
 
-    def test_gate_test_fails_when_the_image_build_fails(self):
-        result, calls = self.make("gate-test", "build -f", SKIP_POLICY)
-        self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertFalse([call for call in calls if call.startswith("run ")], calls)
-
-    def test_coverage_checks_the_threshold_then_runs_the_unit_role(self):
+    def test_coverage_checks_the_threshold_then_runs_the_unit_stage_with_no_image(self):
         result, calls = self.make("coverage")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("fail_under 85 is coverage_threshold 85", result.stdout)
-        self.assertEqual(calls[-1], f"{NATIVE_RUN} unit")
+        self.assert_one_gate_build(calls, "unit")
 
-    def test_coverage_fails_when_the_unit_role_fails(self):
-        result, calls = self.make("coverage", "eoa-app:stub unit")
+    def test_coverage_fails_when_the_unit_stage_fails(self):
+        result, calls = self.make("coverage", "--target gate-unit")
         self.assertNotEqual(result.returncode, 0, result.stdout)
+
+    def test_the_image_output_pattern_catches_every_image_output(self):
+        # The guard of assert_one_gate_build, checked against the forms it must refuse.
+        for call in ("build -f docker/Dockerfile -t eoa-app:stub .",
+                     "buildx build --tag eoa-app:stub .", "buildx build --load .",
+                     "buildx build --push .", "buildx build -o type=docker .",
+                     "buildx build --output type=image .",
+                     "buildx build --output=type=docker ."):
+            with self.subTest(call=call):
+                self.assertRegex(call, IMAGE_OUTPUT)
+        self.assertNotRegex(GATE_BUILD.format(role="unit"), IMAGE_OUTPUT)
 
     def test_gates_name_no_place_they_do_not_run(self):
         for target in ("gate-lint", "gate-test", "coverage"):
