@@ -88,7 +88,13 @@ def read_ledger(run_dir: Path, run_id: str) -> dict[str, list[int]]:
         for row in reader:
             if row["run_id"] != run_id:
                 raise ValueError(f"{path} holds a row of run {row['run_id']!r}, not {run_id!r}")
-            ledger.setdefault(row["tool"], []).append(int(row["effect_id"]))
+            try:
+                effect_id = int(row["effect_id"])
+            except ValueError as error:
+                raise ValueError(
+                    f"{path} holds the effect_id {row['effect_id']!r}, not an integer"
+                ) from error
+            ledger.setdefault(row["tool"], []).append(effect_id)
     return ledger
 
 
