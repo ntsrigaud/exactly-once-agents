@@ -8,6 +8,10 @@ SIGKILL at that point would leave. The real SIGKILL runs in `tests/integration/t
 
 from __future__ import annotations
 
+import json
+import signal
+import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -107,17 +111,22 @@ def crash_run(durability: str, fault: str, occurrence: int = 1,
     saver = saver if saver is not None else MemoryCrashSaver()
     recorder = Recorder()
     deaths: list[Death] = []
+    calls: list[tuple[str, str, int]] = []
 
     def die(point: str, node: str, count: int) -> None:
-        with recorder.lock:
-            effects = list(recorder.effects)
-        steps, writes = durable(saver, config.run_id)
-        deaths.append(Death(point, node, count, effects, steps, writes))
+        # The first call is the crash; the loop's thread may die again where it already died.
+        calls.append((point, node, count))
+        if not deaths:
+            with recorder.lock:
+                effects = list(recorder.effects)
+            steps, writes = durable(saver, config.run_id)
+            deaths.append(Death(point, node, count, effects, steps, writes))
         raise Died
 
     with pytest.raises(Died):
         run(config, 0, saver, w1.Tools(charge=recorder.charge, notify=recorder.notify), die=die)
     assert len(deaths) == 1, deaths
+    assert set(calls) == {calls[0]}, calls
     return deaths[0]
 
 
@@ -164,6 +173,31 @@ def test_only_the_worker_points_are_crossed() -> None:
 
 def test_the_crash_points_sit_in_w1s_tool_nodes() -> None:
     assert TOOL_NODES == ("charge", "notify")
+
+
+# A worker whose SIGKILL lands late: while it lands, a second thread dies where the first did.
+SECOND_DEATH = """
+import os, threading
+from eoa.runtime import crashpoints
+kill = os.kill
+def late_kill(pid, sig):
+    if threading.current_thread() is threading.main_thread():
+        second = threading.Thread(target=crashpoints.crash, args=("T6", "charge", 1))
+        second.start()
+        second.join(1.0)
+    kill(pid, sig)
+os.kill = late_kill
+crashpoints.crash("T6", "charge", 1)
+"""
+
+
+def test_a_second_thread_dying_where_the_first_died_reports_no_second_crash() -> None:
+    # The supervisor reads the crash from the worker's log; two reports could interleave.
+    result = subprocess.run([sys.executable, "-c", SECOND_DEATH], capture_output=True,
+                            text=True, timeout=30, check=False)
+    assert result.returncode == -signal.SIGKILL, result
+    assert result.stdout.splitlines() == [
+        json.dumps({"crashpoint": "T6", "node": "charge", "occurrence": 1})]
 
 
 # --- Where each point sits in a run of W1 -----------------------------------------------------
