@@ -5,10 +5,10 @@
   "project_name": "exactly-once-agents",
   "project_prefix": "eoa",
   "github_project_name": "exactly-once-agents",
-  "test_command": "make test",
-  "coverage_command": "",
+  "test_command": "make gate-test",
+  "coverage_command": "make coverage",
   "coverage_threshold": 85,
-  "lint_command": "make lint",
+  "lint_command": "make gate-lint",
   "integration_test_command": "make it",
   "stop_gate": false,
   "agent_records": true,
@@ -87,7 +87,9 @@
   "read_only_agents": [
     "reviewer"
   ],
-  "review_commands": [],
+  "review_commands": [
+    "make docker-test"
+  ],
   "review_agents": [
     "reviewer"
   ],
