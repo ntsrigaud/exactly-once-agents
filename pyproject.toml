@@ -55,6 +55,8 @@ omit = [
 
 [tool.coverage.report]
 fail_under = 85
+# The total is compared rounded to this many places: with 0, 84.6% would pass as 85%.
+precision = 2
 show_missing = true
 skip_covered = true
 
