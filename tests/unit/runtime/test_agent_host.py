@@ -141,6 +141,41 @@ def test_concurrent_runs_run_side_by_side(tmp_path: Path, fake_worker: Any,
         ts(run.run_id, "run_complete") for run in runs)
 
 
+def test_a_stop_kills_and_reaps_the_workers_of_the_runs_in_flight(tmp_path: Path,
+                                                                 fake_worker: Any,
+                                                                 plan_env: Env) -> None:
+    """AC4 under a stop (SIGTERM): no worker outlives the agent host, and none restarts."""
+    agent = agent_host.AgentHost(tmp_path / "agent-host", plan_env("hang"), argv=fake_worker,
+                                 services=lambda: {"payments": "ok", "email": "ok"})
+    runs = [run_config(f"s-{index}") for index in range(2)]
+
+    def started(run_id: str) -> bool:
+        path = agent.events_path(run_id)
+        return path.is_file() and '"worker_start"' in path.read_text(encoding="utf-8")
+
+    with ThreadPoolExecutor(len(runs)) as pool:
+        replies = [pool.submit(agent.run, json.dumps(run.to_json()).encode("utf-8"))
+                   for run in runs]
+        deadline = time.monotonic() + 10
+        while not all(started(run.run_id) for run in runs) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        stopped = time.monotonic()
+        agent.stop()
+        bodies = [json.loads(reply.result(timeout=10)[2]) for reply in replies]
+    assert time.monotonic() - stopped < 5
+    assert [body["status"] for body in bodies] == ["run_failed"] * len(runs)
+    for run in runs:
+        events = [json.loads(line) for line in
+                  agent.events_path(run.run_id).read_text(encoding="utf-8").splitlines()]
+        assert [event["event"] for event in events] == [
+            "run_start", "worker_start", "run_failed"]
+        assert events[-1]["reason"] == "stopped"
+    # A run that comes after the stop starts no worker.
+    late = run_config("s-late")
+    assert json.loads(agent.run(json.dumps(late.to_json()).encode("utf-8"))[2])["status"] \
+        == "run_failed"
+
+
 def test_the_agent_host_address() -> None:
     assert agent_host_url({"EOA_AGENT_HOST_URL": "http://127.0.0.1:9"}) == "http://127.0.0.1:9"
     assert agent_host_url({"EOA_LAUNCHER": "compose"}) == "http://agent-host:8003"
