@@ -4,7 +4,9 @@
 crash point, or any other non-zero exit), the supervisor reaps it, records the crash, and starts
 the next attempt, which resumes the thread (`eoa.runtime.worker.resume_mode`), at most
 `MAX_RESTARTS` times: the re-queue of a hosted agent server. A worker past `WORKER_TIMEOUT_S` is
-killed and reaped, and fails the run. Every child is reaped before `supervise` returns.
+killed and reaped, and fails the run. Every child is reaped before `supervise` returns. The
+workers start through `Workers`, which the agent host shares between its runs: its `stop` kills
+and reaps every live worker and starts no more, and each run it stops fails.
 
 `events.jsonl` (ADR 0005, Section 5) gets one JSON object per line, each with `ts` (ISO 8601,
 UTC), `run_id` and `event`:
@@ -16,7 +18,7 @@ UTC), `run_id` and `event`:
   without one).
 - `restart`: `attempt` (the next one), `restarts`, `resume`.
 - `run_complete`: `restarts`.
-- `run_failed`: `restarts`, `reason` (`timeout` or `restart limit`).
+- `run_failed`: `restarts`, `reason` (`timeout`, `restart limit` or `stopped`).
 
 Each worker's stdout and stderr go to `<log_dir>/<run_id>-<attempt>.log`.
 """
@@ -32,7 +34,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from eoa.runtime.worker import resume_mode
 from eoa.services.contract import EVENTS, RunConfig, check_run_id
@@ -77,6 +79,39 @@ def worker_argv(config: RunConfig, attempt: int) -> list[str]:
             str(attempt)]
 
 
+class Workers:
+    """The live workers of an agent host: `stop` kills and reaps them, and starts no more."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._live: set[subprocess.Popen[bytes]] = set()
+        self.stopped = False
+
+    def start(self, args: list[str], out: IO[bytes],
+              env: Mapping[str, str]) -> subprocess.Popen[bytes] | None:
+        """The started worker, or `None` once `stop` was called."""
+        with self._lock:
+            if self.stopped:
+                return None
+            worker = subprocess.Popen(args, stdout=out, stderr=subprocess.STDOUT, env=dict(env))
+            self._live.add(worker)
+            return worker
+
+    def reaped(self, worker: subprocess.Popen[bytes]) -> None:
+        with self._lock:
+            self._live.discard(worker)
+
+    def stop(self) -> None:
+        """Kill every live worker, from Python, and wait for each one."""
+        with self._lock:
+            self.stopped = True
+            live = list(self._live)
+        for worker in live:
+            worker.kill()
+        for worker in live:
+            worker.wait()
+
+
 @dataclass(frozen=True)
 class Outcome:
     """The agent host's reply to a run request (ADR 0005, Section 4)."""
@@ -109,9 +144,10 @@ def signal_name(status: int) -> str | None:
 
 def supervise(config: RunConfig, events: Events, log_dir: Path, env: Mapping[str, str], *,
               argv: WorkerArgv = worker_argv, max_restarts: int = MAX_RESTARTS,
-              timeout_s: float = WORKER_TIMEOUT_S) -> Outcome:
+              timeout_s: float = WORKER_TIMEOUT_S, workers: Workers | None = None) -> Outcome:
     """Run `config` to its end through its workers; every child is reaped on return."""
     run_id = config.run_id
+    workers = workers or Workers()
     log_dir.mkdir(parents=True, exist_ok=True)
     events.emit("run_start", **config.to_json())
     restarts = 0
@@ -119,8 +155,10 @@ def supervise(config: RunConfig, events: Events, log_dir: Path, env: Mapping[str
     while True:
         log = log_dir / f"{run_id}-{attempt}.log"
         with log.open("wb") as out:
-            worker = subprocess.Popen(argv(config, attempt), stdout=out,
-                                      stderr=subprocess.STDOUT, env=dict(env))
+            worker = workers.start(argv(config, attempt), out, env)
+            if worker is None:
+                events.emit("run_failed", restarts=restarts, reason="stopped")
+                return Outcome(run_id, "run_failed", restarts)
             events.emit("worker_start", attempt=attempt, resume=resume_mode(config, attempt),
                         pid=worker.pid)
             try:
@@ -130,9 +168,14 @@ def supervise(config: RunConfig, events: Events, log_dir: Path, env: Mapping[str
                 worker.wait()
                 events.emit("run_failed", restarts=restarts, reason="timeout")
                 return Outcome(run_id, "run_failed", restarts)
+            finally:
+                workers.reaped(worker)
         if status == 0:
             events.emit("run_complete", restarts=restarts)
             return Outcome(run_id, "run_complete", restarts)
+        if workers.stopped:
+            events.emit("run_failed", restarts=restarts, reason="stopped")
+            return Outcome(run_id, "run_failed", restarts)
         events.emit("crash", attempt=attempt, exit=status, signal=signal_name(status),
                     **crash_report(log))
         if restarts == max_restarts:
