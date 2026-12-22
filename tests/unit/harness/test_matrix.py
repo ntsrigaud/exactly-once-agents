@@ -203,7 +203,7 @@ def test_a_shard_that_is_not_i_of_n_is_refused(text: str) -> None:
 def test_more_shards_than_runs_are_refused_so_no_shard_is_empty() -> None:
     configs = sample()["smoke"].configs("p1", cell=Cell.parse("sync/none/T4"))
     assert len(Shard(3, 3).take(configs)) == 1
-    with pytest.raises(ValueError, match="4 shards.*3 runs"):
+    with pytest.raises(ValueError, match=r"4 shards.*3 runs"):
         Shard(1, 4).take(configs)
 
 
@@ -300,9 +300,9 @@ def test_load_reads_the_file_and_names_it_in_an_error(tmp_path: Path) -> None:
     path.write_text(SAMPLE, encoding="utf-8")
     assert sorted(matrix.load(path)) == ["baseline", "smoke"]
     path.write_text("matrices:\n  m:\n    runs: x y\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="matrix.yaml"):
+    with pytest.raises(ValueError, match=r"matrix\.yaml"):
         matrix.load(path)
-    with pytest.raises(OSError, match="missing.yaml"):
+    with pytest.raises(OSError, match=r"missing\.yaml"):
         matrix.load(tmp_path / "missing.yaml")
 
 
