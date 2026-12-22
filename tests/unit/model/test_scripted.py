@@ -39,8 +39,10 @@ NOTIFY = {
 }
 
 SCRIPT = {
-    ("plan", 1): (ScriptedCall("charge", {"amount_cents": 1250}),
-                  ScriptedCall("notify", {"to": "a@example.test"})),
+    ("plan", 1): (
+        ScriptedCall("charge", {"amount_cents": 1250}),
+        ScriptedCall("notify", {"to": "a@example.test"}),
+    ),
     ("plan", 2): (ScriptedCall("notify", {"to": "b@example.test"}),),
 }
 TASK = [HumanMessage(content="Charge the customer, then email them.", id="task")]
@@ -92,8 +94,9 @@ def test_another_seed_changes_only_the_call_ids() -> None:
     first = decide(ScriptedChatModel(script=SCRIPT, seed=7))
     other = decide(ScriptedChatModel(script=SCRIPT, seed=8))
     assert [c["id"] for c in first.tool_calls] != [c["id"] for c in other.tool_calls]
-    assert ([(c["name"], c["args"]) for c in first.tool_calls]
-            == [(c["name"], c["args"]) for c in other.tool_calls])
+    assert [(c["name"], c["args"]) for c in first.tool_calls] == [
+        (c["name"], c["args"]) for c in other.tool_calls
+    ]
 
 
 def test_returned_args_do_not_alias_the_script() -> None:
