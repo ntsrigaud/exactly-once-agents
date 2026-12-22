@@ -9,10 +9,20 @@
 # eoa.runtime.launch) run beside it as processes.
 #
 #   allinone.sh [role [args...]]
+#   allinone.sh matrix <name> [--shard i/n] [--cell <durability>/<fix>/<fault>]
+#
+# The second form runs a shard of a matrix with the harness (ticket 3.2, the entrypoint's
+# `matrix` role) on these processes, and writes its run directories and its aggregate under
+# EOA_HARNESS_ROOT.
 #
 # Environment: EOA_ALLINONE_DIR (default /tmp/eoa-allinone, must not exist yet),
 # EOA_ALLINONE_PGPORT (default 5432), EOA_PAYMENTS_PORT and EOA_EMAIL_PORT (default 8001 and
-# 8002, ADR 0005).
+# 8002, ADR 0005). The role gets this script's environment and its standard input. For `matrix`
+# the caller sets EOA_GIT_SHA, the commit of the image, which the harness records in each run's
+# versions.json and refuses to run without, and may set EOA_RUN_PREFIX (the prefix of the run
+# ids, one per execution, shared by its shards), EOA_HARNESS_ROOT (default /tmp/eoa-harness,
+# a fresh directory per shard) and EOA_MATRIX_FILE (default /app/experiments/matrix.yaml; or
+# `--file /dev/stdin` with the file on standard input).
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
