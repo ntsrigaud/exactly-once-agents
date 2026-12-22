@@ -39,7 +39,8 @@ import time
 import tokenize
 import tomllib
 import uuid
-from typing import Any
+from pathlib import Path
+from typing import Any, TypedDict
 
 # Skip only when the packages are absent (the host gates run without them); once they are
 # installed, a renamed API below must fail the module, not skip it, so a pin move is guarded.
@@ -54,7 +55,6 @@ if HAVE_LANGGRAPH:
     from langgraph.errors import EmptyInputError
     from langgraph.graph import START, StateGraph
     from langgraph.runtime import Runtime
-    from typing_extensions import TypedDict
 
 DSN_ENV = "EOA_PG_DSN"
 CHILD_TIMEOUT_S = 60
@@ -215,8 +215,6 @@ def child_main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     sys.exit(child_main(sys.argv[1:]))
-
-from pathlib import Path  # noqa: E402
 
 import pytest  # noqa: E402  (the child process above never needs pytest)
 
