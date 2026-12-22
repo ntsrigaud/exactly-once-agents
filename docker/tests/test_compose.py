@@ -99,6 +99,79 @@ class ComposeStack(unittest.TestCase):
         )
         self.assertEqual(env["PGHOST"], "postgres")
 
+    # The tool services of ticket 2.1 and their ports (ADR 0005, eoa.services.contract).
+    TOOL_SERVICES = {"payments": 8001, "email": 8002}
+
+    def each_tool_service(self):
+        for name, port in self.TOOL_SERVICES.items():
+            with self.subTest(service=name):
+                self.assertIn(name, self.services)
+                yield name, port, self.services[name]
+
+    def test_each_tool_service_runs_the_service_role(self):
+        for name, _, service in self.each_tool_service():
+            self.assertEqual(service["command"], ["service", name])
+
+    def test_each_tool_service_listens_on_its_frozen_port_on_the_stack_network(self):
+        for _, port, service in self.each_tool_service():
+            env = service["environment"]
+            self.assertEqual(env["EOA_SERVICE_HOST"], "0.0.0.0")
+            self.assertEqual(env["EOA_SERVICE_PORT"], str(port))
+            self.assertNotIn("ports", service)
+
+    def test_each_tool_service_keeps_its_ledger_in_the_stack_postgres(self):
+        runner_dsn = self.services["runner"]["environment"]["EOA_PG_DSN"]
+        for _, _, service in self.each_tool_service():
+            self.assertEqual(service["environment"]["EOA_PG_DSN"], runner_dsn)
+            self.assertEqual(service["depends_on"]["postgres"]["condition"], "service_healthy")
+
+    def test_each_tool_service_health_is_its_health_command(self):
+        for name, _, service in self.each_tool_service():
+            self.assertEqual(service["healthcheck"]["test"],
+                             ["CMD", "python", "-m", f"eoa.services.{name}", "health"])
+
+    # The agent host of ticket 2.3 (eoa.runtime.agent_host) and the runner that sends it runs.
+    AGENT_HOST_PORT = 8003
+
+    def test_the_agent_host_runs_the_agent_host_role(self):
+        self.assertIn("agent-host", self.services)
+        self.assertEqual(self.services["agent-host"]["command"], ["agent-host"])
+
+    def test_the_agent_host_listens_on_its_port_on_the_stack_network(self):
+        service = self.services["agent-host"]
+        env = service["environment"]
+        self.assertEqual(env["EOA_AGENT_HOST_HOST"], "0.0.0.0")
+        self.assertEqual(env["EOA_AGENT_HOST_PORT"], str(self.AGENT_HOST_PORT))
+        self.assertNotIn("ports", service)
+
+    def test_the_agent_host_reaches_the_stack_postgres_and_both_services(self):
+        service = self.services["agent-host"]
+        env = service["environment"]
+        self.assertEqual(env["EOA_PG_DSN"], self.services["runner"]["environment"]["EOA_PG_DSN"])
+        # contract.service_url: under Compose each service is http://<service>:<port>.
+        self.assertEqual(env["EOA_LAUNCHER"], "compose")
+        for name in ("postgres", "payments", "email"):
+            with self.subTest(dependency=name):
+                self.assertEqual(service["depends_on"][name]["condition"], "service_healthy")
+
+    def test_the_agent_host_health_is_its_health_command(self):
+        # Healthy only when it answers and reaches both tool services.
+        self.assertEqual(self.services["agent-host"]["healthcheck"]["test"],
+                         ["CMD", "python", "-m", "eoa.runtime.agent_host", "health"])
+
+    def test_the_agent_host_has_room_for_its_concurrent_workers(self):
+        # Up to 4 runs at once (eoa.runtime.agent_host.MAX_RUNS), each worker a Python process.
+        limits = self.services["agent-host"]["deploy"]["resources"]["limits"]
+        memory = str(limits["memory"])
+        mib = int(memory[:-1]) * (1024 if memory.endswith("g") else 1)
+        self.assertGreaterEqual(mib, 1024)
+
+    def test_runner_waits_for_a_healthy_agent_host_and_reaches_it_as_compose(self):
+        runner = self.services["runner"]
+        self.assertEqual(runner["depends_on"]["agent-host"]["condition"], "service_healthy")
+        # eoa.runtime.client.agent_host_url: http://agent-host:8003 under Compose.
+        self.assertEqual(runner["environment"]["EOA_LAUNCHER"], "compose")
+
     def test_postgres_keeps_its_data_on_tmpfs_with_fsync_on(self):
         postgres = self.services["postgres"]
         self.assertEqual(postgres["command"][0], "postgres")

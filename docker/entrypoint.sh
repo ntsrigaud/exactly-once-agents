@@ -2,8 +2,12 @@
 # Entrypoint of eoa-app (ADR 0009): the first argument picks the role.
 #
 #   postgres            the Postgres 17 server, as UID 10001, in a new cluster under $PGDATA
-#   service <name>      a tool service, `python -m eoa.services.<name>` (tickets 1.3 and 2.x)
-#   agent-host          the agent host, `python -m eoa.runtime.agent_host` (ticket 2.x)
+#   service <name> [health]
+#                       a tool service, payments or email: `python -m eoa.services.<name>`
+#                       serves it, `health` checks it (ticket 2.1, ADR 0005)
+#   agent-host [health | launch <command...>]
+#                       the agent host, `python -m eoa.runtime.agent_host` (ticket 2.3);
+#                       `health` checks it, `launch` runs a command beside it (allinone.sh)
 #   runner [cmd...]     with no command, wait (the Compose stack's runner, for `compose run`);
 #                       with one, run it
 #   allinone [role...]  Postgres as a process, then the given role (default: hello); see allinone.sh
@@ -11,9 +15,20 @@
 #   it                  hello, then the integration tests under tests/integration; fails without
 #                       EOA_PG_DSN or without those tests
 #   versions            print /etc/eoa/versions.json
+#   check               ruff on src and tests, then mypy on src/eoa (pyproject.toml configures
+#                       both); fails when either fails
+#   unit [pytest args]  pytest on tests/unit, then on tests/property, one run per suite that
+#                       exists, so a suite that collects no test fails (pytest exits 5); fails
+#                       when any run fails
+#
+# check and unit are the native tier (ticket 2.4): `make check` and `make unit` run them inside
+# eoa-app, and the native CI jobs run them on the runner, in the locked environment of uv.
+# Both run from the directory above docker/ (/app in the image, the checkout in CI), and write
+# no cache there, since /app is read-only in a hardened container. Bash 3.2 compatible (macOS).
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+app="$(dirname "${here}")"
 role="${1:-hello}"
 if [ "$#" -gt 0 ]; then
   shift
@@ -32,8 +47,15 @@ case "${role}" in
     exec postgres -D "${PGDATA}" -c listen_addresses='*' -c unix_socket_directories="${socket_dir}" "$@"
     ;;
   service)
-    name="${1:?service needs a name, such as payments or email}"
+    name="${1:?service needs a name: payments or email}"
     shift
+    case "${name}" in
+      payments|email) ;;
+      *)
+        echo "entrypoint: unknown service '${name}' (payments, email)" >&2
+        exit 64
+        ;;
+    esac
     exec python -m "eoa.services.${name}" "$@"
     ;;
   agent-host)
@@ -65,8 +87,27 @@ case "${role}" in
   versions)
     exec cat /etc/eoa/versions.json
     ;;
+  check)
+    cd "${app}"
+    status=0
+    python -m ruff check --no-cache src tests || status=1
+    python -m mypy --cache-dir=/dev/null || status=1
+    exit "${status}"
+    ;;
+  unit)
+    cd "${app}"
+    status=0
+    for suite in tests/unit tests/property; do
+      if [ ! -d "${suite}" ]; then
+        echo "unit: ${suite} does not exist yet; no run for it" >&2
+        continue
+      fi
+      python -m pytest "${suite}" "$@" || status=1
+    done
+    exit "${status}"
+    ;;
   *)
-    echo "entrypoint: unknown role '${role}' (postgres, service, agent-host, runner, allinone, hello, it, versions)" >&2
+    echo "entrypoint: unknown role '${role}' (postgres, service, agent-host, runner, allinone, hello, it, versions, check, unit)" >&2
     exit 64
     ;;
 esac

@@ -8,4 +8,6 @@ This project's own decisions. Template decisions live in `.agents/decisions/`, a
 | 0002 | [Logical-Step Key Fields and the LangGraph Facts They Rest On](./0002-logical-step-key-and-langgraph-facts.md) | Accepted | 2026-12-21 |
 | 0003 | [Docker Images, Launchers and the Agent Exemption for eoa- Projects](./0003-docker-images-launchers-and-agent-exemption.md) | Accepted (amended by 0009) | 2026-12-21 |
 | 0004 | [Self-Hosted Runner Classes on Four Paddock Hosts](./0004-self-hosted-runner-classes.md) | Accepted | 2026-12-18 |
+| 0005 | [Frozen Harness Interfaces: Ledger, Crash Points, Run Protocol, Run Directory, Verdict](./0005-frozen-harness-interfaces.md) | Accepted | 2026-12-22 |
+| 0006 | [The Scripted Model Adapter Is the Only Model of the MVP](./0006-scripted-model-adapter.md) | Accepted | 2026-12-22 |
 | 0009 | [One Image, Two Launchers: Compose and All-in-One](./0009-one-image-two-launchers.md) | Accepted | 2026-12-21 |

@@ -13,8 +13,8 @@
 # limits. Postgres keeps its cluster on that tmpfs with fsync on: the agent's durability is
 # under test, not Postgres's.
 #
-# The tool services (payments, email) and the agent host join as services of the same shape
-# when their modules exist (tickets 1.3 and 2.x).
+# The tool services (payments, email; ticket 2.1) and the agent host (ticket 2.3) run here; the
+# runner sends the agent host its runs.
 
 name: eoa-it-local
 
@@ -50,6 +50,94 @@ services:
       retries: 30
       start_period: 30s
 
+  # The tool services (ticket 2.1, ADR 0005): each keeps its ledger table in the stack's
+  # Postgres and listens on its frozen port on the stack network, where the runner and the
+  # agent host reach it as http://<service>:<port>.
+  payments:
+    <<: *hardening
+    command: ["service", "payments"]
+    environment:
+      EOA_PG_DSN: postgresql://postgres@postgres:5432/postgres
+      EOA_SERVICE_HOST: 0.0.0.0
+      EOA_SERVICE_PORT: "8001"
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
+          pids: 128
+    healthcheck:
+      test: ["CMD", "python", "-m", "eoa.services.payments", "health"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  email:
+    <<: *hardening
+    command: ["service", "email"]
+    environment:
+      EOA_PG_DSN: postgresql://postgres@postgres:5432/postgres
+      EOA_SERVICE_HOST: 0.0.0.0
+      EOA_SERVICE_PORT: "8002"
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
+          pids: 128
+    healthcheck:
+      test: ["CMD", "python", "-m", "eoa.services.email", "health"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  # The agent host (ticket 2.3, eoa.runtime.agent_host): takes the runner's run requests and
+  # runs a supervisor and its workers for each as its own child processes; a crash point kills
+  # only that worker. Healthy once it answers and reaches both tool services. Its state (each
+  # run's events.jsonl, the workers' logs) stays on its tmpfs; the runner reads the events over
+  # HTTP. Room for 4 concurrent runs, each worker a Python process.
+  agent-host:
+    <<: *hardening
+    command: ["agent-host"]
+    environment:
+      EOA_PG_DSN: postgresql://postgres@postgres:5432/postgres
+      EOA_LAUNCHER: compose
+      EOA_AGENT_HOST_HOST: 0.0.0.0
+      EOA_AGENT_HOST_PORT: "8003"
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    depends_on:
+      postgres:
+        condition: service_healthy
+      payments:
+        condition: service_healthy
+      email:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1g
+          pids: 256
+    healthcheck:
+      test: ["CMD", "python", "-m", "eoa.runtime.agent_host", "health"]
+      interval: 2s
+      timeout: 10s
+      retries: 30
+      start_period: 10s
+
   runner:
     <<: *hardening
     command: ["runner"]
@@ -66,6 +154,8 @@ services:
       - /tmp:size=128m,mode=1777
     depends_on:
       postgres:
+        condition: service_healthy
+      agent-host:
         condition: service_healthy
     deploy:
       resources:
