@@ -273,7 +273,7 @@ class CoverageThreshold(StubDocker):
 
     def tree(self, fail_under, threshold):
         root = Path(self.tmp.name) / "tree"
-        (root / ".agents").mkdir(parents=True)
+        (root / ".agents").mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / "Makefile", root / "Makefile")
         (root / ".agents" / "config.json").write_text(
             json.dumps({"coverage_threshold": threshold}), encoding="utf-8")
