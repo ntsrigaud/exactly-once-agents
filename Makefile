@@ -17,18 +17,23 @@
 # =============================================================================
 
 .PHONY: help lint test docker-test lock image image-check unit check it-up it-down it \
+	matrix cell \
 	gate-lint gate-test coverage coverage-threshold gate-check gate-unit \
 	native-check-elsewhere native-unit-elsewhere
 
 # eoa-app and its Compose stack (ADR 0009). Every Compose command names an `eoa-` project and
 # deploy/compose.yaml, the one form the command policy exempts (ADR 0003). The image is tagged
 # with the commit; IT_ID names the stack, so stacks of several sessions run side by side.
+# EOA_GIT_SHA, the whole commit, goes to the stack's runner, where the harness records it in
+# each run's versions.json (ticket 3.2). IT_PROJECT is the stack of the target that runs:
+# `matrix` and `cell` set their own below.
 EOA_TAG ?= $(shell git rev-parse --short=12 HEAD)
+EOA_GIT_SHA ?= $(shell git rev-parse HEAD)
 IT_ID ?= local
-IT_PROJECT := eoa-it-$(IT_ID)
-COMPOSE := EOA_TAG=$(EOA_TAG) docker compose -p $(IT_PROJECT) -f deploy/compose.yaml
+IT_PROJECT = eoa-it-$(IT_ID)
+COMPOSE = EOA_GIT_SHA=$(EOA_GIT_SHA) EOA_TAG=$(EOA_TAG) docker compose -p $(IT_PROJECT) -f deploy/compose.yaml
 LOCK_CONTAINER := eoa-lock-$(IT_ID)
-LEFTOVER_FILTER := -q --filter label=com.docker.compose.project=$(IT_PROJECT)
+LEFTOVER_FILTER = -q --filter label=com.docker.compose.project=$(IT_PROJECT)
 IT_UP = $(COMPOSE) up --detach --wait --wait-timeout 180
 # it-down: remove the stack with its volumes, then fail while anything of the project remains.
 # Each listing is its own assignment, so a failing docker command fails the check.
@@ -56,6 +61,8 @@ help:
 	@echo "  it-up        Build the image, start the stack eoa-it-<IT_ID> and wait until it is healthy"
 	@echo "  it           it-up, the integration run in the runner (PYTEST_ARGS=<args> to pytest), then it-down"
 	@echo "  it-down      Remove the stack with its volumes, then fail on any leftover"
+	@echo "  matrix       Run shard SHARD=i/n (default 1/1) of the matrix MATRIX=<name> (default baseline) of experiments/matrix.yaml on a stack of its own; its runs and aggregate land in experiments/runs/"
+	@echo "  cell         Run one cell of the baseline matrix, CELL=<durability>/<fix>/<fault>, the same way, and print its aggregate row"
 
 lint:
 	python3 -m json.tool .agents/config.json > /dev/null
@@ -113,6 +120,56 @@ it: image
 	status=0; { $(IT_UP) && \
 	$(COMPOSE) exec -T runner /app/docker/entrypoint.sh it$(if $(PYTEST_ARGS), $(PYTEST_ARGS)); } || status=$$?; \
 	$(IT_DOWN) || exit 1; exit $$status
+
+# The harness on the Compose stack (ticket 3.2; `python -m eoa.harness`, the entrypoint's
+# `matrix` role): `make matrix MATRIX=<name> SHARD=i/n` runs shard i of n of a matrix of
+# experiments/matrix.yaml, and `make cell CELL=<durability>/<fix>/<fault>` one cell of MATRIX,
+# 30 runs in baseline. Both print each run's verdict, then the aggregate of what they ran.
+# Each runs in a stack of its own, eoa-mx-<IT_ID>-<i>of<n>, so the shards of a matrix run side
+# by side and a run id is never met twice by a stack; the stack is removed whatever the outcome,
+# as in `it`. The harness reads the matrix file of the checkout on its standard input. The run
+# directories and the shard's aggregate, <prefix>-cells-<i>of<n>.csv, are in the runner's tmpfs,
+# which `docker cp` cannot read: tar writes them to a file of the host, unpacked under RUNS_OUT
+# (ADR 0005, Section 5). RUN_PREFIX names one execution: the shards of one matrix share it, and
+# it is never used again; unset, the harness takes the UTC time. The matrix's cells.csv is
+# `python -m eoa.checker aggregate` over the run directories of all its shards, since a shard
+# holds only part of a cell's runs.
+# Status: the harness's (1: a run off its cell's expectation; 2: the shard could not be run),
+# or 1 when the runs could not be copied or something of the stack remains.
+MATRIX ?= baseline
+SHARD ?= 1/1
+MATRIX_FILE ?= experiments/matrix.yaml
+RUNS_OUT ?= experiments/runs
+HARNESS_RUNS := /tmp/eoa-harness/experiments/runs
+matrix cell: IT_PROJECT = eoa-mx-$(IT_ID)-$(subst /,of,$(SHARD))
+
+ifneq ($(filter cell,$(MAKECMDGOALS)),)
+ifeq ($(strip $(CELL)),)
+$(error cell: set CELL=<durability>/<fix>/<fault>, as in `make cell CELL=sync/none/T4`)
+endif
+endif
+
+MATRIX_RUN = $(COMPOSE) exec -T runner /app/docker/entrypoint.sh matrix $(MATRIX) \
+	--file /dev/stdin --shard $(SHARD)$(if $(RUN_PREFIX), --prefix $(RUN_PREFIX))$(if $(CELL), --cell $(CELL)) < $(MATRIX_FILE)
+MATRIX_COPY = $(COMPOSE) exec -T runner tar -C $(HARNESS_RUNS) -cf - . > "$$archive" && \
+	mkdir -p $(RUNS_OUT) && tar -C $(RUNS_OUT) -xf "$$archive"
+# No recursive $(MAKE), as in `it`. The archive is a temporary file, removed in every case.
+MATRIX_RECIPE = status=0; archive="$$(mktemp "$${TMPDIR:-/tmp}/eoa-runs.XXXXXX")" || exit 1; \
+	$(IT_UP) || status=$$?; \
+	if [ $$status -eq 0 ]; then \
+	$(MATRIX_RUN) || status=$$?; \
+	{ $(MATRIX_COPY); } || { \
+	echo "matrix: the runs of this shard were not copied to $(RUNS_OUT)" >&2; \
+	[ $$status -ne 0 ] || status=1; }; \
+	fi; \
+	rm -f "$$archive"; \
+	$(IT_DOWN) || exit 1; exit $$status
+
+matrix: image
+	$(MATRIX_RECIPE)
+
+cell: image
+	$(MATRIX_RECIPE)
 
 # The configured gates (ADR 0010; .agents/config.json names them, ticket 2b.2): the template's
 # checks, then the project's own. On a host, the project's run as RUN steps of a gate stage of
