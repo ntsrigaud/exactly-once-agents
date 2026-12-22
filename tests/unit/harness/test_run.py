@@ -42,9 +42,7 @@ def test_a_run_leaves_the_six_files_of_its_run_directory(tmp_path: Path, stack: 
     assert sorted(path.name for path in directory.iterdir()) == sorted(contract.RUN_DIR_FILES)
     assert RunConfig.from_json(read(directory / "config.json")) == config()
     assert read(directory / "versions.json") == VERSIONS
-    assert (directory / "events.jsonl").read_text(encoding="utf-8") == stack.events(
-        config().run_id
-    )
+    assert (directory / "events.jsonl").read_text(encoding="utf-8") == stack.events(config().run_id)
 
 
 def test_the_ledger_file_holds_the_runs_rows_of_both_ledgers(
@@ -107,9 +105,7 @@ def test_the_verdict_file_is_the_checkers(tmp_path: Path, stack: FakeStack) -> N
     assert clean.verdict == Verdict.from_json(read(clean.directory / "verdict.json"))
     assert clean.verdict == judge(clean.directory)
     assert (clean.verdict.duplicates, clean.verdict.missing, clean.verdict.restarts) == (0, 0, 0)
-    crashed = run.run_one(
-        config("p1-w1-sync-none-T4-s000", fault="T4"), tmp_path, stack, VERSIONS
-    )
+    crashed = run.run_one(config("p1-w1-sync-none-T4-s000", fault="T4"), tmp_path, stack, VERSIONS)
     assert (crashed.verdict.duplicates, crashed.verdict.restarts) == (1, 1)
     assert crashed.verdict.belief_mismatch is True
 
