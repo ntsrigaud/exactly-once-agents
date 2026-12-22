@@ -51,6 +51,19 @@ def test_adr_0008_is_proposed_and_indexed() -> None:
         "expected effects with no row",
         "`belief_mismatch` is true when",
         "`eoa.workloads.w1.EXPECTED_EFFECTS`",
+        # A row of an unexpected tool (the maintainer's decision of 2026-12-22).
+        "a duplicate only, never a belief mismatch",
+        "decided by the maintainer on 2026-12-22",
+        # Input the checker refuses: status 2, never 1, and what a number looks like.
+        "exit status 2",
+        "never 1",
+        "names the file",
+        "a positive decimal integer",
+        "an event of another run",
+        "the name of its run directory",
+        "a run id seen twice",
+        # The run count is reported, not required.
+        "the run count it finds",
         # A failed run.
         "`run_failed`",
         "never dropped",
