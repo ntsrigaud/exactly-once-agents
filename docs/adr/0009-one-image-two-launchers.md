@@ -2,6 +2,7 @@
 
 **Date**: 2026-12-21
 **Status**: Accepted — Amends [0003](./0003-docker-images-launchers-and-agent-exemption.md)
+**Amended**: 2026-12-22 (ticket 2b.4, #80): the developer override `deploy/compose.dev.yaml` is dropped
 
 ## Context
 
@@ -36,6 +37,7 @@ We build one image, `eoa-app`, and run it with two launchers.
 - **The integration tier in CI**: the same GB10 job then runs `entrypoint.sh allinone it` with `sudo buildah run --isolation chroot --user 10001:10001`: the hello, then `pytest tests/integration`, with `EOA_PG_DSN` exported by `allinone.sh` for its own Postgres. It is CI's form of `make it`, since a Paddock job cannot run Compose. It was added after the maintainer's `make it` on the MacBook found what CI had not: the image lacked `docs/adr/` and the Compose runner had no `EOA_PG_DSN` (PR #39). The build context now admits `docs/adr/`, and both launchers set `EOA_PG_DSN`.
 - **The spike's outcome**: `buildah run` works, so the fallback below is not taken. In `eoa-ci.yml` run 50801781123 on the PR of ticket 1.1 (head `899d78d`), the GB10 job (Paddock, Ubuntu 24.04.5 runner image, buildah 1.33.7) built the image with `--isolation chroot --storage-driver vfs` and ran `sudo buildah run --isolation chroot --user 10001:10001` on it with `allinone hello`, which printed `"hello": "postgres reached"`, `"launcher": "allinone-buildah-run"`, `"uid": 10001` and server `17.12 (Debian 17.12-1.pgdg13+1)`.
 - **The fallback** (plan Section 5.3), kept for a runner image on which `buildah run` stops working: the job installs the same pinned Postgres packages and the same `uv.lock` into the job container itself and runs `allinone.sh` there. `versions.json` and the hello line's `launcher` field record which way each run went.
+- **No developer override** (amended by ticket 2b.4, #80): the plan's `deploy/compose.dev.yaml` (Section 5.3: Postgres and the services published on `127.0.0.1`, the source mounted read-only) is dropped, and no ticket builds it. Mounting the source is a bind mount: ADR 0003 denies agents every bind mount on the command line (`docker-mount-source`), and a bind mount written in `deploy/compose*.yaml` is one the policy does not read (ADR 0003, Known limits), so the override would give agents a host-path mount of the tree that no command rule checks. Every result comes from the built image instead: the native tier runs without containers, the integration tier runs only in `eoa-app` under either launcher, and a change is tested by rebuilding the image (`make it`, `make check`, `make unit`), never by mounting the tree. `docs/testing.md` states the tiers and their commands.
 - **`meteorjson`**: kept for `langgraph-checkpoint-postgres` 3.3.0 after the supply-chain check recorded on the PR of ticket 1.1. Its stated support ends on 2027-05-31; before then, ADR 0002 re-checks the pins and either follows the checkpointer to its next serializer or pins `langgraph-checkpoint-postgres` 3.2.0, which uses `orjson`.
 
 ## Alternatives Considered
