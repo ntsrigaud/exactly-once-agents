@@ -45,6 +45,8 @@ exit 0
 DSN = "postgresql://postgres@postgres:5432/postgres"
 
 RUFF = "-m ruff check --no-cache src tests"
+# The format check of the lint gate (ticket 2b.1, AC1): fails on a file ruff would reformat.
+FORMAT = "-m ruff format --check --no-cache src tests"
 MYPY = "-m mypy --cache-dir=/dev/null"
 
 # The unit role's coverage (ticket 2b.1, AC3): each suite's run adds to one data file, measured
@@ -100,20 +102,63 @@ class CheckRole(AppTree):
         super().setUp()
         self.stub_python(NATIVE_STUB)
 
-    def test_check_runs_ruff_then_mypy_from_the_app_directory(self):
+    def expected(self):
+        return [f"{self.app}|{RUFF}", f"{self.app}|{FORMAT}", f"{self.app}|{MYPY}"]
+
+    def test_check_runs_ruff_its_format_check_then_mypy_from_the_app_directory(self):
         result, calls = self.run_role("check")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, [f"{self.app}|{RUFF}", f"{self.app}|{MYPY}"])
+        self.assertEqual(calls, self.expected())
 
     def test_check_fails_when_ruff_fails_and_still_runs_mypy(self):
-        result, calls = self.run_role("check", STUB_FAIL="ruff")
+        result, calls = self.run_role("check", STUB_FAIL="ruff check")
         self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertEqual(calls, [f"{self.app}|{RUFF}", f"{self.app}|{MYPY}"])
+        self.assertEqual(calls, self.expected())
+
+    def test_check_fails_when_the_format_check_fails_and_still_runs_mypy(self):
+        result, calls = self.run_role("check", STUB_FAIL="ruff format")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(calls, self.expected())
 
     def test_check_fails_when_mypy_fails(self):
         result, calls = self.run_role("check", STUB_FAIL="mypy")
         self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertEqual(calls, [f"{self.app}|{RUFF}", f"{self.app}|{MYPY}"])
+        self.assertEqual(calls, self.expected())
+
+
+@unittest.skipIf(importlib.util.find_spec("ruff") is None,
+                 "ruff is absent from this interpreter: the native CI jobs run these")
+class RealRuff(AppTree):
+    """The `check` role with the real ruff, under the project's pyproject.toml: a file that
+    passes `ruff check` but that ruff would reformat fails the role (ticket 2b.1, AC1). mypy is
+    stubbed: CheckConfiguration and the native jobs cover it."""
+
+    FORMATTED = 'VALUE = {"a": 1}\n'
+    UNFORMATTED = "VALUE = {'a': 1}\n"
+
+    def setUp(self):
+        super().setUp()
+        self.stub_python('#!/bin/sh\ncase "$*" in\n  "-m mypy"*) exit 0 ;;\nesac\n'
+                         f'exec "{sys.executable}" "$@"\n')
+        shutil.copy2(PYPROJECT, self.app / "pyproject.toml")
+        self.write("src/eoa/__init__.py", self.FORMATTED)
+
+    def write(self, relative, text):
+        path = self.app / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def test_a_formatted_tree_passes(self):
+        self.write("tests/unit/test_value.py", self.FORMATTED)
+        result, _ = self.run_role("check")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_an_unformatted_test_file_fails_naming_it(self):
+        self.write("tests/unit/test_value.py", self.UNFORMATTED)
+        result, _ = self.run_role("check")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("All checks passed", result.stdout)
+        self.assertIn("tests/unit/test_value.py", result.stdout + result.stderr)
 
 
 class UnitRole(AppTree):
