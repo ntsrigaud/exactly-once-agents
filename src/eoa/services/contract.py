@@ -51,7 +51,16 @@ WORKLOADS = ("w1",)
 # --- Run directory ---------------------------------------------------------------------------
 
 RUNS_ROOT = "experiments/runs"
-RUN_DIR_FILES = ("config.json", "versions.json", "events.jsonl", "ledger.csv", "verdict.json")
+# `state.json` is the agent's final state, which the checker compares with the ledgers (ADR 0005,
+# amended by ticket 3.1, #11).
+RUN_DIR_FILES = (
+    "config.json",
+    "versions.json",
+    "events.jsonl",
+    "ledger.csv",
+    "state.json",
+    "verdict.json",
+)
 EVENT_FIELDS = ("ts", "run_id", "event")
 EVENTS = ("run_start", "worker_start", "crash", "restart", "run_complete", "run_failed")
 
