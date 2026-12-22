@@ -1,7 +1,7 @@
 # 0005: Frozen Harness Interfaces: Ledger, Crash Points, Run Protocol, Run Directory, Verdict
 
 **Date**: 2026-12-22
-**Status**: Proposed
+**Status**: Accepted
 
 ## Context
 
@@ -16,6 +16,8 @@ Constraints this decision works within:
 - The `late_commit(d)` fault (L) is cut: plan Section 10.2, cut 2, maintainer decision of 2026-12-21 (#25).
 
 Everything below is code in `src/eoa/services/contract.py` (the constants and the `Variants`, `RunConfig` and `Verdict` types), `src/eoa/services/ledger.py`, `src/eoa/services/postgres.py` and `src/eoa/services/app.py`. Only `postgres.py` imports psycopg, which needs libpq: the native CI runners have none (ticket 2.4), so every other module loads there and the unit tests run on all three classes (`tests/unit/services/test_no_libpq.py`). `tests/unit/services/test_contract.py` pins each value and checks that this ADR names it, so the two cannot drift. The interfaces live in `eoa.services` because ticket 2.1 owns that package; a later ticket imports them from there.
+
+The maintainer accepted this decision on 2026-12-22 with the approving review of PR #61 (https://github.com/ntsrigaud/exactly-once-agents/pull/61#pullrequestreview-6451283747).
 
 ## Decision
 
