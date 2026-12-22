@@ -63,8 +63,7 @@ class Ledger(Protocol):
 
     tool: str
 
-    def record(self, run_id: str, args: Mapping[str, Any],
-               idempotency_key: str | None) -> Effect:
+    def record(self, run_id: str, args: Mapping[str, Any], idempotency_key: str | None) -> Effect:
         """Commit one row for this call and return it."""
         ...
 
@@ -89,20 +88,28 @@ class MemoryLedger:
         self._rows: list[Effect] = []
         self._lock = threading.Lock()
 
-    def record(self, run_id: str, args: Mapping[str, Any],
-               idempotency_key: str | None) -> Effect:
+    def record(self, run_id: str, args: Mapping[str, Any], idempotency_key: str | None) -> Effect:
         check_run_id(run_id)
         with self._lock:
-            effect = Effect(effect_id=len(self._rows) + 1, tool=self.tool,
-                            args_hash=args_hash(args), idempotency_key=idempotency_key,
-                            run_id=run_id, committed_at=datetime.now(UTC))
+            effect = Effect(
+                effect_id=len(self._rows) + 1,
+                tool=self.tool,
+                args_hash=args_hash(args),
+                idempotency_key=idempotency_key,
+                run_id=run_id,
+                committed_at=datetime.now(UTC),
+            )
             self._rows.append(effect)
         return effect
 
     def effects(self, run_id: str, idempotency_key: str | None = None) -> list[Effect]:
         with self._lock:
-            return [row for row in self._rows if row.run_id == run_id
-                    and (idempotency_key is None or row.idempotency_key == idempotency_key)]
+            return [
+                row
+                for row in self._rows
+                if row.run_id == run_id
+                and (idempotency_key is None or row.idempotency_key == idempotency_key)
+            ]
 
     def count(self, run_id: str) -> int:
         return len(self.effects(run_id))
