@@ -1,0 +1,59 @@
+# Every cell actually run (plan Section 4.5; ticket 3.2). `eoa.harness` reads this file:
+#   python -m eoa.harness show <name>                  the matrix as one JSON line
+#   python -m eoa.harness list <name> --shard i/n      the run ids of a shard
+#   make matrix MATRIX=<name> SHARD=i/n                run a shard on the Compose stack
+#   make cell CELL=<durability>/<fix>/<fault>          run one cell of baseline
+#
+# A cell is <durability>/<fix>/<fault> of workload W1, on the frozen axes of ADR 0005. A matrix
+# runs each of its cells `runs` times, with the seeds 0 to runs - 1; `shards` is the number of
+# shards the matrix workflow runs it in. `expect_duplicates` states the duplicates every run of
+# a cell must show: a run that shows another number, or does not complete, fails the shard.
+#
+# The file's form is a small subset of YAML (src/eoa/harness/matrix.py): block mappings, block
+# lists of plain names, decimal integers and comments.
+
+matrices:
+  # The baseline of Sprint 3: no fix, every durability mode, every fault. 18 cells, 540 runs.
+  # Nothing is expected here: the matrix is the measurement.
+  baseline:
+    runs: 30
+    shards: 8
+    cells:
+      - exit/none/none
+      - exit/none/T2
+      - exit/none/T3
+      - exit/none/T4
+      - exit/none/T5
+      - exit/none/T6
+      - async/none/none
+      - async/none/T2
+      - async/none/T3
+      - async/none/T4
+      - async/none/T5
+      - async/none/T6
+      - sync/none/none
+      - sync/none/T2
+      - sync/none/T3
+      - sync/none/T4
+      - sync/none/T5
+      - sync/none/T6
+
+  # Five cells of baseline, 15 runs, in minutes: the end-to-end check of a change.
+  smoke:
+    runs: 3
+    shards: 1
+    cells:
+      - sync/none/none
+      - sync/none/T4
+      - exit/none/T5
+      - async/none/T5
+      - async/none/T3
+    # What ADR 0002 and the Sprint 2 fault matrix establish (tests/integration/
+    # test_w1_faults.py): no duplicate without a fault; one duplicate charge after a crash at T4;
+    # at T5 one duplicate charge under exit, where nothing is persisted yet, and none under
+    # async. T3 is recorded, not expected.
+    expect_duplicates:
+      sync/none/none: 0
+      sync/none/T4: 1
+      exit/none/T5: 1
+      async/none/T5: 0
