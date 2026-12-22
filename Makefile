@@ -1,13 +1,11 @@
 # =============================================================================
 # Makefile — quality gate interface (starter from the agent orchestration template)
 #
-# .agents/config.json points lint_command and test_command at these targets, so CI, the
-# Claude Code stop gate, and humans run the same checks. Until the project has code, they check
-# the agent configuration and policy. Add the language's lint and test commands to these
-# targets, then add a `coverage` target that fails below coverage_threshold and set
-# coverage_command to `make coverage` (template ADR 0005):
-#
-#   COVERAGE_THRESHOLD := $(shell python3 -c "import json; print(json.load(open('.agents/config.json'))['coverage_threshold'])")
+# .agents/config.json points lint_command, test_command and coverage_command at these targets, so
+# CI, the Claude Code stop gate, and humans run the same checks. `lint` and `test` check the
+# agent configuration and policy; `gate-lint`, `gate-test` and `coverage` add the project's own
+# lint, type check, tests and coverage, which fail below coverage_threshold (template ADR 0005;
+# ADR 0010 says where each runs).
 #
 # POLICY_TESTS, optional, is a unittest -p pattern that limits `make test` to the matching policy
 # test modules (`make test POLICY_TESTS=test_policy.py`). Unset, `make test` runs the whole suite.
@@ -18,7 +16,8 @@
 # skips it too (#1462). Never set either by hand.
 # =============================================================================
 
-.PHONY: help lint test docker-test lock image image-check unit check it-up it-down it
+.PHONY: help lint test docker-test lock image image-check unit check it-up it-down it \
+	gate-lint gate-test coverage coverage-threshold native-check-elsewhere native-unit-elsewhere
 
 # eoa-app and its Compose stack (ADR 0009). Every Compose command names an `eoa-` project and
 # deploy/compose.yaml, the one form the command policy exempts (ADR 0003). The image is tagged
@@ -42,16 +41,19 @@ IT_DOWN = $(COMPOSE) down --volumes --remove-orphans && \
 
 help:
 	@echo "Available targets:"
+	@echo "  gate-lint    lint, then the check role in eoa-app (in GitHub Actions: names eoa CI's native job)"
+	@echo "  gate-test    test, then the unit role in eoa-app (in GitHub Actions: names eoa CI's native job)"
+	@echo "  coverage     Check fail_under against coverage_threshold, then the unit role, which enforces it"
 	@echo "  lint         Validate agent configuration, policy sources, and the Claude skill mirror"
 	@echo "  test         Run the agent policy test suite (POLICY_TESTS=<pattern> runs only those modules)"
 	@echo "  docker-test  Static checks of the image, lock, Compose stack, Makefile and CI workflow"
 	@echo "  lock         Resolve uv.lock from pyproject.toml in the image's lock stage (no host uv)"
 	@echo "  image        Build eoa-app:<commit> (EOA_TAG) from docker/Dockerfile"
-	@echo "  image-check  Print versions.json and run the all-in-one hello-world in the built image"
+	@echo "  image-check  Build the image, print versions.json and run the all-in-one hello-world in it"
 	@echo "  unit         Build the image, then pytest tests/unit and tests/property inside it"
 	@echo "  check        Build the image, then ruff on src and tests and mypy on src/eoa inside it"
 	@echo "  it-up        Build the image, start the stack eoa-it-<IT_ID> and wait until it is healthy"
-	@echo "  it           it-up, the integration run in the runner, then it-down whatever the outcome"
+	@echo "  it           it-up, the integration run in the runner (PYTEST_ARGS=<args> to pytest), then it-down"
 	@echo "  it-down      Remove the stack with its volumes, then fail on any leftover"
 
 lint:
@@ -81,7 +83,7 @@ lock:
 image:
 	docker build -f docker/Dockerfile -t eoa-app:$(EOA_TAG) .
 
-image-check:
+image-check: image
 	docker run --rm --read-only --tmpfs /tmp --cap-drop ALL eoa-app:$(EOA_TAG) versions
 	docker run --rm --read-only --tmpfs /tmp --cap-drop ALL eoa-app:$(EOA_TAG) allinone hello
 
@@ -108,5 +110,44 @@ it-down:
 # No recursive $(MAKE): `make -n it` must print the recipe, never run it.
 it: image
 	status=0; { $(IT_UP) && \
-	$(COMPOSE) exec -T runner /app/docker/entrypoint.sh it; } || status=$$?; \
+	$(COMPOSE) exec -T runner /app/docker/entrypoint.sh it$(if $(PYTEST_ARGS), $(PYTEST_ARGS)); } || status=$$?; \
 	$(IT_DOWN) || exit 1; exit $$status
+
+# The configured gates (ADR 0010; .agents/config.json names them, ticket 2b.2): the template's
+# checks, then the project's own. On a host, the project's run inside eoa-app built from the tree
+# (`check`, `unit`), so no host needs uv. In GitHub Actions (GITHUB_ACTIONS=true) the template's
+# Quality Gate runs these on a runner without Docker or the locked environment: there the
+# project's part prints the eoa CI job that runs it, as a notice, and only that part passes
+# without running. The native job of .github/workflows/eoa-ci.yml runs the same roles on the
+# three runner classes.
+ifeq ($(GITHUB_ACTIONS),true)
+GATE_CHECK := native-check-elsewhere
+GATE_UNIT := native-unit-elsewhere
+else
+GATE_CHECK := check
+GATE_UNIT := unit
+endif
+
+gate-lint: lint $(GATE_CHECK)
+
+gate-test: test $(GATE_UNIT)
+
+# The unit role enforces the threshold (pyproject.toml's fail_under); coverage-threshold first
+# fails when fail_under is not coverage_threshold of .agents/config.json, the one it must equal.
+coverage: coverage-threshold $(GATE_UNIT)
+
+COVERAGE_PIN := import json, sys, tomllib; \
+	threshold = json.load(open('.agents/config.json'))['coverage_threshold']; \
+	fail_under = tomllib.load(open('pyproject.toml', 'rb'))['tool']['coverage']['report']['fail_under']; \
+	verdict = 'is' if fail_under == threshold else 'is not'; \
+	print(f'coverage: pyproject.toml fail_under {fail_under} {verdict} coverage_threshold {threshold} (.agents/config.json)'); \
+	sys.exit(fail_under != threshold)
+
+coverage-threshold:
+	python3 -c "$(COVERAGE_PIN)"
+
+native-check-elsewhere:
+	@echo "::notice title=Project lint (ADR 0010)::not run here: GITHUB_ACTIONS is set and this job has no Docker; eoa CI job native runs it on the three runner classes: bash docker/entrypoint.sh check"
+
+native-unit-elsewhere:
+	@echo "::notice title=Project tests and coverage (ADR 0010)::not run here: GITHUB_ACTIONS is set and this job has no Docker; eoa CI job native runs them on the three runner classes: bash docker/entrypoint.sh unit"
