@@ -2,6 +2,7 @@
 
 **Date**: 2026-12-22
 **Status**: Accepted
+**Amended**: 2026-12-22 (ticket 2.3, #10): the agent host's events endpoint
 
 ## Context
 
@@ -105,6 +106,16 @@ The harness runs a run in this order, every wait bounded:
 2. It sets each service's variants for the run with `PUT /runs/{run_id}/variants`, as `RunConfig.service_variants()` derives them: `T3` gives payments `lost_reply` at the run's `occurrence`; `fix` `client` turns `readback` on and `server` turns `dedup` on, on both services (`both`: both).
 3. It sends the `RunConfig` to the agent host, which runs the supervisor and worker for it (ticket 2.3), appends to `events.jsonl`, reaps every child, and only then replies with `{"run_id", "status", "restarts"}`, `status` being `run_complete` or `run_failed`.
 4. It writes the run's rows of both ledgers to `ledger.csv` and hands the run to the checker, which writes `verdict.json`.
+
+**The agent host's API** (amended 2026-12-22, ticket 2.3, #10). The agent host (`eoa.runtime.agent_host`, its client `eoa.runtime.client`) listens on port `8003`: under Compose it is `http://agent-host:8003` on the stack network; under all-in-one, `docker/allinone.sh` starts it on `127.0.0.1` beside the services and exports `EOA_AGENT_HOST_URL` to the role.
+
+| Method and path | Body | Reply |
+|---|---|---|
+| `POST` `/runs` | the `RunConfig` | Step 3: once every child is reaped, 200 `{"run_id", "status", "restarts"}`; 409 for a `run_id` it ran already; 422 for an invalid request |
+| `GET` `/runs/{run_id}/events` | | 200 with the run's `events.jsonl` as the agent host wrote it (`application/x-ndjson`); 404 for a run it never ran |
+| `GET` `/health` | | 200 `{"service": "agent-host", "status": "ok", "services"}` when both tool services answer their health check from the agent host, 503 otherwise |
+
+The agent host writes `events.jsonl` in its own run directory, under its state directory (`EOA_AGENT_HOST_DIR`). Under Compose the harness (the runner) and the agent host run in separate containers and share no file system, so after step 3 the harness reads the run's events from `GET /runs/{run_id}/events` and writes them as `events.jsonl` into the run directory it keeps; the file's content is the agent host's. The events endpoint is the only addition: the run request, its reply and the run directory's layout are unchanged.
 
 ### 5. The run directory
 
