@@ -9,12 +9,14 @@ SIGKILL at that point would leave. The real SIGKILL runs in `tests/integration/t
 from __future__ import annotations
 
 import json
+import os
 import signal
 import subprocess
 import sys
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -29,6 +31,8 @@ from eoa.workloads import w1
 
 DURABILITIES = ("exit", "async", "sync")
 DELAY_S = 0.3
+# The code under test, for a child Python: pytest's `pythonpath` does not reach it.
+SRC = Path(__file__).resolve().parents[3] / "src"
 
 
 class Died(BaseException):
@@ -194,7 +198,8 @@ crashpoints.crash("T6", "charge", 1)
 def test_a_second_thread_dying_where_the_first_died_reports_no_second_crash() -> None:
     # The supervisor reads the crash from the worker's log; two reports could interleave.
     result = subprocess.run([sys.executable, "-c", SECOND_DEATH], capture_output=True,
-                            text=True, timeout=30, check=False)
+                            text=True, timeout=30, check=False,
+                            env={**os.environ, "PYTHONPATH": str(SRC)})
     assert result.returncode == -signal.SIGKILL, result
     assert result.stdout.splitlines() == [
         json.dumps({"crashpoint": "T6", "node": "charge", "occurrence": 1})]
