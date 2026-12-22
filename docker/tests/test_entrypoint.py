@@ -221,8 +221,9 @@ class RealPytest(AppTree):
     what pytest's exit codes and the coverage report make of each tree."""
 
     # A module of `eoa` with one branch: a test of covered(True) alone runs every line but takes
-    # one of the two branches, so line coverage is 100% and line and branch coverage is 5/6.
-    MODULE = "def covered(flag):\n    value = 0\n    if flag:\n        value = 1\n    return value\n"
+    # one of the two branches, so line coverage is 100% (4/4) and line and branch coverage is
+    # (4 + 1) / (4 + 2), 83%.
+    MODULE = "def covered(flag):\n    if flag:\n        flag = 1\n    return flag\n"
 
     def setUp(self):
         super().setUp()
@@ -369,6 +370,9 @@ class CoverageConfiguration(unittest.TestCase):
         config = json.loads((ROOT / ".agents" / "config.json").read_text(encoding="utf-8"))
         self.assertEqual(self.coverage["report"]["fail_under"], config["coverage_threshold"])
         self.assertEqual(self.coverage["report"]["fail_under"], 85)
+        # coverage compares the total rounded to `precision` places: with the default 0, 84.6%
+        # would round up to 85 and pass.
+        self.assertGreaterEqual(self.coverage["report"].get("precision", 0), 2)
 
     def test_every_omitted_file_exists_and_has_a_reason(self):
         lines = self.text.splitlines()
