@@ -30,6 +30,7 @@ def setup(dsn: str) -> None:
 def open_saver(dsn: str) -> Iterator[PostgresCrashSaver]:
     """The worker's checkpointer, on its own connection, as `PostgresSaver.from_conn_string`."""
     conn: Connection[DictRow]
-    with Connection.connect(dsn, autocommit=True, prepare_threshold=0,
-                            row_factory=dict_row) as conn:
+    with Connection.connect(
+        dsn, autocommit=True, prepare_threshold=0, row_factory=dict_row
+    ) as conn:
         yield PostgresCrashSaver(conn)
