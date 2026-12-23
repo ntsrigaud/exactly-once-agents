@@ -28,6 +28,12 @@ With --issue <sprint-issue> it first runs `scripts/sprint_preflight.py` on that 
 --check`) and refuses, before any fetch, when the preflight fails.
 Without it, nothing is checked on GitHub.
 
+A patch sprint, whose sprint issue has no `**Sprint branch**:` line (`agile-workflow` Section
+3, Patch sprints), is dispatched from `dev` in its place (#1606): with --issue naming one, the
+checkout must be on `dev`, which it fast-forwards as it does a sprint branch, and every check
+below that reads the sprint branch reads `dev`. On any other branch it refuses before any other
+check, changing nothing. Its ticket may also name a `<type>/<slug>` branch.
+
 With --ticket <n> (it needs --issue) the Lead's dispatch refuses when the ticket's ownership
 overlaps a sibling that is already started on `origin` (template ADR 0064): an open sibling whose
 branch is on `origin`, unless that branch has a pull request into the sprint branch merged with
@@ -65,6 +71,8 @@ from lib.branches import (  # noqa: E402
 )
 
 REMOTE = "origin"
+# The branch a patch sprint's tickets start from and merge into.
+PATCH_BASE = "dev"
 
 
 class SyncError(Exception):
@@ -95,12 +103,42 @@ def is_ancestor(commit, ref):
     return run("git", "merge-base", "--is-ancestor", commit, ref).returncode == 0
 
 
-def sprint_sync():
-    branch = git("branch", "--show-current").strip()
-    if not SPRINT_BRANCH.match(branch):
-        shown = branch or "a detached HEAD"
-        raise SyncError(f"{shown} is not a sprint branch (feat/sprint-<N>-<slug>); "
-                        "switch to the sprint branch first")
+def patch_sprint(sprint_number):
+    """True when sprint issue `sprint_number` has no `**Sprint branch**:` line: a patch sprint,
+    whose ticket PRs go into `dev` (`agile-workflow` Section 3, Patch sprints)."""
+    from sprint_issues import SPRINT_LINE, GhError, gh_json, repository
+    try:
+        sprint = gh_json("api", f"repos/{repository()}/issues/{sprint_number}")
+    except GhError as error:
+        raise SyncError(f"sprint #{sprint_number}: {error}")
+    return not SPRINT_LINE.search(sprint.get("body") or "")
+
+
+def dispatch_base(patch=False):
+    """The checked-out branch tickets start from, or None when the checkout is not on one:
+    a sprint branch, or `dev` for a patch sprint."""
+    current = git("branch", "--show-current").strip()
+    if patch:
+        return current if current == PATCH_BASE else None
+    return current if SPRINT_BRANCH.match(current) else None
+
+
+def checked_base(patch=False):
+    """The branch `dispatch_base` names; refuse when there is none."""
+    branch = dispatch_base(patch)
+    if branch is not None:
+        return branch
+    shown = git("branch", "--show-current").strip() or "a detached HEAD"
+    if patch:
+        raise SyncError(f"the sprint is a patch sprint (no **Sprint branch**: line), whose "
+                        f"tickets start from {PATCH_BASE}, but the checkout is on {shown}: "
+                        f"switch to {PATCH_BASE} first")
+    raise SyncError(f"{shown} is not a sprint branch (feat/sprint-<N>-<slug>); "
+                    "switch to the sprint branch first")
+
+
+def sprint_sync(patch=False):
+    branch = checked_base(patch)
     if git("status", "--porcelain", "--untracked-files=no").strip():
         raise SyncError("the checkout has uncommitted changes to tracked files; "
                         "commit or set them aside")
@@ -168,14 +206,14 @@ def merged_at_head(repo, branch, sprint, head, gh_json):
                for pr in into_sprint)
 
 
-def ticket_dispatch_overlap(sprint_number, number):
+def ticket_dispatch_overlap(sprint_number, number, patch=False):
     """Refuse when `number` overlaps a started sibling ticket (template ADR 0064).
 
     A sibling is started while its issue is open and its branch is on origin, unless that branch
-    has a PR into the checked-out sprint branch merged with the branch's current remote head as
-    its final head (template ADR 0064 Decision 3, amendment of 2026-11-27): its issue stays open
-    until the sprint PR merges, and only the maintainer deletes the merged branch (#937). A failed
-    gh call refuses the dispatch.
+    has a PR into the checked-out sprint branch (`dev` for a patch sprint) merged with the
+    branch's current remote head as its final head (template ADR 0064 Decision 3, amendment of
+    2026-11-27): its issue stays open until the sprint PR merges, and only the maintainer
+    deletes the merged branch (#937). A failed gh call refuses the dispatch.
     """
     import json
     from lib.owns import own_items, owns_problem  # noqa: E402
@@ -194,9 +232,8 @@ def ticket_dispatch_overlap(sprint_number, number):
         ticket = gh_json("api", f"{base}/{number}")
     except GhError as error:
         raise SyncError(f"#{number}: {error}")
-    # Off a sprint branch no PR counts as merged into it, so every started sibling blocks.
-    current = git("branch", "--show-current").strip()
-    sprint = current if SPRINT_BRANCH.match(current) else None
+    # Off the dispatch base no PR counts as merged into it, so every started sibling blocks.
+    sprint = dispatch_base(patch)
     body = ticket.get("body") or ""
     problem = owns_problem(body)
     if problem:
@@ -236,8 +273,11 @@ def ticket_dispatch_overlap(sprint_number, number):
         raise SyncError(errors[0] if len(errors) == 1 else "; ".join(errors))
 
 
-def ticket_branch_of(sprint_number, number):
-    """The branch ticket `number` names, after checking it is an open sub-issue of the sprint."""
+def ticket_branch_of(sprint_number, number, patch=False):
+    """The branch ticket `number` names, after checking it is an open sub-issue of the sprint.
+
+    A patch sprint's ticket may also name a `<type>/<slug>` branch (`scripts/lib/branches.py`).
+    """
     # Imported here: without --ticket the sync needs neither gh nor sprint_issues.py.
     from sprint_issues import GhError, gh_json, repository
     try:
@@ -253,9 +293,13 @@ def ticket_branch_of(sprint_number, number):
     if (ticket.get("state") or "open").lower() != "open":
         raise SyncError(f"#{number} is closed: dispatch only an open ticket")
     name = ticket_line_branch(ticket.get("body") or "")
-    if not name or ticket_kind(name) != "sprint":
+    kind = ticket_kind(name) if name else None
+    if kind != "sprint" and not (patch and kind == "patch"):
+        forms = " or a patch ticket branch (`<type>/<slug>`)" if patch else ""
         raise SyncError(f"#{number}: the first line of its body is not a **Ticket branch**: line "
-                        "naming a sprint ticket branch (`<type>/ticket-<N>.<M>-<slug>`)")
+                        f"naming a sprint ticket branch (`<type>/ticket-<N>.<M>-<slug>`){forms}")
+    if kind != "sprint":
+        return name
     sprint = git("branch", "--show-current").strip()
     on_sprint = SPRINT_ID.match(sprint)
     ticket_sprint = TICKET_SPRINT_ID.match(name).group(1)
@@ -266,18 +310,19 @@ def ticket_branch_of(sprint_number, number):
     return name
 
 
-def merged_refs_pull(sprint_number, number, name):
+def merged_refs_pull(sprint_number, number, name, patch=False):
     """Refuse when branch `name` already merged into the sprint branch as part of ticket `number`.
 
     A ticket delivered in more than one PR (`agile-workflow` Section 2, A split ticket) names
     the ticket with `Refs #<ticket>` in its earlier PRs. Once one of them merged from `name`,
     its next PR needs the next lettered branch on the issue's line: with the old line the push
     below finds the merged branch on origin, pushes nothing, and the next Implementer has no
-    branch of its own (#1477). Off a sprint branch nothing is checked: the sync refuses there.
+    branch of its own (#1477). For a patch sprint the base is `dev`. Off the dispatch base
+    nothing is checked: the sync refuses there.
     """
     from sprint_issues import GhError, gh_json, repository
-    sprint = git("branch", "--show-current").strip()
-    if not SPRINT_BRANCH.match(sprint):
+    sprint = dispatch_base(patch)
+    if sprint is None:
         return
     try:
         pulls = pulls_into(repository(), name, sprint, gh_json)
@@ -333,14 +378,19 @@ def main(argv=None):
     if args.ticket is not None and args.issue is None:
         parser.error("--ticket needs --issue <sprint-issue>")
     branch = None
-    if args.ticket is not None:
-        try:
-            branch = ticket_branch_of(args.issue, args.ticket)
-            merged_refs_pull(args.issue, args.ticket, branch)
-            ticket_dispatch_overlap(args.issue, args.ticket)
-        except SyncError as error:
-            print(f"Error: {error}; nothing was synced or pushed", file=sys.stderr)
-            return 1
+    patch = False
+    try:
+        if args.issue is not None:
+            patch = patch_sprint(args.issue)
+            if patch:
+                checked_base(patch)  # a patch ticket is refused off dev before any check
+        if args.ticket is not None:
+            branch = ticket_branch_of(args.issue, args.ticket, patch)
+            merged_refs_pull(args.issue, args.ticket, branch, patch)
+            ticket_dispatch_overlap(args.issue, args.ticket, patch)
+    except SyncError as error:
+        print(f"Error: {error}; nothing was synced or pushed", file=sys.stderr)
+        return 1
     if args.issue is not None:
         # Imported here: without --issue the sync needs neither gh nor the preflight script.
         from sprint_preflight import preflight
@@ -349,7 +399,7 @@ def main(argv=None):
                   "not synced; fix the sprint before dispatching", file=sys.stderr)
             return 1
     try:
-        status = sprint_sync()
+        status = sprint_sync(patch)
         if branch is not None:
             status = push_ticket_branch(branch)
         return status
