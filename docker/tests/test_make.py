@@ -8,8 +8,10 @@ of the project remains. `make -n` prints the recipes without running them.
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -196,10 +198,9 @@ class MatrixTargets(unittest.TestCase):
 
     def test_the_stack_is_given_the_commit_of_the_checkout(self):
         # deploy/compose.yaml hands EOA_GIT_SHA to the runner; the harness records it in each
-        # run's versions.json and refuses to run without it.
+        # run's versions.json and refuses to run without it. CommitOfTheCheckout, below, shows
+        # where the value comes from.
         self.assertRegex(recipe("matrix"), r"EOA_GIT_SHA=[0-9a-f]{40} EOA_TAG=\S+ docker compose ")
-        self.assertIn("EOA_GIT_SHA=abc1234 EOA_TAG=t1 docker compose ",
-                      recipe("matrix", "EOA_GIT_SHA=abc1234", "EOA_TAG=t1"))
 
     def test_the_stack_is_built_started_and_taken_down_whatever_the_outcome(self):
         for target in ("matrix", "cell"):
@@ -264,6 +265,149 @@ class MatrixTargets(unittest.TestCase):
         self.assertIn("--wait-timeout 180; } || status=3; ", text)
         self.assertIn("[ $status -ne 0 ] || status=3 ;; esac; ", text)
         self.assertRegex(text, r"remains\" \|\| exit 3; exit \$status")
+
+
+def git_head():
+    result = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+                            capture_output=True, text=True, check=False)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+HEAD = git_head()
+STALE = "0123456789abcdef0123456789abcdef01234567"
+# Every target that builds or starts the image, which the commit names.
+NAMED_BY_THE_COMMIT = ("image", "image-check", "unit", "check", "it-up", "it", "matrix", "cell")
+
+
+def attempt(target, *variables, root=ROOT, **env):
+    """`make -n <target>` with neither variable in the environment unless `env` sets it."""
+    clean = {key: value for key, value in os.environ.items()
+             if key not in ("EOA_GIT_SHA", "EOA_TAG", "MAKEFLAGS", "MAKELEVEL")}
+    return subprocess.run(
+        ["make", "--no-print-directory", "-n", "-C", str(root), target, *variables],
+        capture_output=True, text=True, check=False, env=dict(clean, **env),
+    )
+
+
+@unittest.skipUnless(HEAD, "no git checkout here")
+class CommitOfTheCheckout(unittest.TestCase):
+    """EOA_GIT_SHA and EOA_TAG name the commit of the checkout (PR #93, review of 6382e1f).
+
+    They were set with `?=`, so a variable left in the shell that calls make named another
+    commit in every result. The Makefile now reads both from the checkout. A value given to
+    it that names another commit is refused, wherever it comes from, for every target the
+    commit names; one that agrees changes nothing. EOA_TAG on the command line stays: it names
+    the local image and claims nothing, since each result carries the image's id."""
+
+    CELL = "CELL=sync/none/T4"
+
+    def test_the_commit_and_the_tag_are_read_from_the_checkout(self):
+        self.assertIn(f"EOA_GIT_SHA={HEAD} EOA_TAG={HEAD[:12]} docker compose ",
+                      attempt("matrix").stdout)
+        self.assertIn(f" -t eoa-app:{HEAD[:12]} ", attempt("image").stdout)
+
+    def test_a_commit_that_is_not_the_checkouts_is_refused(self):
+        for target in NAMED_BY_THE_COMMIT:
+            for how, variables, env in (("environment", (), {"EOA_GIT_SHA": STALE}),
+                                        ("command line", (f"EOA_GIT_SHA={STALE}",), {})):
+                with self.subTest(target=target, how=how):
+                    result = attempt(target, self.CELL, *variables, **env)
+                    self.assertEqual(result.returncode, 2, result.stdout)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn(f"EOA_GIT_SHA={STALE}", result.stderr)
+                    self.assertIn(f"from the {how}", result.stderr)
+                    self.assertIn(f"is not the commit of this checkout, {HEAD}", result.stderr)
+
+    def test_a_short_form_of_the_commit_is_refused_too(self):
+        # Only the whole commit agrees: versions.json records what the runner is given.
+        result = attempt("matrix", EOA_GIT_SHA=HEAD[:12])
+        self.assertEqual(result.returncode, 2, result.stdout)
+
+    def test_a_tag_of_the_environment_that_is_not_the_checkouts_is_refused(self):
+        for target in NAMED_BY_THE_COMMIT:
+            with self.subTest(target=target):
+                result = attempt(target, self.CELL, EOA_TAG="abc123")
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("EOA_TAG=abc123 from the environment", result.stderr)
+                self.assertIn(HEAD[:12], result.stderr)
+
+    def test_values_that_agree_with_the_checkout_change_nothing(self):
+        plain = attempt("matrix").stdout
+        self.assertTrue(plain)
+        for variables, env in (((), {"EOA_GIT_SHA": HEAD, "EOA_TAG": HEAD[:12]}),
+                               ((f"EOA_GIT_SHA={HEAD}", f"EOA_TAG={HEAD[:12]}"), {})):
+            with self.subTest(variables=variables, env=env):
+                result = attempt("matrix", *variables, **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, plain)
+
+    def test_a_tag_on_the_command_line_names_the_image_and_not_the_commit(self):
+        result = attempt("matrix", "EOA_TAG=t1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(" -t eoa-app:t1 ", result.stdout)
+        self.assertIn(f"EOA_GIT_SHA={HEAD} EOA_TAG=t1 docker compose ", result.stdout)
+
+    def test_the_environment_cannot_take_the_makefiles_place(self):
+        # `make -e` lets the environment override a Makefile's assignments.
+        result = attempt("it-down", "-e", EOA_GIT_SHA=STALE, EOA_TAG="abc123")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"EOA_GIT_SHA={HEAD} EOA_TAG={HEAD[:12]} docker compose ", result.stdout)
+        self.assertEqual(attempt("matrix", "-e", EOA_GIT_SHA=STALE).returncode, 2)
+
+    def test_the_other_targets_are_never_refused_and_name_the_checkouts_commit(self):
+        # A stack is taken down, and the gates run, whatever the shell exports.
+        for target in ("it-down", "help", "lint", "docker-test", "coverage-threshold"):
+            with self.subTest(target=target):
+                result = attempt(target, EOA_GIT_SHA=STALE, EOA_TAG="abc123")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn(STALE, result.stdout)
+                self.assertNotIn("abc123", result.stdout)
+        down = attempt("it-down", EOA_GIT_SHA=STALE, EOA_TAG="abc123").stdout
+        self.assertIn(f"EOA_GIT_SHA={HEAD} EOA_TAG={HEAD[:12]} docker compose ", down)
+
+
+class CommitWithoutACheckout(unittest.TestCase):
+    """Where there is no git checkout (a source archive, a job without git), the caller names
+    the commit: EOA_GIT_SHA is then required, and the tag is that commit."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name) / "tree"
+        self.root.mkdir()
+        shutil.copy2(ROOT / "Makefile", self.root / "Makefile")
+        # No repository above the copy is the copy's.
+        self.git = {"GIT_CEILING_DIRECTORIES": self.tmp.name}
+
+    def test_without_a_checkout_the_commit_must_be_given(self):
+        result = attempt("it-up", root=self.root, **self.git)
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("no git checkout", result.stderr)
+        self.assertIn("EOA_GIT_SHA", result.stderr)
+
+    def test_without_a_checkout_the_given_commit_is_used(self):
+        for how, variables, env in (("environment", (), {"EOA_GIT_SHA": STALE}),
+                                    ("command line", (f"EOA_GIT_SHA={STALE}",), {})):
+            with self.subTest(how=how):
+                result = attempt("it-up", *variables, root=self.root, **self.git, **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f" -t eoa-app:{STALE} ", result.stdout)
+                self.assertIn(f"EOA_GIT_SHA={STALE} EOA_TAG={STALE} docker compose ",
+                              result.stdout)
+
+    def test_without_a_checkout_a_value_that_is_no_commit_is_refused(self):
+        for value in ("main", "abc123; echo x", "$(id)", "ABCDEF0", "0123456789abcdef"):
+            with self.subTest(value=value):
+                result = attempt("it-up", root=self.root, EOA_GIT_SHA=value, **self.git)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("40 hexadecimal digits", result.stderr)
+
+    def test_without_a_checkout_the_other_targets_still_run(self):
+        result = attempt("help", root=self.root, **self.git)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class MatrixFile(unittest.TestCase):
