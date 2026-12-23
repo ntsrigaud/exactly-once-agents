@@ -32,6 +32,14 @@
 # The caller may set EOA_RUN_PREFIX (the prefix of the run ids, one per execution, shared by
 # its shards) and EOA_HARNESS_ROOT (default /tmp/eoa-harness, a fresh directory per shard); it
 # copies the shard's run directories and aggregate out of EOA_HARNESS_ROOT/experiments/runs.
+# The caller collects only the run directories that hold a verdict.json: one without it is a
+# run the shard did not finish, no result, and `python -m eoa.checker aggregate` refuses a
+# directory that holds one. It keeps the runs of all shards of one execution in one directory
+# of that execution alone, over which the aggregate gives the matrix's cells.csv, and checks
+# the runs per cell against the matrix before it publishes one. A prefix is used once: the
+# caller copies never over a run directory or an aggregate that is there already, since a
+# second execution under the same prefix makes the same run ids (`make matrix` keeps both
+# rules for Compose: Makefile).
 # The harness ends with 0; 1 when a run is off its cell's expectation or ended run_failed; 2
 # when the shard could not be run; 70 on an error of its own.
 # The matrix file is the image's, /app/experiments/matrix.yaml,
