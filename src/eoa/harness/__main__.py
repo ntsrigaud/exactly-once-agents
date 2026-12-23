@@ -7,15 +7,23 @@
   runner and under all-in-one beside the stack's processes.
 - `list <name> [--shard i/n] [--cell ...]` prints the run ids the same `matrix` command would
   run, one per line, and runs nothing.
-- `show <name>` prints the matrix as one JSON line: `name`, `runs`, `shards`, `cells`,
-  `total_runs` and `expect_duplicates`.
+- `show <name>` prints the matrix as one JSON line: the `file` read and its `sha256`, then
+  `name`, `runs`, `shards`, `cells`, `total_runs` and `expect_duplicates`.
 
 Options and their environment: `--file` (`EOA_MATRIX_FILE`; default `experiments/matrix.yaml`
-beside `src/`), `--prefix` (`EOA_RUN_PREFIX`; default the UTC time the command starts, so each
-execution has a prefix of its own) and `--root` (`EOA_HARNESS_ROOT`; default
-`/tmp/eoa-harness`), under which the run directories are `experiments/runs/<run_id>/`. The
-`matrix` command also needs `EOA_GIT_SHA` and `EOA_LAUNCHER` (`eoa.harness.run.versions`) and the
-stack's addresses (`eoa.harness.stack`).
+beside `src/`, which is the image's own file, `/app/experiments/matrix.yaml`), `--prefix`
+(`EOA_RUN_PREFIX`; default the UTC time the command starts, so each execution has a prefix of
+its own) and `--root` (`EOA_HARNESS_ROOT`; default `/tmp/eoa-harness`), under which the run
+directories are `experiments/runs/<run_id>/`. The `matrix` command also needs `EOA_GIT_SHA` and
+`EOA_LAUNCHER` (`eoa.harness.run.versions`) and the stack's addresses (`eoa.harness.stack`).
+
+**The matrix a result came from.** Without `--file` and `EOA_MATRIX_FILE` the matrix is the
+image's, so the image fixes it. An override stays possible, for a matrix that is not committed,
+and is never silent: the `matrix` command prints `matrix file <path> sha256 <digest>` first and
+adds `matrix_file` and `matrix_sha256`, the absolute path and the SHA-256 of the bytes it
+parsed, to the `versions.json` of every run. A run whose `matrix_file` is not
+`/app/experiments/matrix.yaml`, or whose digest is not the one `show` prints in its image, did
+not come from its image's matrix.
 
 Exit status: 0 on success; 1 when a run is off its cell's expectation, each on a line starting
 with `UNEXPECTED`; 2 when the command could not be carried out, with the reason on stderr. A
@@ -38,7 +46,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 from eoa.harness import HarnessError
-from eoa.harness.matrix import MATRIX_FILE, Cell, Matrix, Shard, get, load
+from eoa.harness.matrix import MATRIX_FILE, Cell, Matrix, MatrixSource, Shard, get, read
 from eoa.services.contract import RunConfig
 
 if TYPE_CHECKING:
@@ -93,15 +101,21 @@ def parser() -> argparse.ArgumentParser:
     return root
 
 
+def _source(args: argparse.Namespace, env: Mapping[str, str]) -> MatrixSource:
+    """The matrix file the command reads: `--file`, else `EOA_MATRIX_FILE`, else the image's."""
+    return read(args.file or matrix_file(env))
+
+
 def _shard(
     args: argparse.Namespace, env: Mapping[str, str]
-) -> tuple[Matrix, Shard, Cell | None, str, list[RunConfig]]:
-    """The matrix, shard, cell and prefix the arguments name, and the shard's runs."""
-    matrix = get(load(args.file or matrix_file(env)), args.name)
+) -> tuple[MatrixSource, Matrix, Shard, Cell | None, str, list[RunConfig]]:
+    """The file read, the matrix, shard, cell and prefix the arguments name, and the runs."""
+    source = _source(args, env)
+    matrix = get(source.matrices, args.name)
     shard = Shard.parse(args.shard)
     cell = Cell.parse(args.cell) if args.cell else None
     prefix = args.prefix or run_prefix(env)
-    return matrix, shard, cell, prefix, shard.take(matrix.configs(prefix, cell))
+    return source, matrix, shard, cell, prefix, shard.take(matrix.configs(prefix, cell))
 
 
 def _matrix(args: argparse.Namespace, env: Mapping[str, str], connect: Connect | None) -> int:
@@ -110,13 +124,18 @@ def _matrix(args: argparse.Namespace, env: Mapping[str, str], connect: Connect |
     from eoa.harness.run import IMAGE_VERSIONS, versions
     from eoa.harness.shard import run_shard
 
-    matrix, shard, cell, prefix, _ = _shard(args, env)
-    recorded = versions(env, Path(env.get("EOA_IMAGE_VERSIONS") or IMAGE_VERSIONS))
+    source, matrix, shard, cell, prefix, _ = _shard(args, env)
+    recorded = {
+        **versions(env, Path(env.get("EOA_IMAGE_VERSIONS") or IMAGE_VERSIONS)),
+        "matrix_file": source.file,
+        "matrix_sha256": source.sha256,
+    }
     if connect is None:
         from eoa.harness.stack import LiveStack
 
         connect = LiveStack.from_env
     stack = connect(env)
+    print(f"matrix file {source.file} sha256 {source.sha256}", flush=True)
     try:
         return run_shard(
             matrix,
@@ -133,10 +152,13 @@ def _matrix(args: argparse.Namespace, env: Mapping[str, str], connect: Connect |
 
 
 def _show(args: argparse.Namespace, env: Mapping[str, str]) -> int:
-    matrix = get(load(args.file or matrix_file(env)), args.name)
+    source = _source(args, env)
+    matrix = get(source.matrices, args.name)
     print(
         json.dumps(
             {
+                "file": source.file,
+                "sha256": source.sha256,
                 "name": matrix.name,
                 "runs": matrix.runs,
                 "shards": matrix.shards,
@@ -164,7 +186,7 @@ def main(
         if args.command == "matrix":
             return _matrix(args, env, connect)
         if args.command == "list":
-            for config in _shard(args, env)[4]:
+            for config in _shard(args, env)[5]:
                 print(config.run_id)
             return 0
         return _show(args, env)
