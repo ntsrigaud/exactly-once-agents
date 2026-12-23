@@ -18,11 +18,16 @@
 #                       run a shard of the matrix <name>, or of one of its cells, on the running
 #                       stack and write its aggregate beside its run directories: the harness,
 #                       `python -m eoa.harness matrix` (ticket 3.2). Needs EOA_GIT_SHA, the
-#                       commit of the image, and the stack's addresses (`make matrix` in the
-#                       Compose runner, `allinone matrix` beside the stack's processes). The
+#                       commit of the image, EOA_IMAGE_ID, the id of the image (`sha256:` and
+#                       64 hexadecimal digits), and the stack's addresses (`make matrix` in
+#                       the Compose runner, `allinone matrix` beside the stack's processes).
+#                       The caller sets the commit and the image id, never this script: the
+#                       Makefile for Compose, and allinone.sh says how for all-in-one. The
 #                       matrix file is the image's, /app/experiments/matrix.yaml, unless
 #                       --file or EOA_MATRIX_FILE names another; each run records which. Ends
-#                       with 1 when a run is off its cell's expectation, with 2 on an error
+#                       with 1 when a run is off its cell's expectation or ended run_failed,
+#                       with 2 when the shard could not be run, with 70 on an error of the
+#                       harness itself
 #   versions            print /etc/eoa/versions.json
 #   check               ruff on src and tests, its format check on them (a file ruff would
 #                       reformat fails, ticket 2b.1), then mypy on src/eoa (pyproject.toml
