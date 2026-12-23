@@ -25,7 +25,16 @@ from eoa.services import contract
 
 FILE = cli.matrix_file({})
 SMOKE_CELLS = ("sync/none/none", "sync/none/T4", "exit/none/T5", "async/none/T5", "async/none/T3")
-SMOKE_EXPECTS = {"sync/none/none": 0, "sync/none/T4": 1, "exit/none/T5": 1, "async/none/T5": 0}
+# Per cell: the duplicate charges, the restarts and the belief mismatch of every run. No cell
+# expects a duplicate email.
+SMOKE_EXPECTS = {
+    "sync/none/none": (0, 0, False),
+    "sync/none/T4": (1, 1, True),
+    "exit/none/T5": (1, 1, True),
+    "async/none/T5": (0, 1, False),
+    # Plan Section 4.3: the lost reply is retried in the same worker, a duplicate without a crash.
+    "async/none/T3": (1, 0, True),
+}
 
 
 def test_the_default_matrix_file_is_beside_src_and_exists() -> None:
@@ -46,7 +55,7 @@ def test_baseline_is_18_cells_of_30_runs_540_runs_in_8_shards() -> None:
     ]
     assert (len(baseline.cells), baseline.runs, baseline.shards) == (18, 30, 8)
     assert len(baseline.configs("p1")) == 540
-    assert baseline.expect_duplicates == {}
+    assert baseline.expect == {}
 
 
 def test_smoke_is_its_five_named_cells_of_3_runs_15_runs() -> None:
@@ -58,10 +67,14 @@ def test_smoke_is_its_five_named_cells_of_3_runs_15_runs() -> None:
     assert set(smoke.cells) <= set(matrices["baseline"].cells)
 
 
-def test_smoke_expects_the_sprint_2_verdicts_and_only_records_t3() -> None:
+def test_smoke_expects_the_sprint_2_verdicts_and_the_duplicate_of_t3() -> None:
     smoke = matrix.load(FILE)["smoke"]
-    assert {cell.label: count for cell, count in smoke.expect_duplicates.items()} == SMOKE_EXPECTS
-    assert Cell.parse("async/none/T3") not in smoke.expect_duplicates
+    assert {cell.label for cell in smoke.expect} == set(SMOKE_CELLS) == set(SMOKE_EXPECTS)
+    for label, (charges, restarts, mismatch) in SMOKE_EXPECTS.items():
+        expected = smoke.expect[Cell.parse(label)]
+        # Each expectation names both tools: the duplicate is a charge, never an email.
+        assert expected.duplicates == {"payments.charge": charges, "email.send": 0}, label
+        assert (expected.restarts, expected.belief_mismatch) == (restarts, mismatch), label
 
 
 def test_every_cell_is_on_the_frozen_axes() -> None:
