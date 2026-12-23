@@ -368,8 +368,8 @@ class MatrixTargets(StubDocker):
                 self.assertIn("does not run the image whose id its runner was given",
                               result.stderr)
                 self.assertFalse(any(" exec " in call for call in calls), calls)
-        # `it` takes its stack down, as after any failure.
-        self.assertTrue(any(DOWN in call for call in calls), calls)
+                # `it` takes its stack down, as after any failure; `it-up` leaves it to see.
+                self.assertEqual(any(DOWN in call for call in calls), target == "it", calls)
 
     def test_a_stack_whose_images_cannot_be_read_runs_no_shard(self):
         for fail, env in ((CONTAINERS.strip(), {}), ("inspect --format {{.Image}}", {}),
