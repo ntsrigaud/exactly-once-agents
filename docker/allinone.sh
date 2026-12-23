@@ -27,12 +27,15 @@
 #   prints for the image the container is started from. With buildah (the Paddock jobs, ticket
 #   3.3, #75), it is `sha256:` before the 64 digits of the built image's id, which
 #     sudo buildah inspect --storage-driver vfs --type image --format '{{.FromImageID}}' <image>
-#   is expected to print: to be verified by ticket 3.3 on the GB10 runner, not established
-#   here. The harness refuses any other form, so a wrong one stops the run and is never recorded.
+#   prints as the 64 digits alone (verified by ticket 3.3 on the GB10 runner, PR #95): the
+#   workflows add `sha256:` to a value of exactly that form and to no other (eoa-ci.yml and
+#   matrix.yml, Read the image id). The harness refuses any other form, so a wrong one stops
+#   the run and is never recorded.
 # The caller may set EOA_RUN_PREFIX (the prefix of the run ids, one per execution, shared by
 # its shards) and EOA_HARNESS_ROOT (default /tmp/eoa-harness, a fresh directory per shard); it
 # copies the shard's run directories and aggregate out of EOA_HARNESS_ROOT/experiments/runs.
-# The caller collects only the run directories that hold a verdict.json: one without it is a
+# The caller copies every run directory of the shard, also one without a verdict.json, and
+# tells them apart afterwards (eoa-ci.yml and matrix.yml, since PR #104): one without it is a
 # run the shard did not finish, no result, and `python -m eoa.checker aggregate` refuses a
 # directory that holds one. It keeps the runs of all shards of one execution in one directory
 # of that execution alone, over which the aggregate gives the matrix's cells.csv, and checks

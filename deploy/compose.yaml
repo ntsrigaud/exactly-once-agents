@@ -18,6 +18,10 @@
 # The tool services (payments, email; ticket 2.1) and the agent host (ticket 2.3) run here; the
 # runner sends the agent host its runs.
 
+# A fallback only. Every Compose command of the Makefile names its project with `-p`, which
+# overrides this line: `eoa-it-<IT_ID>` for it-up, it and it-down, `eoa-mx-<IT_ID>-<i>of<n>` for
+# matrix and cell. Without `-p` the project would be this name, the default stack of `make it`
+# (IT_ID=local), and without this line the directory's name, `deploy`, which is no `eoa-` project.
 name: eoa-it-local
 
 x-hardening: &hardening

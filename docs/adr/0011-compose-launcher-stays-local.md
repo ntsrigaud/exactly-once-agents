@@ -2,6 +2,7 @@
 
 **Date**: 2026-12-22
 **Status**: Accepted
+**Amended**: 2026-12-24 (ticket 4a.8, #96): what CI covers now includes the smoke matrix step of eoa CI and `matrix.yml`, and `make matrix` and `make cell` are Compose runs that stay local (Decision)
 
 ## Context
 
@@ -21,9 +22,15 @@ We will not run the Compose launcher in CI. No runner class of ADR 0004 can run 
   - The maintainer, on the MacBook with Docker Desktop, for every PR that changes `docker/`, `deploy/` or `harness/`, before it merges (the Definition of Done, plan Section 9; plan Section 5.5, tier Compose), and at each release. The result is recorded on the PR as a comment, as on PR #39 (ADR 0009, Context).
   - The maintainer, in the clean-room check of M03 (ticket 6.2): on the X270, as a new user without repository access and with a fresh Docker Engine, the `v1.0.0` bundle's `scripts/reproduce.sh` runs `check`, `load`, `demo`, `smoke` and `verify` on the Compose project `eoa-grader` (plan Section 5.7), the topology the grader reproduces with, on Linux.
   - An agent session may also run `make it` on a Docker host, through the exempt forms of ADR 0003; such a run is extra evidence and does not replace the maintainer's run that the Definition of Done requires.
-- **What CI covers instead.** In every pull request and every push run of eoa CI (to `dev`, `main` and the sprint branches), the GB10 `image` job builds `eoa-app` with buildah and runs, inside it, as UID 10001, the all-in-one hello and then the entrypoint's `it` role (`pytest /app/tests/integration`) against the all-in-one Postgres (ADR 0009). That is the same image, the same integration suite and the same Postgres version as `make it`, on arm64.
+- **What CI covers instead.** In every pull request and every push run of eoa CI (to `dev`, `main` and the sprint branches), the GB10 `image` job builds `eoa-app` with buildah and runs, inside it, as UID 10001, the all-in-one hello and then the entrypoint's `it` role (`pytest /app/tests/integration`) against the all-in-one Postgres (ADR 0009). That is the same image, the same integration suite and the same Postgres version as `make it`, on arm64 (amended 2026-12-24, below).
 - **What only the Compose run covers.** The topology itself: one container per service on an internal network with no published port, the healthcheck ordering of `up --wait`, the hardening declared in `deploy/compose.yaml` (`read_only: true`, `cap_drop: [ALL]`, `no-new-privileges`, the sized tmpfs, the CPU, memory and PID limits), `make it-down`'s check that nothing of the project remains, Docker Desktop's engine, and, through the maintainer's amd64 build on the MacBook, an amd64 run of the image (the x86_64 pair builds it in CI but does not run it, ADR 0009).
-- **No job pretends to run Compose.** `docker/tests/test_workflow.py` (`test_no_job_runs_compose`) fails when a step of `eoa-ci.yml` runs `docker compose`, `podman compose` or a `make it` target, so a CI job that runs Compose comes with an amendment of this ADR.
+- **No job pretends to run Compose.** `docker/tests/test_workflow.py` (`test_no_job_runs_compose`) fails when a step of `eoa-ci.yml` runs `docker compose`, `podman compose` or a `make it` target, so a CI job that runs Compose comes with an amendment of this ADR (amended 2026-12-24, below).
+
+**The matrix, in CI and on Compose** (amended 2026-12-24, ticket 4a.8, #96). The decision stands: no runner class can run Docker Compose, and the Compose launcher stays local. Since tickets 3.2 and 3.3 (#12, #75) three statements above name less than the code does, and this amendment brings them up to date.
+
+- **What CI covers instead** is more than the hello and the `it` role. In eoa CI the same GB10 `image` job then runs the step "Smoke matrix in the all-in-one launcher with buildah run": `allinone matrix smoke`, the harness on the image's `smoke` matrix, whose run directories and aggregate are uploaded as an artifact. `.github/workflows/matrix.yml` runs a whole matrix under the all-in-one launcher, in shards, on a `workflow_dispatch` (inputs `class`, `matrix` and `shards`) or when the label `matrix` is added to a pull request. Both run the image with `sudo buildah run --isolation chroot`, never with Compose.
+- **What only a Compose run covers** now includes the harness on the Compose topology. `make matrix` and `make cell` start a stack of their own, `eoa-mx-<id>-<i>of<n>`, with `docker compose`: they are local runs on a Docker host, like `make it`, and no CI job runs them. Who runs `make it`, and when, is unchanged.
+- **The pin is narrower than the rule.** `test_no_job_runs_compose` reads the steps of `eoa-ci.yml` and refuses `docker compose`, `podman compose` and the `make it` targets. It does not read `matrix.yml`, and it does not name `make matrix` or `make cell`: for those, that no job runs Compose holds by review until a test pins it.
 
 ## Alternatives Considered
 
