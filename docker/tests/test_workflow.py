@@ -12,7 +12,10 @@ dev, main and the sprint branches, and no job runs Compose (ADR 0011). Every job
 runner from a repository variable, with no fallback to a GitHub-hosted runner (ADR 0004).
 """
 
+import os
 import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -618,12 +621,15 @@ class MatrixWorkflow(unittest.TestCase):
         self.assertNotIn("if", run)
 
     def test_a_shard_uploads_its_runs_named_with_matrix_commit_architecture_and_shard(self):
-        # AC2: the artifact of shard 3 of 8 of the label run, and of a dispatched one.
+        # AC2: the artifact of shard 3 of 8 of the label run, and of a dispatched one. Its
+        # run directories lie in one directory named for the shard, so the artifacts of all
+        # shards unpack side by side and no shard's directory lands on another's.
         steps = self.jobs["shard"]["steps"]
         collect = self.step("shard", r"\btar -C /tmp/eoa-harness/experiments/runs -cf - \.")
-        self.assertRegex(collect["run"], r'\| tar -C "\$\{RUNNER_TEMP\}/runs" -xf -')
+        self.assertRegex(collect["run"], r'\| tar -C "\$\{RUNNER_TEMP\}/upload/'
+                                         r'shard-\$\{SHARD\}of\$\{SHARDS\}" -xf -')
         upload = self.step("shard", r"^actions/upload-artifact@")
-        self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/runs")
+        self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/upload")
         self.assertEqual(upload["with"]["if-no-files-found"], "error")
         self.assertEqual(
             self.render(upload["with"]["name"], labeled("matrix"), matrix={"shard": 3}),
@@ -656,8 +662,11 @@ class MatrixWorkflow(unittest.TestCase):
         self.assertEqual(len(download), 1)
         self.assertEqual(self.render(download[0]["with"]["pattern"], labeled("matrix")),
                          f"baseline-{HEAD}-arm64-shard-*")
+        # Each artifact holds one directory named for its shard, so unpacked into one
+        # directory the shards stay apart, whether one artifact matches or several (the
+        # action unpacks a lone match without a directory of its own unless merged).
         self.assertIs(download[0]["with"]["merge-multiple"], True)
-        self.assertEqual(download[0]["with"]["path"], "${{ runner.temp }}/runs")
+        self.assertEqual(download[0]["with"]["path"], "${{ runner.temp }}/shards")
         script = scripts(cells)
         self.assertRegex(script, r'-- python -m eoa\.harness list "\$\{MATRIX\}" '
                                  r'--prefix "\$\{EOA_RUN_PREFIX\}"')
@@ -671,11 +680,62 @@ class MatrixWorkflow(unittest.TestCase):
                 self.assertEqual(cells["env"][name],
                                  f"${{{{ needs.build.outputs.{name.lower()} }}}}")
         steps = cells["steps"]
-        order = [self.step("cells", pattern) for pattern in
-                 (r"eoa\.harness list\b", r"eoa\.checker aggregate\b", r'-v cells="',
-                  r"^actions/upload-artifact@")]
+        order = [download[0]] + [self.step("cells", pattern) for pattern in
+                 (r"uploaded by", r"eoa\.harness list\b", r"eoa\.checker aggregate\b",
+                  r'-v cells="', r"^actions/upload-artifact@")]
         positions = [steps.index(step) for step in order]
         self.assertEqual(positions, sorted(positions))
+
+    def gather(self, shards):
+        """Run the `cells` step that puts the shards' run directories side by side, on
+        `shards` ({shard directory: [run directory, ...]}) as the download leaves them.
+        Gives the step's result and what it left under runs/: {run directory: its shard}."""
+        script = self.step("cells", r"uploaded by")["run"]
+        with tempfile.TemporaryDirectory() as temp:
+            for shard, runs in shards.items():
+                directory = Path(temp, "shards", shard)
+                directory.mkdir(parents=True)
+                (directory / f"cells-{shard}.csv").write_text("", encoding="utf-8")
+                for run in runs:
+                    (directory / run).mkdir()
+                    (directory / run / "verdict.json").write_text(shard, encoding="utf-8")
+            result = subprocess.run(
+                ["bash", "-c", script], capture_output=True, text=True, check=False,
+                env={"PATH": os.environ["PATH"], "RUNNER_TEMP": temp})
+            made = {path.name: (path / "verdict.json").read_text(encoding="utf-8")
+                    for path in Path(temp, "runs").glob("*") if path.is_dir()}
+        return result, made
+
+    def test_the_runs_of_all_shards_are_put_side_by_side(self):
+        result, made = self.gather({"shard-1of2": ["p-cell-a-0", "p-cell-b-1"],
+                                    "shard-2of2": ["p-cell-a-1", "p-cell-b-0"]})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(made, {"p-cell-a-0": "shard-1of2", "p-cell-b-1": "shard-1of2",
+                                "p-cell-a-1": "shard-2of2", "p-cell-b-0": "shard-2of2"})
+        # A lone shard, and no shard at all: the step gathers what there is, and the check
+        # against the matrix's own list of runs, the next step, judges it.
+        result, made = self.gather({"shard-1of1": ["p-cell-a-0"]})
+        self.assertEqual((result.returncode, made), (0, {"p-cell-a-0": "shard-1of1"}),
+                         result.stdout + result.stderr)
+        result, made = self.gather({})
+        self.assertEqual((result.returncode, made), (0, {}), result.stdout + result.stderr)
+
+    def test_a_run_directory_uploaded_by_two_shards_fails_the_cells_job(self):
+        # Two shards that both made one run are a partition gone wrong: merged into one
+        # directory, one copy would silently replace the other and the count of run
+        # directories would still be the matrix's. The step fails, names the run directory
+        # and both shards, and gathers nothing for the aggregate.
+        result, made = self.gather({"shard-1of3": ["p-cell-a-0", "p-cell-b-1"],
+                                    "shard-2of3": ["p-cell-a-1"],
+                                    "shard-3of3": ["p-cell-b-1", "p-cell-b-0"]})
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        errors = [line for line in result.stdout.splitlines() if line.startswith("::error::")]
+        self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+        for part in ("p-cell-b-1", "shard-1of3", "shard-3of3"):
+            with self.subTest(part=part):
+                self.assertIn(part, errors[0])
+        self.assertNotIn("shard-2of3", errors[0])
+        self.assertEqual(made, {})
 
     def test_cells_csv_is_uploaded_named_with_matrix_commit_and_architecture(self):
         upload = self.step("cells", r"^actions/upload-artifact@")
