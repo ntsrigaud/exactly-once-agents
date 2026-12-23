@@ -66,9 +66,20 @@ class StubDocker(unittest.TestCase):
     def make(self, target, fail="", *variables, root=ROOT, **env):
         env = dict(self.env, STUB_FAIL=fail, **env)
         result = subprocess.run(
-            ["make", "--no-print-directory", "-C", str(root), target,
-             "IT_ID=stub", "EOA_TAG=stub", *variables],
-            capture_output=True, text=True, env=env, check=False,
+            [
+                "make",
+                "--no-print-directory",
+                "-C",
+                str(root),
+                target,
+                "IT_ID=stub",
+                "EOA_TAG=stub",
+                *variables,
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
         )
         result.lines = result.stdout.splitlines()
         calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
@@ -157,8 +168,10 @@ class NativeTierTargets(StubDocker):
                 self.assertTrue(calls, target)
                 for call in calls:
                     self.assertNotRegex(
-                        call, r"(^| )(-v|--volume|--mount|--privileged|--cap-add|--security-opt"
-                              r"|--device|--pid|--userns|--network[ =]host)\b")
+                        call,
+                        r"(^| )(-v|--volume|--mount|--privileged|--cap-add|--security-opt"
+                        r"|--device|--pid|--userns|--network[ =]host)\b",
+                    )
 
     def test_help_names_unit_and_check(self):
         result, _ = self.make("help")
@@ -188,8 +201,9 @@ class ImageAndItTargets(StubDocker):
         self.assertEqual(result.returncode, 0, result.stderr)
         runs = [call for call in calls if " exec -T runner " in call]
         self.assertEqual(len(runs), 1, calls)
-        self.assertTrue(runs[0].endswith(" exec -T runner /app/docker/entrypoint.sh it -k repro -v"),
-                        runs[0])
+        self.assertTrue(
+            runs[0].endswith(" exec -T runner /app/docker/entrypoint.sh it -k repro -v"), runs[0]
+        )
 
     def test_it_without_pytest_args_runs_the_role_alone(self):
         result, calls = self.make("it")
@@ -208,7 +222,9 @@ class ImageAndItTargets(StubDocker):
 # STUB_SIGNAL to the shell that runs the recipe, its parent, as a terminal or a supervisor
 # would while that call runs, and fails. STUB_LEFTOVER is what `docker ps -a` lists: the
 # containers a stopped run left.
-MATRIX_STUB = STUB.replace("exit 0\n", """if [ -n "${STUB_SIGNAL_AT:-}" ]; then
+MATRIX_STUB = STUB.replace(
+    "exit 0\n",
+    """if [ -n "${STUB_SIGNAL_AT:-}" ]; then
   case "$*" in
     *"$STUB_SIGNAL_AT"*) kill -s "$STUB_SIGNAL" "$PPID"; exit 1 ;;
   esac
@@ -219,7 +235,8 @@ case "$*" in
   "ps -a "*) [ -z "${STUB_LEFTOVER:-}" ] || printf '%s\\n' "$STUB_LEFTOVER" ;;
 esac
 exit 0
-""")
+""",
+)
 MX_CLEAN = "it-down: no container, network or volume of eoa-mx-stub-1of1 remains"
 # What the recipe asks the engine once the stack is up: its containers, then the image of each.
 CONTAINERS = " ps --all --quiet"
@@ -256,8 +273,9 @@ class MatrixStub(StubDocker):
         self.pack()
         self.out = tmp / "out" / "runs"
         self.up_env = tmp / "up.env"
-        self.env.update(STUB_TAR=str(self.archive), STUB_IMAGE_ID=IMAGE_ID,
-                        STUB_UP_ENV=str(self.up_env))
+        self.env.update(
+            STUB_TAR=str(self.archive), STUB_IMAGE_ID=IMAGE_ID, STUB_UP_ENV=str(self.up_env)
+        )
 
     def pack(self):
         with tarfile.open(self.archive, "w") as archive:
@@ -276,13 +294,17 @@ class MatrixStub(StubDocker):
 
     def matrix(self, target="matrix", fail="", *variables, **env):
         # One execution, under the prefix p1, unless the test names another or none.
-        prefix = () if any(each.startswith("RUN_PREFIX=") for each in variables) \
-            else ("RUN_PREFIX=p1",)
+        prefix = (
+            () if any(each.startswith("RUN_PREFIX=") for each in variables) else ("RUN_PREFIX=p1",)
+        )
         return self.make(target, fail, f"RUNS_OUT={self.out}", *prefix, *variables, **env)
 
     def copied(self):
-        return sorted(str(path.relative_to(self.out)) for path in self.out.rglob("*")) \
-            if self.out.exists() else []
+        return (
+            sorted(str(path.relative_to(self.out)) for path in self.out.rglob("*"))
+            if self.out.exists()
+            else []
+        )
 
     def text(self, name):
         return (self.out / name).read_text(encoding="utf-8")
@@ -296,8 +318,12 @@ class MatrixStub(StubDocker):
 
     def recipe_status(self, result):
         """The status the recipe ended with, which make names: `Error <n>`."""
-        return [int(status) for status in re.findall(
-            r"(?m)^make(?:\[\d+\])?: \*\*\* .* Error (\d+)$", result.stderr)]
+        return [
+            int(status)
+            for status in re.findall(
+                r"(?m)^make(?:\[\d+\])?: \*\*\* .* Error (\d+)$", result.stderr
+            )
+        ]
 
 
 class MatrixTargets(MatrixStub):
@@ -306,16 +332,19 @@ class MatrixTargets(MatrixStub):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertRegex(calls[0], BUILD)
         compose = "compose -p eoa-mx-stub-3of8 -f deploy/compose.yaml"
-        self.assertEqual(calls[1:9], [
-            f"{LEFT}3of8",
-            INSPECT,
-            f"{compose} up --detach --wait --wait-timeout 180",
-            f"{compose}{CONTAINERS}",
-            RUNNING,
-            f"{compose}{HARNESS}smoke --shard 3/8 --prefix p1",
-            f"{compose}{ARCHIVE}",
-            f"{compose}{DOWN}",
-        ])
+        self.assertEqual(
+            calls[1:9],
+            [
+                f"{LEFT}3of8",
+                INSPECT,
+                f"{compose} up --detach --wait --wait-timeout 180",
+                f"{compose}{CONTAINERS}",
+                RUNNING,
+                f"{compose}{HARNESS}smoke --shard 3/8 --prefix p1",
+                f"{compose}{ARCHIVE}",
+                f"{compose}{DOWN}",
+            ],
+        )
         self.assertIn(MX_CLEAN.replace("1of1", "3of8"), result.lines)
 
     # The image digest (ticket 3.2, the story): read from the image that was just built, and
@@ -333,8 +362,9 @@ class MatrixTargets(MatrixStub):
                 self.assertEqual(len(asked), 0 if target.startswith("it") else 1, calls)
                 self.assertEqual(calls[1 + len(asked)], INSPECT)
                 self.assertIn(" up --detach ", calls[2 + len(asked)])
-                self.assertEqual(self.up_env.read_text(encoding="utf-8"),
-                                 f"EOA_IMAGE_ID={IMAGE_ID}\n")
+                self.assertEqual(
+                    self.up_env.read_text(encoding="utf-8"), f"EOA_IMAGE_ID={IMAGE_ID}\n"
+                )
 
     def test_the_stack_does_not_start_when_the_image_id_cannot_be_read(self):
         result, calls = self.matrix("matrix", "image inspect")
@@ -358,22 +388,32 @@ class MatrixTargets(MatrixStub):
                 self.assertTrue(calls[up + 1].endswith(CONTAINERS), calls)
                 self.assertEqual(calls[up + 2], RUNNING)
                 project = "eoa-it-stub" if target.startswith("it") else "eoa-mx-stub-1of1"
-                self.assertIn(f"image: the 2 containers of {project} run {IMAGE_ID}, "
-                              "the id given to the runner", result.lines)
+                self.assertIn(
+                    f"image: the 2 containers of {project} run {IMAGE_ID}, "
+                    "the id given to the runner",
+                    result.lines,
+                )
 
     def test_a_stack_that_runs_another_image_runs_no_shard(self):
         other = "sha256:" + "0123456789abcdef" * 4
         for target in ("matrix", "cell"):
             with self.subTest(target=target):
                 self.log.unlink(missing_ok=True)
-                result, calls = self.matrix(target, "", "CELL=sync/none/T4", f"RUN_PREFIX={target}",
-                                            STUB_RUNNING=f"{IMAGE_ID} {other}")
+                result, calls = self.matrix(
+                    target,
+                    "",
+                    "CELL=sync/none/T4",
+                    f"RUN_PREFIX={target}",
+                    STUB_RUNNING=f"{IMAGE_ID} {other}",
+                )
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 # Status 2: the shard could not be run. No run was made, nothing was copied.
                 self.assertEqual(self.recipe_status(result), [2])
-                self.assertIn(f"image: eoa-mx-stub-1of1 does not run the image whose id its "
-                              f"runner was given, {IMAGE_ID}: a container runs {other}",
-                              result.stderr)
+                self.assertIn(
+                    f"image: eoa-mx-stub-1of1 does not run the image whose id its "
+                    f"runner was given, {IMAGE_ID}: a container runs {other}",
+                    result.stderr,
+                )
                 self.assertFalse(any(" exec " in call for call in calls), calls)
                 self.assertEqual(self.copied(), [])
                 self.assertTrue(any(DOWN in call for call in calls), calls)
@@ -386,15 +426,17 @@ class MatrixTargets(MatrixStub):
                 self.log.unlink(missing_ok=True)
                 result, calls = self.matrix(target, "", STUB_RUNNING=f"{other} {other}")
                 self.assertNotEqual(result.returncode, 0, result.stdout)
-                self.assertIn("does not run the image whose id its runner was given",
-                              result.stderr)
+                self.assertIn("does not run the image whose id its runner was given", result.stderr)
                 self.assertFalse(any(" exec " in call for call in calls), calls)
                 # `it` takes its stack down, as after any failure; `it-up` leaves it to see.
                 self.assertEqual(any(DOWN in call for call in calls), target == "it", calls)
 
     def test_a_stack_whose_images_cannot_be_read_runs_no_shard(self):
-        for fail, env in ((CONTAINERS.strip(), {}), ("inspect --format {{.Image}}", {}),
-                          ("", {"STUB_CONTAINERS": ""})):
+        for fail, env in (
+            (CONTAINERS.strip(), {}),
+            ("inspect --format {{.Image}}", {}),
+            ("", {"STUB_CONTAINERS": ""}),
+        ):
             with self.subTest(fail=fail, env=env):
                 self.log.unlink(missing_ok=True)
                 result, calls = self.matrix("matrix", fail, f"RUN_PREFIX=p{len(fail)}", **env)
@@ -405,9 +447,11 @@ class MatrixTargets(MatrixStub):
     def test_the_harness_is_given_no_matrix_file(self):
         # The image's own experiments/matrix.yaml is the harness's default: no call names a
         # file, and no variable of make puts one back.
-        for target, variables in (("matrix", ("RUN_PREFIX=a",)),
-                                  ("cell", ("CELL=sync/none/T4", "RUN_PREFIX=b")),
-                                  ("matrix", ("MATRIX_FILE=/elsewhere/matrix.yaml",))):
+        for target, variables in (
+            ("matrix", ("RUN_PREFIX=a",)),
+            ("cell", ("CELL=sync/none/T4", "RUN_PREFIX=b")),
+            ("matrix", ("MATRIX_FILE=/elsewhere/matrix.yaml",)),
+        ):
             with self.subTest(target=target, variables=variables):
                 self.log.unlink(missing_ok=True)
                 result, calls = self.matrix(target, "", *variables)
@@ -421,8 +465,10 @@ class MatrixTargets(MatrixStub):
         result, _ = self.matrix()
         self.assertEqual(result.returncode, 0, result.stderr)
         # Under the execution's own directory, named after its prefix.
-        self.assertEqual(self.copied(), ["p1", "p1/p1-cells-1of1.csv", f"p1/{RUN_ID}",
-                                         f"p1/{RUN_ID}/verdict.json"])
+        self.assertEqual(
+            self.copied(),
+            ["p1", "p1/p1-cells-1of1.csv", f"p1/{RUN_ID}", f"p1/{RUN_ID}/verdict.json"],
+        )
 
     def test_matrix_without_a_prefix_names_the_execution_after_the_utc_time(self):
         # The recipe takes the prefix the harness would, so the host's directory and the run
@@ -431,7 +477,9 @@ class MatrixTargets(MatrixStub):
         self.assertEqual(result.returncode, 0, result.stderr)
         run = [call for call in calls if HARNESS in call]
         self.assertEqual(len(run), 1, calls)
-        found = re.fullmatch(rf".*{HARNESS}baseline --shard 1/1 --prefix (\d{{8}}T\d{{6}}Z)", run[0])
+        found = re.fullmatch(
+            rf".*{HARNESS}baseline --shard 1/1 --prefix (\d{{8}}T\d{{6}}Z)", run[0]
+        )
         self.assertIsNotNone(found, run[0])
         self.assertEqual([path.name for path in self.out.iterdir()], [found.group(1)])
 
@@ -452,14 +500,31 @@ class MatrixTargets(MatrixStub):
         self.assertIn("a prefix names one execution", again.stderr)
         self.assertFalse([call for call in calls if call.startswith("compose ")], calls)
         # Another shard of the same execution shares the directory, with runs of its own.
-        other, _ = self.matrix("matrix", "", "SHARD=2/2", STUB_TAR=self.runner_of("2of2", {
-            f"{OTHER_RUN_ID}/verdict.json": '{"duplicates": 0}\n',
-            "p1-cells-2of2.csv": "workload,durability\n"}))
+        other, _ = self.matrix(
+            "matrix",
+            "",
+            "SHARD=2/2",
+            STUB_TAR=self.runner_of(
+                "2of2",
+                {
+                    f"{OTHER_RUN_ID}/verdict.json": '{"duplicates": 0}\n',
+                    "p1-cells-2of2.csv": "workload,durability\n",
+                },
+            ),
+        )
         self.assertEqual(other.returncode, 0, other.stderr)
-        self.assertEqual(self.copied(), [
-            "p1", "p1/p1-cells-1of1.csv", "p1/p1-cells-2of2.csv",
-            f"p1/{RUN_ID}", f"p1/{RUN_ID}/verdict.json",
-            f"p1/{OTHER_RUN_ID}", f"p1/{OTHER_RUN_ID}/verdict.json"])
+        self.assertEqual(
+            self.copied(),
+            [
+                "p1",
+                "p1/p1-cells-1of1.csv",
+                "p1/p1-cells-2of2.csv",
+                f"p1/{RUN_ID}",
+                f"p1/{RUN_ID}/verdict.json",
+                f"p1/{OTHER_RUN_ID}",
+                f"p1/{OTHER_RUN_ID}/verdict.json",
+            ],
+        )
 
     # A shard's runs are unpacked into a directory of its own and moved from there, one whole
     # run directory at a time: the recipe looks at nothing another shard put under the prefix,
@@ -474,11 +539,19 @@ class MatrixTargets(MatrixStub):
         result, _ = self.matrix()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn(OTHER_RUN_ID, result.stderr)
-        self.assertEqual(self.copied(), [
-            "p1", "p1/p1-cells-1of1.csv",
-            f"p1/{RUN_ID}", f"p1/{RUN_ID}/verdict.json",
-            f"p1/{OTHER_RUN_ID}", f"p1/{OTHER_RUN_ID}/config.json",
-            f"p1/{THIRD_RUN_ID}", f"p1/{THIRD_RUN_ID}/verdict.json"])
+        self.assertEqual(
+            self.copied(),
+            [
+                "p1",
+                "p1/p1-cells-1of1.csv",
+                f"p1/{RUN_ID}",
+                f"p1/{RUN_ID}/verdict.json",
+                f"p1/{OTHER_RUN_ID}",
+                f"p1/{OTHER_RUN_ID}/config.json",
+                f"p1/{THIRD_RUN_ID}",
+                f"p1/{THIRD_RUN_ID}/verdict.json",
+            ],
+        )
         self.assertEqual(self.text(f"p1/{OTHER_RUN_ID}/config.json"), "theirs\n")
         self.assertEqual(self.text(f"p1/{THIRD_RUN_ID}/verdict.json"), "theirs\n")
 
@@ -486,72 +559,128 @@ class MatrixTargets(MatrixStub):
         # Both recipes run at once under one prefix, each with its runner's archive: a finished
         # run and its aggregate, and in shard 2 also a run that has no verdict.
         archives = {
-            "1/2": self.runner_of("1of2", {
-                f"{RUN_ID}/config.json": "one\n", f"{RUN_ID}/verdict.json": "one\n",
-                "p1-cells-1of2.csv": "one\n"}),
-            "2/2": self.runner_of("2of2", {
-                f"{OTHER_RUN_ID}/config.json": "two\n", f"{OTHER_RUN_ID}/verdict.json": "two\n",
-                f"{HALF_RUN_ID}/config.json": "two\n", "p1-cells-2of2.csv": "two\n"}),
+            "1/2": self.runner_of(
+                "1of2",
+                {
+                    f"{RUN_ID}/config.json": "one\n",
+                    f"{RUN_ID}/verdict.json": "one\n",
+                    "p1-cells-1of2.csv": "one\n",
+                },
+            ),
+            "2/2": self.runner_of(
+                "2of2",
+                {
+                    f"{OTHER_RUN_ID}/config.json": "two\n",
+                    f"{OTHER_RUN_ID}/verdict.json": "two\n",
+                    f"{HALF_RUN_ID}/config.json": "two\n",
+                    "p1-cells-2of2.csv": "two\n",
+                },
+            ),
         }
         with ThreadPoolExecutor(max_workers=2) as pool:
-            made = [pool.submit(self.matrix, "matrix", "", f"SHARD={shard}", STUB_TAR=archive)
-                    for shard, archive in archives.items()]
+            made = [
+                pool.submit(self.matrix, "matrix", "", f"SHARD={shard}", STUB_TAR=archive)
+                for shard, archive in archives.items()
+            ]
             results = [each.result()[0] for each in made]
         for result in results:
             self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.copied(), [
-            "p1", "p1.incomplete", f"p1.incomplete/{HALF_RUN_ID}",
-            f"p1.incomplete/{HALF_RUN_ID}/config.json",
-            "p1/p1-cells-1of2.csv", "p1/p1-cells-2of2.csv",
-            f"p1/{RUN_ID}", f"p1/{RUN_ID}/config.json", f"p1/{RUN_ID}/verdict.json",
-            f"p1/{OTHER_RUN_ID}", f"p1/{OTHER_RUN_ID}/config.json",
-            f"p1/{OTHER_RUN_ID}/verdict.json"])
-        for name, text in ((f"p1/{RUN_ID}/config.json", "one\n"),
-                           (f"p1/{RUN_ID}/verdict.json", "one\n"),
-                           (f"p1/{OTHER_RUN_ID}/config.json", "two\n"),
-                           (f"p1/{OTHER_RUN_ID}/verdict.json", "two\n"),
-                           (f"p1.incomplete/{HALF_RUN_ID}/config.json", "two\n")):
+        self.assertEqual(
+            self.copied(),
+            [
+                "p1",
+                "p1.incomplete",
+                f"p1.incomplete/{HALF_RUN_ID}",
+                f"p1.incomplete/{HALF_RUN_ID}/config.json",
+                "p1/p1-cells-1of2.csv",
+                "p1/p1-cells-2of2.csv",
+                f"p1/{RUN_ID}",
+                f"p1/{RUN_ID}/config.json",
+                f"p1/{RUN_ID}/verdict.json",
+                f"p1/{OTHER_RUN_ID}",
+                f"p1/{OTHER_RUN_ID}/config.json",
+                f"p1/{OTHER_RUN_ID}/verdict.json",
+            ],
+        )
+        for name, text in (
+            (f"p1/{RUN_ID}/config.json", "one\n"),
+            (f"p1/{RUN_ID}/verdict.json", "one\n"),
+            (f"p1/{OTHER_RUN_ID}/config.json", "two\n"),
+            (f"p1/{OTHER_RUN_ID}/verdict.json", "two\n"),
+            (f"p1.incomplete/{HALF_RUN_ID}/config.json", "two\n"),
+        ):
             self.assertEqual(self.text(name), text, name)
 
     def test_a_prefix_used_again_after_a_shard_stopped_midway_is_refused(self):
         # The first attempt stopped midway: one judged run, one without a verdict, no aggregate,
         # so nothing refuses the second attempt before its stack starts.
-        first = self.runner_of("first", {
-            f"{RUN_ID}/config.json": "first\n", f"{RUN_ID}/verdict.json": "first\n",
-            f"{HALF_RUN_ID}/config.json": "first\n"})
+        first = self.runner_of(
+            "first",
+            {
+                f"{RUN_ID}/config.json": "first\n",
+                f"{RUN_ID}/verdict.json": "first\n",
+                f"{HALF_RUN_ID}/config.json": "first\n",
+            },
+        )
         result, _ = self.matrix("matrix", "entrypoint.sh matrix", STUB_TAR=first)
         self.assertEqual(self.recipe_status(result), [1])
         before = [
-            "p1", "p1.incomplete", f"p1.incomplete/{HALF_RUN_ID}",
+            "p1",
+            "p1.incomplete",
+            f"p1.incomplete/{HALF_RUN_ID}",
             f"p1.incomplete/{HALF_RUN_ID}/config.json",
-            f"p1/{RUN_ID}", f"p1/{RUN_ID}/config.json", f"p1/{RUN_ID}/verdict.json"]
+            f"p1/{RUN_ID}",
+            f"p1/{RUN_ID}/config.json",
+            f"p1/{RUN_ID}/verdict.json",
+        ]
         self.assertEqual(self.copied(), before)
         # The second attempt makes the same run ids, whole this time.
-        second = self.runner_of("second", {
-            f"{RUN_ID}/config.json": "second\n", f"{RUN_ID}/verdict.json": "second\n",
-            f"{HALF_RUN_ID}/config.json": "second\n", f"{HALF_RUN_ID}/verdict.json": "second\n",
-            "p1-cells-1of1.csv": "second\n"})
+        second = self.runner_of(
+            "second",
+            {
+                f"{RUN_ID}/config.json": "second\n",
+                f"{RUN_ID}/verdict.json": "second\n",
+                f"{HALF_RUN_ID}/config.json": "second\n",
+                f"{HALF_RUN_ID}/verdict.json": "second\n",
+                "p1-cells-1of1.csv": "second\n",
+            },
+        )
         again, calls = self.matrix("matrix", "", STUB_TAR=second)
         self.assertNotEqual(again.returncode, 0, again.stdout)
         self.assertEqual(self.recipe_status(again), [3])
         self.assertIn(f"matrix: {self.out}/p1/{RUN_ID} is there already", again.stderr)
-        self.assertIn(f"matrix: {self.out}/p1.incomplete/{HALF_RUN_ID} is there already",
-                      again.stderr)
+        self.assertIn(
+            f"matrix: {self.out}/p1.incomplete/{HALF_RUN_ID} is there already", again.stderr
+        )
         self.assertIn("a prefix is used once", again.stderr)
         # Both copies are whole: the first where it was, the second in a directory of its own,
         # which the recipe names.
         kept = self.unplaced()
         self.assertEqual(len(kept), 1, self.copied())
         self.assertIn(str(kept[0]), again.stderr)
-        self.assertEqual(self.held(kept[0]), [
-            "p1-cells-1of1.csv", RUN_ID, f"{RUN_ID}/config.json", f"{RUN_ID}/verdict.json",
-            HALF_RUN_ID, f"{HALF_RUN_ID}/config.json", f"{HALF_RUN_ID}/verdict.json"])
-        self.assertEqual((kept[0] / RUN_ID / "verdict.json").read_text(encoding="utf-8"),
-                         "second\n")
-        self.assertEqual([name for name in self.copied() if not name.startswith(kept[0].name)],
-                         before)
-        for name in (f"p1/{RUN_ID}/config.json", f"p1/{RUN_ID}/verdict.json",
-                     f"p1.incomplete/{HALF_RUN_ID}/config.json"):
+        self.assertEqual(
+            self.held(kept[0]),
+            [
+                "p1-cells-1of1.csv",
+                RUN_ID,
+                f"{RUN_ID}/config.json",
+                f"{RUN_ID}/verdict.json",
+                HALF_RUN_ID,
+                f"{HALF_RUN_ID}/config.json",
+                f"{HALF_RUN_ID}/verdict.json",
+            ],
+        )
+        self.assertEqual(
+            (kept[0] / RUN_ID / "verdict.json").read_text(encoding="utf-8"), "second\n"
+        )
+        self.assertEqual(
+            [name for name in self.copied() if not name.startswith(kept[0].name)], before
+        )
+        for name in (
+            f"p1/{RUN_ID}/config.json",
+            f"p1/{RUN_ID}/verdict.json",
+            f"p1.incomplete/{HALF_RUN_ID}/config.json",
+        ):
             self.assertEqual(self.text(name), "first\n", name)
         self.assertTrue(any(DOWN in call for call in calls), calls)
         self.assertIn(MX_CLEAN, again.lines)
@@ -562,10 +691,14 @@ class MatrixTargets(MatrixStub):
         result, _ = self.matrix("matrix", "", "MATRIX=smoke")
         self.assertEqual(result.returncode, 0, result.stderr)
         placed = self.copied()
-        other = self.runner_of("baseline", {
-            f"{RUN_ID}/verdict.json": '{"duplicates": 2}\n',
-            f"{OTHER_RUN_ID}/verdict.json": '{"duplicates": 0}\n',
-            "p1-cells-1of2.csv": "baseline\n"})
+        other = self.runner_of(
+            "baseline",
+            {
+                f"{RUN_ID}/verdict.json": '{"duplicates": 2}\n',
+                f"{OTHER_RUN_ID}/verdict.json": '{"duplicates": 0}\n',
+                "p1-cells-1of2.csv": "baseline\n",
+            },
+        )
         again, _ = self.matrix("matrix", "", "MATRIX=baseline", "SHARD=1/2", STUB_TAR=other)
         self.assertEqual(self.recipe_status(again), [3])
         self.assertIn(f"matrix: {self.out}/p1/{RUN_ID} is there already", again.stderr)
@@ -573,10 +706,12 @@ class MatrixTargets(MatrixStub):
         # Nothing of the refused shard is among the results, not even the run that is new.
         kept = self.unplaced("1of2")
         self.assertEqual(len(kept), 1, self.copied())
-        self.assertEqual([name for name in self.copied() if not name.startswith(kept[0].name)],
-                         placed)
-        self.assertEqual((kept[0] / RUN_ID / "verdict.json").read_text(encoding="utf-8"),
-                         '{"duplicates": 2}\n')
+        self.assertEqual(
+            [name for name in self.copied() if not name.startswith(kept[0].name)], placed
+        )
+        self.assertEqual(
+            (kept[0] / RUN_ID / "verdict.json").read_text(encoding="utf-8"), '{"duplicates": 2}\n'
+        )
         self.assertTrue((kept[0] / OTHER_RUN_ID / "verdict.json").is_file())
         self.assertTrue((kept[0] / "p1-cells-1of2.csv").is_file())
 
@@ -584,9 +719,13 @@ class MatrixTargets(MatrixStub):
         result, _ = self.matrix()
         self.assertEqual(result.returncode, 0, result.stderr)
         # A runner that holds an aggregate of that name, under a shard label of its own.
-        other = self.runner_of("same-aggregate", {
-            f"{OTHER_RUN_ID}/verdict.json": '{"duplicates": 0}\n',
-            "p1-cells-1of1.csv": "another\n"})
+        other = self.runner_of(
+            "same-aggregate",
+            {
+                f"{OTHER_RUN_ID}/verdict.json": '{"duplicates": 0}\n',
+                "p1-cells-1of1.csv": "another\n",
+            },
+        )
         again, _ = self.matrix("matrix", "", "SHARD=2/2", STUB_TAR=other)
         self.assertEqual(self.recipe_status(again), [3])
         self.assertIn(f"matrix: {self.out}/p1/p1-cells-1of1.csv is there already", again.stderr)
@@ -594,8 +733,7 @@ class MatrixTargets(MatrixStub):
         self.assertFalse((self.out / "p1" / OTHER_RUN_ID).exists())
         kept = self.unplaced("2of2")
         self.assertEqual(len(kept), 1, self.copied())
-        self.assertEqual((kept[0] / "p1-cells-1of1.csv").read_text(encoding="utf-8"),
-                         "another\n")
+        self.assertEqual((kept[0] / "p1-cells-1of1.csv").read_text(encoding="utf-8"), "another\n")
 
     def test_a_copy_that_cannot_take_its_turn_moves_nothing(self):
         # Two copies under one prefix move their runs one after the other: <prefix>.lock is
@@ -611,8 +749,9 @@ class MatrixTargets(MatrixStub):
         kept = self.unplaced()
         self.assertEqual(len(kept), 1, self.copied())
         self.assertIn(str(kept[0]), result.stderr)
-        self.assertEqual(self.held(kept[0]), ["p1-cells-1of1.csv", RUN_ID,
-                                              f"{RUN_ID}/verdict.json"])
+        self.assertEqual(
+            self.held(kept[0]), ["p1-cells-1of1.csv", RUN_ID, f"{RUN_ID}/verdict.json"]
+        )
         self.assertIn(MX_CLEAN, result.lines)
 
     def test_a_copy_leaves_neither_its_own_directory_nor_its_turn_behind(self):
@@ -630,10 +769,18 @@ class MatrixTargets(MatrixStub):
         result, _ = self.matrix("matrix", "entrypoint.sh matrix")
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn(f"matrix: {HALF_RUN_ID} has no verdict.json", result.stderr)
-        self.assertEqual(self.copied(), [
-            "p1", "p1.incomplete", f"p1.incomplete/{HALF_RUN_ID}",
-            f"p1.incomplete/{HALF_RUN_ID}/config.json",
-            "p1/p1-cells-1of1.csv", f"p1/{RUN_ID}", f"p1/{RUN_ID}/verdict.json"])
+        self.assertEqual(
+            self.copied(),
+            [
+                "p1",
+                "p1.incomplete",
+                f"p1.incomplete/{HALF_RUN_ID}",
+                f"p1.incomplete/{HALF_RUN_ID}/config.json",
+                "p1/p1-cells-1of1.csv",
+                f"p1/{RUN_ID}",
+                f"p1/{RUN_ID}/verdict.json",
+            ],
+        )
         self.assertIn(MX_CLEAN, result.lines)
 
     def test_cell_runs_one_cell_of_the_baseline_matrix(self):
@@ -641,8 +788,10 @@ class MatrixTargets(MatrixStub):
         self.assertEqual(result.returncode, 0, result.stderr)
         run = [call for call in calls if HARNESS in call]
         self.assertEqual(len(run), 1, calls)
-        self.assertTrue(run[0].endswith(
-            f"{HARNESS}baseline --shard 1/1 --prefix p1 --cell sync/none/T4"), run[0])
+        self.assertTrue(
+            run[0].endswith(f"{HARNESS}baseline --shard 1/1 --prefix p1 --cell sync/none/T4"),
+            run[0],
+        )
         self.assertIn(MX_CLEAN, result.lines)
         self.assertIn(f"p1/{RUN_ID}", self.copied())
 
@@ -702,8 +851,10 @@ class MatrixTargets(MatrixStub):
                 self.assertTrue(any(HARNESS in call for call in calls), calls)
                 for call in calls:
                     self.assertNotRegex(
-                        call, r"(^| )(-v|--volume|--mount|--privileged|--cap-add|--security-opt"
-                              r"|--device|--pid|--userns|--network[ =]host)\b")
+                        call,
+                        r"(^| )(-v|--volume|--mount|--privileged|--cap-add|--security-opt"
+                        r"|--device|--pid|--userns|--network[ =]host)\b",
+                    )
 
     def test_matrix_leaves_no_archive_behind(self):
         before = set(Path(tempfile.gettempdir()).glob("eoa-runs.*"))
@@ -752,10 +903,24 @@ class InterruptedMatrix(MatrixStub):
     def stopped(self, target="matrix", *variables, **env):
         """`make <target>` under the prefix p1, as `matrix`, with the signals at their default."""
         result = subprocess.run(
-            ["make", "--no-print-directory", "-C", str(ROOT), target, "IT_ID=stub",
-             "EOA_TAG=stub", f"RUNS_OUT={self.out}", "RUN_PREFIX=p1", *variables],
-            capture_output=True, text=True, check=False,
-            env={**self.env, "STUB_FAIL": "", **env}, preexec_fn=default_signals)
+            [
+                "make",
+                "--no-print-directory",
+                "-C",
+                str(ROOT),
+                target,
+                "IT_ID=stub",
+                "EOA_TAG=stub",
+                f"RUNS_OUT={self.out}",
+                "RUN_PREFIX=p1",
+                *variables,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**self.env, "STUB_FAIL": "", **env},
+            preexec_fn=default_signals,
+        )
         result.lines = result.stdout.splitlines()
         calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
         return result, calls
@@ -764,8 +929,10 @@ class InterruptedMatrix(MatrixStub):
         """Put a stand-in for the host's `name` first on PATH: SIGTERM to the recipe's shell,
         then `then`, where {real} is the host's own tool."""
         path = Path(self.tmp.name) / "bin" / name
-        path.write_text(SIGNALLING_TOOL.replace("{then}", then.replace(
-            "{real}", shutil.which(name))), encoding="utf-8")
+        path.write_text(
+            SIGNALLING_TOOL.replace("{then}", then.replace("{real}", shutil.which(name))),
+            encoding="utf-8",
+        )
         path.chmod(0o755)
 
     def archives(self):
@@ -777,12 +944,16 @@ class InterruptedMatrix(MatrixStub):
                 with self.subTest(target=target, signal=name):
                     self.log.unlink(missing_ok=True)
                     before = self.archives()
-                    result, calls = self.stopped(target, "CELL=sync/none/T4", STUB_SIGNAL=name,
-                                                 STUB_SIGNAL_AT="entrypoint.sh matrix")
+                    result, calls = self.stopped(
+                        target,
+                        "CELL=sync/none/T4",
+                        STUB_SIGNAL=name,
+                        STUB_SIGNAL_AT="entrypoint.sh matrix",
+                    )
                     self.assertEqual(self.recipe_status(result), [status], result.stderr)
                     self.assertIn(f"matrix: stopped by SIG{name}", result.stderr)
                     ran = next(index for index, call in enumerate(calls) if HARNESS in call)
-                    self.assertTrue(any(DOWN in call for call in calls[ran + 1:]), calls)
+                    self.assertTrue(any(DOWN in call for call in calls[ran + 1 :]), calls)
                     self.assertIn(MX_CLEAN, result.lines)
                     # Nothing ran after the signal but the teardown, and nothing is left.
                     self.assertFalse(any(ARCHIVE in call for call in calls), calls)
@@ -807,18 +978,29 @@ class InterruptedMatrix(MatrixStub):
         kept = self.unplaced()
         self.assertEqual(len(kept), 1, self.copied())
         self.assertIn(f"is kept in {kept[0]}", result.stderr)
-        self.assertEqual(sorted(self.held(self.out / "p1") + self.held(kept[0])),
-                         ["p1-cells-1of1.csv", RUN_ID, f"{RUN_ID}/verdict.json"])
+        self.assertEqual(
+            sorted(self.held(self.out / "p1") + self.held(kept[0])),
+            ["p1-cells-1of1.csv", RUN_ID, f"{RUN_ID}/verdict.json"],
+        )
         self.assertEqual(self.held(self.out / "p1"), ["p1-cells-1of1.csv"])
         self.assertTrue(any(DOWN in call for call in calls), calls)
         self.assertIn(MX_CLEAN, result.lines)
         # The next copy under the prefix, with the host's own `mv`, takes its turn at once.
         (Path(self.tmp.name) / "bin" / "mv").unlink()
         self.log.unlink()
-        other, _ = self.matrix("matrix", "", "SHARD=2/2", "COPY_TURN_WAIT=1",
-                               STUB_TAR=self.runner_of("2of2", {
-                                   f"{OTHER_RUN_ID}/verdict.json": '{"duplicates": 0}\n',
-                                   "p1-cells-2of2.csv": "workload,durability\n"}))
+        other, _ = self.matrix(
+            "matrix",
+            "",
+            "SHARD=2/2",
+            "COPY_TURN_WAIT=1",
+            STUB_TAR=self.runner_of(
+                "2of2",
+                {
+                    f"{OTHER_RUN_ID}/verdict.json": '{"duplicates": 0}\n',
+                    "p1-cells-2of2.csv": "workload,durability\n",
+                },
+            ),
+        )
         self.assertEqual(other.returncode, 0, other.stderr)
         self.assertTrue((self.out / "p1" / OTHER_RUN_ID / "verdict.json").is_file())
 
@@ -832,18 +1014,19 @@ class InterruptedMatrix(MatrixStub):
         self.assertFalse((self.out / "p1").exists() and self.held(self.out / "p1"))
         kept = self.unplaced()
         self.assertEqual(len(kept), 1, self.copied())
-        self.assertEqual(self.held(kept[0]), ["p1-cells-1of1.csv", RUN_ID,
-                                              f"{RUN_ID}/verdict.json"])
+        self.assertEqual(
+            self.held(kept[0]), ["p1-cells-1of1.csv", RUN_ID, f"{RUN_ID}/verdict.json"]
+        )
         self.assertTrue(any(DOWN in call for call in calls), calls)
         self.assertIn(MX_CLEAN, result.lines)
 
     def test_a_stack_that_cannot_be_taken_down_after_a_signal_is_named_with_its_command(self):
-        result, _ = self.stopped(STUB_SIGNAL="TERM", STUB_SIGNAL_AT="entrypoint.sh matrix",
-                                 STUB_FAIL="down --volumes")
+        result, _ = self.stopped(
+            STUB_SIGNAL="TERM", STUB_SIGNAL_AT="entrypoint.sh matrix", STUB_FAIL="down --volumes"
+        )
         self.assertEqual(self.recipe_status(result), [143], result.stderr)
         self.assertNotIn(MX_CLEAN, result.lines)
-        self.assertIn("take it down with: make it-down IT_PROJECT=eoa-mx-stub-1of1",
-                      result.stderr)
+        self.assertIn("take it down with: make it-down IT_PROJECT=eoa-mx-stub-1of1", result.stderr)
 
     def test_the_run_after_a_killed_one_names_the_stack_it_left_and_starts_nothing(self):
         # SIGKILL runs no teardown: the containers of the shard's project are still there.
@@ -853,13 +1036,13 @@ class InterruptedMatrix(MatrixStub):
         for target in ("matrix", "cell"):
             with self.subTest(target=target):
                 self.log.unlink(missing_ok=True)
-                result, calls = self.matrix(target, "", "CELL=sync/none/T4",
-                                            STUB_LEFTOVER="c1\nc2")
+                result, calls = self.matrix(target, "", "CELL=sync/none/T4", STUB_LEFTOVER="c1\nc2")
                 self.assertEqual(self.recipe_status(result), [3], result.stderr)
                 self.assertEqual(calls[1:], [f"{LEFT}1of1"], calls)
                 self.assertIn("matrix: eoa-mx-stub-1of1 has containers already", result.stderr)
-                self.assertIn("take it down with: make it-down IT_PROJECT=eoa-mx-stub-1of1",
-                              result.stderr)
+                self.assertIn(
+                    "take it down with: make it-down IT_PROJECT=eoa-mx-stub-1of1", result.stderr
+                )
                 self.assertEqual(self.copied(), [])
 
     def test_the_command_the_messages_name_takes_that_stack_down(self):
@@ -878,8 +1061,10 @@ class InterruptedMatrix(MatrixStub):
         result, _ = self.stopped()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("stopped by", result.stderr)
-        self.assertEqual(self.copied(), ["p1", "p1/p1-cells-1of1.csv", f"p1/{RUN_ID}",
-                                         f"p1/{RUN_ID}/verdict.json"])
+        self.assertEqual(
+            self.copied(),
+            ["p1", "p1/p1-cells-1of1.csv", f"p1/{RUN_ID}", f"p1/{RUN_ID}/verdict.json"],
+        )
 
 
 # The configured gates (ticket 2b.1, ADR 0010; ticket 2b.2 points .agents/config.json at them).
@@ -893,8 +1078,10 @@ NATIVE_JOB = "eoa CI job native"
 # a cache-only output, so a gate run creates no image, tagged or untagged: agents may be denied
 # `docker image rm`, so nothing could remove one (ADR 0010, ADR 0003). The stage is never cached,
 # so every run prints the role's results, and a failing role fails the build.
-GATE_BUILD = ("buildx build -f docker/Dockerfile --progress=plain --output type=cacheonly "
-              "--no-cache-filter gate-{role} --target gate-{role} .")
+GATE_BUILD = (
+    "buildx build -f docker/Dockerfile --progress=plain --output type=cacheonly "
+    "--no-cache-filter gate-{role} --target gate-{role} ."
+)
 # Every docker option that would create, load or push an image, or tag one.
 IMAGE_OUTPUT = r"(^| )(-t|--tag|--load|--push|-o|--output(?! type=cacheonly( |$)))( |=|$)"
 
@@ -943,11 +1130,15 @@ class GateTargetsOnAHost(StubDocker):
 
     def test_the_image_output_pattern_catches_every_image_output(self):
         # The guard of assert_one_gate_build, checked against the forms it must refuse.
-        for call in ("build -f docker/Dockerfile -t eoa-app:stub .",
-                     "buildx build --tag eoa-app:stub .", "buildx build --load .",
-                     "buildx build --push .", "buildx build -o type=docker .",
-                     "buildx build --output type=image .",
-                     "buildx build --output=type=docker ."):
+        for call in (
+            "build -f docker/Dockerfile -t eoa-app:stub .",
+            "buildx build --tag eoa-app:stub .",
+            "buildx build --load .",
+            "buildx build --push .",
+            "buildx build -o type=docker .",
+            "buildx build --output type=image .",
+            "buildx build --output=type=docker .",
+        ):
             with self.subTest(call=call):
                 self.assertRegex(call, IMAGE_OUTPUT)
         self.assertNotRegex(GATE_BUILD.format(role="unit"), IMAGE_OUTPUT)
@@ -964,15 +1155,15 @@ class GateTargetsInGitHubActions(StubDocker):
     and the rest names the eoa CI job that enforces it, never a silent skip."""
 
     def test_gates_build_no_image_and_name_the_native_job_and_its_role(self):
-        for target, role in (("gate-lint", "check"), ("gate-test", "unit"),
-                             ("coverage", "unit")):
+        for target, role in (("gate-lint", "check"), ("gate-test", "unit"), ("coverage", "unit")):
             with self.subTest(target=target):
                 self.log.unlink(missing_ok=True)
                 result, calls = self.make(target, "", SKIP_POLICY, GITHUB_ACTIONS="true")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(calls, [])
-                self.assertRegex(result.stdout,
-                                 rf"(?m)^::notice[^\n]*{NATIVE_JOB}[^\n]*entrypoint\.sh {role}\b")
+                self.assertRegex(
+                    result.stdout, rf"(?m)^::notice[^\n]*{NATIVE_JOB}[^\n]*entrypoint\.sh {role}\b"
+                )
 
     def test_gate_lint_still_runs_the_template_lint(self):
         result, _ = self.make("gate-lint", "", GITHUB_ACTIONS="true")
@@ -991,17 +1182,20 @@ class CoverageThreshold(StubDocker):
         (root / ".agents").mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / "Makefile", root / "Makefile")
         (root / ".agents" / "config.json").write_text(
-            json.dumps({"coverage_threshold": threshold}), encoding="utf-8")
+            json.dumps({"coverage_threshold": threshold}), encoding="utf-8"
+        )
         (root / "pyproject.toml").write_text(
-            f"[tool.coverage.report]\nfail_under = {fail_under}\n", encoding="utf-8")
+            f"[tool.coverage.report]\nfail_under = {fail_under}\n", encoding="utf-8"
+        )
         return root
 
     def test_coverage_fails_on_a_threshold_mismatch_and_runs_nothing(self):
         for actions in ("", "true"):
             with self.subTest(GITHUB_ACTIONS=actions):
                 self.log.unlink(missing_ok=True)
-                result, calls = self.make("coverage", "", root=self.tree(80, 85),
-                                          GITHUB_ACTIONS=actions)
+                result, calls = self.make(
+                    "coverage", "", root=self.tree(80, 85), GITHUB_ACTIONS=actions
+                )
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("coverage_threshold 85", result.stdout + result.stderr)
                 self.assertEqual(calls, [])
