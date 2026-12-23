@@ -88,6 +88,17 @@ class AllInOne(unittest.TestCase):
         self.assertRegex(header, r"1 when a run is off its cell's expectation or ended run_failed")
         self.assertIn("70 on an error of its own", header)
 
+    def test_the_header_says_which_run_directories_the_caller_collects(self):
+        # The rule binds the caller of `allinone matrix` (ticket 3.3, #75), which copies the
+        # runs out itself: a run directory without its verdict is no result, and a prefix is
+        # used once, as under `make matrix`.
+        header = re.sub(r"\s*\n#\s*", " ", self.text.split("set -euo pipefail")[0])
+        self.assertIn("collects only the run directories that hold a verdict.json", header)
+        self.assertIn("`python -m eoa.checker aggregate` refuses a directory that holds one",
+                      header)
+        self.assertIn("A prefix is used once", header)
+        self.assertIn("never over a run directory or an aggregate that is there already", header)
+
     def test_the_header_names_the_images_matrix_file_as_the_default(self):
         # `allinone matrix smoke` alone runs: the image carries the file, and nothing asks the
         # caller for it on standard input.
