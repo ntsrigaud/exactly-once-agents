@@ -23,6 +23,7 @@ from pathlib import Path
 from python_fake import write_python_fake
 from script_harness import QUIET_GIT, bare_push_target, copy_of_fixture, run_script
 from skill_text import skill_text
+from tiers import slow
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCRIPTS = REPO_ROOT / "scripts"
@@ -1900,6 +1901,8 @@ LAUNCHED_REMOVED = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
 LAUNCHED_RUN = "POLICY_TESTS_LAUNCHED_RUN"
 
 
+# It re-runs this whole module in a child process: the slow tier (#1615).
+@slow
 @unittest.skipIf(os.environ.get(LAUNCHED_RUN), "the launched-environment run itself")
 class LaunchedEnvironmentTest(unittest.TestCase):
     """This module passes inside a role the launcher started as it does outside (#1094)."""
