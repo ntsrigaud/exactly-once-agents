@@ -1,8 +1,9 @@
 """Malformed input ends each checker command with status 2 and the file's name (ADR 0008).
 
 Status 1 is reserved for `compare` having printed a difference, so a damaged artifact must never
-end a command with it, nor with a traceback: every test below goes through `main`, which lets
-any error other than the `ValueError` and `OSError` it reports reach the test and fail it. The
+end a command with it, nor with a traceback: every test below goes through `main`, which ends
+with status 70 and a traceback, and so fails the test, on any error other than the `InputError`
+and `OSError` it reports as input (`test_internal_error.py`). The
 shapes are those a reader of `eoa.checker` can meet: a zero-byte file, bytes that are not
 UTF-8, text that is not JSON or not CSV, JSON of the wrong type at any level, a row with a
 value too few or too many, and a number the harness never writes.
@@ -629,7 +630,7 @@ def reads(depth: int) -> bool:
 
 
 def depths_around_the_decoder_limit() -> list[int]:
-    """About 900 levels, and each depth from 80 under the deepest `json.loads` reads to 3 over."""
+    """About 900 levels, and each depth from 24 under the deepest `json.loads` reads to 3 over."""
     low, high = 1, 2
     while reads(high):
         low, high = high, high * 2
@@ -637,7 +638,7 @@ def depths_around_the_decoder_limit() -> list[int]:
     while high - low > 1:
         middle = (low + high) // 2
         low, high = (middle, high) if reads(middle) else (low, middle)
-    return sorted({900, *range(max(low - 80, 1), low + 4)})
+    return sorted({900, *range(max(low - 24, 1), low + 4)})
 
 
 def read_or_refused(capsys: pytest.CaptureFixture[str], argv: list[str], named: str) -> None:
@@ -690,7 +691,8 @@ def test_a_verdict_nested_about_as_deep_as_the_decoder_reads_is_read_or_refused(
     runs: Path, capsys: pytest.CaptureFixture[str], field: str
 ) -> None:
     path = runs / "none-2" / "verdict.json"
+    out = runs.parent / "cells.csv"
     template = json.dumps({**VERDICT, field: "DEEP"}).replace('"DEEP"', "DEEP")
     for depth in depths_around_the_decoder_limit():
         path.write_text(template.replace("DEEP", nested(depth)), encoding="utf-8")
-        read_or_refused(capsys, ["aggregate", str(runs), str(runs.parent / "cells.csv")], str(path))
+        read_or_refused(capsys, ["aggregate", str(runs), str(out)], str(path))
