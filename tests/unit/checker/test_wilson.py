@@ -78,4 +78,4 @@ def test_wilson_refuses_counts_that_are_not_k_of_n_runs(k: int, n: int) -> None:
 @pytest.mark.parametrize(("k", "n"), [(1.0, 30), (1, 30.0), (True, 30)])
 def test_wilson_refuses_counts_that_are_not_integers(k: object, n: object) -> None:
     with pytest.raises(ValueError, match="wilson"):
-        wilson(k, n)  # type: ignore[arg-type]
+        wilson(k, n)  # type: ignore[arg-type]  # an int is declared: the refusal is the test
