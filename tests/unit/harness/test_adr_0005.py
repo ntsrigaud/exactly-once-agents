@@ -124,7 +124,7 @@ def unused_helpers(source: str) -> set[str]:
     return loads.keys() - used
 
 
-DEAD_CODE = '''
+DEAD_CODE = """
 USED = 1
 ONLY_THE_DEAD = 2
 
@@ -145,7 +145,7 @@ def never():
 
 def test_something():
     assert used()
-'''
+"""
 
 
 def test_a_helper_no_test_reaches_is_dead() -> None:
