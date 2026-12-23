@@ -9,6 +9,10 @@
 # shards the matrix workflow runs it in. `expect_duplicates` states the duplicates every run of
 # a cell must show: a run that shows another number, or does not complete, fails the shard.
 #
+# The image carries this file at /app/experiments/matrix.yaml, the harness's default under both
+# launchers, so a change here reaches a run only through a new image; each run's versions.json
+# names the file it read and its SHA-256 (matrix_file, matrix_sha256).
+#
 # The file's form is a small subset of YAML (src/eoa/harness/matrix.py): block mappings, block
 # lists of plain names, decimal integers and comments.
 
