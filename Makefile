@@ -42,6 +42,23 @@ LEFTOVER_FILTER = -q --filter label=com.docker.compose.project=$(IT_PROJECT)
 IMAGE_ID = docker image inspect --format '{{.Id}}' eoa-app:$(EOA_TAG)
 IT_UP = image_id="$$($(IMAGE_ID))" && \
 	EOA_IMAGE_ID="$$image_id" $(COMPOSE) up --detach --wait --wait-timeout 180
+# The id is read from the tag, and Compose resolves the tag again when it creates each
+# container: a second build of the same commit in between would give the runner the id of an
+# image its stack does not run. So, once the stack is up, the image of every container of the
+# project (all run eoa-app, deploy/compose.yaml) is compared with the id the runner was given,
+# and nothing runs on a stack that differs or whose images cannot be read: `it` and `it-up`
+# fail, `matrix` and `cell` end with status 2. A recorded image_id is therefore the id of the
+# image that made the run.
+IT_SAME_IMAGE = containers="$$($(COMPOSE) ps --all --quiet)" && \
+	{ [ -n "$$containers" ] || { \
+	echo "image: $(IT_PROJECT) has no container whose image could be compared" >&2; false; }; } && \
+	running="$$(docker inspect --format '{{.Image}}' $$containers)" && \
+	{ count=0; others=""; \
+	for id in $$running; do count=$$((count + 1)); \
+	[ "$$id" = "$$image_id" ] || others="$$others $$id"; done; \
+	if [ -n "$$others" ]; then \
+	echo "image: $(IT_PROJECT) does not run the image whose id its runner was given, $$image_id: a container runs$$others" >&2; false; \
+	else echo "image: the $$count containers of $(IT_PROJECT) run $$image_id, the id given to the runner"; fi; }
 # it-down: remove the stack with its volumes, then fail while anything of the project remains.
 # Each listing is its own assignment, so a failing docker command fails the check. A leftover
 # ends the recipe with LEFTOVER_STATUS: 3 for `matrix` and `cell`, where 1 is the harness's own.
@@ -117,7 +134,7 @@ check: image
 	$(NATIVE_RUN) eoa-app:$(EOA_TAG) check
 
 it-up: image
-	$(IT_UP)
+	$(IT_UP) && $(IT_SAME_IMAGE)
 
 it-down:
 	$(IT_DOWN)
@@ -126,7 +143,7 @@ it-down:
 # with the first failing status. A failed start is taken down too, so it never depends on it-up.
 # No recursive $(MAKE): `make -n it` must print the recipe, never run it.
 it: image
-	status=0; { $(IT_UP) && \
+	status=0; { $(IT_UP) && $(IT_SAME_IMAGE) && \
 	$(COMPOSE) exec -T runner /app/docker/entrypoint.sh it$(if $(PYTEST_ARGS), $(PYTEST_ARGS)); } || status=$$?; \
 	$(IT_DOWN) || exit 1; exit $$status
 
@@ -167,7 +184,7 @@ it: image
 # Status of the recipe (make itself then ends with 2, and names this one): the harness's (1: a
 # run off its cell's expectation or ended run_failed, and nothing else; 2: the shard could not
 # be run; 70: an error of the harness itself), 2 for a prefix whose aggregate of this shard is
-# there already, or 3: the stack did not start, the runs could not be copied, something of the
+# there already or a stack that does not run the image whose id its runner was given, or 3: the stack did not start, the runs could not be copied, something of the
 # stack remains, or a name of this shard is under the prefix already, which ends with 3
 # whatever the harness's own status was.
 MATRIX ?= baseline
@@ -239,6 +256,7 @@ MATRIX_RECIPE = status=0; prefix="$(RUN_PREFIX)"; \
 	exit 2; fi; \
 	archive="$$(mktemp "$${TMPDIR:-/tmp}/eoa-runs.XXXXXX")" || exit 3; stage=""; \
 	{ $(IT_UP); } || status=3; \
+	if [ $$status -eq 0 ]; then { $(IT_SAME_IMAGE); } || status=2; fi; \
 	if [ $$status -eq 0 ]; then \
 	$(MATRIX_RUN) || status=$$?; \
 	placed=0; \
