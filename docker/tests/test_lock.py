@@ -5,6 +5,7 @@ langchain-core and pytest-cov (ticket 2b.1, AC5).
 build of .github/workflows/eoa-ci.yml installs from it with `uv sync --frozen`.
 """
 
+import re
 import tomllib
 import unittest
 from pathlib import Path
@@ -18,6 +19,9 @@ PINS = {
     # is declared at the version langgraph already brought in, not left to arrive with it (#69).
     "langchain-core": "1.9.6",
 }
+
+# The first match is the newest release: CHANGELOG.md lists its sections newest first.
+RELEASED_HEADING = re.compile(r"^## \[(\d+\.\d+\.\d+)\] - \d{4}-\d{2}-\d{2}$", re.MULTILINE)
 
 
 class LockPins(unittest.TestCase):
@@ -62,6 +66,28 @@ class LockPins(unittest.TestCase):
 
     def test_project_is_not_built_as_a_package(self):
         self.assertIs(self.project["tool"]["uv"]["package"], False)
+
+    def test_pyproject_the_lock_and_the_changelog_name_one_version(self):
+        # A release names its version three times: pyproject.toml, the project's own entry in
+        # uv.lock, and the newest released heading of CHANGELOG.md, which the Release Publishing
+        # workflow tags (ticket 3c.2, AC1). `## [Unreleased]` is no released heading.
+        changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        released = RELEASED_HEADING.search(changelog)
+        self.assertIsNotNone(
+            released, "CHANGELOG.md has no released heading `## [X.Y.Z] - YYYY-MM-DD`"
+        )
+        name = self.project["project"]["name"]
+        versions = {
+            "pyproject.toml": self.project["project"]["version"],
+            "uv.lock": self.locked.get(name),
+            "CHANGELOG.md": released.group(1),
+        }
+        expected = versions["pyproject.toml"]
+        self.assertEqual(
+            versions,
+            {"pyproject.toml": expected, "uv.lock": [expected], "CHANGELOG.md": expected},
+            "the three files do not name the same version",
+        )
 
 
 if __name__ == "__main__":
