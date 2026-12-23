@@ -15,6 +15,7 @@ accepted by the maintainer) are the ADR's own business: no test here reads them.
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -105,3 +106,26 @@ def test_the_pins_hold_whatever_the_state_of_the_amendment() -> None:
     assert versions_fields(without_headers) == [*IMAGE_FIELDS, *VERSION_FIELDS]
     assert names_the_sources_and_the_layout(without_headers)
     assert names_what_a_copy_leaves_on_the_host(without_headers)
+
+
+def test_this_module_keeps_no_dead_helper() -> None:
+    # The amendments are accepted (PR #94) and the ADR holds no pending mark, so a helper that
+    # strips one changes nothing: with it gone, "no test here reads them" (above) is what the
+    # code does. Every helper and constant that stays is used (#97, AC4).
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    functions = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
+    constants = {
+        target.id
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    }
+    assert not {"PENDING", "accepted"} & (functions | constants)
+    used = {
+        node.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
+    }
+    helpers = {name for name in functions if not name.startswith("test_")} | constants
+    assert helpers <= used
