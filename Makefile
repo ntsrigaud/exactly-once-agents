@@ -150,7 +150,7 @@ help:
 	@echo "  image        Build eoa-app:<commit> (EOA_TAG) from docker/Dockerfile"
 	@echo "  image-check  Build the image, print versions.json and run the all-in-one hello-world in it"
 	@echo "  unit         Build the image, then pytest tests/unit and tests/property inside it"
-	@echo "  check        Build the image, then ruff on src and tests and mypy on src/eoa inside it"
+	@echo "  check        Build the image, then ruff on src, tests and docker and mypy on src/eoa, docker/hello.py and docker/versions.py inside it"
 	@echo "  it-up        Build the image, start the stack eoa-it-<IT_ID> and wait until it is healthy"
 	@echo "  it           it-up, the integration run in the runner (PYTEST_ARGS=<args> to pytest), then it-down"
 	@echo "  it-down      Remove the stack with its volumes, then fail on any leftover"
