@@ -196,6 +196,11 @@ def test_under_compose_the_launcher_gave_the_commit_and_the_image_id() -> None:
     # `make it` starts the stack as `make matrix` does: the runner holds the commit of the
     # checkout and the id of the image it runs, never this module's placeholders. The
     # all-in-one launcher sets neither; its caller does (docker/allinone.sh).
+    # Only the form is checked here: a container cannot ask the engine which image it runs.
+    # That the id is the one of the image this stack runs is checked where it can be, by the
+    # Makefile, which compares the image of every container of the stack with the id it gave
+    # the runner before this module starts, and runs nothing on a stack that differs
+    # (IT_SAME_IMAGE; docker/tests/test_makefile.py runs that against a stack of another image).
     if os.environ.get("EOA_LAUNCHER") != "compose":
         pytest.skip("the launcher is not compose: the caller of allinone sets them")
     assert re.fullmatch(r"[0-9a-f]{40}", os.environ.get("EOA_GIT_SHA", ""))
@@ -374,13 +379,53 @@ def test_a_ledger_read_that_waits_on_a_lock_fails_within_its_bound(dsn: str) -> 
     assert read_ledger(dsn, run_id, statement_timeout_s=1) == []
 
 
-def test_a_locked_ledger_stops_the_shard_as_any_run_that_cannot_be_made(
-    env: dict[str, str], dsn: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def lock_checkpoints(holder: Any) -> None:
+    """The same lock on the checkpointer's table, which the final state is read from."""
+    holder.execute("LOCK TABLE checkpoints IN ACCESS EXCLUSIVE MODE")
+
+
+def test_a_state_read_that_waits_on_a_lock_fails_within_its_bound(made: Made, dsn: str) -> None:
+    # The final state has the bound the ledgers have: the server ends the statement that
+    # waits on the lock. `made` ran first, so the checkpointer's tables exist.
+    import psycopg
+
+    run_id = f"locked-{uuid.uuid4().hex[:8]}"
+    with psycopg.connect(dsn) as holder:
+        lock_checkpoints(holder)
+        started = time.monotonic()
+        with pytest.raises(StackError, match=f"the final state of {run_id}") as caught:
+            read_state(dsn, run_id, statement_timeout_s=1)
+        waited = time.monotonic() - started
+        holder.rollback()
+    assert "statement timeout" in str(caught.value)
+    # At least the timeout, so the read did wait on the lock; far under the default of 30 s,
+    # so the bound it was given is the one the connection had.
+    assert 0.9 <= waited < 10, waited
+    # The lock gone, the same read answers.
+    assert read_state(dsn, run_id, statement_timeout_s=1) == {}
+    assert read_state(dsn, made.configs[0].run_id, statement_timeout_s=1)["done"] is True
+
+
+@pytest.mark.parametrize(
+    ("lock", "unread"),
+    [(lock_payments_ledger, "the ledgers of"), (lock_checkpoints, "the final state of")],
+    ids=["ledgers", "final-state"],
+)
+def test_a_locked_read_stops_the_shard_as_any_run_that_cannot_be_made(
+    lock: Any,
+    unread: str,
+    env: dict[str, str],
+    dsn: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     # The run itself goes through; the lock is taken once its events are read, before step 4
-    # reads the ledgers. The harness records it as it records every run it cannot make: the
-    # shard stops with status 2, the reason names the run and the step, the run directory has
-    # no verdict and the shard no aggregate.
+    # reads the ledgers and then the final state. The harness records it as it records every
+    # run it cannot make: the shard stops with status 2, the reason names the run and the
+    # step, the run directory has no verdict and the shard no aggregate.
+    # The stack is the one `LiveStack.from_env` makes, with a statement timeout of 1 s in its
+    # bounds, far under the default of 30 s: the wait asserted below is under 10 s only if
+    # that configured bound reached the connection of the reader that met the lock.
     import psycopg
 
     plain = {key: value for key, value in env.items() if key != "EOA_MATRIX_FILE"}
@@ -394,7 +439,7 @@ def test_a_locked_ledger_stops_the_shard_as_any_run_that_cannot_be_made(
 
             def events_then_lock(run_id: str) -> str:
                 text = events(run_id)
-                lock_payments_ledger(holder)
+                lock(holder)
                 return text
 
             stack.events = events_then_lock  # type: ignore[method-assign]
@@ -407,9 +452,10 @@ def test_a_locked_ledger_stops_the_shard_as_any_run_that_cannot_be_made(
         holder.rollback()
     err = capsys.readouterr().err
     assert status == 2, err
-    assert f"eoa.harness: run {run_id}: the ledgers of {run_id} could not be read" in err
+    assert f"eoa.harness: run {run_id}: {unread} {run_id} could not be read" in err
     assert "statement timeout" in err
-    assert waited < 60, waited
+    assert Bounds().statement_s == 30
+    assert waited < 10, waited
     directory = contract.run_dir(tmp_path, run_id)
     assert sorted(path.name for path in directory.iterdir()) == ["config.json", "versions.json"]
     assert sorted(path.name for path in (tmp_path / contract.RUNS_ROOT).iterdir()) == [run_id]
