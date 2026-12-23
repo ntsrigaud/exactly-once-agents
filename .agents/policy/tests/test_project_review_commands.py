@@ -39,6 +39,15 @@ HOST_STAGE = {"$(GATE_CHECK)": "gate-check", "$(GATE_UNIT)": "gate-unit"}
 # The one docker call a listed line may make: a gate stage built with a cache-only output.
 GATE_BUILD = re.compile(r"^docker buildx build -f docker/Dockerfile --progress=plain "
                         r"--output type=cacheonly --no-cache-filter (gate-[a-z]+) --target \1 \.$")
+# The one other docker line a listed line may hold: the BuildKit presence check a host gate runs
+# before its build (#88), as the Makefile's GATE_BUILDKIT writes it. `docker buildx version`
+# reads the plugin's version and makes or starts nothing; on failure the line only prints its
+# message and exits. The whole line is pinned, message included, so nothing can ride on it.
+GATE_BUILDKIT = re.compile(
+    r"^docker buildx version > /dev/null \|\| \{ echo \"gate-[a-z]+: "
+    + re.escape(r"the host gates need BuildKit with the buildx plugin, and \`docker buildx "
+                r"version\` failed: install or enable docker buildx (docs/testing.md, The Tiers)")
+    + r"\" >&2; exit 1; \}$")
 
 
 def prerequisites(target):
@@ -125,9 +134,36 @@ class ReviewerGateLinesTest(unittest.TestCase):
                 self.assertNotIn(target, commit_targets + ["lock", "it-down"])
                 recipe = subprocess.run(["make", "-n", target], cwd=ROOT, env=env, text=True,
                                         capture_output=True, check=True).stdout
+                # A recipe line that calls docker is the cache-only build or the read-only
+                # BuildKit check, each in its pinned form: `docker run`, `docker compose` and a
+                # build that loads or tags an image match neither.
                 for call in recipe.splitlines():
                     if "docker" in call.replace("docker/tests", ""):
-                        self.assertRegex(call, GATE_BUILD)
+                        self.assertTrue(GATE_BUILD.search(call) or GATE_BUILDKIT.search(call),
+                                        f"{line}: a docker call that is neither the cache-only "
+                                        f"build nor the BuildKit check: {call}")
+
+    def test_the_pinned_docker_lines_accept_nothing_wider(self):
+        check = ('docker buildx version > /dev/null || { echo "gate-unit: the host gates need '
+                 'BuildKit with the buildx plugin, and \\`docker buildx version\\` failed: '
+                 'install or enable docker buildx (docs/testing.md, The Tiers)" >&2; exit 1; }')
+        build = ("docker buildx build -f docker/Dockerfile --progress=plain "
+                 "--output type=cacheonly --no-cache-filter gate-unit --target gate-unit .")
+        self.assertRegex(check, GATE_BUILDKIT)
+        self.assertRegex(build, GATE_BUILD)
+        for call in ("docker buildx version",
+                     "docker buildx version > /dev/null || docker compose up -d",
+                     check + " && docker run eoa-app",
+                     check.replace("exit 1; }", "docker compose up -d; exit 1; }"),
+                     check.replace("failed:", "failed: $(docker run eoa-app)"),
+                     "docker run --rm eoa-app",
+                     "docker compose -f deploy/compose.yaml up -d",
+                     build.replace("--output type=cacheonly", "--load"),
+                     build + " --tag eoa-app:dev",
+                     build.replace("--target gate-unit", "--target app")):
+            with self.subTest(call=call):
+                self.assertIsNone(GATE_BUILD.search(call))
+                self.assertIsNone(GATE_BUILDKIT.search(call))
 
     def test_the_targets_that_build_the_image_stay_denied(self):
         for line in ("make image", "make image-check", "make unit", "make check", "make it-up",
