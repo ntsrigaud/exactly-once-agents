@@ -410,6 +410,81 @@ class CommitWithoutACheckout(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+@unittest.skipUnless(shutil.which("git"), "no git here")
+class CommitInsideAnotherCheckout(unittest.TestCase):
+    """A source tree that is not itself a git checkout, unpacked inside one (ticket 4a.1,
+    #98, AC1): `git rev-parse HEAD` answers there with the commit of the repository above,
+    which is not the tree's. The Makefile takes the commit of a checkout only where its own
+    directory is the top of that checkout; anywhere else the caller names the commit, as
+    without a checkout."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.above = Path(self.tmp.name).resolve() / "above"
+        self.root = self.above / "unpacked" / "tree"
+        self.root.mkdir(parents=True)
+        shutil.copy2(ROOT / "Makefile", self.root / "Makefile")
+        # A repository of this test alone: no configuration of the host signs or names its
+        # commit, and no repository above the temporary directory is looked at.
+        self.git = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
+                    "GIT_CEILING_DIRECTORIES": str(Path(self.tmp.name).resolve()),
+                    "GIT_AUTHOR_NAME": "test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
+                    "GIT_COMMITTER_NAME": "test", "GIT_COMMITTER_EMAIL": "test@example.invalid"}
+        clean = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        for command in (("init", "--quiet"),
+                        ("commit", "--quiet", "--allow-empty", "-m", "the checkout above")):
+            subprocess.run(["git", "-C", str(self.above), *command], check=True,
+                           capture_output=True, env=dict(clean, **self.git))
+        self.enclosing = subprocess.run(
+            ["git", "-C", str(self.root), "rev-parse", "HEAD"], check=True,
+            capture_output=True, text=True, env=dict(clean, **self.git)).stdout.strip()
+
+    def test_git_answers_in_the_tree_with_the_commit_of_the_checkout_above(self):
+        # What the Makefile must not take: the tree has no commit of its own.
+        self.assertRegex(self.enclosing, r"^[0-9a-f]{40}$")
+
+    def test_a_commit_target_refuses_the_commit_of_the_enclosing_checkout(self):
+        for target in NAMED_BY_THE_COMMIT:
+            with self.subTest(target=target):
+                result = attempt(target, "CELL=sync/none/T4", root=self.root, **self.git)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertEqual(result.stdout, "")
+                self.assertNotIn(self.enclosing, result.stdout)
+                self.assertIn("is not itself a git checkout", result.stderr)
+                self.assertIn(str(self.above), result.stderr)
+                self.assertIn("EOA_GIT_SHA", result.stderr)
+                self.assertIn("40 hexadecimal digits", result.stderr)
+
+    def test_the_commit_the_caller_names_is_used_and_never_the_enclosing_one(self):
+        for how, variables, env in (("environment", (), {"EOA_GIT_SHA": STALE}),
+                                    ("command line", (f"EOA_GIT_SHA={STALE}",), {})):
+            with self.subTest(how=how):
+                result = attempt("it-up", *variables, root=self.root, **self.git, **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f" -t eoa-app:{STALE} ", result.stdout)
+                self.assertIn(f"EOA_GIT_SHA={STALE} EOA_TAG={STALE} docker compose ",
+                              result.stdout)
+                self.assertNotIn(self.enclosing, result.stdout)
+                self.assertNotIn(self.enclosing[:12], result.stdout)
+
+    def test_the_other_targets_still_run_and_name_no_enclosing_commit(self):
+        for target in ("help", "it-down"):
+            with self.subTest(target=target):
+                result = attempt(target, root=self.root, **self.git)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn(self.enclosing, result.stdout)
+                self.assertNotIn(self.enclosing[:12], result.stdout)
+
+    def test_the_top_of_a_checkout_is_still_read(self):
+        # The same Makefile at the top of the repository above takes that commit.
+        shutil.copy2(ROOT / "Makefile", self.above / "Makefile")
+        result = attempt("it-up", root=self.above, **self.git)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"EOA_GIT_SHA={self.enclosing} EOA_TAG={self.enclosing[:12]} "
+                      "docker compose ", result.stdout)
+
+
 class MatrixFile(unittest.TestCase):
     """experiments/matrix.yaml (ticket 3.2, AC2): the cells actually run.
 
