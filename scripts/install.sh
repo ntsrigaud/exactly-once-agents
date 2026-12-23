@@ -178,33 +178,35 @@ case "$RUNTIME" in
     ;;
 esac
 
-# Resolve the target without creating it: nothing is written before validation passes.
-TARGET_DIR="$(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$TARGET_DIR")"
-# An update runs from a template checkout (#347). A project's installed copy has no migrations
-# table (scripts/install_migrations.json is not installed), and run in its own project its
-# template directory is the target: either stops here, before anything is read or written.
-# A template checkout whose target is itself stops too, and says so (#358).
-if [ "$UPDATE_ONLY" = true ] && [ "$TARGET_DIR" = "$TEMPLATE_DIR" ] \
-    && [ -f "${TEMPLATE_DIR}/scripts/install_migrations.json" ]; then
-  echo "Error: the target is the template checkout itself; pass a project directory as the" \
-    "target: ${TEMPLATE_DIR}/scripts/install.sh --target <project-dir> --update; no files" \
-    "were changed." >&2
-  exit 1
-fi
-if [ "$UPDATE_ONLY" = true ] && { [ ! -f "${TEMPLATE_DIR}/scripts/install_migrations.json" ] \
-    || [ "$TARGET_DIR" = "$TEMPLATE_DIR" ]; }; then
-  echo "Error: run the update from a template checkout, not from a project's installed copy:" \
-    "<template>/scripts/install.sh --target ${TARGET_DIR} --update; no files were changed." >&2
-  exit 1
-fi
-if [ "$TARGET_DIR" = "$TEMPLATE_DIR" ]; then
-  echo "Error: target is the template repository itself. Use --target <project-dir>." >&2
-  exit 1
-fi
+# The Python steps run in four phases, one python3 start each (#1616): run_phase starts
+# scripts/lib/install_steps.py for one phase and evaluates what it reports, OUT_<step> and
+# ERR_<step> for each step it ran, and FAILED_STEP and FAILED_CODE for the step that stopped it;
+# replayed then plays each step back where it runs in the order below. It returns non-zero
+# when the module itself cannot run.
+INSTALL_STEPS="${TEMPLATE_DIR}/scripts/lib/install_steps.py"
+run_phase() {
+  local report
+  FAILED_STEP=""
+  FAILED_CODE=0
+  if ! report="$(python3 -I "$INSTALL_STEPS" "$@")"; then
+    return 1
+  fi
+  eval "$report"
+}
 
-# The one Python helper (#396) of every embedded step that reads scripts/install_migrations.json,
-# places a template_version, or writes the sync workflow (#551): each runs
-# exec(os.environ["INSTALL_PY_HELPERS"]) first.
+# Plays step $1 of the last phase back: prints its stderr, and returns the exit status it
+# stopped the run with (0 when it did not). Its stdout is OUT_$1.
+replayed() {
+  local err="ERR_$1"
+  printf '%s' "${!err-}" >&2
+  if [ "$FAILED_STEP" = "$1" ]; then
+    return "$FAILED_CODE"
+  fi
+}
+
+# The one Python helper (#396) of every step that reads scripts/install_migrations.json, places
+# a template_version, or writes the sync workflow (#551): each phase of
+# scripts/lib/install_steps.py runs exec(os.environ["INSTALL_PY_HELPERS"]) first.
 INSTALL_PY_HELPERS="$(cat << 'PY'
 import json, re, sys
 
@@ -321,16 +323,72 @@ def project_version(installed, template_version, renumbered):
 PY
 )"
 export INSTALL_PY_HELPERS
-MIGRATIONS="${TEMPLATE_DIR}/scripts/install_migrations.json"
-# A malformed table stops install, update and dry run here, before anything is written (#396).
-if ! python3 -I - "$MIGRATIONS" << 'PY'
-import os
-exec(os.environ["INSTALL_PY_HELPERS"])
-load_migrations(sys.argv[1])
-PY
-then
+
+# The runtimes a project may list in .agents/config.json → runtimes (#745), and every file each
+# owns: one row per file, `<runtime> <kind> <path>`. A `template` file is installed with the
+# template files (TEMPLATE_FILES) whatever the list says (the shared tests and CI read them); a `project`
+# file is written once, only when absent and only for a listed runtime; a `generated` file is
+# template-owned and rewritten by scripts/sync-claude-skills.sh on every install and update, only
+# for a listed runtime (no runtime has one since Cursor support was removed, #1390).
+# Absent, runtimes lists every runtime. The shipped hook-file tests read this table (.agents/policy/tests/runtime_table.py):
+# a runtime that gains a file adds its row here.
+RUNTIME_TABLE="$(cat << 'TABLE'
+claude       template  CLAUDE.md
+claude       template  .claude/settings.json
+claude       template  .claude/agents/
+claude       template  .claude/commands/
+claude       template  .claude/skills/
+claude       template  .agents/policy/adapter_claude.py
+claude       template  .agents/policy/adapter_claude_prompt.py
+antigravity  template  GEMINI.md
+antigravity  template  .agents/hooks.json
+antigravity  template  .agents/policy/adapter_agy.py
+neo          template  .agents/policy/adapter_neo.py
+neo          project   .neo/config.toml
+grok         template  .agents/policy/adapter_grok.py
+grok         template  .grok/rules/grok-adapter.md
+grok         project   .grok/hooks/policy.json
+TABLE
+)"
+export RUNTIME_TABLE
+
+# The first phase reads, and writes nothing: the target's real path, the migrations table, and
+# the project's stored answers, runtimes and new settings, each played back below where it runs.
+# Without scripts/lib/, the merge helper cannot load either (#391).
+if ! run_phase gather template="$TEMPLATE_DIR" target="$TARGET_DIR" update="$UPDATE_ONLY" \
+    with_sync="$WITH_PROJECT_SYNC" template_version="$TEMPLATE_VERSION"; then
+  echo "Error: could not load the template's scripts/agent_merge.py and scripts/lib/ (Python" \
+    "3.11 or later; error above); no files were changed." >&2
   exit 1
 fi
+# Resolve the target without creating it: nothing is written before validation passes.
+replayed realpath || exit $?
+TARGET_DIR="$OUT_realpath"
+# An update runs from a template checkout (#347). A project's installed copy has no migrations
+# table (scripts/install_migrations.json is not installed), and run in its own project its
+# template directory is the target: either stops here, before anything is read or written.
+# A template checkout whose target is itself stops too, and says so (#358).
+if [ "$UPDATE_ONLY" = true ] && [ "$TARGET_DIR" = "$TEMPLATE_DIR" ] \
+    && [ -f "${TEMPLATE_DIR}/scripts/install_migrations.json" ]; then
+  echo "Error: the target is the template checkout itself; pass a project directory as the" \
+    "target: ${TEMPLATE_DIR}/scripts/install.sh --target <project-dir> --update; no files" \
+    "were changed." >&2
+  exit 1
+fi
+if [ "$UPDATE_ONLY" = true ] && { [ ! -f "${TEMPLATE_DIR}/scripts/install_migrations.json" ] \
+    || [ "$TARGET_DIR" = "$TEMPLATE_DIR" ]; }; then
+  echo "Error: run the update from a template checkout, not from a project's installed copy:" \
+    "<template>/scripts/install.sh --target ${TARGET_DIR} --update; no files were changed." >&2
+  exit 1
+fi
+if [ "$TARGET_DIR" = "$TEMPLATE_DIR" ]; then
+  echo "Error: target is the template repository itself. Use --target <project-dir>." >&2
+  exit 1
+fi
+
+MIGRATIONS="${TEMPLATE_DIR}/scripts/install_migrations.json"
+# A malformed table stops install, update and dry run here, before anything is written (#396).
+replayed migrations || exit 1
 
 # An installed component is refreshed on every update; it is never added without the flag.
 if [ -f "${TARGET_DIR}/.github/workflows/project-sync.yml" ]; then
@@ -384,14 +442,24 @@ make_parent() {
 
 # Copy a template directory. In a git checkout only tracked files are copied, so local
 # state (.agents/memory/, gitignored project-specific skills, __pycache__) never leaks.
+# The listed files of one directory go to it in one cp (#1616): one fork per directory, not
+# per file. The list comes sorted, so a directory's files mostly arrive together.
 copy_tree() {
   local rel="$1"
   if git -C "$TEMPLATE_DIR" rev-parse --is-inside-work-tree > /dev/null 2>&1; then
-    local file
+    local file parent="" sources=()
     while IFS= read -r -d '' file; do
+      if [ "${file%/*}" != "$parent" ] && [ "${#sources[@]}" -gt 0 ]; then
+        cp "${sources[@]}" "${TARGET_DIR}/${parent}/"
+        sources=()
+      fi
+      parent="${file%/*}"
       make_parent "$file"
-      cp "${TEMPLATE_DIR}/${file}" "${TARGET_DIR}/${file}"
+      sources+=("${TEMPLATE_DIR}/${file}")
     done < <(git -C "$TEMPLATE_DIR" ls-files -z -- "$rel")
+    if [ "${#sources[@]}" -gt 0 ]; then
+      cp "${sources[@]}" "${TARGET_DIR}/${parent}/"
+    fi
   else
     mkdir -p "${TARGET_DIR}/${rel}"
     cp -R "${TEMPLATE_DIR}/${rel}/." "${TARGET_DIR}/${rel}/"
@@ -413,7 +481,8 @@ TEMPLATE_FILES=(.agents/hooks.json AGENTS.md GEMINI.md CLAUDE.md
   scripts/install.sh scripts/sync-claude-skills.sh scripts/agent_merge.py
   scripts/lib/__init__.py scripts/lib/patch_identity.py scripts/lib/branches.py
   scripts/lib/acceptance.py scripts/lib/owns.py scripts/lib/verdicts.py
-  scripts/lib/closing.py scripts/lib/fences.py
+  scripts/lib/closing.py scripts/lib/fences.py scripts/lib/install_steps.py
+  scripts/lib/commands.py
   scripts/agent_watch.py scripts/agent_threads.py scripts/agents_clean.py
   scripts/rebase_ticket.py scripts/sprint_sync.py scripts/sprint_preflight.py
   scripts/sprint_issues.py scripts/sprint_integrate.py
@@ -421,7 +490,8 @@ TEMPLATE_FILES=(.agents/hooks.json AGENTS.md GEMINI.md CLAUDE.md
   scripts/pr_wait.py scripts/tip_status.py scripts/release_tag.py scripts/model_route.py
   scripts/release_notes.py scripts/release_publish.py scripts/agent_records.py
   scripts/flow_metrics.py scripts/owns_trace.py
-  scripts/triage_issue.py scripts/ci_tools.sh scripts/agent_launch.py)
+  scripts/triage_issue.py scripts/ci_tools.sh scripts/agent_launch.py scripts/run_tests.py
+  scripts/verify_merge.py)
 # The Grok Build adapter rule (#1232), shipped from #1391: Grok Build loads each *.md rule of
 # .grok/rules/ whole (its user guide, 12-project-rules.md:34 and :48). Template-owned like the
 # files above, so copied on every install and update and hashed in the manifest, but only for a
@@ -443,34 +513,6 @@ SYNC_FILES=(.github/scripts/project_sync.py=project_sync.py
   .github/scripts/tests/test_project_sync.py=tests/test_project_sync.py
   .github/scripts/project_board.py=project_board.py
   .github/scripts/tests/test_project_board.py=tests/test_project_board.py)
-
-# The runtimes a project may list in .agents/config.json → runtimes (#745), and every file each
-# owns: one row per file, `<runtime> <kind> <path>`. A `template` file is installed with the
-# template files above whatever the list says (the shared tests and CI read them); a `project`
-# file is written once, only when absent and only for a listed runtime; a `generated` file is
-# template-owned and rewritten by scripts/sync-claude-skills.sh on every install and update, only
-# for a listed runtime (no runtime has one since Cursor support was removed, #1390).
-# Absent, runtimes lists every runtime. The shipped hook-file tests read this table (.agents/policy/tests/runtime_table.py):
-# a runtime that gains a file adds its row here.
-RUNTIME_TABLE="$(cat << 'TABLE'
-claude       template  CLAUDE.md
-claude       template  .claude/settings.json
-claude       template  .claude/agents/
-claude       template  .claude/commands/
-claude       template  .claude/skills/
-claude       template  .agents/policy/adapter_claude.py
-claude       template  .agents/policy/adapter_claude_prompt.py
-antigravity  template  GEMINI.md
-antigravity  template  .agents/hooks.json
-antigravity  template  .agents/policy/adapter_agy.py
-neo          template  .agents/policy/adapter_neo.py
-neo          project   .neo/config.toml
-grok         template  .agents/policy/adapter_grok.py
-grok         template  .grok/rules/grok-adapter.md
-grok         project   .grok/hooks/policy.json
-TABLE
-)"
-export RUNTIME_TABLE
 
 # Each template file under a tree, as copy_tree copies them.
 list_tree() {
@@ -536,61 +578,13 @@ PRIOR_CONFIG=false
 if [ -f "$CONFIG_PATH" ]; then
   PRIOR_CONFIG=true
   # Invalid JSON, or a template merge helper (or its scripts/lib/) that fails to import, aborts
-  # the install instead of silently discarding the project's settings. The output is captured
-  # before it is evaluated: `eval "$(...)"` of a failed command evaluates "" and returns 0 (#391).
-  # -I: a module file in the current directory cannot shadow the standard library.
-  if ! EXISTING_FIELDS="$(python3 -I - "$CONFIG_PATH" "${TEMPLATE_DIR}/scripts/agent_merge.py" << 'PY'
-import importlib.util, json, shlex, sys
-c = json.load(open(sys.argv[1], encoding="utf-8"))
-spec = importlib.util.spec_from_file_location("agent_merge", sys.argv[2])
-merge_helper = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(merge_helper)
-def clean(v):
-    if v is None:
-        return ""
-    if isinstance(v, bool):
-        return "y" if v else "n"
-    v = str(v)
-    return "" if v.startswith("{{") and v.endswith("}}") else v
-fields = {
-    "EXISTING_VERSION": c.get("template_version") or "unversioned",
-    "EXISTING_PROJECT_NAME": c.get("project_name"),
-    "EXISTING_PREFIX": c.get("project_prefix"),
-    "EXISTING_REPO": c.get("github_repo"),
-    "EXISTING_PROJECT_BOARD": c.get("github_project_name"),
-    "EXISTING_TEST_CMD": c.get("test_command"),
-    "EXISTING_COVERAGE_CMD": c.get("coverage_command"),
-    "EXISTING_THRESHOLD": c.get("coverage_threshold"),
-    "EXISTING_LINT_CMD": c.get("lint_command"),
-    "EXISTING_INT_TEST_CMD": c.get("integration_test_command"),
-    "EXISTING_VRAM": c.get("vram_limit_gib"),
-    "EXISTING_STOP_GATE": c.get("stop_gate"),
-    "EXISTING_PROJECT_NUMBER": c.get("github_project_number"),
-    "EXISTING_DELIVERY_MODE": c.get("delivery_mode"),
-    # As JSON, so a null or a non-string value is not mistaken for an absent key (#226).
-    "EXISTING_RULESETS": json.dumps(c["rulesets"]) if "rulesets" in c else None,
-    # sprint_changelog_pr (template ADR 0011): empty when absent or a boolean.
-    "EXISTING_CHANGELOG_PR_BAD": None if isinstance(c.get("sprint_changelog_pr", True), bool)
-                                 else json.dumps(c["sprint_changelog_pr"]),
-    # reviewer_local_gates (template ADR 0050): empty when absent or a boolean.
-    "EXISTING_LOCAL_GATES_BAD": None if isinstance(c.get("reviewer_local_gates", True), bool)
-                                else json.dumps(c["reviewer_local_gates"]),
-    # protected_paths (#229, #370, #378): the merge helper's own predicate, imported, so both
-    # refuse the same values and entries; the message when refused, else empty.
-    "EXISTING_PROTECTED_PATHS_BAD": merge_helper.protected_paths_problem(c.get("protected_paths")),
-}
-# A command the project set to `none` is stored as "". Read it back as `none`, not as unset, so
-# updates keep it (and do not mistake an empty test command for a new project); `is_none`
-# turns it back into "" before the config is written.
-DELIBERATELY_EMPTY = {"EXISTING_TEST_CMD", "EXISTING_COVERAGE_CMD", "EXISTING_LINT_CMD"}
-for key, value in fields.items():
-    text = "none" if key in DELIBERATELY_EMPTY and value == "" else clean(value)
-    print(f"{key}={shlex.quote(text)}")
-PY
-)"; then
+  # the install instead of silently discarding the project's settings. The output is evaluated
+  # only after the step succeeded: `eval` of a failed step's output would evaluate "" (#391).
+  if ! replayed existing; then
     fail "could not read .agents/config.json or could not load the template's" \
       "scripts/agent_merge.py and scripts/lib/ (Python 3.11 or later; error above)"
   fi
+  EXISTING_FIELDS="$OUT_existing"
   eval "$EXISTING_FIELDS"
 
   if [ "$UPDATE_ONLY" = true ]; then
@@ -607,28 +601,8 @@ fi
 # unknown name, an empty list, or any other value stops install, update and dry run here. The
 # key is the project's: it is never added, changed, or removed, and a project file of a runtime
 # it leaves out is never written, nor deleted when present (the notice names it).
-if ! RUNTIME_FIELDS="$(python3 -I - "$CONFIG_PATH" "$TARGET_DIR" << 'PY'
-import json, os, shlex, sys
-config_path, target = sys.argv[1:3]
-rows = [line.split() for line in os.environ["RUNTIME_TABLE"].splitlines() if line.strip()]
-names = list(dict.fromkeys(row[0] for row in rows))
-config = json.load(open(config_path, encoding="utf-8")) if os.path.isfile(config_path) else {}
-listed = names
-if "runtimes" in config:
-    value = config["runtimes"]
-    if (not isinstance(value, list) or not value
-            or not all(isinstance(name, str) and name in names for name in value)):
-        sys.exit(f"Error: runtimes in .agents/config.json must be a non-empty list of runtime "
-                 f"names ({', '.join(names)}), not {json.dumps(value)}; no files were changed.")
-    listed = [name for name in names if name in value]
-present = [path for runtime, kind, path in rows if runtime not in listed and kind == "project"
-           and os.path.lexists(os.path.join(target, path))]
-print(f"LISTED_RUNTIMES={shlex.quote(' '.join(listed))}")
-print(f"UNLISTED_PRESENT={shlex.quote(', '.join(present))}")
-PY
-)"; then
-  exit 1
-fi
+replayed runtimes || exit 1
+RUNTIME_FIELDS="$OUT_runtimes"
 eval "$RUNTIME_FIELDS"
 if [ -n "$UNLISTED_PRESENT" ]; then
   info "Files of runtimes not listed in .agents/config.json → runtimes: ${UNLISTED_PRESENT};" \
@@ -745,38 +719,10 @@ fi
 # takes the default). Step 4 writes the answers.
 NEW_COUNT=0
 MIGRATED_JSON="{}"
+MIGRATED_ANSWERS=()
 if [ "$PRIOR_CONFIG" = true ]; then
-  if ! NEW_SETTINGS="$(python3 -I - "$MIGRATIONS" "$CONFIG_PATH" "$EXISTING_VERSION" \
-    "$WITH_PROJECT_SYNC" "$TEMPLATE_VERSION" << 'PY'
-import os, shlex
-exec(os.environ["INSTALL_PY_HELPERS"])
-table_path, config_path, installed, with_sync, template_version = sys.argv[1:6]
-table = load_migrations(table_path)
-config = json.load(open(config_path, encoding="utf-8"))
-
-# An unknown version (None) may lack any key (#396).
-since = project_version(installed, template_version, table["renumbered_versions"])
-fields = {"NEW_KEYS": [], "NEW_DEFAULTS": [], "NEW_HINTS": [], "NEW_ASK": [], "NEW_NOTES": []}
-for entry in table["migrations"]:
-    if entry["key"] in config or (since is not None and version(entry["version"]) <= since):
-        continue
-    if entry.get("requires") == "project-sync" and with_sync != "true":
-        continue
-    fields["NEW_KEYS"].append(entry["key"])
-    fields["NEW_DEFAULTS"].append(json.dumps(entry["default"]))
-    # A choice prompt lists its values; any other prompt shows the default (#419).
-    fields["NEW_HINTS"].append(
-        f"[{'/'.join(entry['choices'])}] (default {entry['default']})"
-        if entry.get("type") == "choice" else f"[{json.dumps(entry['default'])}]")
-    fields["NEW_ASK"].append("n" if entry.get("ask") is False else "y")
-    fields["NEW_NOTES"].append(f"{entry['behaviour']} (v{entry['version']}, {entry['ref']})")
-for name, values in fields.items():
-    print(f"{name}=(" + " ".join(shlex.quote(v) for v in values) + ")")
-print(f"NEW_COUNT={len(fields['NEW_KEYS'])}")
-PY
-)"; then
-    exit 1
-  fi
+  replayed new_settings || exit 1
+  NEW_SETTINGS="$OUT_new_settings"
   eval "$NEW_SETTINGS"
 fi
 if [ "$NEW_COUNT" -gt 0 ]; then
@@ -788,7 +734,6 @@ if [ "$NEW_COUNT" -gt 0 ]; then
     i=$((i + 1))
   done
   # Only the keys that are asked are answered; a derived key is left to Step 4.
-  MIGRATED_ANSWERS=()
   i=0
   while [ "$i" -lt "$NEW_COUNT" ]; do
     if [ "${NEW_ASK[$i]}" = y ]; then
@@ -800,118 +745,52 @@ if [ "$NEW_COUNT" -gt 0 ]; then
   if [ "$NON_INTERACTIVE" = true ]; then
     info "Non-interactive: each new setting takes the default shown."
   fi
-  if ! MIGRATED_JSON="$(python3 -I - "$MIGRATIONS" ${MIGRATED_ANSWERS[@]+"${MIGRATED_ANSWERS[@]}"} << 'PY'
-import json, os, sys
-exec(os.environ["INSTALL_PY_HELPERS"])
-entries = {e["key"]: e for e in json.load(open(sys.argv[1], encoding="utf-8"))["migrations"]}
-pairs = sys.argv[2:]
-answers = {}
-EXPECTED = {
-    "bool": "true or false (y/n)",
-    "int": "a whole number of 0 or more",
-    "int-or-null": "a positive whole number or null",
-    "string-list": 'a JSON list of strings, such as ["a", "b"]',
-    "cron-or-false": "a five-field cron string or false",
-    "fractions-or-false": "false or a JSON list of numbers between 0 and 1, such as [0.5, 0.9]",
-    "name-or-null": "null or a one-line name without extra spaces or \u2014, such as Paddock",
-    "branch": "a branch name without spaces, quotes, or glob characters, such as dev or main",
-    "branch-or-null": "a branch name without spaces, quotes, or glob characters, such as main, or null",
-}
+fi
 
-def valid(kind, value):
-    number = isinstance(value, int) and not isinstance(value, bool)
-    strings = isinstance(value, list) and all(isinstance(v, str) for v in value)
-    return {
-        "bool": isinstance(value, bool),
-        "int": number and value >= 0,
-        "int-or-null": value is None or (number and value > 0),
-        "string-list": strings,
-        "cron-or-false": value is False or isinstance(value, str),
-        # Turn-budget fractions (#952): each strictly between 0 and 1, as turn_budget.py reads.
-        "fractions-or-false": value is False or (
-            isinstance(value, list) and value != [] and all(
-                isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v < 1
-                for v in value)),
-        # A name (#465): one line, no space at either end or doubled, no long dash.
-        "name-or-null": value is None or (
-            isinstance(value, str) and value.strip() == value != ""
-            and "  " not in value and not any(ch in value for ch in "\n\r\u2014")),
-        "branch": isinstance(value, str) and re.fullmatch(BRANCH_NAME, value) is not None,
-        "branch-or-null": value is None or (
-            isinstance(value, str) and re.fullmatch(BRANCH_NAME, value) is not None),
-    }[kind]
-
-for key, text in zip(pairs[::2], pairs[1::2]):
-    kind = entries[key]["type"]
-    if kind == "choice":
-        # A choice (#419): one of the listed strings, quoted as JSON or not.
-        choices = entries[key]["choices"]
-        try:
-            value = json.loads(text)
-        except ValueError:
-            value = text.strip()
-        if value not in choices:
-            print(f"{key} must be one of {', '.join(choices)}, got '{text}'")
-            sys.exit(1)
-        answers[key] = value
-        continue
-    word = text.strip().lower()
-    if kind == "bool" and word in ("y", "yes", "n", "no"):
-        value = word in ("y", "yes")
-    else:
-        try:
-            value = json.loads(text)
-        except ValueError:
-            value = text.strip()
-    if not valid(kind, value):
-        print(f"{key} must be {EXPECTED[kind]}, got '{text}'")
-        sys.exit(1)
-    answers[key] = value
-print(json.dumps(answers))
-PY
-)"; then
-    fail "$MIGRATED_JSON"
-  fi
+# The second phase, after the last prompt, reads and writes nothing either: the answers to new
+# settings, the sync schedule and branch, protected_paths, local edits, retired files, project
+# tests, the notices, and the skills before an update. Each is played back below where it runs,
+# so a check here in between still stops the run first.
+# The protected_paths outcome (#229, #332), computed once from the config Step 4 writes (the
+# project's, else the template's that Step 3 copies): Step 4 writes it and prints the report,
+# and --dry-run prints the same report (#344), so the two cannot drift.
+PROTECTED_SOURCE="$CONFIG_PATH"
+if [ "$PRIOR_CONFIG" = false ]; then
+  PROTECTED_SOURCE="${TEMPLATE_DIR}/.agents/config.json"
+fi
+MANIFEST_REL=".agents/template-manifest.json"
+PLANNED_FILES="$(planned_files)"
+export PLANNED_FILES
+NEW_ASKED=n
+if [ "$NEW_COUNT" -gt 0 ]; then
+  NEW_ASKED=y
+fi
+SKILLS_READ=n
+if [ "$UPDATE_ONLY" = true ] && [ "$DRY_RUN" = false ]; then
+  SKILLS_READ=y
+fi
+run_phase validate template="$TEMPLATE_DIR" target="$TARGET_DIR" \
+  existing_version="$EXISTING_VERSION" template_version="$TEMPLATE_VERSION" \
+  protected_source="$PROTECTED_SOURCE" github_repo="$GITHUB_REPO" grok_rule="$GROK_RULE" \
+  manifest_rel="$MANIFEST_REL" new_settings="$NEW_ASKED" skills="$SKILLS_READ" \
+  -- ${MIGRATED_ANSWERS[@]+"${MIGRATED_ANSWERS[@]}"} || exit 1
+if [ "$NEW_COUNT" -gt 0 ]; then
+  MIGRATED_JSON="$OUT_migrated"
+  replayed migrated || fail "$MIGRATED_JSON"
 fi
 
 # The board sync's schedule (#230): a five-field cron string, or false for none; absent means
 # hourly. Cron fields hold no quote, so the string is safe inside YAML single quotes. A new
 # setting answered above counts as configured.
-if ! PROJECT_SYNC_SCHEDULE="$(python3 -I - "$CONFIG_PATH" "$MIGRATED_JSON" << 'PY'
-import json, os, re, sys
-config = json.load(open(sys.argv[1], encoding="utf-8")) if os.path.exists(sys.argv[1]) else {}
-config.update(json.loads(sys.argv[2]))
-value = config.get("project_sync_schedule", "17 * * * *")
-field = r"[0-9A-Za-z*,/-]+"
-if value is False:
-    print("false")
-elif isinstance(value, str) and re.fullmatch(rf"{field}( +{field}){{4}}", value):
-    print(value)
-else:
-    print(json.dumps(value))
-    sys.exit(1)
-PY
-)"; then
+PROJECT_SYNC_SCHEDULE="$OUT_schedule"
+if ! replayed schedule; then
   fail "project_sync_schedule in .agents/config.json must be a five-field cron string or false, got ${PROJECT_SYNC_SCHEDULE}"
 fi
 # The branch sprint PRs merge into (#551): the sync workflow's PR trigger names it; absent
 # (or null, or empty) means dev. A repository with no branch set and no dev makes the sync use its default branch, which
 # the filter cannot know: set integration_branch to it, or the schedule catches up.
-if ! PROJECT_SYNC_BRANCH="$(python3 -I - "$CONFIG_PATH" "$MIGRATED_JSON" << 'PY'
-import json, os, sys
-exec(os.environ["INSTALL_PY_HELPERS"])
-config = json.load(open(sys.argv[1], encoding="utf-8")) if os.path.exists(sys.argv[1]) else {}
-config.update(json.loads(sys.argv[2]))
-value = config.get("integration_branch")
-if value in (None, ""):
-    value = "dev"
-if isinstance(value, str) and re.fullmatch(BRANCH_NAME, value):
-    print(value)
-else:
-    print(json.dumps(value))
-    sys.exit(1)
-PY
-)"; then
+PROJECT_SYNC_BRANCH="$OUT_branch"
+if ! replayed branch; then
   fail "integration_branch in .agents/config.json must be a branch name without spaces, quotes, or glob characters, got ${PROJECT_SYNC_BRANCH}"
 fi
 
@@ -960,170 +839,20 @@ if [ -n "$EXISTING_PROTECTED_PATHS_BAD" ]; then
   fail "$EXISTING_PROTECTED_PATHS_BAD"
 fi
 
-# The protected_paths outcome (#229, #332), computed once from the config Step 4 writes (the
-# project's, else the template's that Step 3 copies): Step 4 writes it and prints the report,
-# and --dry-run prints the same report (#344), so the two cannot drift.
-PROTECTED_SOURCE="$CONFIG_PATH"
-if [ "$PRIOR_CONFIG" = false ]; then
-  PROTECTED_SOURCE="${TEMPLATE_DIR}/.agents/config.json"
-fi
 # A template value of the wrong shape stops the run here, before any write, with a one-line
-# message naming the value and its file (#380); the output is captured before it is evaluated.
-if ! PROTECTED_PATHS="$(python3 -I - "$PROTECTED_SOURCE" "${TEMPLATE_DIR}/scripts/agent_merge.py" \
-  "${TEMPLATE_DIR}/.agents/config.json" "$MIGRATIONS" "$EXISTING_VERSION" "$TEMPLATE_VERSION" \
-  << 'PY'
-import ast, os, shlex
-exec(os.environ["INSTALL_PY_HELPERS"])
-config_path, helper, template_config, migrations, installed, template_version = sys.argv[1:7]
-config = json.load(open(config_path, encoding="utf-8"))
-report = []
-
-# Required protected paths (#229): the merge helper's REQUIRED_PROTECTED_PATHS is the one list.
-# Its DEFAULT_PROTECTED_PATHS, the fallback for a config without the key, also holds the entries
-# below that the #332 step adds only to an earlier default list (#343).
-# Install and update add each missing entry after the project's own, and say so; an entry that
-# differs only by a trailing slash or a leading ./ takes the required spelling in place.
-def helper_literal(name, shape, wanted):
-    try:
-        body = ast.parse(open(helper, encoding="utf-8").read()).body
-    except (OSError, SyntaxError, ValueError) as error:
-        stop(f"could not read {helper} ({error})")
-    for node in body:
-        if (isinstance(node, ast.Assign) and len(node.targets) == 1
-                and getattr(node.targets[0], "id", None) == name):
-            try:
-                value = ast.literal_eval(node.value)
-            except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
-                stop(f"{name} in {helper} is not a literal")
-            if not shape(value):
-                stop(f"{name} in {helper} is not {wanted}")
-            return value
-    stop(f"{name} not found in {helper}")
-
-# An empty list would require nothing, so the merge gate would protect nothing (#396).
-def required_protected_paths():
-    return list(helper_literal("REQUIRED_PROTECTED_PATHS", lambda value: paths(value) and value,
-                               "a non-empty tuple or list of non-empty strings"))
-
-# Read before any list is changed, so a bad value stops the run whatever the project's list.
-required = required_protected_paths()
-earlier_lists = helper_literal(
-    "EARLIER_DEFAULT_PROTECTED_PATHS",
-    lambda value: isinstance(value, (list, tuple)) and all(paths(each) for each in value),
-    "a tuple or list of tuples or lists of non-empty strings")
-defaults = json.load(open(template_config, encoding="utf-8")).get("protected_paths")
-if not isinstance(defaults, list) or not paths(defaults):
-    stop(f"protected_paths in {template_config} is not a list of non-empty strings")
-# The release that added each default entry beyond the required ones (#383).
-table = load_migrations(migrations)
-rows = table["default_protected_paths"]
-
-def path_key(entry):
-    entry = entry.strip()
-    while entry.startswith("./"):
-        entry = entry[2:]
-    return entry.rstrip("/")
-
-# Step 2 stopped on a value that is not a list of paths; absent or null starts empty.
-protected = config.get("protected_paths")
-if protected is None:
-    protected = []
-for entry in required:
-    found = [i for i, own in enumerate(protected) if path_key(own) == path_key(entry)]
-    if not found:
-        protected.append(entry)
-        report.append(f"protected_paths: added required {entry}")
-    elif entry not in [protected[i] for i in found]:
-        report.append(f"protected_paths: {protected[found[0]]} is now {entry}")
-        protected[found[0]] = entry
-# Default protected paths (#332): the template config's list. A list equal, in any order, to an
-# earlier template default (the helper's EARLIER_DEFAULT_PROTECTED_PATHS, read after the #229
-# step) is one the project never changed: it gains the missing default entries after its own.
-# Both sides are compared without the required entries (#769): the #229 step adds a newly
-# required entry first, and an earlier default never held it.
-# Any other list (an entry of the project's own, or a default entry left out) is kept as it is,
-# and the installer names the default entries it lacks (template ADR 0028) that a release newer
-# than the project's template_version added: the update to that version named the older ones,
-# so an entry the project left out on purpose is not named again (#383). An unknown version, or
-# an entry without a release in the table, names every missing entry.
-required_keys = {path_key(entry) for entry in required}
-earlier_defaults = [{path_key(entry) for entry in earlier} - required_keys
-                    for earlier in earlier_lists]
-missing = [entry for entry in defaults
-           if path_key(entry) not in {path_key(own) for own in protected}]
-
-# The same reading of the project's version as for the new settings above (#396).
-since = project_version(installed, template_version, table["renumbered_versions"])
-added_in = {path_key(entry): version(row["version"]) for row in rows for entry in row["paths"]}
-if missing and {path_key(entry) for entry in protected} - required_keys in earlier_defaults:
-    for entry in missing:
-        protected.append(entry)
-        report.append(f"protected_paths: added default {entry}")
-elif missing:
-    newer = [entry for entry in missing
-             if since is None or added_in.get(path_key(entry)) is None
-             or added_in[path_key(entry)] > since]
-    if newer:
-        report.append("protected_paths: kept the project's list; the template default also "
-                      f"protects {', '.join(newer)}: add them to protected_paths so that only "
-                      "the maintainer merges changes to them")
-print(f"PROTECTED_PATHS_JSON={shlex.quote(json.dumps(protected))}")
-print(f"PROTECTED_PATHS_REPORT={shlex.quote(chr(10).join(report))}")
-PY
-)"; then
-  exit 1
-fi
+# message naming the value and its file (#380); the output is evaluated only after the step
+# succeeded.
+replayed protected || exit 1
+PROTECTED_PATHS="$OUT_protected"
 eval "$PROTECTED_PATHS"
 
 # ─── Step 2b: Report what the update changes beyond the template's code (#295) ─
 # Still no writes. Locally edited template files: a file whose SHA-256 differs from the one
 # .agents/template-manifest.json recorded when it was installed was edited in the project.
 # One that already equals what this version writes is not reported: nothing would be lost.
-MANIFEST_REL=".agents/template-manifest.json"
-PLANNED_FILES="$(planned_files)"
-export PLANNED_FILES
-LOCAL_EDITS="$(python3 -I - "$TARGET_DIR" "$MANIFEST_REL" "$PROJECT_SYNC_SCHEDULE" \
-  "$PROJECT_SYNC_BRANCH" "$GROK_RULE" << 'PY'
-import hashlib, json, os, shlex, sys
-exec(os.environ["INSTALL_PY_HELPERS"])
-target, manifest_rel, schedule, branch, grok_rule = sys.argv[1:6]
-manifest_path = os.path.join(target, manifest_rel)
-if not os.path.isfile(manifest_path):
-    print("MANIFEST_FOUND=n MANIFEST_VERSION='' EDITED_FILES=() EDITED_COUNT=0")
-    print("GROK_RULE_RECORDED=n")
-    sys.exit(0)
-try:
-    manifest = json.load(open(manifest_path, encoding="utf-8"))
-    recorded = manifest["files"]
-except (ValueError, KeyError, TypeError) as error:
-    sys.exit(f"Error: {manifest_rel} is not a template manifest ({error}); delete it to update "
-             f"without the local-edit check; no files were changed.")
-
-def digest(data):
-    return hashlib.sha256(data).hexdigest()
-
-def new_content(source, kind):
-    data = open(source, "rb").read()
-    if kind != "schedule":
-        return data
-    # As Step 3 writes the sync workflow (#230, #551).
-    return sync_workflow(data.decode("utf-8"), schedule, branch).encode("utf-8")
-
-edited = []
-for line in os.environ["PLANNED_FILES"].splitlines():
-    rel, source, kind = line.split("\t")
-    path = os.path.join(target, rel)
-    if rel not in recorded or not os.path.isfile(path):
-        continue
-    current = digest(open(path, "rb").read())
-    if current != recorded[rel] and current != digest(new_content(source, kind)):
-        edited.append(rel)
-print(f"MANIFEST_FOUND=y MANIFEST_VERSION={shlex.quote(str(manifest.get('template_version')))}")
-print("EDITED_FILES=(" + " ".join(shlex.quote(rel) for rel in edited) + ")")
-print(f"EDITED_COUNT={len(edited)}")
-print(f"GROK_RULE_RECORDED={'y' if grok_rule in recorded else 'n'}")
-PY
-)"
+# MANIFEST_REL and PLANNED_FILES are set before the second phase, which reads them.
+replayed local_edits || exit $?
+LOCAL_EDITS="$OUT_local_edits"
 eval "$LOCAL_EDITS"
 # The Grok Build adapter rule a project wrote itself (#1391): Sprint 79c's sync check let a
 # project hold its own .grok/rules/grok-adapter.md before the installer shipped one. A rule the
@@ -1201,106 +930,8 @@ fi
 # one `<action>\t<kind>\t<path>` line per file: remove (cursor, retired), keep (hooks, rule,
 # agents: what Grok Build reads from it; changed, unrecorded: a retired file), link (a
 # symbolic link in its path, never followed), rmdir (a listed directory, removed when left
-# empty). `apply` takes those lines in RETIRED_PLAN, deletes, and prints removed lines.
-retired_files() {
-  python3 -I - "$1" "$MIGRATIONS" "$TARGET_DIR" "$MANIFEST_REL" << 'PY'
-import hashlib, json, os, sys
-exec(os.environ["INSTALL_PY_HELPERS"])
-mode, migrations, target, manifest_rel = sys.argv[1:5]
-
-def linked(rel):
-    prefix = target
-    for part in rel.rstrip("/").split("/"):
-        prefix = os.path.join(prefix, part)
-        if os.path.islink(prefix):
-            return True
-    return False
-
-if mode == "apply":
-    for line in os.environ["RETIRED_PLAN"].splitlines():
-        action, kind, rel = line.split("\t")
-        path = os.path.join(target, rel)
-        if action == "remove":
-            if not linked(rel) and os.path.isfile(path):
-                os.remove(path)
-                print(f"removed\t{kind}\t{rel}")
-        elif action == "rmdir":
-            if not linked(rel) and os.path.isdir(path) and not os.listdir(path):
-                os.rmdir(path)
-        else:
-            print(line)
-    sys.exit(0)
-
-table = load_migrations(migrations)
-
-def digest(rel, as_json=False):
-    try:
-        with open(os.path.join(target, rel), "rb") as f:
-            data = f.read()
-        if as_json:
-            data = json.dumps(json.loads(data), sort_keys=True, separators=(",", ":")).encode()
-    except (OSError, ValueError):
-        return None
-    return hashlib.sha256(data).hexdigest()
-
-def state(rel):
-    """file: a regular file reached through no link; link: a link on its path; else None."""
-    if not os.path.lexists(os.path.join(target, rel)):
-        return None
-    if linked(rel):
-        return "link"
-    return "file" if os.path.isfile(os.path.join(target, rel)) else None
-
-def rmdir(rel):
-    if os.path.isdir(os.path.join(target, rel)) and not linked(rel):
-        print(f"rmdir\t-\t{rel}")
-
-recorded = {}
-if os.path.isfile(os.path.join(target, manifest_rel)):
-    with open(os.path.join(target, manifest_rel), encoding="utf-8") as f:
-        recorded = json.load(f)["files"]
-for row in table.get("retired_files", []):
-    for rel in row["paths"]:
-        files, folders = [rel], []
-        if rel.endswith("/"):
-            files, base = [], rel.rstrip("/")
-            if linked(base) and os.path.lexists(os.path.join(target, base)):
-                print(f"link\t-\t{rel}")
-            elif os.path.isdir(os.path.join(target, base)):
-                for folder, subfolders, names in os.walk(os.path.join(target, base)):
-                    subfolders.sort()
-                    folders.append(os.path.relpath(folder, target))
-                    files += [f"{folders[-1]}/{name}" for name in sorted(names)]
-        for file in files:
-            if state(file) == "link":
-                print(f"link\t-\t{file}")
-            elif state(file) == "file":
-                if file not in recorded:
-                    print(f"keep\tunrecorded\t{file}")
-                elif digest(file) == recorded[file]:
-                    print(f"remove\tretired\t{file}")
-                else:
-                    print(f"keep\tchanged\t{file}")
-        for folder in sorted(folders, key=lambda name: name.count("/"), reverse=True):
-            rmdir(folder)
-removal = table.get("cursor_removal", {"files": [], "directories": []})
-listed = {entry["path"] for entry in removal["files"]}
-for entry in removal["files"]:
-    rel = entry["path"]
-    if state(rel) == "link":
-        print(f"link\t-\t{rel}")
-    elif state(rel) == "file":
-        shipped = digest(rel, entry.get("json", False)) in entry["sha256"]
-        print(f"remove\tcursor\t{rel}" if shipped else f"keep\t{entry['reads']}\t{rel}")
-for entry in removal["directories"]:
-    rel = entry["path"]
-    if "reads" in entry and os.path.isdir(os.path.join(target, rel)) and not linked(rel):
-        for name in sorted(os.listdir(os.path.join(target, rel))):
-            if f"{rel}/{name}" not in listed and state(f"{rel}/{name}") == "file":
-                print(f"keep\t{entry['reads']}\t{rel}/{name}")
-    rmdir(rel)
-PY
-}
+# empty). `apply` takes those lines in RETIRED_PLAN, deletes, and prints removed lines. Both
+# are retired_files in scripts/lib/install_steps.py.
 
 # The update's message for each line of retired_files: $1 and $2 are the verbs (Removed and
 # Kept; Would remove and Would keep in a dry run), $3 the lines.
@@ -1339,7 +970,8 @@ retired_messages() {
     esac
   done <<< "$3"
 }
-RETIRED_PLAN="$(retired_files plan)"
+replayed retired_plan || exit $?
+RETIRED_PLAN="$OUT_retired_plan"
 if [ "$DRY_RUN" = true ] && [ -n "$RETIRED_PLAN" ]; then
   echo ""
   retired_messages "Would remove" "Would keep" "$RETIRED_PLAN"
@@ -1362,32 +994,8 @@ print_manual_steps
 
 # Project test modules that import or patch a template test by name (#297): an update that
 # renames the template test breaks them, so the maintainer checks them after updating.
-TEST_REFERENCES="$(python3 -I - "$TEMPLATE_DIR" "$TARGET_DIR" << 'PY'
-import ast, glob, json, os, re, sys
-template, target = sys.argv[1:3]
-tests = ".agents/policy/tests"
-shipped = {line.split("\t")[0] for line in os.environ["PLANNED_FILES"].splitlines()}
-# A template test an earlier version shipped (and this one no longer does) is not the project's.
-manifest = os.path.join(target, ".agents", "template-manifest.json")
-if os.path.isfile(manifest):
-    shipped.update(json.load(open(manifest, encoding="utf-8"))["files"])
-names = set()
-for path in glob.glob(os.path.join(template, tests, "*.py")):
-    stem = os.path.splitext(os.path.basename(path))[0]
-    if stem.startswith("test_"):
-        names.add(stem)
-    tree = ast.parse(open(path, encoding="utf-8").read())
-    names.update(node.name for node in tree.body if isinstance(node, ast.ClassDef))
-for path in sorted(glob.glob(os.path.join(target, tests, "*.py"))):
-    rel = os.path.relpath(path, target)
-    if rel in shipped:
-        continue
-    text = open(path, encoding="utf-8", errors="replace").read()
-    used = sorted(n for n in names if re.search(rf"\b{re.escape(n)}\b", text))
-    if used:
-        print(f"  {rel} ({', '.join(used)})")
-PY
-)"
+replayed test_refs || exit $?
+TEST_REFERENCES="$OUT_test_refs"
 if [ -n "$TEST_REFERENCES" ]; then
   warn "Project test modules that use template tests by name: a renamed template test breaks" \
     "them, so check them after the update (setup Step 5d):"
@@ -1414,18 +1022,8 @@ fi
 # here so --dry-run reports it too. A new install has no such key.
 RETIRED_PATTERN_NOTICE=""
 if [ -f "$CONFIG_PATH" ]; then
-  RETIRED_PATTERN_NOTICE="$(python3 -I - "$CONFIG_PATH" << 'PY'
-import json, sys
-pattern = json.load(open(sys.argv[1], encoding="utf-8")).get("release_tag_pattern")
-if pattern == "release-dash":
-    print("Notice: release_tag_pattern removed: release tags now carry the milestone title,"
-          " M<nn> — <Description> (vX.Y.Z), in place of Release vX.Y.Z — <description>"
-          " (template ADR 0041); existing tags keep their messages.")
-elif pattern is not None:
-    print("Notice: release_tag_pattern removed: the milestone title, M<nn> — <Description>"
-          " (vX.Y.Z), is the one release tag message (template ADR 0041).")
-PY
-)"
+  replayed pattern_notice || exit $?
+  RETIRED_PATTERN_NOTICE="$OUT_pattern_notice"
 fi
 
 # The retired ci_runs_on (#466, template ADR 0044): the Quality Gate's runner is the repository
@@ -1433,24 +1031,8 @@ fi
 # Computed here so --dry-run reports it too. A new install has no such key.
 RETIRED_RUNNER_NOTICE=""
 if [ -f "$CONFIG_PATH" ]; then
-  RETIRED_RUNNER_NOTICE="$(python3 -I - "$CONFIG_PATH" "$GITHUB_REPO" << 'PY'
-import json, shlex, sys
-config = json.load(open(sys.argv[1], encoding="utf-8"))
-# Without a configured repository, a placeholder the maintainer replaces.
-repo = shlex.quote(sys.argv[2].strip()) if sys.argv[2].strip() else "<owner/repo>"
-if "ci_runs_on" in config:
-    runner = config["ci_runs_on"]
-    if runner in (None, "", "ubuntu-latest"):
-        print("Warning: ci_runs_on removed: the Quality Gate runs on the repository variable"
-              " CI_RUNS_ON, else ubuntu-latest, as before (template ADR 0044); no variable is"
-              " needed.")
-    else:
-        spec = json.dumps(runner)
-        print("Warning: ci_runs_on removed: the Quality Gate runs on the repository variable"
-              f" CI_RUNS_ON, else ubuntu-latest (template ADR 0044). To keep {spec}, run:")
-        print(f"  gh variable set CI_RUNS_ON --repo {repo} --body {shlex.quote(spec)}")
-PY
-)"
+  replayed runner_notice || exit $?
+  RETIRED_RUNNER_NOTICE="$OUT_runner_notice"
 fi
 
 # The model map and unit tiers (#1357): an update never changes a project's model_routing, so
@@ -1460,35 +1042,8 @@ fi
 # Report only, computed here so --dry-run reports it too.
 MODEL_ROUTING_NOTICE=""
 if [ -f "$CONFIG_PATH" ]; then
-  MODEL_ROUTING_NOTICE="$(python3 -I - "$CONFIG_PATH" "${TEMPLATE_DIR}/.agents/config.json" << 'PY'
-import json, shlex, sys
-own = json.load(open(sys.argv[1], encoding="utf-8")).get("model_routing")
-template = json.load(open(sys.argv[2], encoding="utf-8")).get("model_routing") or {}
-# The unit tiers the template shipped before it moved them to its current ones (#1357).
-EARLIER_TIERS = {"integrate": "balanced", "rereview": "balanced"}
-if isinstance(own, dict):
-    models = template.get("models")
-    if own.get("enabled") is True and "models" not in own and isinstance(models, dict):
-        print("Notice: model_routing.models is missing: with routing on, the router prints"
-              " model: unmapped and a launched role needs --model (#1357). The template's map:")
-        for line in json.dumps(models, indent=2).splitlines():
-            print(f"  {line}")
-        code = ('import json,sys; p=".agents/config.json"; c=json.load(open(p));'
-                ' c["model_routing"]["models"]=json.loads(sys.argv[1]);'
-                ' f=open(p,"w"); json.dump(c,f,indent=2); f.write("\\n")')
-        print("Put your own model ids in it, or add it as it is from the project root:")
-        print(f"  python3 -I -c {shlex.quote(code)} {shlex.quote(json.dumps(models))}")
-    units = own.get("units") if isinstance(own.get("units"), dict) else {}
-    shipped = template.get("units") if isinstance(template.get("units"), dict) else {}
-    for unit, earlier in EARLIER_TIERS.items():
-        mine = units.get(unit)
-        new = shipped.get(unit, {}).get("tier") if isinstance(shipped.get(unit), dict) else None
-        if isinstance(mine, dict) and mine.get("tier") == earlier and new not in (None, earlier):
-            print(f"Notice: model_routing.units.{unit} keeps tier {earlier}, the earlier template"
-                  f" default; the template default is now {new} (#1357). The update changes"
-                  " no value: set it in .agents/config.json to follow.")
-PY
-)"
+  replayed routing_notice || exit $?
+  MODEL_ROUTING_NOTICE="$OUT_routing_notice"
 fi
 
 if [ "$DRY_RUN" = true ]; then
@@ -1539,40 +1094,12 @@ fi
 
 # The skills an update changes (#704): with no argument, one "<skill> <digest>" line per skill
 # under .agents/skills/, over each file's path and content; given those lines from before the
-# update, the name of each skill added, modified, or removed since, one per line.
-skill_changes() {
-  python3 -I - "${TARGET_DIR}/.agents/skills" "$@" << 'PY'
-import hashlib, os, sys
-
-root = sys.argv[1]
-now = {}
-if os.path.isdir(root):
-    for name in sorted(os.listdir(root)):
-        skill = os.path.join(root, name)
-        if not os.path.isdir(skill):
-            continue
-        digest = hashlib.sha256()
-        paths = sorted(os.path.join(folder, file)
-                       for folder, _, files in os.walk(skill) for file in files)
-        for path in paths:
-            with open(path, "rb") as f:
-                content = f.read()
-            digest.update(os.path.relpath(path, skill).encode() + b"\0")
-            digest.update(hashlib.sha256(content).digest())
-        now[name] = digest.hexdigest()
-if len(sys.argv) < 3:
-    for name, digest in now.items():
-        print(name, digest)
-    sys.exit(0)
-before = dict(line.rsplit(" ", 1) for line in sys.argv[2].splitlines() if line)
-for name in sorted(set(before) | set(now)):
-    if before.get(name) != now.get(name):
-        print(name)
-PY
-}
+# update, the name of each skill added, modified, or removed since, one per line: skill_changes
+# in scripts/lib/install_steps.py, read before the copies in the second phase.
 SKILLS_BEFORE=""
 if [ "$UPDATE_ONLY" = true ]; then
-  SKILLS_BEFORE="$(skill_changes)"
+  replayed skills_before || exit $?
+  SKILLS_BEFORE="$OUT_skills_before"
 fi
 
 for tree in "${TEMPLATE_TREES[@]}"; do
@@ -1601,7 +1128,7 @@ chmod +x "${TARGET_DIR}/scripts/install.sh" "${TARGET_DIR}/scripts/sync-claude-s
   "${TARGET_DIR}/scripts/release_notes.py" "${TARGET_DIR}/scripts/release_publish.py" \
   "${TARGET_DIR}/scripts/agent_records.py" "${TARGET_DIR}/scripts/triage_issue.py" \
   "${TARGET_DIR}/scripts/flow_metrics.py" "${TARGET_DIR}/scripts/owns_trace.py" \
-  "${TARGET_DIR}/scripts/ci_tools.sh"
+  "${TARGET_DIR}/scripts/ci_tools.sh" "${TARGET_DIR}/scripts/verify_merge.py"
 
 # Project-owned CI setup (template ADR 0009): a Rust workspace gets the Rust setup action once;
 # after that the file is the project's, and updates never touch it.
@@ -1675,136 +1202,21 @@ esac
 # is not fail-closed (a handler without "failClosed": true, or a matcher without each of the
 # template's tool names) the notice names it and the template's entry.
 GROK_HOOKS=".grok/hooks/policy.json"
+GROK_HOOKS_MERGE=n
 case " ${LISTED_RUNTIMES} " in
   *" grok "*)
     if [ -f "${TARGET_DIR}/${GROK_HOOKS}" ] && [ -f "${TEMPLATE_DIR}/${GROK_HOOKS}" ] \
         && no_link_in "$GROK_HOOKS"; then
-      GROK_HOOKS_RESULT="$(python3 -I - "${TEMPLATE_DIR}/${GROK_HOOKS}" \
-        "${TARGET_DIR}/${GROK_HOOKS}" << 'PY'
-import json, sys
-template_path, project_path = sys.argv[1:3]
-template = json.load(open(template_path, encoding="utf-8"))["hooks"]
-
-def commands(entries):
-    return {h.get("command") for e in entries if isinstance(e, dict)
-            for h in e.get("hooks", []) if isinstance(h, dict)}
-
-try:
-    project = json.load(open(project_path, encoding="utf-8"))
-    hooks = project["hooks"]
-    if not isinstance(hooks, dict) or not all(isinstance(v, list) for v in hooks.values()):
-        raise TypeError("hooks must map each event to a list")
-    if not all(isinstance(e, dict) and isinstance(e.get("hooks", []), list)
-               for entries in hooks.values() for e in entries):
-        raise TypeError("each entry must hold its handlers in a list")
-except (ValueError, KeyError, TypeError):
-    print("unreadable " + json.dumps(template))
-    sys.exit(0)
-
-# The command entry from #590 until #1177 made it fail closed on every tool that runs a command,
-# the file-tool entry from #1213 until #1384 added Delete and CallDynamicTool to its matcher,
-# and both ran the adapter from the workspace root until #1385 anchored them on
-# AGENTS_HOOK_ROOT, so that a launched role runs the main checkout's adapter. Each entry names
-# the commands it has run (ALIASES) and each earlier form with the change an update makes to
-# it; a project entry running any of those commands is the template's entry for the added
-# check below, so an edited one is never doubled.
-COMMAND = "python3 .agents/policy/adapter_grok.py"
-FILE_TOOLS = COMMAND + " file-tools"
-ANCHORED = 'python3 "${AGENTS_HOOK_ROOT:-.}/.agents/policy/adapter_grok.py"'
-ANCHORED_FILE_TOOLS = ANCHORED + " file-tools"
-FILE_MATCHER = ("Edit|Write|MultiEdit|NotebookEdit|search_replace|hashline_edit|write"
-                "|StrReplace|EditNotebook")
-
-def handler(command, closed=True):
-    return {"type": "command", "command": command, "timeout": 10,
-            **({"failClosed": True} if closed else {})}
-
-EARLIER = [
-    ("PreToolUse", (COMMAND, ANCHORED), [
-        ("failclosed", {"matcher": "Bash", "hooks": [handler(COMMAND, closed=False)]}),
-        ("anchored", {"matcher": "Bash|monitor|workflow|scheduler_create"
-                                 "|kill_command_or_subagent", "hooks": [handler(COMMAND)]})]),
-    ("PreToolUse", (FILE_TOOLS, ANCHORED_FILE_TOOLS), [
-        ("matcher", {"matcher": FILE_MATCHER, "hooks": [handler(FILE_TOOLS)]}),
-        ("anchored", {"matcher": FILE_MATCHER + "|Delete|CallDynamicTool",
-                      "hooks": [handler(FILE_TOOLS)]})]),
-]
-ALIASES = {command: aliases for _, aliases, _ in EARLIER for command in aliases}
-
-def same(entries):
-    return {ALIASES.get(command, command) for command in commands(entries)}
-
-def fail_closed(entry, new, aliases):
-    names = set(str(entry.get("matcher", "")).split("|"))
-    return (set(new.get("matcher", "").split("|")) <= names
-            and all(h.get("failClosed") is True for h in entry.get("hooks", [])
-                    if isinstance(h, dict) and h.get("command") in aliases))
-
-upgraded, edited = [], []
-for event, aliases, forms in EARLIER:
-    news = [e for e in template.get(event, []) if commands([e]) and commands([e]) <= set(aliases)]
-    if len(news) != 1:
-        continue
-    new, current = news[0], hooks.get(event, [])
-    for index, entry in enumerate(current):
-        own = sorted(commands([entry]) & set(aliases))
-        if not own or entry == new:
-            continue
-        kinds = [kind for kind, form in forms if form == entry]
-        if kinds:
-            current[index] = new
-            upgraded.append(f"{kinds[0]} {event} {new.get('matcher', '')}".strip())
-        elif not fail_closed(entry, new, aliases):
-            edited.append(f"the project's {event} entry running {own[0]} is its own and "
-                          f"stays as it is; give it the template's matcher and "
-                          f"\"failClosed\": true, as in {json.dumps(new)}")
-added = []
-for event, entries in template.items():
-    current = hooks.setdefault(event, [])
-    for entry in entries:
-        if not same([entry]) & same(current):
-            current.append(entry)
-            added.append(f"{event} {entry.get('matcher', '')}".strip())
-if added or upgraded:
-    with open(project_path, "w", encoding="utf-8") as f:
-        json.dump(project, f, indent=2)
-        f.write("\n")
-for entry in upgraded:
-    print("upgraded " + entry)
-if added:
-    print("added " + ", ".join(added))
-for notice in edited:
-    print("edited " + notice)
-PY
-)"
-      while IFS= read -r GROK_HOOKS_LINE; do
-        case "$GROK_HOOKS_LINE" in
-          "upgraded matcher "*) success "Updated in ${GROK_HOOKS}: ${GROK_HOOKS_LINE#upgraded matcher }, with" \
-            "the template's matcher (Grok Build runs it after /hooks-trust)." ;;
-          "upgraded failclosed "*) success "Updated in ${GROK_HOOKS}: ${GROK_HOOKS_LINE#upgraded failclosed }, with" \
-            "\"failClosed\": true, the template's form (Grok Build runs it after /hooks-trust)." ;;
-          "upgraded anchored "*) success "Updated in ${GROK_HOOKS}: ${GROK_HOOKS_LINE#upgraded anchored }, with" \
-            "the template's command, which runs the adapter under AGENTS_HOOK_ROOT when it is set" \
-            "(Grok Build runs it after /hooks-trust)." ;;
-          added*) success "Added to ${GROK_HOOKS}: ${GROK_HOOKS_LINE#added } (Grok Build runs it after /hooks-trust)." ;;
-          edited*) warn "${GROK_HOOKS}: ${GROK_HOOKS_LINE#edited }" ;;
-          unreadable*) warn "${GROK_HOOKS} cannot be read as Grok hooks and stays as it is. Its" \
-            "\"hooks\" should hold the template's entries: ${GROK_HOOKS_LINE#unreadable }" ;;
-        esac
-      done <<< "$GROK_HOOKS_RESULT"
+      GROK_HOOKS_MERGE=y
     fi
     ;;
 esac
 
-if [ "$STARTER_MAKEFILE" = true ]; then
-  cp "${TEMPLATE_DIR}/components/starter-makefile/Makefile" "${TARGET_DIR}/Makefile"
-  success "Installed a starter Makefile (lint and test targets; add your language's commands)."
-fi
-
 # .gitignore: the template owns only the marked block; every other line belongs to the project.
 # The block is replaced in place, so project rules after it keep overriding it; the check
-# after Step 4 stops on a project rule that hides a shipped file (#228).
-python3 -I - "${TARGET_DIR}/.gitignore" << 'PY'
+# after Step 4 stops on a project rule that hides a shipped file (#228). Run by the third phase
+# (scripts/lib/install_steps.py), as the config writer below is by the fourth.
+INSTALL_PY_GITIGNORE="$(cat << 'PY'
 import os, sys
 path = sys.argv[1]
 start = "# >>> agent-orchestration template >>>"
@@ -1845,113 +1257,86 @@ else:
 with open(path, "w", encoding="utf-8") as f:
     f.write(text)
 PY
+)"
+export INSTALL_PY_GITIGNORE
 
-# Optional project board sync (template ADR 0006): its files move from components/ into .github/.
+# Optional project board sync (template ADR 0006): its files move from components/ into .github/,
+# copied before the third phase writes the manifest that records them.
 if [ "$WITH_PROJECT_SYNC" = true ]; then
   mkdir -p "${TARGET_DIR}/.github/workflows" "${TARGET_DIR}/.github/scripts/tests"
-  # The schedule block comes from project_sync_schedule (#230) and the PR trigger's branch
-  # filter from integration_branch (#551); the rest ships as is.
-  python3 -I - "${SYNC_COMPONENT}/project-sync.yml" "${TARGET_DIR}/${SYNC_WORKFLOW}" \
-    "$PROJECT_SYNC_SCHEDULE" "$PROJECT_SYNC_BRANCH" << 'PY'
-import os, sys
-exec(os.environ["INSTALL_PY_HELPERS"])
-source, target, schedule, branch = sys.argv[1:5]
-text = open(source, encoding="utf-8").read()
-for block, name in (("  schedule:\n    - cron: '17 * * * *'\n", "default schedule block"),
-                    ("    branches: [dev, 'feat/sprint-*']\n", "default branch filter")):
-    if text.count(block) != 1:
-        sys.exit(f"Error: {source} must hold its {name} once.")
-with open(target, "w", encoding="utf-8") as f:
-    f.write(sync_workflow(text, schedule, branch))
-PY
   for pair in "${SYNC_FILES[@]}"; do
     cp "${SYNC_COMPONENT}/${pair#*=}" "${TARGET_DIR}/${pair%%=*}"
   done
+fi
+
+# A Grok rule the project wrote itself (GROK_RULE_OWN) is not recorded in the manifest, so the
+# next update keeps it too.
+NOT_RECORDED=""
+if [ "$GROK_RULE_OWN" = true ]; then
+  NOT_RECORDED="$GROK_RULE"
+fi
+
+# The third phase writes what Step 3 merges or generates: the Grok hooks, .gitignore, the sync
+# workflow, the template manifest, and .claude/settings.json, each played back below.
+run_phase files template="$TEMPLATE_DIR" target="$TARGET_DIR" grok_hooks="$GROK_HOOKS_MERGE" \
+  with_sync="$WITH_PROJECT_SYNC" schedule="$PROJECT_SYNC_SCHEDULE" \
+  branch="$PROJECT_SYNC_BRANCH" manifest_rel="$MANIFEST_REL" \
+  template_version="$TEMPLATE_VERSION" not_recorded="$NOT_RECORDED" || exit 1
+
+case " ${LISTED_RUNTIMES} " in
+  *" grok "*)
+    if [ "$GROK_HOOKS_MERGE" = y ]; then
+      replayed grok_hooks || exit $?
+      GROK_HOOKS_RESULT="$OUT_grok_hooks"
+      while IFS= read -r GROK_HOOKS_LINE; do
+        case "$GROK_HOOKS_LINE" in
+          "upgraded matcher "*) success "Updated in ${GROK_HOOKS}: ${GROK_HOOKS_LINE#upgraded matcher }, with" \
+            "the template's matcher (Grok Build runs it after /hooks-trust)." ;;
+          "upgraded failclosed "*) success "Updated in ${GROK_HOOKS}: ${GROK_HOOKS_LINE#upgraded failclosed }, with" \
+            "\"failClosed\": true, the template's form (Grok Build runs it after /hooks-trust)." ;;
+          "upgraded anchored "*) success "Updated in ${GROK_HOOKS}: ${GROK_HOOKS_LINE#upgraded anchored }, with" \
+            "the template's command, which runs the adapter under AGENTS_HOOK_ROOT when it is set" \
+            "(Grok Build runs it after /hooks-trust)." ;;
+          added*) success "Added to ${GROK_HOOKS}: ${GROK_HOOKS_LINE#added } (Grok Build runs it after /hooks-trust)." ;;
+          edited*) warn "${GROK_HOOKS}: ${GROK_HOOKS_LINE#edited }" ;;
+          unreadable*) warn "${GROK_HOOKS} cannot be read as Grok hooks and stays as it is. Its" \
+            "\"hooks\" should hold the template's entries: ${GROK_HOOKS_LINE#unreadable }" ;;
+        esac
+      done <<< "$GROK_HOOKS_RESULT"
+    fi
+    ;;
+esac
+
+if [ "$STARTER_MAKEFILE" = true ]; then
+  cp "${TEMPLATE_DIR}/components/starter-makefile/Makefile" "${TARGET_DIR}/Makefile"
+  success "Installed a starter Makefile (lint and test targets; add your language's commands)."
+fi
+
+replayed gitignore || exit $?
+
+if [ "$WITH_PROJECT_SYNC" = true ]; then
+  # The schedule block comes from project_sync_schedule (#230) and the PR trigger's branch
+  # filter from integration_branch (#551); the rest ships as is.
+  replayed sync_workflow || exit $?
   success "Installed the project board sync component."
 fi
 
 # The template manifest (#295): the version and a SHA-256 of each template-owned file just
 # installed, so the next update can tell a local edit from the shipped file.
-# A Grok rule the project wrote itself (GROK_RULE_OWN) is not recorded, so the next update keeps
-# it too.
-NOT_RECORDED=""
-if [ "$GROK_RULE_OWN" = true ]; then
-  NOT_RECORDED="$GROK_RULE"
-fi
-python3 -I - "$TARGET_DIR" "$MANIFEST_REL" "$TEMPLATE_VERSION" "$NOT_RECORDED" << 'PY'
-import hashlib, json, os, sys
-target, manifest_rel, version, unrecorded = sys.argv[1:5]
-files = {}
-for line in os.environ["PLANNED_FILES"].splitlines():
-    rel = line.split("\t")[0]
-    path = os.path.join(target, rel)
-    if os.path.isfile(path) and rel != unrecorded:
-        files[rel] = hashlib.sha256(open(path, "rb").read()).hexdigest()
-manifest = {
-    "_comment": "Written by scripts/install.sh: the SHA-256 of each template-owned file as "
-                "installed. An update reports a file whose hash differs as locally edited.",
-    "template_version": version,
-    "files": dict(sorted(files.items())),
-}
-with open(os.path.join(target, manifest_rel), "w", encoding="utf-8") as f:
-    json.dump(manifest, f, indent=2)
-    f.write("\n")
-PY
+replayed manifest || exit $?
 
 # .claude/settings.json may hold project customizations: merge template hooks and
-# permission rules into it instead of overwriting.
-python3 -I - "${TEMPLATE_DIR}/.claude/settings.json" "${TARGET_DIR}/.claude/settings.json" "$CONFIG_PATH" << 'PY'
-import json, os, sys
-template_path, target_path, config_path = sys.argv[1], sys.argv[2], sys.argv[3]
-template = json.load(open(template_path, encoding="utf-8"))
-target = json.load(open(target_path, encoding="utf-8")) if os.path.exists(target_path) else {}
-# Template rules the project exempted on purpose (template ADR 0009) are not added back.
-config = json.load(open(config_path, encoding="utf-8")) if os.path.exists(config_path) else {}
-exempted = set(config.get("permission_exemptions") or [])
-
-perms = target.setdefault("permissions", {})
-for kind, rules in template.get("permissions", {}).items():
-    existing = perms.setdefault(kind, [])
-    existing.extend(r for r in rules if r not in existing and r not in exempted)
-
-file_tools_cmd = 'python3 "$CLAUDE_PROJECT_DIR/.agents/policy/adapter_claude.py" file-tools'
-
-def merge_pipe_alternatives(current_matcher, template_matcher):
-    parts = [p for p in (current_matcher or "").split("|") if p]
-    for alt in (template_matcher or "").split("|"):
-        if alt and alt not in parts:
-            parts.append(alt)
-    return "|".join(parts)
-
-hooks = target.setdefault("hooks", {})
-for event, entries in template.get("hooks", {}).items():
-    current = hooks.setdefault(event, [])
-    known = {h.get("command") for e in current for h in e.get("hooks", []) if isinstance(h, dict)}
-    for entry in entries:
-        entry_cmds = [h["command"] for h in entry.get("hooks", [])]
-        if not any(cmd in known for cmd in entry_cmds):
-            current.append(entry)
-            known.update(entry_cmds)
-        elif event == "PreToolUse" and file_tools_cmd in entry_cmds:
-            for target_entry in current:
-                if any(isinstance(h, dict) and h.get("command") == file_tools_cmd
-                       for h in target_entry.get("hooks", [])):
-                    target_entry["matcher"] = merge_pipe_alternatives(
-                        target_entry.get("matcher", ""), entry.get("matcher", ""))
-
-# AI attribution is off by default (AGENTS.md §8); keep a project's own value if it set one.
-if "attribution" in template:
-    target.setdefault("attribution", template["attribution"])
-# Worktrees branch from the current branch, so implementers start from the sprint branch
-# (template v0.8.0); keep a project's own value if it set one.
-if "worktree" in template:
-    target.setdefault("worktree", template["worktree"])
-
-os.makedirs(os.path.dirname(target_path), exist_ok=True)
-with open(target_path, "w", encoding="utf-8") as f:
-    json.dump(target, f, indent=2)
-    f.write("\n")
-PY
+# permission rules into it instead of overwriting. A rule listed in permission_exemptions is
+# removed from permissions.deny and permissions.ask, one line each (#1607).
+replayed settings || exit $?
+while IFS= read -r SETTINGS_LINE; do
+  case "$SETTINGS_LINE" in
+    "removed deny "*) success "Removed from .claude/settings.json permissions.deny:" \
+      "${SETTINGS_LINE#removed deny } (listed in permission_exemptions)." ;;
+    "removed ask "*) success "Removed from .claude/settings.json permissions.ask:" \
+      "${SETTINGS_LINE#removed ask } (listed in permission_exemptions)." ;;
+  esac
+done <<< "$OUT_settings"
 
 "${TARGET_DIR}/scripts/sync-claude-skills.sh" --root "$TARGET_DIR"
 
@@ -1977,27 +1362,18 @@ if [ "$VERSION_FILE_ACTION" = remove ]; then
 elif [ "$VERSION_FILE_ACTION" = keep ]; then
   info "Kept VERSION: ${VERSION_FILE_REASON}"
 fi
-# The retired template files and the Cursor files (#1391), planned in Step 2 before the
-# manifest was rewritten; after the sync run, so nothing that run writes is judged.
-if [ -n "$RETIRED_PLAN" ]; then
-  RETIRED_DONE="$(RETIRED_PLAN="$RETIRED_PLAN" retired_files apply)"
-  retired_messages "Removed" "Kept" "$RETIRED_DONE"
-fi
-
-success "Template files installed."
+# The rest of Step 3 is played back from the fourth phase, which starts after the config
+# writer of Step 4 below is defined: the retired files, then Step 4 and its checks.
 
 # ─── Step 4: Write .agents/config.json ───────────────────────────────────────
-echo ""
-info "Writing .agents/config.json..."
-
 # Values pass through the environment and are serialized by json.dump, so quotes and
 # backslashes in commands cannot corrupt the file. Existing keys (forbidden_patterns,
-# git_scopes, custom keys) are preserved.
+# git_scopes, custom keys) are preserved. The fourth phase runs this writer.
 export PROJECT_NAME PROJECT_PREFIX GITHUB_REPO GITHUB_PROJECT TEST_CMD COVERAGE_CMD \
   COVERAGE_THRESHOLD LINT_CMD INT_TEST_CMD VRAM_LIMIT STOP_GATE TEMPLATE_VERSION PROJECT_NUMBER \
   FRESH_CONFIG MIGRATED_JSON PROTECTED_PATHS_JSON PROTECTED_PATHS_REPORT RETIRED_PATTERN_NOTICE \
   RETIRED_RUNNER_NOTICE RUNTIME
-python3 -I - "$CONFIG_PATH" << 'PY'
+INSTALL_PY_CONFIG="$(cat << 'PY'
 import json, os, sys
 path = sys.argv[1]
 config = json.load(open(path, encoding="utf-8"))
@@ -2041,6 +1417,8 @@ if env["FRESH_CONFIG"] == "true":
     config["release_publishing"] = "manual"
     # The template's own review_commands (pr_checks.py --local) are not the project's.
     config["review_commands"] = []
+    # And the template's own sprint-head cleanup in CI (#1703): a project opts in itself.
+    config["remote_cleanup"] = "per_pr"
 for retired in ("_placeholders", "safe_recovery_prefixes"):
     config.pop(retired, None)
 # One release standard (#456, template ADR 0041): the tag message is the milestone title, so
@@ -2172,61 +1550,46 @@ with open(path, "w", encoding="utf-8") as f:
     json.dump(config, f, indent=2)
     f.write("\n")
 PY
-
-python3 -I -m json.tool "$CONFIG_PATH" > /dev/null
-success ".agents/config.json written and validated."
-info "Delivery mode: $(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["delivery_mode"])' "$CONFIG_PATH") (template ADR 0008). Edit delivery_mode, require_signed_commits, max_pr_lines, pr_size_exclude, and pr_size_moves in .agents/config.json to change them."
+)"
+export INSTALL_PY_CONFIG
 
 # No shipped file may be ignored in the project (#228): git would keep it out of CI and of agent
 # worktrees. Shipped files are the template's files under the paths it installs that the target
 # holds byte for byte, plus the two it writes in place. It runs after Step 4, so it covers
 # .agents/config.json and a stop never leaves the template's own config behind.
+GIT_TARGET=n
 if git -C "$TARGET_DIR" rev-parse --is-inside-work-tree > /dev/null 2>&1; then
-  python3 -I - "$TEMPLATE_DIR" "$TARGET_DIR" << 'PY'
-import os, subprocess, sys
-template, target = sys.argv[1], sys.argv[2]
-roots = [".agents", ".claude", ".github", "scripts", "AGENTS.md", "CLAUDE.md", "GEMINI.md"]
-listed = subprocess.run(["git", "-C", template, "ls-files", "-z", "--", *roots],
-                        capture_output=True, check=False)
-if listed.returncode == 0:
-    candidates = [p for p in listed.stdout.decode().split("\0") if p]
-else:
-    candidates = []
-    for root in roots:
-        if os.path.isfile(os.path.join(template, root)):
-            candidates.append(root)
-        for folder, _, files in os.walk(os.path.join(template, root)):
-            candidates += [os.path.relpath(os.path.join(folder, f), template) for f in files]
+  GIT_TARGET=y
+fi
 
-def same(rel):
-    mine, theirs = os.path.join(template, rel), os.path.join(target, rel)
-    if not os.path.isfile(theirs) or os.path.islink(theirs):
-        return False
-    with open(mine, "rb") as a, open(theirs, "rb") as b:
-        return a.read() == b.read()
+# The fourth phase: the retired files, the config writer above, its JSON check and delivery
+# mode, the ignored-files check, and the skills an update changed, each played back below.
+run_phase finish template="$TEMPLATE_DIR" target="$TARGET_DIR" manifest_rel="$MANIFEST_REL" \
+  retired_plan="$RETIRED_PLAN" git="$GIT_TARGET" update="$UPDATE_ONLY" \
+  skills_before="$SKILLS_BEFORE" || exit 1
 
-shipped = [p for p in candidates if os.path.isfile(os.path.join(template, p)) and same(p)]
-shipped += [p for p in (".agents/config.json", ".claude/settings.json")
-            if p not in shipped and os.path.isfile(os.path.join(target, p))]
+# The retired template files and the Cursor files (#1391), planned in Step 2 before the
+# manifest was rewritten; after the sync run, so nothing that run writes is judged.
+if [ -n "$RETIRED_PLAN" ]; then
+  replayed retired_apply || exit $?
+  RETIRED_DONE="$OUT_retired_apply"
+  retired_messages "Removed" "Kept" "$RETIRED_DONE"
+fi
 
-def check_ignore(paths, *args):
-    result = subprocess.run(["git", "-C", target, "check-ignore", *args, "--stdin", "-z"],
-                            input="\0".join(paths).encode(), capture_output=True, check=False)
-    if result.returncode not in (0, 1):
-        sys.exit(f"Error: git check-ignore failed: {result.stderr.decode().strip()}")
-    return [f for f in result.stdout.decode().split("\0") if f]
+success "Template files installed."
 
-ignored = check_ignore(shipped)
-if ignored:
-    # -v names the rule; run it on the ignored paths only (it also reports negations).
-    fields = check_ignore(ignored, "-v")
-    lines = [f"  {fields[i + 3]}  ({fields[i]}:{fields[i + 1]}:{fields[i + 2]})"
-             for i in range(0, len(fields), 4)]
-    sys.exit("Error: the project's ignore rules hide these shipped template files, so git would "
-             "keep them out of CI and agent worktrees:\n" + "\n".join(lines) + "\n"
-             "Remove or narrow those rules (or add a negation after them), then run the "
-             "installer again.")
-PY
+echo ""
+info "Writing .agents/config.json..."
+printf '%s' "$OUT_config"
+replayed config || exit $?
+
+replayed json_check || exit $?
+success ".agents/config.json written and validated."
+replayed delivery_mode
+info "Delivery mode: ${OUT_delivery_mode} (template ADR 0008). Edit delivery_mode, require_signed_commits, max_pr_lines, pr_size_exclude, and pr_size_moves in .agents/config.json to change them."
+
+if [ "$GIT_TARGET" = y ]; then
+  replayed ignored || exit $?
 else
   info "Skipped the ignored-files check: ${TARGET_DIR} is not a git repository."
 fi
@@ -2349,7 +1712,8 @@ if [ -n "$MODEL_ROUTING_NOTICE" ]; then
 fi
 # The skills the update changed, last, so the agent that ran it reloads them (#704).
 if [ "$UPDATE_ONLY" = true ]; then
-  CHANGED_SKILLS="$(skill_changes "$SKILLS_BEFORE")"
+  replayed skills_after || exit $?
+  CHANGED_SKILLS="$OUT_skills_after"
   if [ -n "$CHANGED_SKILLS" ]; then
     echo ""
     echo "Skills this update changed:"
