@@ -21,8 +21,10 @@
 # the caller sets EOA_GIT_SHA, the commit of the image, which the harness records in each run's
 # versions.json and refuses to run without, and may set EOA_RUN_PREFIX (the prefix of the run
 # ids, one per execution, shared by its shards), EOA_HARNESS_ROOT (default /tmp/eoa-harness,
-# a fresh directory per shard) and EOA_MATRIX_FILE (default /app/experiments/matrix.yaml; or
-# `--file /dev/stdin` with the file on standard input).
+# a fresh directory per shard). The matrix file is the image's, /app/experiments/matrix.yaml,
+# so `allinone matrix smoke` needs no file. EOA_MATRIX_FILE or `--file` names another one, for
+# a matrix that is not committed; the harness records the file it read and its SHA-256 in each
+# run's versions.json (matrix_file, matrix_sha256), so such a result shows it.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
