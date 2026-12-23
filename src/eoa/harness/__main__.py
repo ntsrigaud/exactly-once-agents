@@ -8,14 +8,15 @@
 - `list <name> [--shard i/n] [--cell ...]` prints the run ids the same `matrix` command would
   run, one per line, and runs nothing.
 - `show <name>` prints the matrix as one JSON line: the `file` read and its `sha256`, then
-  `name`, `runs`, `shards`, `cells`, `total_runs` and `expect_duplicates`.
+  `name`, `runs`, `shards`, `cells`, `total_runs` and `expect`.
 
 Options and their environment: `--file` (`EOA_MATRIX_FILE`; default `experiments/matrix.yaml`
 beside `src/`, which is the image's own file, `/app/experiments/matrix.yaml`), `--prefix`
 (`EOA_RUN_PREFIX`; default the UTC time the command starts, so each execution has a prefix of
 its own) and `--root` (`EOA_HARNESS_ROOT`; default `/tmp/eoa-harness`), under which the run
-directories are `experiments/runs/<run_id>/`. The `matrix` command also needs `EOA_GIT_SHA` and
-`EOA_LAUNCHER` (`eoa.harness.run.versions`) and the stack's addresses (`eoa.harness.stack`).
+directories are `experiments/runs/<run_id>/`. The `matrix` command also needs `EOA_GIT_SHA`,
+`EOA_IMAGE_ID` and `EOA_LAUNCHER` (`eoa.harness.run.versions`) and the stack's addresses
+(`eoa.harness.stack`).
 
 **The matrix a result came from.** Without `--file` and `EOA_MATRIX_FILE` the matrix is the
 image's, so the image fixes it. An override stays possible, for a matrix that is not committed,
@@ -25,10 +26,16 @@ parsed, to the `versions.json` of every run. A run whose `matrix_file` is not
 `/app/experiments/matrix.yaml`, or whose digest is not the one `show` prints in its image, did
 not come from its image's matrix.
 
-Exit status: 0 on success; 1 when a run is off its cell's expectation, each on a line starting
-with `UNEXPECTED`; 2 when the command could not be carried out, with the reason on stderr. A
-shard is checked whole before its first run: an unknown matrix or cell, a shard that would be
-empty and a missing `EOA_GIT_SHA` end the command with 2 before the stack is reached.
+Exit status: 0 on success. 1 when a run is off its cell's expectation, each on a line starting
+with `UNEXPECTED`, or ended with `run_failed`, each on a line starting with `FAILED`, in any
+matrix; every run of the shard was made and aggregated, and 1 means nothing else. 2 when the
+command could not be carried out, with the reason on stderr: a wrong argument, a missing
+`EOA_GIT_SHA` or `EOA_IMAGE_ID`, a stack that cannot be reached, a run that could not be made,
+which a step past its deadline is. 70 on an error of the harness itself, any exception it does
+not expect, with its traceback on stderr: Python's own status for one is 1, which would read as
+a run off its expectation. A shard is checked whole before its first run: an unknown matrix or
+cell, a shard that would be empty and a missing commit or image id end the command with 2
+before the stack is reached.
 
 `list` and `show` need the standard library alone: the modules that reach the stack are
 imported by the `matrix` command only.
@@ -40,6 +47,7 @@ import argparse
 import json
 import os
 import sys
+import traceback
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -59,6 +67,11 @@ if TYPE_CHECKING:
 Connect = Callable[[Mapping[str, str]], "ClosableStack"]
 
 HARNESS_ROOT = "/tmp/eoa-harness"
+# The exit statuses, beside 0: a run off its expectation or failed; a command that could not be
+# carried out; an error of the harness itself (EX_SOFTWARE of sysexits.h).
+EXIT_OFF = 1
+EXIT_REFUSED = 2
+EXIT_INTERNAL = 70
 
 
 def matrix_file(env: Mapping[str, str]) -> Path:
@@ -164,8 +177,8 @@ def _show(args: argparse.Namespace, env: Mapping[str, str]) -> int:
                 "shards": matrix.shards,
                 "cells": [cell.label for cell in matrix.cells],
                 "total_runs": matrix.runs * len(matrix.cells),
-                "expect_duplicates": {
-                    cell.label: count for cell, count in matrix.expect_duplicates.items()
+                "expect": {
+                    cell.label: expected.to_json() for cell, expected in matrix.expect.items()
                 },
             }
         )
@@ -192,7 +205,12 @@ def main(
         return _show(args, env)
     except (ValueError, OSError, HarnessError) as error:
         print(f"eoa.harness: {error}", file=sys.stderr)
-        return 2
+        return EXIT_REFUSED
+    except Exception as error:
+        # The last handler: a defect of the harness is never status 1.
+        traceback.print_exc(file=sys.stderr)
+        print(f"eoa.harness: internal error: {error!r}", file=sys.stderr)
+        return EXIT_INTERNAL
 
 
 if __name__ == "__main__":
