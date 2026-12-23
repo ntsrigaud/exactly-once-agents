@@ -559,6 +559,15 @@ class MatrixRole(AppTree):
         # The role gives the harness no file: the image's own matrix file is its default.
         self.assertIn("/app/experiments/matrix.yaml", header)
 
+    def test_the_header_says_which_run_directories_are_results(self):
+        # For whoever copies the runs out of the role's root (ticket 3.3, #75, under
+        # all-in-one; the Makefile under Compose): only a run directory with its verdict.
+        text = ENTRYPOINT.read_text(encoding="utf-8").split("set -euo pipefail")[0]
+        role = text.split("#   matrix <name> ")[1].split("#   versions ")[0]
+        role = re.sub(r"\s*\n#\s*", " ", role)
+        self.assertIn("only the run directories that hold a verdict.json are results", role)
+        self.assertIn("a prefix is used once", role)
+
     def test_matrix_names_no_matrix_file_of_its_own(self):
         result, calls = self.run_role("matrix", "smoke")
         self.assertEqual(result.returncode, 0, result.stderr)
