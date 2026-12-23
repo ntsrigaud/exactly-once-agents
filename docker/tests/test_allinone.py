@@ -70,6 +70,14 @@ class AllInOne(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIn(name, header)
 
+    def test_the_header_names_the_images_matrix_file_as_the_default(self):
+        # `allinone matrix smoke` alone runs: the image carries the file, and nothing asks the
+        # caller for it on standard input.
+        header = self.text.split("set -euo pipefail")[0]
+        self.assertIn("/app/experiments/matrix.yaml", header)
+        self.assertNotIn("/dev/stdin", header)
+        self.assertIn("matrix_sha256", header)
+
     def test_the_launcher_sets_none_of_the_harness_variables(self):
         body = self.text.split("set -euo pipefail")[1]
         self.assertNotRegex(body, r"EOA_(GIT_SHA|RUN_PREFIX|HARNESS_ROOT|MATRIX_FILE)")
