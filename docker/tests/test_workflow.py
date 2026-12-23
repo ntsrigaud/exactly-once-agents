@@ -201,6 +201,96 @@ class EoaWorkflow(unittest.TestCase):
         self.assertNotRegex(run, r"\|\|\s*true|--cap-add|--privileged|--security-opt")
         self.assertIn("arm64", steps[0]["if"])
 
+    def image_steps(self):
+        jobs = self.jobs_named("image")
+        self.assertEqual(len(jobs), 1, "one image job, a matrix over the two Linux classes")
+        return next(iter(jobs.values()))["steps"]
+
+    def image_step(self, pattern):
+        steps = [step for step in self.image_steps() if re.search(pattern, step.get("run", ""))]
+        self.assertEqual(len(steps), 1, pattern)
+        return steps[0]
+
+    def test_the_smoke_matrix_runs_in_allinone_on_the_gb10_after_the_integration_tier(self):
+        # Ticket 3.3, AC1 (#75): the harness's `smoke` matrix (experiments/matrix.yaml, five
+        # cells with an expectation each) runs on every PR under the all-in-one launcher,
+        # hardened as the integration tier and after it. The harness ends with 1 on a run off
+        # its cell's expectation, so the step fails on it as long as nothing swallows the
+        # status; the step is bounded under five minutes.
+        steps = self.allinone_steps("matrix smoke")
+        self.assertEqual(len(steps), 1)
+        smoke = steps[0]
+        run = smoke["run"]
+        self.assertIn("set -euo pipefail", run)
+        self.assertRegex(run, r"sudo buildah run --isolation chroot --storage-driver vfs "
+                              r"--user 10001:10001\b")
+        self.assertRegex(run, r"/app/docker/entrypoint\.sh allinone matrix smoke\s*$")
+        self.assertNotRegex(run, r"\|\|\s*(true|:)\b|set \+e|--cap-add|--privileged"
+                                 r"|--security-opt")
+        self.assertNotIn("continue-on-error", smoke)
+        self.assertIn("arm64", smoke["if"])
+        self.assertNotIn("always()", smoke["if"])
+        self.assertLess(smoke["timeout-minutes"], 5)
+        steps = self.image_steps()
+        self.assertGreater(steps.index(smoke), steps.index(self.allinone_steps("it")[0]))
+        # The harness refuses to run without the commit and the image id (allinone.sh).
+        self.assertIn('EOA_GIT_SHA="${GITHUB_SHA}"', run)
+        self.assertIn('EOA_IMAGE_ID="${EOA_IMAGE_ID}"', run)
+        # A cluster directory and a harness root of its own: the working container keeps
+        # what the steps before left.
+        clusters = re.findall(r"EOA_ALLINONE_DIR=(\S+)", "\n".join(
+            step.get("run", "") for step in steps))
+        self.assertEqual(len(clusters), len(set(clusters)), clusters)
+        self.assertRegex(run, r"\bEOA_ALLINONE_DIR=/tmp/eoa-allinone-smoke\b")
+        self.assertRegex(run, r"\bEOA_HARNESS_ROOT=/tmp/eoa-harness-smoke\b")
+
+    def test_the_image_id_is_read_from_buildah_and_checked_before_the_smoke_matrix(self):
+        # The harness records EOA_IMAGE_ID as `sha256:` and 64 hexadecimal digits and refuses
+        # another form. The step that reads it from buildah fails by itself on another form,
+        # naming what buildah printed, before any run is made.
+        step = self.image_step(r"FromImageID")
+        run = step["run"]
+        self.assertIn("set -euo pipefail", run)
+        self.assertIn("sudo buildah inspect --storage-driver vfs --type image "
+                      "--format '{{.FromImageID}}' \"${IMAGE}\"", run)
+        self.assertIn("^sha256:[0-9a-f]{64}$", run)
+        self.assertRegex(run, r"::error::[^\n]*\n\s*exit 1\b")
+        self.assertIn('echo "EOA_IMAGE_ID=${image_id}" >> "${GITHUB_ENV}"', run)
+        self.assertIn("arm64", step["if"])
+        steps = self.image_steps()
+        self.assertLess(steps.index(step), steps.index(self.allinone_steps("matrix smoke")[0]))
+
+    def test_the_smoke_runs_and_aggregate_are_uploaded_whatever_the_outcome(self):
+        # Ticket 3.3, AC1: the run directories and the aggregate the harness wrote leave the
+        # working container as a tar stream (no bind mount) and are uploaded as one artifact,
+        # named with the matrix, the commit and the architecture, also when the smoke step
+        # failed: a red run is the one whose directories are read.
+        steps = self.image_steps()
+        smoke = self.allinone_steps("matrix smoke")[0]
+        collect = self.image_step(r"\btar -C /tmp/eoa-harness-smoke/experiments/runs -cf - \.")
+        self.assertIn("set -euo pipefail", collect["run"])
+        self.assertRegex(collect["run"], r"sudo buildah run --isolation chroot --storage-driver "
+                                         r"vfs --user 10001:10001\b")
+        self.assertRegex(collect["run"], r'\| tar -C "\$\{RUNNER_TEMP\}/smoke" -xf -')
+        uploads = [step for step in steps
+                   if step.get("uses", "").startswith("actions/upload-artifact@")]
+        self.assertEqual(len(uploads), 1)
+        upload = uploads[0]
+        self.assertEqual(upload["with"]["name"], "smoke-${{ github.sha }}-${{ matrix.arch }}")
+        self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/smoke")
+        self.assertEqual(upload["with"]["if-no-files-found"], "error")
+        for step in (collect, upload):
+            with self.subTest(step=step["name"]):
+                self.assertIn("always()", step["if"])
+                self.assertIn("arm64", step["if"])
+                self.assertIn("steps.smoke.conclusion != 'skipped'", step["if"])
+                self.assertNotIn("continue-on-error", step)
+        self.assertEqual(smoke["id"], "smoke")
+        positions = [steps.index(step) for step in (smoke, collect, upload)]
+        self.assertEqual(positions, sorted(positions))
+        self.assertNotRegex(scripts({"steps": steps}),
+                            r"buildah[^\n]*(--volume\b|--mount\b|\s-v\s)")
+
     def test_no_job_runs_compose(self):
         # Ticket 2b.3, AC2 (#50; ADR 0011): no runner class of ADR 0004 can run Docker
         # Compose, so the Compose launcher stays a local run (`make it`) and no job pretends
