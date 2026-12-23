@@ -32,8 +32,60 @@
 # that carries the tag when the stack starts, after `image` built it, so it names the image of
 # this tree also when the tree has uncommitted changes, which the commit alone would misname.
 # A failing inspect fails the start: the stack never runs without the id.
-EOA_TAG ?= $(shell git rev-parse --short=12 HEAD)
-EOA_GIT_SHA ?= $(shell git rev-parse HEAD)
+#
+# The commit is read from the checkout, never taken from the caller: EOA_GIT_SHA is the commit
+# of HEAD and EOA_TAG its first 12 digits, whatever the environment holds (`override`, so not
+# even `make -e` changes it). A value given to make that names another commit is refused, with
+# make's status 2 and before anything runs, for every target the commit names (COMMIT_TARGETS):
+# EOA_GIT_SHA from the environment or the command line, and EOA_TAG from the environment, where
+# a variable a shell still exports would otherwise misname every result. The other targets are
+# never refused, so `it-down` and the gates run whatever the shell exports. EOA_TAG on the
+# command line stays (`make it EOA_TAG=mine`): typed with the command, it names the local image
+# and claims nothing, since each result carries the image's id, compared with the stack below.
+# Without a checkout (a source archive, a job without git) only the caller knows the commit:
+# EOA_GIT_SHA is then required, as 40 hexadecimal digits, and is the tag unless EOA_TAG is set.
+# The values are read with $(value), so make never expands what the environment holds.
+COMMIT_TARGETS := image image-check unit check it-up it matrix cell
+GIT_HEAD := $(shell git rev-parse HEAD 2>/dev/null)
+COMMIT_GIVEN := $(value EOA_GIT_SHA)
+TAG_GIVEN := $(value EOA_TAG)
+COMMIT_REFUSED :=
+ifneq ($(GIT_HEAD),)
+GIT_TAG := $(shell git rev-parse --short=12 HEAD 2>/dev/null)
+ifneq ($(origin EOA_GIT_SHA),undefined)
+ifneq ($(COMMIT_GIVEN),$(GIT_HEAD))
+COMMIT_REFUSED := EOA_GIT_SHA=$(COMMIT_GIVEN) from the $(origin EOA_GIT_SHA) is not the commit of this checkout, $(GIT_HEAD): unset it, the Makefile reads the commit from the checkout
+endif
+endif
+ifneq ($(findstring environment,$(origin EOA_TAG)),)
+ifneq ($(TAG_GIVEN),$(GIT_TAG))
+COMMIT_REFUSED := EOA_TAG=$(TAG_GIVEN) from the environment is not the tag of this checkout's commit, $(GIT_TAG): unset it, or name another tag on the command line of make
+endif
+endif
+override EOA_GIT_SHA := $(GIT_HEAD)
+ifneq ($(origin EOA_TAG),command line)
+override EOA_TAG := $(GIT_TAG)
+endif
+else
+# Hexadecimal digits alone are safe to hand to a shell, which counts them.
+COMMIT_NOT_HEX := $(subst 0,,$(subst 1,,$(subst 2,,$(subst 3,,$(subst 4,,$(subst 5,,$(subst 6,,$(subst 7,,$(subst 8,,$(subst 9,,$(subst a,,$(subst b,,$(subst c,,$(subst d,,$(subst e,,$(subst f,,$(COMMIT_GIVEN)))))))))))))))))
+COMMIT_LENGTH :=
+ifeq ($(words $(COMMIT_GIVEN))$(COMMIT_NOT_HEX),1)
+COMMIT_LENGTH := $(strip $(shell printf '%s' $(COMMIT_GIVEN) | wc -c))
+endif
+ifeq ($(COMMIT_LENGTH),40)
+override EOA_GIT_SHA := $(COMMIT_GIVEN)
+else
+override EOA_GIT_SHA :=
+COMMIT_REFUSED := there is no git checkout here to read the commit from: EOA_GIT_SHA must name it, as 40 hexadecimal digits
+endif
+EOA_TAG ?= $(EOA_GIT_SHA)
+endif
+ifneq ($(COMMIT_REFUSED),)
+ifneq ($(filter $(COMMIT_TARGETS),$(MAKECMDGOALS)),)
+$(error $(COMMIT_REFUSED))
+endif
+endif
 IT_ID ?= local
 IT_PROJECT = eoa-it-$(IT_ID)
 COMPOSE = EOA_GIT_SHA=$(EOA_GIT_SHA) EOA_TAG=$(EOA_TAG) docker compose -p $(IT_PROJECT) -f deploy/compose.yaml
