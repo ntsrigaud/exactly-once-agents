@@ -16,13 +16,14 @@ order of the axes, with the columns of `COLUMNS`:
 - The median and the maximum of `recovery_ms`, over the runs that crashed (empty when none
   did), and of `run_ms`, in milliseconds with 3 decimals.
 
-A run directory without a `verdict.json` raises `ValueError` naming it, as does a directory
-with no run directory at all: an aggregate never silently covers fewer runs than were made.
-Nor does it cover more: a run directory whose `config.json` is not the configuration of the run
-the directory is named after (a copied directory) raises, and so does a run id seen twice (a
-link to a run directory), so no run is counted twice. A `verdict.json` that is not a verdict,
-an event of another run, and any file that is empty or damaged (`eoa.checker.files`) raise
-`ValueError` naming the file. ADR 0008 records these rules. This module imports no psycopg.
+A run directory without a `verdict.json` raises `InputError` (a `ValueError`,
+`eoa.checker.files`) naming it, as does a directory with no run directory at all: an aggregate
+never silently covers fewer runs than were made. Nor does it cover more: a run directory whose
+`config.json` is not the configuration of the run the directory is named after (a copied
+directory) raises, and so does a run id seen twice (a link to a run directory), so no run is
+counted twice. A `verdict.json` that is not a verdict, an event of another run, and any file
+that is empty or damaged raise `InputError` naming the file. ADR 0008 records these rules. This
+module imports no psycopg.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from eoa.checker.files import read_object
+from eoa.checker.files import InputError, read_object
 from eoa.checker.stats import wilson
 from eoa.checker.verdict import read_config, read_events
 from eoa.services.contract import DURABILITIES, FAULTS, FIXES, WORKLOADS, RunConfig, Verdict
@@ -83,14 +84,16 @@ def cell_label(cell: Cell) -> str:
 def read_run(run_dir: Path) -> Run:
     path = run_dir / "verdict.json"
     if not path.is_file():
-        raise ValueError(f"run directory {run_dir} has no verdict.json")
+        raise InputError(f"run directory {run_dir} has no verdict.json")
     data = read_object(path, "the run's verdict")
     try:
         verdict = Verdict.from_json(data)
         # The cell's mean divides the duplicates: a count no float holds cannot be summarised.
         float(verdict.duplicates)
-    except (TypeError, ValueError, OverflowError) as error:
-        raise ValueError(f"{path} is not a verdict: {error}") from error
+    except (TypeError, ValueError, OverflowError, RecursionError) as error:
+        # `RecursionError`: the `repr` of a value nested just under the depth the decoder reads,
+        # in the message of the contract's error.
+        raise InputError(f"{path} is not a verdict: {error}") from error
     config = read_config(run_dir)
     failed = any(event.name == "run_failed" for event in read_events(run_dir, config.run_id))
     return Run(config=config, verdict=verdict, failed=failed)
@@ -138,7 +141,7 @@ def aggregate(runs: Path) -> list[dict[str, str]]:
         config = run.config
         first = seen.get(config.run_id)
         if first is not None:
-            raise ValueError(
+            raise InputError(
                 f"run {config.run_id!r} is listed twice under {runs}, as {first.name} and as"
                 f" {run_dir.name}: a run is counted once"
             )
@@ -146,7 +149,7 @@ def aggregate(runs: Path) -> list[dict[str, str]]:
         cell = (config.workload, config.durability, config.fix, config.fault)
         cells.setdefault(cell, []).append(run)
     if not cells:
-        raise ValueError(f"{runs} holds no run directory")
+        raise InputError(f"{runs} holds no run directory")
     return [cell_row(cell, cells[cell]) for cell in sorted(cells, key=cell_order)]
 
 
