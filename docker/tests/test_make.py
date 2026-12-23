@@ -189,18 +189,48 @@ class MatrixTargets(unittest.TestCase):
 
     def test_the_runs_are_copied_out_of_the_runner_as_an_archive(self):
         # The runner's /tmp is a tmpfs, which `docker cp` cannot read: tar writes the run
-        # directories and the aggregate to a file of the host, unpacked under the execution's
-        # own directory, experiments/runs/<prefix>/.
+        # directories and the aggregate to a file of the host. The execution's own directory is
+        # experiments/runs/<prefix>/.
         text = recipe("matrix")
         self.assertIn(" exec -T runner tar -C /tmp/eoa-harness/experiments/runs -cf - . >", text)
         self.assertIn('out="experiments/runs/$prefix"; ', text)
-        self.assertIn('tar -C "$out" -xf ', text)
         self.assertIn('out="/elsewhere/$prefix"; ', recipe("matrix", "RUNS_OUT=/elsewhere"))
+
+    def test_the_archive_is_unpacked_into_a_directory_of_this_shard_alone(self):
+        # Never into the execution's directory, which its shards share (PR #93, review of
+        # 6382e1f, finding 1): a fresh directory beside it, on the same file system, so each
+        # run directory then moves whole, by one rename.
+        text = recipe("matrix", "SHARD=3/8")
+        self.assertIn('stage="$(mktemp -d "experiments/runs/$prefix.unplaced-3of8.XXXXXX")" && '
+                      'tar -C "$stage" -xf "$archive"', text)
+        self.assertNotIn('tar -C "$out"', text)
+        self.assertEqual(text.count(" -xf "), 1, text)
+
+    def test_nothing_under_the_prefix_is_overwritten(self):
+        # Every name of the shard is looked for among the results and among the incomplete
+        # runs before anything moves; one that is there ends the copy with 4, which the
+        # recipe turns into status 3 whatever the harness's own status was.
+        text = recipe("matrix")
+        self.assertIn('for there in "$out/$name" "$out.incomplete/$name"; do '
+                      'if [ -e "$there" ]; then taken=1; ', text)
+        self.assertRegex(text, r'if \[ \$taken -ne 0 \]; then .*return 4; fi; moved=0; ')
+        self.assertIn("4) status=3 ;; ", text)
+        self.assertLess(text.index("return 4; fi; "), text.index(' mv "$item" '))
+        # The check and the moves of one shard are one turn: no other copy under the prefix
+        # moves anything between them.
+        self.assertIn('turn="$out.lock"; ', text)
+        self.assertLess(text.index('until mkdir "$turn"; do '), text.index("for there in "))
+        self.assertLess(text.index(' mv "$item" '), text.index('rmdir "$turn" || moved=1; '))
+        self.assertIn("-ge 30 ]; then ", text)
+        self.assertIn("-ge 5 ]; then ", recipe("matrix", "COPY_TURN_WAIT=5"))
 
     def test_a_run_directory_without_a_verdict_is_moved_out_of_the_results(self):
         text = recipe("matrix")
-        self.assertIn('[ ! -f "$run/verdict.json" ]', text)
-        self.assertIn('mv "$out/$name" "$out.incomplete/$name"', text)
+        self.assertIn('if [ -d "$item" ] && [ ! -f "$item/verdict.json" ]; then '
+                      'dest="$out.incomplete"; ', text)
+        self.assertIn('mv "$item" "$dest/$name" || moved=1; ', text)
+        # Only what this shard unpacked is ever classified.
+        self.assertNotRegex(text, r'for \w+ in "\$out"')
 
     def test_the_recipe_never_ends_with_status_1_of_its_own(self):
         # Status 1 is the harness's alone: a run off its expectation, or failed. What the recipe
@@ -209,7 +239,7 @@ class MatrixTargets(unittest.TestCase):
         self.assertNotRegex(text, r"exit 1\b")
         self.assertNotRegex(text, r"status=1\b")
         self.assertIn("--wait-timeout 180; } || status=3; ", text)
-        self.assertIn("[ $status -ne 0 ] || status=3; }", text)
+        self.assertIn("[ $status -ne 0 ] || status=3 ;; esac; ", text)
         self.assertRegex(text, r"remains\" \|\| exit 3; exit \$status")
 
 
