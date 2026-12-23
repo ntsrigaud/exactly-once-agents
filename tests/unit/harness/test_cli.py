@@ -235,6 +235,74 @@ def test_an_internal_error_midway_closes_the_stack(
     assert stack.closed
 
 
+INTERNAL = [ValueError("a defect of the harness"), OSError("a defect of the harness")]
+
+
+@pytest.mark.parametrize("error", INTERNAL, ids=lambda error: type(error).__name__)
+def test_a_value_or_os_error_that_is_not_bad_input_is_status_70_with_its_traceback(
+    harness: Cli, capsys: pytest.CaptureFixture[str], error: Exception
+) -> None:
+    # Status 2 says the command's input was wrong (#97, AC3). Past the arguments, the
+    # environment and the matrix file, an error of these two types is a defect like any other:
+    # the stack and the runs raise `HarnessError` for what they expect.
+    def connect(env: Mapping[str, str]) -> FakeStack:
+        raise error
+
+    assert harness("matrix", "smoke", connect=connect) == 70
+    err = capsys.readouterr().err
+    assert "Traceback (most recent call last)" in err
+    assert f"{type(error).__name__}: a defect of the harness" in err
+    assert err.splitlines()[-1].startswith("eoa.harness: internal error")
+
+
+@pytest.mark.parametrize("error", INTERNAL, ids=lambda error: type(error).__name__)
+def test_a_value_or_os_error_midway_through_a_shard_is_status_70_and_closes_the_stack(
+    harness: Cli,
+    stack: FakeStack,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: Exception,
+) -> None:
+    def state(run_id: str) -> Mapping[str, object]:
+        raise error
+
+    monkeypatch.setattr(stack, "state", state)
+    assert harness("matrix", "smoke") == 70
+    assert "Traceback (most recent call last)" in capsys.readouterr().err
+    assert stack.closed
+
+
+@pytest.mark.parametrize("command", ["matrix", "list", "show"])
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        # A matrix file that is a `ValueError` to read, and one that is an `OSError`.
+        (b"\xff\xfe matrices:\n", "is not UTF-8"),
+        (b"matrices:\n  smoke: 5\n", "matrix 'smoke'"),
+        (None, "matrix.yaml"),
+    ],
+)
+def test_a_matrix_file_that_cannot_be_read_stays_status_2_without_a_traceback(
+    harness: Cli,
+    matrix_file: Path,
+    stack: FakeStack,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    content: bytes | None,
+    reason: str,
+) -> None:
+    if content is None:
+        matrix_file.unlink()
+    else:
+        matrix_file.write_bytes(content)
+    assert harness(command, "smoke") == 2
+    err = capsys.readouterr().err
+    assert err.startswith("eoa.harness: ")
+    assert reason in err
+    assert "Traceback" not in err
+    assert stack.calls == []
+
+
 def test_the_statuses_are_documented_with_the_command(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
         cli.main(["--help"], env={})
