@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import csv
 import io
+import os
 import re
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +20,9 @@ import pytest
 from harness_fakes import GIT_SHA, FakeStack
 
 from eoa.checker.aggregate import COLUMNS, aggregate
+from eoa.checker.files import InputError
 from eoa.harness import HarnessError
+from eoa.harness import shard as shard_module
 from eoa.harness.matrix import Cell, Expectation, Matrix, Shard
 from eoa.harness.shard import run_shard
 from eoa.services import contract
@@ -329,6 +333,71 @@ def test_a_run_that_cannot_be_made_stops_the_shard_without_an_aggregate(tmp_path
         shard_of(tmp_path, stack)
     assert len(stack.ran) == 1
     assert not list((tmp_path / contract.RUNS_ROOT).glob("*.csv"))
+
+
+def test_an_aggregate_that_cannot_be_written_stops_the_shard_naming_it(
+    tmp_path: Path, stack: FakeStack, disk_full: Callable[[str], None]
+) -> None:
+    # A full disk is no defect of the harness: the shard could not be run (#97).
+    disk_full("-cells-1of1.csv")
+    with pytest.raises(HarnessError) as caught:
+        shard_of(tmp_path, stack)
+    assert str(tmp_path / contract.RUNS_ROOT / "p1-cells-1of1.csv") in str(caught.value)
+    assert "cannot be written" in str(caught.value)
+
+
+def test_a_runs_directory_that_cannot_be_made_stops_the_shard_before_any_run(
+    tmp_path: Path, stack: FakeStack
+) -> None:
+    # The runs directory is a regular file: no user, root included, makes a directory under it.
+    (tmp_path / contract.RUNS_ROOT).parent.mkdir(parents=True)
+    (tmp_path / contract.RUNS_ROOT).write_text("", encoding="utf-8")
+    with pytest.raises(HarnessError, match="cannot be created") as caught:
+        shard_of(tmp_path, stack)
+    assert str(tmp_path / contract.RUNS_ROOT) in str(caught.value)
+    assert stack.calls == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root lists a directory without permission")
+def test_a_runs_directory_that_cannot_be_listed_stops_the_shard_before_any_run(
+    tmp_path: Path, stack: FakeStack
+) -> None:
+    runs = tmp_path / contract.RUNS_ROOT
+    runs.mkdir(parents=True)
+    runs.chmod(0o000)
+    try:
+        with pytest.raises(HarnessError, match="cannot be read") as caught:
+            shard_of(tmp_path, stack)
+    finally:
+        runs.chmod(0o755)
+    assert str(runs) in str(caught.value)
+    assert stack.calls == []
+
+
+@pytest.mark.parametrize("defect", [ValueError("a defect"), KeyError("a defect")])
+def test_a_defect_of_the_checker_is_not_an_aggregate_the_checker_cannot_write(
+    tmp_path: Path, stack: FakeStack, monkeypatch: pytest.MonkeyPatch, defect: Exception
+) -> None:
+    # Only `InputError` is the checker's "this input is wrong"; any other `ValueError` of its
+    # logic reaches the command line's last handler, status 70 (#97, AC3 and AC5).
+    def write_cells(runs: Path, out: Path) -> None:
+        raise defect
+
+    monkeypatch.setattr(shard_module, "write_cells", write_cells)
+    with pytest.raises(type(defect)) as caught:
+        shard_of(tmp_path, stack)
+    assert caught.value is defect
+
+
+def test_runs_the_checker_refuses_are_an_aggregate_the_checker_cannot_write(
+    tmp_path: Path, stack: FakeStack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def write_cells(runs: Path, out: Path) -> None:
+        raise InputError(f"{runs} holds no run directory")
+
+    monkeypatch.setattr(shard_module, "write_cells", write_cells)
+    with pytest.raises(HarnessError, match=r"cannot aggregate .* holds no run directory"):
+        shard_of(tmp_path, stack)
 
 
 def test_more_shards_than_runs_stop_the_shard(tmp_path: Path, stack: FakeStack) -> None:
