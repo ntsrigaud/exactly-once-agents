@@ -27,7 +27,11 @@
 #                       --file or EOA_MATRIX_FILE names another; each run records which. Ends
 #                       with 1 when a run is off its cell's expectation or ended run_failed,
 #                       with 2 when the shard could not be run, with 70 on an error of the
-#                       harness itself
+#                       harness itself. Whoever copies the runs out of the role's root
+#                       (the Makefile under Compose, the caller under all-in-one): only the
+#                       run directories that hold a verdict.json are results, one without
+#                       it is a run the shard did not finish; and a prefix is used once,
+#                       nothing copied over what an earlier execution left (allinone.sh)
 #   versions            print /etc/eoa/versions.json
 #   check               ruff on src and tests, its format check on them (a file ruff would
 #                       reformat fails, ticket 2b.1), then mypy on src/eoa (pyproject.toml
