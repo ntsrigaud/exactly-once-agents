@@ -460,28 +460,72 @@ def _distribution(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
-def test_this_file_imports_only_the_standard_library_and_declared_dependencies() -> None:
-    """AC2 (#49): an import that only arrives through another package is not declared."""
+def _declared() -> set[str]:
+    """The distributions `pyproject.toml` declares: the dependencies and the `dev` group."""
     project = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
     requirements = [*project["project"]["dependencies"], *project["dependency-groups"]["dev"]]
-    declared = {
+    return {
         _distribution(name)
         for requirement in requirements
         for name in re.findall(r"^[A-Za-z0-9._-]+", requirement)
     }
+
+
+def _imported_modules(source: str) -> set[str]:
+    """The modules `source` imports."""
     imported: set[str] = set()
-    for node in ast.walk(ast.parse(Path(__file__).read_text(encoding="utf-8"))):
+    for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
             imported.update(alias.name.split(".")[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             imported.add((node.module or "").split(".")[0])
-    assert {"langgraph", "psycopg", "pytest"} <= imported
-    undeclared = {
-        name
-        for name in imported
+    return imported
+
+
+def _undeclared(source: str, declared: set[str]) -> dict[str, str]:
+    """Each module `source` imports from a distribution not in `declared`, with that one."""
+    return {
+        name: _distribution(name)
+        for name in _imported_modules(source)
         if name not in sys.stdlib_module_names and _distribution(name) not in declared
     }
-    assert undeclared == set()
+
+
+def test_this_file_imports_only_the_standard_library_and_declared_dependencies() -> None:
+    """AC2 (#49): an import that only arrives through another package is not declared."""
+    if not HAVE_LANGGRAPH:
+        pytest.skip("langgraph or psycopg is not installed")
+    source = Path(__file__).read_text(encoding="utf-8")
+    assert {
+        "langgraph.checkpoint.postgres",
+        "langgraph.graph",
+        "psycopg",
+        "pytest",
+    } <= _imported_modules(source)
+    assert _undeclared(source, _declared()) == {}
+
+
+def test_the_import_check_compares_full_module_paths() -> None:
+    """#99, AC3: a distribution that shares a declared one's namespace is not declared by it.
+
+    `langgraph-checkpoint` and `langgraph-prebuilt` arrive through `langgraph` and put their
+    modules under its name; `pyproject.toml` declares neither.
+    """
+    if not HAVE_LANGGRAPH:
+        pytest.skip("langgraph or psycopg is not installed")
+    source = (
+        "import json\n"
+        "import langgraph.prebuilt\n"
+        "from langgraph.checkpoint.base import BaseCheckpointSaver\n"
+        "from langgraph.checkpoint.postgres import PostgresSaver\n"
+        "from langgraph.graph import START\n"
+        "import no_such_distribution.module\n"
+    )
+    assert _undeclared(source, _declared()) == {
+        "langgraph.checkpoint.base": "langgraph-checkpoint",
+        "langgraph.prebuilt": "langgraph-prebuilt",
+        "no_such_distribution.module": "",
+    }
 
 
 def test_every_suppression_in_this_file_gives_its_reason() -> None:
