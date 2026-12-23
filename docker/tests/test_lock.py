@@ -24,8 +24,28 @@ PINS = {
 RELEASED_HEADING = re.compile(r"^## \[(\d+\.\d+\.\d+)\] - \d{4}-\d{2}-\d{2}$", re.MULTILINE)
 
 
+# Every line that opens a version section, whatever its form: a level-two heading whose text
+# starts with a bracket. Each must be `## [Unreleased]` or a released heading.
+VERSION_HEADING = re.compile(r"^[ \t]*##[ \t]*\[.*$", re.MULTILINE)
+UNRELEASED_HEADING = "## [Unreleased]"
+
+
 def newest_release(changelog):
-    """The version of the newest released heading of `changelog`, the text of CHANGELOG.md."""
+    """The version of the newest released heading of `changelog`, the text of CHANGELOG.md.
+
+    Fails on a version heading that is neither `## [Unreleased]` nor of the released form: read
+    past, it would leave an older release to be compared in its place.
+    """
+    unread = [
+        heading
+        for heading in VERSION_HEADING.findall(changelog)
+        if heading != UNRELEASED_HEADING and not RELEASED_HEADING.fullmatch(heading)
+    ]
+    if unread:
+        raise AssertionError(
+            "CHANGELOG.md has a version heading that is neither `## [Unreleased]` nor "
+            f"`## [X.Y.Z] - YYYY-MM-DD`: {', '.join(map(repr, unread))}"
+        )
     released = RELEASED_HEADING.search(changelog)
     if released is None:
         raise AssertionError("CHANGELOG.md has no released heading `## [X.Y.Z] - YYYY-MM-DD`")
