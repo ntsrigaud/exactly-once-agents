@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from harness_fakes import GIT_SHA, IMAGE_VERSIONS, FakeStack
+from harness_fakes import GIT_SHA, IMAGE_ID, IMAGE_VERSIONS, FakeStack
 
 from eoa.checker.verdict import judge, read_ledger
 from eoa.harness import HarnessError, run
@@ -108,6 +108,26 @@ def test_the_verdict_file_is_the_checkers(tmp_path: Path, stack: FakeStack) -> N
     crashed = run.run_one(config("p1-w1-sync-none-T4-s000", fault="T4"), tmp_path, stack, VERSIONS)
     assert (crashed.verdict.duplicates, crashed.verdict.restarts) == (1, 1)
     assert crashed.verdict.belief_mismatch is True
+
+
+def test_a_result_names_the_tool_whose_effect_is_duplicated(
+    tmp_path: Path, stack: FakeStack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The verdict counts duplicates over both tools (ADR 0005, Section 6); the result also
+    # says of which tool, so an expectation of a duplicate charge is not met by a second email.
+    clean = run.run_one(config(), tmp_path, stack, VERSIONS)
+    assert clean.duplicated == {}
+    crashed = run.run_one(config("p1-w1-sync-none-T4-s000", fault="T4"), tmp_path, stack, VERSIONS)
+    assert crashed.duplicated == {"payments.charge": 1}
+    ledger = stack.ledger
+    monkeypatch.setattr(
+        stack,
+        "ledger",
+        lambda run_id: [*ledger(run_id), stack._effect("email", run_id, 600)],
+    )
+    both = run.run_one(config("p1-w1-sync-none-T4-s001", fault="T4"), tmp_path, stack, VERSIONS)
+    assert both.duplicated == {"payments.charge": 1, "email.send": 1}
+    assert both.verdict.duplicates == 2
 
 
 def test_the_steps_run_in_the_order_of_the_protocol(tmp_path: Path, stack: FakeStack) -> None:
@@ -216,15 +236,56 @@ def test_versions_are_the_images_plus_the_launcher_the_host_and_the_commit(
     assert isinstance(found["host"], str) and found["host"]
     assert isinstance(found["arch"], str) and found["arch"]
     assert isinstance(found["kernel"], str) and found["kernel"]
-    assert "image_id" not in found
+    assert found["image_id"] == IMAGE_ID
+    # The fields the harness adds to the image's, as ADR 0005, Section 5 names them; the command
+    # line adds the last two (test_cli.py).
+    assert set(found) == set(IMAGE_VERSIONS) | set(run.VERSION_FIELDS[:-2])
+    assert run.VERSION_FIELDS == (
+        "launcher",
+        "host",
+        "arch",
+        "kernel",
+        "git_sha",
+        "image_id",
+        "matrix_file",
+        "matrix_sha256",
+    )
 
 
-def test_versions_record_the_image_id_when_the_launcher_gives_it(
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        "",
+        "unknown",
+        "8da10a247c54",
+        "sha256:abc",
+        "a" * 64,
+        "sha256:" + "A" * 64,
+        "sha256:" + "a" * 63,
+        "sha256:" + "a" * 65,
+        "sha512:" + "a" * 64,
+        "eoa-app:9a9aa5d3559b",
+    ],
+)
+def test_the_image_id_must_be_set(
+    env: dict[str, str], image_versions: Path, value: str | None
+) -> None:
+    # The story of ticket 3.2: every result is tied to a commit and an image digest. Without
+    # the digest no run starts, as without the commit: a result without one cannot be made.
+    if value is None:
+        del env["EOA_IMAGE_ID"]
+    else:
+        env["EOA_IMAGE_ID"] = value
+    with pytest.raises(HarnessError, match="EOA_IMAGE_ID"):
+        run.versions(env, image_versions)
+
+
+def test_the_image_id_is_recorded_as_the_launcher_gave_it(
     env: dict[str, str], image_versions: Path
 ) -> None:
-    found = run.versions({**env, "EOA_IMAGE_ID": "sha256:abc"}, image_versions)
-    assert found["image_id"] == "sha256:abc"
-    assert "image_id" not in run.versions({**env, "EOA_IMAGE_ID": ""}, image_versions)
+    other = "sha256:" + "0123456789abcdef" * 4
+    assert run.versions({**env, "EOA_IMAGE_ID": other}, image_versions)["image_id"] == other
 
 
 @pytest.mark.parametrize("value", [None, "", "unknown", "2B36CBC", "2b36cb", "g" * 40, "a" * 41])
