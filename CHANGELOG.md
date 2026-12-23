@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-23
+
 ### Highlights
 
 The first release measures the problem: an agent that crashes between a payment and its checkpoint charges twice, and every run is judged against the ledgers.
