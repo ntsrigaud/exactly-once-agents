@@ -121,12 +121,11 @@ class TableTest(unittest.TestCase):
         self.assertNotIn("#1392 rewrites the README", text)
 
     def test_the_readme_grok_row_names_each_script_the_hook_file_runs(self):
-        # #1274 AC1 and AC2: the row names every script `.grok/hooks/policy.json` runs. An
-        # installed project has no README.md of the template: the check returns, not skips, so
-        # the shipped skip count of tests/test_shipped_files.py holds.
-        # Local fix until ntsrigaud/skills#1604 ships: an installed project has a README.md of its
-        # own, so read the README only in a template checkout (INSTALLER_SKIP is False there).
-        if INSTALLER_SKIP or not ((REPO_ROOT / "README.md").is_file() and (REPO_ROOT / GROK_HOOKS).is_file()):
+        # #1274 AC1 and AC2: the row names every script `.grok/hooks/policy.json` runs. Only a
+        # template checkout has the template's README.md; an installed project keeps its own
+        # (#1618). The check returns, not skips, so the shipped skip count of
+        # tests/test_shipped_files.py holds.
+        if INSTALLER_SKIP or not (REPO_ROOT / GROK_HOOKS).is_file():
             return
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
         [row] = [line for line in readme.splitlines() if line.startswith("| Grok Build | ")]
