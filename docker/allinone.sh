@@ -18,10 +18,23 @@
 # Environment: EOA_ALLINONE_DIR (default /tmp/eoa-allinone, must not exist yet),
 # EOA_ALLINONE_PGPORT (default 5432), EOA_PAYMENTS_PORT and EOA_EMAIL_PORT (default 8001 and
 # 8002, ADR 0005). The role gets this script's environment and its standard input. For `matrix`
-# the caller sets EOA_GIT_SHA, the commit of the image, which the harness records in each run's
-# versions.json and refuses to run without, and may set EOA_RUN_PREFIX (the prefix of the run
-# ids, one per execution, shared by its shards), EOA_HARNESS_ROOT (default /tmp/eoa-harness,
-# a fresh directory per shard). The matrix file is the image's, /app/experiments/matrix.yaml,
+# the caller sets EOA_GIT_SHA, the commit of the image, and EOA_IMAGE_ID, the id of the image
+# this container runs: the harness records both in each run's versions.json (git_sha, image_id)
+# and refuses to run without either, since an image holds no git checkout and cannot know its
+# own digest. This script sets neither.
+#   EOA_IMAGE_ID is `sha256:` and 64 hexadecimal digits. With Docker it is what
+#     docker image inspect --format '{{.Id}}' <image>
+#   prints for the image the container is started from. With buildah (the Paddock jobs, ticket
+#   3.3, #75), it is `sha256:` before the 64 digits of the built image's id, which
+#     sudo buildah inspect --storage-driver vfs --type image --format '{{.FromImageID}}' <image>
+#   is expected to print: to be verified by ticket 3.3 on the GB10 runner, not established
+#   here. The harness refuses any other form, so a wrong one stops the run and is never recorded.
+# The caller may set EOA_RUN_PREFIX (the prefix of the run ids, one per execution, shared by
+# its shards) and EOA_HARNESS_ROOT (default /tmp/eoa-harness, a fresh directory per shard); it
+# copies the shard's run directories and aggregate out of EOA_HARNESS_ROOT/experiments/runs.
+# The harness ends with 0; 1 when a run is off its cell's expectation or ended run_failed; 2
+# when the shard could not be run; 70 on an error of its own.
+# The matrix file is the image's, /app/experiments/matrix.yaml,
 # so `allinone matrix smoke` needs no file. EOA_MATRIX_FILE or `--file` names another one, for
 # a matrix that is not committed; the harness records the file it read and its SHA-256 in each
 # run's versions.json (matrix_file, matrix_sha256), so such a result shows it.
