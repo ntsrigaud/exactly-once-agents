@@ -70,6 +70,17 @@ FAKE_GH = textwrap.dedent('''\
         sys.exit("gh: Resource not accessible by integration (HTTP 403)")
     if response == "hang":
         time.sleep(float(os.environ["FAKE_GH_HANG"]))
+    if response == "rate limited":
+        # The header block gh prints with --include (#1620): its status line ends in \\n.
+        print("HTTP/2.0 403 Forbidden\\nRetry-After: 45\\r\\nX-Ratelimit-Remaining: 0\\r\\n\\r\\n"
+              '{"message":"API rate limit exceeded for user ID 1."}', end="")
+        sys.exit("gh: API rate limit exceeded for user ID 1. (HTTP 403)")
+    if isinstance(response, dict) and "etag" in response:
+        etag = response.pop("etag")
+        if "If-None-Match: " + etag in args:
+            print("HTTP/2.0 304 Not Modified\\nEtag: " + etag + "\\r\\n\\r\\n", end="")
+            sys.exit("gh: HTTP 304")
+        print("HTTP/2.0 200 OK\\nEtag: " + etag + "\\r\\n\\r\\n", end="")
     if isinstance(response, str):
         print(response)
     elif isinstance(response, list):
@@ -197,16 +208,18 @@ class TipStatusCase(unittest.TestCase):
     def scenario(self, scenario):
         (self.tmp / "scenario.json").write_text(json.dumps(scenario))
 
-    def tip(self, scenario, *args, branch=BRANCH, gh_timeout=GH_BOUND):
+    def tip(self, scenario, *args, branch=BRANCH, gh_timeout=GH_BOUND, rand=0.5):
         """Run main() in process with a fake clock: (exit code, stdout, stderr, FakeTime). Each
-        `gh` call ends within `gh_timeout` seconds, so no test waits on a call that hangs."""
+        `gh` call ends within `gh_timeout` seconds, so no test waits on a call that hangs.
+        `rand` feeds the jitter: 0.5 is none."""
         self.scenario(scenario)
         helper, fake = load_helper(), FakeTime()
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.dict(os.environ, self.env, clear=True), \
                 mock.patch.object(helper.pr_wait, "GH_TIMEOUT", gh_timeout), \
                 redirect_stdout(out), redirect_stderr(err):
-            code = helper.main([branch, *args], sleep=fake.sleep, clock=fake.clock)
+            code = helper.main([branch, *args], sleep=fake.sleep, clock=fake.clock,
+                               rand=lambda: rand)
         return code, out.getvalue(), err.getvalue(), fake
 
     def assert_hung_gh_ends_within_its_bound(self, scenario):
@@ -1020,8 +1033,71 @@ class WaitTest(TipStatusCase):
         code, out, _, fake = self.tip(green(checks=[checks(check(status="in_progress"))]),
                                       "--timeout", "50", "--interval", "20")
         self.assertEqual(code, 2, out)
-        self.assertEqual(fake.sleeps, [20, 20, 10])
+        self.assertEqual(fake.sleeps, [20, 30])  # nothing changed: the wait grew by half
         self.assertIn("PENDING", out)
+
+
+class AdaptivePollTest(TipStatusCase):
+    """#1620 AC3: 20 s, half again per poll that changed nothing up to 120 s, +-20% jitter, and
+    20 s again on any change."""
+
+    PENDING = checks(check(status="in_progress"), check(SETTINGS, check_id=2))
+    QUEUED = checks(check(status="queued"), check(SETTINGS, check_id=2, status="in_progress"))
+
+    def test_an_unchanged_poll_grows_the_wait_by_half_up_to_120_s(self):
+        code, _, _, fake = self.tip(green(checks=[self.PENDING]), "--timeout", "570")
+        self.assertEqual(code, 2)
+        self.assertEqual(fake.sleeps[:6], [20, 30, 45, 67.5, 101.25, 120])
+        self.assertEqual(sum(fake.sleeps), 570)
+
+    def test_a_change_returns_the_wait_to_20_s(self):
+        code, _, _, fake = self.tip(green(checks=[self.QUEUED, self.QUEUED, self.PENDING,
+                                                  self.PENDING, checks(check(), check(
+                                                      SETTINGS, check_id=2))]),
+                                    "--timeout", "570")
+        self.assertEqual(code, 0)
+        self.assertEqual(fake.sleeps, [20, 30, 20, 30])
+
+    def test_the_wait_carries_20_percent_of_jitter(self):
+        for rand, first in ((0.0, 16), (1.0, 24)):
+            with self.subTest(rand=rand):
+                self.log.write_text("")
+                _, _, _, fake = self.tip(green(checks=[self.PENDING, checks(
+                    check(), check(SETTINGS, check_id=2))]), "--timeout", "60", rand=rand)
+                self.assertEqual(fake.sleeps, [first])
+
+
+class HelperTest(TipStatusCase):
+    """#1620 AC1, AC2 and AC4: every read goes through scripts/lib/commands.py."""
+
+    def test_every_read_runs_through_the_helper(self):
+        self.assertEqual(self.tip(green())[0], 0)
+        self.assertNotIn("subprocess", HELPER.read_text(encoding="utf-8"))
+        for call in self.calls():  # a REST read runs with the helper's --include
+            self.assertEqual(call["args"][:2], ["api", "--include"])
+
+    def test_the_second_read_of_the_ref_in_a_poll_sends_its_etag(self):
+        code, out, err, _ = self.tip(green(ref=[dict(ref(), etag='W/"r1"')]))
+        self.assertEqual(code, 0, out + err)
+        reads = [call["args"] for call in self.calls() if call["kind"] == "ref"]
+        self.assertEqual(len(reads), 2)
+        self.assertNotIn("-H", reads[0])
+        self.assertEqual(reads[1][2:4], ["-H", 'If-None-Match: W/"r1"'])
+
+    def test_a_limit_within_the_timeout_is_waited_out(self):
+        code, out, _, fake = self.tip(green(ref=["rate limited", ref()]), "--timeout", "60")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(fake.sleeps, [45])  # Retry-After
+
+    def test_a_limit_past_the_timeout_exits_4_naming_the_wait(self):
+        for args in ((), ("--timeout", "30")):
+            with self.subTest(args=args):
+                self.log.write_text("")
+                code, out, err, fake = self.tip(green(ref=["rate limited"]), *args)
+                self.assertEqual(code, 4, out + err)
+                self.assertEqual(out.splitlines()[-1], "RATE LIMITED: retry after 45 s")
+                self.assertEqual(fake.sleeps, [])
+                self.assertNotIn("Error", err)
 
 
 class UsageTest(TipStatusCase):
