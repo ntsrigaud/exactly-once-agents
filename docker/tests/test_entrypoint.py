@@ -72,8 +72,11 @@ class AppTree(unittest.TestCase):
         self.entrypoint = self.app / "docker" / "entrypoint.sh"
         shutil.copy2(ENTRYPOINT, self.entrypoint)
         self.log = self.root / "python.log"
-        self.env = dict(os.environ, PATH=f"{self.bin_dir}{os.pathsep}{os.environ['PATH']}",
-                        STUB_LOG=str(self.log))
+        self.env = dict(
+            os.environ,
+            PATH=f"{self.bin_dir}{os.pathsep}{os.environ['PATH']}",
+            STUB_LOG=str(self.log),
+        )
 
     def declare_not_yet_present(self, suites):
         """Rewrites the copy's one declaration line, as a later ticket would edit the script."""
@@ -90,7 +93,10 @@ class AppTree(unittest.TestCase):
     def run_role(self, *args, **env):
         result = subprocess.run(
             ["bash", str(self.entrypoint), *args],
-            capture_output=True, text=True, env=dict(self.env, **env), check=False,
+            capture_output=True,
+            text=True,
+            env=dict(self.env, **env),
+            check=False,
             cwd=self.root,
         )
         calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
@@ -126,8 +132,10 @@ class CheckRole(AppTree):
         self.assertEqual(calls, self.expected())
 
 
-@unittest.skipIf(importlib.util.find_spec("ruff") is None,
-                 "ruff is absent from this interpreter: the native CI jobs run these")
+@unittest.skipIf(
+    importlib.util.find_spec("ruff") is None,
+    "ruff is absent from this interpreter: the native CI jobs run these",
+)
 class RealRuff(AppTree):
     """The `check` role with the real ruff, under the project's pyproject.toml: a file that
     passes `ruff check` but that ruff would reformat fails the role (ticket 2b.1, AC1). mypy is
@@ -138,8 +146,10 @@ class RealRuff(AppTree):
 
     def setUp(self):
         super().setUp()
-        self.stub_python('#!/bin/sh\ncase "$*" in\n  "-m mypy"*) exit 0 ;;\nesac\n'
-                         f'exec "{sys.executable}" "$@"\n')
+        self.stub_python(
+            '#!/bin/sh\ncase "$*" in\n  "-m mypy"*) exit 0 ;;\nesac\n'
+            f'exec "{sys.executable}" "$@"\n'
+        )
         shutil.copy2(PYPROJECT, self.app / "pyproject.toml")
         self.write("src/eoa/__init__.py", self.FORMATTED)
 
@@ -186,9 +196,14 @@ class UnitRole(AppTree):
         self.suite("property")
         result, calls = self.run_role("unit", "-x", "-q")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, [f"{self.app}|-m pytest tests/unit {COV} -x -q",
-                                 f"{self.app}|-m pytest tests/property {COV} -x -q",
-                                 f"{self.app}|{REPORT}"])
+        self.assertEqual(
+            calls,
+            [
+                f"{self.app}|-m pytest tests/unit {COV} -x -q",
+                f"{self.app}|-m pytest tests/property {COV} -x -q",
+                f"{self.app}|{REPORT}",
+            ],
+        )
 
     def test_unit_fails_when_a_suite_fails_and_still_runs_the_other_and_the_report(self):
         self.declare_not_yet_present("")
@@ -257,10 +272,10 @@ class UnitRole(AppTree):
         self.assertEqual(declared, ['    not_yet_present="tests/property"'])
 
 
-@unittest.skipIf(importlib.util.find_spec("pytest") is None
-                 or importlib.util.find_spec("pytest_cov") is None,
-                 "pytest or pytest-cov is absent from this interpreter: the native CI jobs run "
-                 "these")
+@unittest.skipIf(
+    importlib.util.find_spec("pytest") is None or importlib.util.find_spec("pytest_cov") is None,
+    "pytest or pytest-cov is absent from this interpreter: the native CI jobs run these",
+)
 class RealPytest(AppTree):
     """The `unit` role with the real pytest and pytest-cov, under the project's pyproject.toml:
     what pytest's exit codes and the coverage report make of each tree."""
@@ -287,8 +302,11 @@ class RealPytest(AppTree):
         path.write_text(text, encoding="utf-8")
 
     def write_test(self, relative, calls):
-        self.write(relative, "from eoa import covered\n\n\ndef test_ok():\n"
-                             + "".join(f"    covered({flag})\n" for flag in calls))
+        self.write(
+            relative,
+            "from eoa import covered\n\n\ndef test_ok():\n"
+            + "".join(f"    covered({flag})\n" for flag in calls),
+        )
 
     def test_a_passing_unit_suite_with_full_coverage_passes_without_a_property_suite(self):
         self.write_test("tests/unit/test_ok.py", [True, False])
@@ -424,8 +442,11 @@ class CoverageConfiguration(unittest.TestCase):
         for path in self.coverage["run"].get("omit", []):
             with self.subTest(path=path):
                 self.assertTrue((ROOT / path).is_file(), path)
-                found = [index for index, line in enumerate(lines)
-                         if line.strip().startswith(f'"{path}"')]
+                found = [
+                    index
+                    for index, line in enumerate(lines)
+                    if line.strip().startswith(f'"{path}"')
+                ]
                 self.assertEqual(len(found), 1, path)
                 self.assertRegex(lines[found[0] - 1].strip(), r"^# \S")
 
@@ -493,8 +514,7 @@ class RunnerRole(AppTree):
 
     def test_runner_runs_its_command_with_its_arguments(self):
         self.stub_python(STUB)
-        result, calls = self.run_role("runner", "python", "-m", "eoa.runtime.agent_host",
-                                      "health")
+        result, calls = self.run_role("runner", "python", "-m", "eoa.runtime.agent_host", "health")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, ["-m eoa.runtime.agent_host health"])
 
@@ -598,7 +618,10 @@ class ItRole(unittest.TestCase):
     def run_it(self, **env):
         result = subprocess.run(
             ["bash", str(self.entrypoint), "it"],
-            capture_output=True, text=True, env=dict(self.env, **env), check=False,
+            capture_output=True,
+            text=True,
+            env=dict(self.env, **env),
+            check=False,
         )
         calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
         return result, calls
@@ -628,8 +651,9 @@ class ItRole(unittest.TestCase):
         self.with_tests()
         result, calls = self.run_it(EOA_PG_DSN=DSN)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, [f"{self.app}/docker/hello.py",
-                                 f"-m pytest {self.app}/tests/integration"])
+        self.assertEqual(
+            calls, [f"{self.app}/docker/hello.py", f"-m pytest {self.app}/tests/integration"]
+        )
 
 
 if __name__ == "__main__":
