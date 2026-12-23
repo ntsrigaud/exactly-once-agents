@@ -8,14 +8,30 @@ here are stand-ins; the Postgres readers need libpq and run in
 
 from __future__ import annotations
 
+import io
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
-from eoa.harness import StackError
-from eoa.harness.stack import RUN_BOUND_S, LiveStack
+from eoa.harness import HarnessError, StackError
+from eoa.harness.matrix import Cell, Matrix, Shard
+from eoa.harness.shard import run_shard
+from eoa.harness.stack import (
+    CONNECT_TIMEOUT_S,
+    RUN_BOUND_S,
+    STATEMENT_TIMEOUT_S,
+    Bounds,
+    LiveStack,
+    within,
+)
 from eoa.runtime import client
+from eoa.services import client as service_client
+from eoa.services import contract
 from eoa.services.contract import RunConfig, Variants
 
 CONFIG = RunConfig.from_json({"run_id": "r-1", "durability": "sync", "fault": "none"})
@@ -115,6 +131,111 @@ def test_the_run_is_bounded_by_the_agent_hosts_own_bound() -> None:
     # The supervisor ends a run within 4 workers of 60 s each; the client waits longer.
     assert RUN_BOUND_S == client.RUN_TIMEOUT_S
     assert RUN_BOUND_S > 4 * 60
+
+
+# --- AC1: every wait bounded, by a deadline the harness keeps itself ----------------------------
+
+
+def test_within_gives_the_result_and_passes_on_the_error() -> None:
+    assert within(5, "a step", lambda: 7) == 7
+    with pytest.raises(KeyError, match="gone"):
+        within(5, "a step", lambda: {}["gone"])
+
+
+def test_a_step_that_never_ends_is_a_stack_error_at_its_deadline() -> None:
+    release = threading.Event()
+    started = time.monotonic()
+    try:
+        with pytest.raises(StackError, match=r"reading the ledgers of r-1 did not end within"):
+            within(0.2, "reading the ledgers of r-1", release.wait)
+    finally:
+        release.set()
+    assert time.monotonic() - started < 5
+
+
+def never(release: threading.Event) -> Callable[..., Any]:
+    def wait(*args: Any) -> Any:
+        release.wait()
+        raise AssertionError("released: the test is over")
+
+    return wait
+
+
+@pytest.mark.parametrize("step", ["set_variants", "run", "events", "ledger", "state"])
+def test_every_step_of_the_live_stack_has_a_deadline(
+    step: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A peer that accepts the call and never answers, whatever its client's own timeouts.
+    release = threading.Event()
+    payments, agent = Service(), Agent()
+    monkeypatch.setattr(payments, "set_variants", never(release))
+    monkeypatch.setattr(agent, "run", never(release))
+    monkeypatch.setattr(agent, "events", never(release))
+    short = Bounds(variants_s=0.2, run_s=0.2, events_s=0.2, postgres_s=0.2)
+    stack = LiveStack(
+        services={"payments": payments, "email": Service()},
+        agent=agent,
+        read_ledger=never(release),
+        read_state=never(release),
+        bounds=short,
+    )
+    calls: dict[str, Callable[[], Any]] = {
+        "set_variants": lambda: stack.set_variants("payments", "r-1", Variants()),
+        "run": lambda: stack.run(CONFIG),
+        "events": lambda: stack.events("r-1"),
+        "ledger": lambda: stack.ledger("r-1"),
+        "state": lambda: stack.state("r-1"),
+    }
+    started = time.monotonic()
+    try:
+        with pytest.raises(StackError, match=r"r-1.* did not end within its bound of 0\.2 s"):
+            calls[step]()
+    finally:
+        release.set()
+    assert time.monotonic() - started < 5
+
+
+def test_a_deadline_stops_the_shard_so_no_later_run_meets_the_abandoned_step(
+    tmp_path: Path,
+) -> None:
+    # A step past its deadline leaves a thread that may still act on the stack. The harness
+    # makes no run after it: the shard stops at once, without an aggregate, and the command
+    # ends with status 2 (test_cli.py), which ends the process and the thread with it.
+    release = threading.Event()
+    ran: list[str] = []
+
+    class Counting(Agent):
+        def run(self, config: RunConfig) -> dict[str, Any]:
+            ran.append(config.run_id)
+            return super().run(config)
+
+    stack = LiveStack(
+        services={"payments": Service(), "email": Service()},
+        agent=Counting(),
+        read_ledger=never(release),
+        read_state=lambda run_id: {},
+        bounds=Bounds(postgres_s=0.2),
+    )
+    matrix = Matrix(name="m", runs=3, shards=1, cells=(Cell.parse("sync/none/none"),))
+    try:
+        with pytest.raises(HarnessError, match=r"p1-w1-sync-none-none-s000: reading the ledgers"):
+            run_shard(matrix, Shard(1, 1), "p1", tmp_path, stack, {}, out=io.StringIO())
+    finally:
+        release.set()
+    assert ran == ["p1-w1-sync-none-none-s000"]
+    runs = tmp_path / contract.RUNS_ROOT
+    assert not list(runs.glob("*.csv"))
+    assert not (runs / "p1-w1-sync-none-none-s000" / "verdict.json").exists()
+
+
+def test_each_deadline_is_above_the_timeouts_of_its_client() -> None:
+    bounds = Bounds()
+    assert bounds.variants_s > service_client.TIMEOUT_S
+    assert bounds.run_s > RUN_BOUND_S
+    assert bounds.statement_s == STATEMENT_TIMEOUT_S == 30
+    # Two connections and a statement on each, for the two ledgers.
+    assert bounds.postgres_s > 2 * (CONNECT_TIMEOUT_S + STATEMENT_TIMEOUT_S)
+    assert max(bounds.variants_s, bounds.events_s, bounds.postgres_s) < bounds.run_s
 
 
 def test_from_env_reaches_the_stack_of_the_launcher() -> None:
