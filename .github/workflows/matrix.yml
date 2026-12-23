@@ -260,19 +260,97 @@ jobs:
           set -euo pipefail
           sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- /usr/bin/env EOA_LAUNCHER=allinone-buildah-run EOA_HARNESS_ROOT=/tmp/eoa-harness EOA_GIT_SHA="${COMMIT}" EOA_IMAGE_ID="${EOA_IMAGE_ID}" EOA_RUN_PREFIX="${EOA_RUN_PREFIX}" /app/docker/entrypoint.sh allinone matrix "${MATRIX}" --shard "${SHARD}/${SHARDS}"
 
-      # What the shard wrote, as a tar stream on standard output: no bind mount. It is
-      # copied and uploaded whatever the shard's outcome. A run directory without a
-      # verdict.json is a run the shard did not finish, no result: the `cells` job then
-      # publishes no cells.csv. The artifact holds one directory, named for the shard, with
-      # the run directories in it: the `cells` job unpacks every shard's artifact into one
-      # directory, where each shard so keeps a directory of its own.
+      # What the shard wrote leaves the working container proven complete (ticket 3b.1,
+      # #102), with no bind mount. In eoa CI, a tar stream extracted straight from the
+      # standard output of `buildah run` once ended early (run 51277349520), and a stream
+      # that ends at a member boundary extracts without an error. So:
+      #   1. the archive is written to a file in the container, beside the runs directory,
+      #      and its SHA-256 is computed there, on that file;
+      #   2. its bytes still leave on the standard output of `buildah run ... cat`, into a
+      #      file on the runner: what proves them is that this file's SHA-256 is the one
+      #      computed in the container. A difference fails the step with both digests,
+      #      before anything is extracted; the step never tries a copy twice;
+      #   3. the run directories that hold a verdict.json must be the runs the shard was to
+      #      make, which `python -m eoa.harness list` prints in the image, and the shard's
+      #      aggregate must be there. A list or a digest that standard output cut short
+      #      fails the step too: a digest must be 64 hexadecimal digits, and a shorter list
+      #      leaves run directories unexpected.
+      # It is copied and uploaded whatever the shard's outcome. A run directory without a
+      # verdict.json is a run the shard did not finish, no result: it is copied as it is,
+      # and the `cells` job then publishes no cells.csv. After a shard that failed, missing
+      # runs or a missing aggregate are what the shard left out, not the copy: the step
+      # passes with a warning that names them, so its own failure always means an
+      # incomplete copy or a run the shard was not to make. The artifact holds one
+      # directory, named for the shard, with the run directories in it: the `cells` job
+      # unpacks every shard's artifact into one directory, where each shard so keeps a
+      # directory of its own.
+      # The script is the one of eoa CI's smoke copy: `env:` alone tells them apart.
       - name: Copy the runs and the shard's aggregate out of the container
         if: always() && steps.run.conclusion != 'skipped'
+        env:
+          RUNS_DIR: /tmp/eoa-harness/experiments/runs
+          DEST: ${{ runner.temp }}/upload/shard-${{ matrix.shard }}of${{ needs.build.outputs.shards }}
+          RUN_OUTCOME: ${{ steps.run.outcome }}
         run: |
           set -euo pipefail
-          mkdir -p "${RUNNER_TEMP}/upload/shard-${SHARD}of${SHARDS}"
-          sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- tar -C /tmp/eoa-harness/experiments/runs -cf - . | tar -C "${RUNNER_TEMP}/upload/shard-${SHARD}of${SHARDS}" -xf -
-          ls "${RUNNER_TEMP}/upload/shard-${SHARD}of${SHARDS}"
+          export LC_ALL=C
+          shopt -s nullglob
+          in_container() {
+            sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- "$@"
+          }
+          archive="${RUNS_DIR%/*}/runs.tar"
+          work="${RUNNER_TEMP}/copy"
+          mkdir -p "${work}" "${DEST}"
+
+          in_container tar -C "${RUNS_DIR}" -cf "${archive}" .
+          inside="$(in_container sha256sum "${archive}")"
+          inside="${inside%% *}"
+          if [[ ! "${inside}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::incomplete copy: sha256sum in the container printed no SHA-256 of ${archive}: nothing is extracted"
+            exit 1
+          fi
+          in_container cat "${archive}" > "${work}/runs.tar"
+          outside="$(sha256sum "${work}/runs.tar")"
+          outside="${outside%% *}"
+          size="$(( $(wc -c < "${work}/runs.tar") ))"
+          echo "the archive in the container: sha256 ${inside}"
+          echo "the archive on the runner:    sha256 ${outside}, ${size} bytes"
+          if [[ "${outside}" != "${inside}" ]]; then
+            echo "::error::incomplete copy: the archive is sha256 ${inside} in the container and sha256 ${outside} on the runner, where ${size} bytes arrived: nothing is extracted"
+            exit 1
+          fi
+          tar -C "${DEST}" -xf "${work}/runs.tar"
+          ls "${DEST}"
+
+          shard="shard ${SHARD}/${SHARDS} of the matrix ${MATRIX}"
+          in_container python -m eoa.harness list "${MATRIX}" --shard "${SHARD}/${SHARDS}" --prefix "${EOA_RUN_PREFIX}" > "${work}/listed.txt"
+          sort "${work}/listed.txt" > "${work}/expected.txt"
+          for verdict in "${DEST}"/*/verdict.json; do
+            run="${verdict%/verdict.json}"
+            echo "${run##*/}"
+          done | sort > "${work}/made.txt"
+          missing="$(comm -23 "${work}/expected.txt" "${work}/made.txt" | paste -s -d ' ' -)"
+          unexpected="$(comm -13 "${work}/expected.txt" "${work}/made.txt" | paste -s -d ' ' -)"
+          aggregate="${EOA_RUN_PREFIX}-cells-${SHARD}of${SHARDS}.csv"
+          found="$(( $(wc -l < "${work}/made.txt") )) of $(( $(wc -l < "${work}/expected.txt") )) runs of ${shard} hold a verdict.json"
+          if [[ -n "${unexpected}" ]]; then
+            echo "::error::the run directories with a verdict.json are not the runs of ${shard}: missing: ${missing:-none}; unexpected: ${unexpected}"
+            exit 1
+          fi
+          left_out="missing: ${missing:-none}; the aggregate ${aggregate}: "
+          if [[ -f "${DEST}/${aggregate}" ]]; then
+            left_out+="there"
+          else
+            left_out+="missing"
+          fi
+          if [[ -z "${missing}" && -f "${DEST}/${aggregate}" ]]; then
+            echo "complete copy: ${found}, with the aggregate ${aggregate}"
+          elif [[ "${RUN_OUTCOME}" == success ]]; then
+            echo "::error::the copy is not the result of ${shard}: ${found}; ${left_out}"
+            exit 1
+          else
+            echo "::warning::complete copy of a failed shard (its run step: ${RUN_OUTCOME}): ${found}; ${left_out}"
+          fi
 
       - name: Upload the runs and the shard's aggregate
         if: always() && steps.run.conclusion != 'skipped'
