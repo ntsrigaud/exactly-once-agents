@@ -10,8 +10,11 @@ runs it beside the processes `docker/allinone.sh` starts. It then reads what the
 - the verdicts agree with the Sprint 2 matrix (`tests/integration/test_w1_faults.py`): no
   duplicate without a fault, one duplicate charge in every run that crashes at T4 (AC6).
 
-The matrix file itself is read by the unit tests; here the matrix is built in the test, with a
-prefix of its own, since the stack's ledgers and agent host keep every run they ever saw.
+The matrix file itself is pinned by the unit tests; here the matrix is built in the test, with a
+prefix of its own, since the stack's ledgers and agent host keep every run they ever saw. Two
+tests read the image's own file, `/app/experiments/matrix.yaml`: it is the only file of
+`experiments/` in the image, and the command line runs one cell of its `smoke` matrix without
+being given a file, which is the plain form of the entrypoint's `matrix` role (AC4).
 
 It skips unless `langgraph` and `psycopg` are installed and `EOA_PG_DSN` is set. The commit of
 `versions.json` is `EOA_GIT_SHA` when the launcher set it, else a placeholder of this test: the
@@ -37,7 +40,9 @@ HAVE_DEPS = all(importlib.util.find_spec(name) is not None for name in ("langgra
 if HAVE_DEPS:
     from eoa.checker.verdict import judge
     from eoa.harness import HarnessError, StackError
+    from eoa.harness import __main__ as cli
     from eoa.harness.matrix import Cell, Matrix, Shard
+    from eoa.harness.matrix import read as read_matrix
     from eoa.harness.run import IMAGE_VERSIONS, STATE_KEYS, run_one, versions
     from eoa.harness.shard import aggregate_path, run_shard
     from eoa.harness.stack import LiveStack, read_ledger, read_state
@@ -224,6 +229,36 @@ def test_ac4_the_shards_aggregate_lies_beside_its_run_directories(made: Made) ->
         assert row["duplicate_runs"] == str(RUNS if duplicates else 0)
         assert row["duplicates"] == str(RUNS * duplicates)
     assert path.read_text(encoding="utf-8") in made.output
+
+
+def test_ac4_the_image_carries_the_matrix_file_and_nothing_else_of_experiments(dsn: str) -> None:
+    # docker/Dockerfile.dockerignore lets in experiments/matrix.yaml alone: no run directory of
+    # a host's experiments/runs/ is ever in an image, whichever tool built it.
+    default = cli.matrix_file({})
+    assert default == Path(__file__).resolve().parents[2] / "experiments" / "matrix.yaml"
+    assert sorted(path.name for path in default.parent.iterdir()) == ["matrix.yaml"]
+    assert sorted(read_matrix(default).matrices) == ["baseline", "smoke"]
+
+
+def test_ac4_the_command_line_runs_a_cell_of_the_images_matrix_without_a_file(
+    env: dict[str, str], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The plain form of the entrypoint's `matrix` role, as both launchers run it: no `--file`,
+    # no EOA_MATRIX_FILE, nothing on standard input. Each run names the image's file.
+    plain = {key: value for key, value in env.items() if key != "EOA_MATRIX_FILE"}
+    prefix = f"it{uuid.uuid4().hex[:8]}"
+    argv = ["matrix", "smoke", "--cell", CLEAN, "--prefix", prefix, "--root", str(tmp_path)]
+    assert cli.main(argv, env=plain) == 0, capsys.readouterr()
+    image = read_matrix(cli.matrix_file({}))
+    out = capsys.readouterr().out
+    assert out.splitlines()[0] == f"matrix file {image.file} sha256 {image.sha256}"
+    assert "every expectation met" in out.splitlines()[-1]
+    runs = sorted(path for path in (tmp_path / contract.RUNS_ROOT).iterdir() if path.is_dir())
+    assert [path.name for path in runs] == [f"{prefix}-w1-sync-none-none-s00{n}" for n in range(3)]
+    for directory in runs:
+        found = read(directory / "versions.json")
+        assert (found["matrix_file"], found["matrix_sha256"]) == (image.file, image.sha256)
+    assert aggregate_path(tmp_path, prefix, Shard(1, 1)).is_file()
 
 
 def test_a_thread_without_a_checkpoint_has_the_empty_state(dsn: str) -> None:
