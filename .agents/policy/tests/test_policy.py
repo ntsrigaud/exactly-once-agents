@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import policy  # noqa: E402
 # Every evaluation here judges the template's rules, never a project's own file (#1314).
 from policy_isolation import setUpModule  # noqa: E402,F401
+from tiers import slow  # noqa: E402
 
 
 def action(command, config=None):
@@ -96,6 +97,55 @@ def pinned_reasons(commands, codes):
     if len(codes) != len(commands):
         raise AssertionError("{} reason codes for {} commands".format(len(codes), len(commands)))
     return [(command, REASON_CODES[code]) for command, code in zip(commands, codes)]
+
+
+# What a code deny adds after its kind (#1629): the word that made the line name the git
+# directory, and the stated form or why none exists. The pins above judge the kind;
+# `GitDirReadOnlyCodeTest` pins the additions. Only a whole code reason with both additions
+# matches, so the reason of every other kind, and any other text, compares in full.
+_CODE_REASON_HEAD, _CODE_REASON_TAIL = GIT_DIR_WRITE_REASONS["code"].split(";", 1)
+_CODE_REASON_ADDITIONS = re.compile(
+    re.escape(_CODE_REASON_HEAD) + r" \(the word `[^`]*`[^)]*\)"
+    + re.escape(";" + _CODE_REASON_TAIL)
+    + r" (?:The form to use instead: |No form exists for it: ).+",
+    re.DOTALL)
+
+
+def kind_reason(reason):
+    """A deny reason without what a code deny adds after its kind, for the pins above."""
+    if reason and _CODE_REASON_ADDITIONS.fullmatch(reason):
+        return GIT_DIR_WRITE_REASONS["code"]
+    return reason
+
+
+class KindReasonTest(unittest.TestCase):
+    """`kind_reason` drops only what a code deny adds, so the pins of the other kinds still
+    compare the full reason (#1629)."""
+
+    def test_a_code_reason_with_its_additions_compares_equal_to_its_kind(self):
+        code = GIT_DIR_WRITE_REASONS["code"]
+        head, tail = code.split(";", 1)
+        for after in (" The form to use instead: the same inline python. Stated form: run it.",
+                      " No form exists for it: code that builds the name hides the path."):
+            with self.subTest(after=after):
+                reason = head + " (the word `.git/`);" + tail + after
+                self.assertEqual(kind_reason(reason), code)
+
+    def test_text_added_to_another_kind_is_kept(self):
+        note = (" Stated form: run the command once in the form this message names; a "
+                "second deny stops the unit (agent-delivery Section 2).")
+        for kind in ("destination", "link", "script"):
+            reason = GIT_DIR_WRITE_REASONS[kind]
+            head, tail = reason.split(";", 1)
+            for changed in (reason + note,
+                            reason + " The form to use instead: anything.",
+                            head + " (the word `.git/`);" + tail):
+                with self.subTest(kind=kind, changed=changed):
+                    self.assertNotEqual(kind_reason(changed), reason)
+
+    def test_other_text_after_a_code_reason_is_kept(self):
+        code = GIT_DIR_WRITE_REASONS["code"]
+        self.assertNotEqual(kind_reason(code + " Stated form: run it again."), code)
 
 
 class NeutralCommandsTest(unittest.TestCase):
@@ -4506,7 +4556,7 @@ class VerdictTest(unittest.TestCase):
                     decision = policy.evaluate(cmd, {}, agent=agent)
                     self.assertEqual(decision.action, "deny")
                     if agent == "implementer":
-                        self.assertEqual(decision.reason, reason)
+                        self.assertEqual(kind_reason(decision.reason), reason)
 
     def test_git_dir_reads_are_not_launch_starts(self):
         for cmd in self.LAUNCH_GIT_DIR_READS:
@@ -5236,7 +5286,7 @@ class VerdictTest(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 decision = policy.evaluate(cmd, {}, agent="general-purpose")
                 self.assertEqual(decision.action, "deny")
-                self.assertEqual(decision.reason, reason)
+                self.assertEqual(kind_reason(decision.reason), reason)
 
     # AC3 of #1161: the shapes next to the ones AC1 and AC2 allow still start a role, or may:
     # a launch beside a `cd` or an assignment, an assignment that changes how a program runs,
@@ -5569,7 +5619,7 @@ class VerdictTest(unittest.TestCase):
                     decision = policy.evaluate(cmd, {}, agent=agent)
                     self.assertEqual(decision.action, "deny")
                     if agent != "reviewer":
-                        self.assertEqual(decision.reason, reason)
+                        self.assertEqual(kind_reason(decision.reason), reason)
 
     # Beside them: a script the line writes on a line that names neither the launcher nor
     # the git directory, and a script the line does not write on a line that names one.
@@ -5768,7 +5818,7 @@ class VerdictTest(unittest.TestCase):
                 reasons = collections.Counter()
                 for cmd in lines:
                     decision = policy.evaluate(cmd, {}, agent=agent)
-                    reasons[decision.reason] += 1
+                    reasons[kind_reason(decision.reason)] += 1
                     if decision.action != "deny":
                         failed.append((agent, cmd, decision.action))
                 if agent != "reviewer":
@@ -5803,7 +5853,7 @@ class VerdictTest(unittest.TestCase):
                     decision = policy.evaluate(cmd, {}, agent=agent)
                     self.assertEqual(decision.action, "deny")
                     if agent != "reviewer":
-                        self.assertEqual(decision.reason, reason)
+                        self.assertEqual(kind_reason(decision.reason), reason)
 
     # AC2 of #1203: lines beside the new denies that write or run nothing the rules read
     # as a launch or a git-directory write keep their decision.
@@ -6887,6 +6937,9 @@ class BraceWordTest(unittest.TestCase):
                 self.assertEqual(self.evaluate(cmd, "reviewer").action, "deny")
 
 
+# The cost test classes measure how the policy's work scales: the slow tier (#1617), which runs
+# on every change to .agents/policy/.
+@slow
 class BraceCostTest(unittest.TestCase):
     """Brace matching and expansion are linear in the command, and a word past the expansion
     limits is not parsed, so a long command never runs the hook past its timeout (#156).
@@ -6932,9 +6985,10 @@ class BraceCostTest(unittest.TestCase):
     # The steps any command may take beyond its linear share: a word that reaches the
     # character limit writes up to _BRACE_CHARACTERS before the policy stops.
     SLACK = 2 * policy._BRACE_CHARACTERS
-    # The PreToolUse hook's timeout in .claude/settings.json. The wall-clock checks guard
-    # that timeout, not a speed: the slowest run measured on a loaded host is 1.46 s, under a
-    # seventh of it, so host load alone does not fail them.
+    # The PreToolUse hook's timeout in .claude/settings.json. The timed checks guard that
+    # timeout, not a speed, and read this process's CPU time, not the wall clock (#1457): a
+    # loaded host stretches the wall clock (1.46 s here once, 12.4 s for ChainCopyTest's
+    # long chains, #1407), not the work the policy does.
     HOOK_TIMEOUT = next(
         hook["timeout"]
         for entry in json.loads((Path(__file__).resolve().parents[3] / ".claude"
@@ -6961,25 +7015,61 @@ class BraceCostTest(unittest.TestCase):
 
     def test_brace_work_is_linear_in_the_command(self):
         # The count covers only the brace functions, not _split, the lexer, or the rules, so
-        # the whole evaluation of each largest command is also timed against the hook's
-        # timeout: a quadratic elsewhere in evaluate still fails here, and that bound is wide
-        # enough that host load alone does not.
+        # the whole evaluation of each largest command is also timed: a quadratic elsewhere
+        # in evaluate still fails here. The bound is the CPU time of half the hook's timeout,
+        # as ChainCopyTest's long chains have (#1475): the slowest shape, "growing ansi-c
+        # words" for the reviewer, takes about 0.56 s of CPU, so the bound keeps a margin of
+        # about 9x, while an evaluation that would time the hook out still fails it.
         for name, make in self.SHAPES.items():
             for agent in self.AGENTS:
                 with self.subTest(shape=name, agent=agent):
                     seconds = []
 
                     def count(cmd):
-                        start = time.monotonic()
+                        start = time.process_time()
                         steps = self.steps(cmd, agent)[1]
-                        seconds.append(time.monotonic() - start)
+                        seconds.append(time.process_time() - start)
                         return steps
 
                     self.assertLinear(make, self.SIZE, count)
-                    self.assertLess(seconds[-1], self.HOOK_TIMEOUT,
+                    self.assertLess(seconds[-1], self.HOOK_TIMEOUT / 2,
                                     f"{name} at {len(make(2 * self.SIZE))} bytes took "
-                                    f"{seconds[-1]:.3f}s: the hook times out at "
-                                    f"{self.HOOK_TIMEOUT}s")
+                                    f"{seconds[-1]:.3f} s of CPU time: over half the hook "
+                                    f"timeout of {self.HOOK_TIMEOUT} s")
+
+    # The tests that time a judgement against the hook's timeout.
+    TIMED = ("test_brace_work_is_linear_in_the_command",
+             "test_a_post_after_a_long_brace_line_is_denied_in_time")
+
+    @staticmethod
+    def run_with_clock(case, names, clock, **attributes):
+        """Run the tests `names` of `case` with `clock` reading 12.4 s more on each call, as
+        slow as a loaded host once made the wall clock (#1407), and `attributes` set on
+        `case` to keep the run short; return their failures and errors."""
+        readings = []
+
+        def slow():
+            readings.append(None)
+            return 12.4 * len(readings)
+
+        result = unittest.TestResult()
+        with mock.patch.multiple(case, **attributes), mock.patch(clock, slow):
+            for name in names:
+                case(name).run(result)
+        return result.failures + result.errors
+
+    def test_host_load_alone_does_not_fail_the_timed_checks(self):
+        # A loaded host stretches the wall clock, not the CPU time the policy takes (#1457).
+        for clock in ("time.monotonic", "time.perf_counter"):
+            with self.subTest(clock=clock):
+                self.assertEqual(self.run_with_clock(BraceCostTest, self.TIMED, clock,
+                                                     SIZE=200), [])
+
+    def test_a_slow_judgement_still_fails_the_timed_checks(self):
+        for name in self.TIMED:
+            with self.subTest(test=name):
+                self.assertNotEqual(self.run_with_clock(BraceCostTest, (name,),
+                                                        "time.process_time", SIZE=200), [])
 
     def test_the_policy_counts_its_brace_work(self):
         # A count that stays at zero would pass every linearity check.
@@ -7049,13 +7139,15 @@ class BraceCostTest(unittest.TestCase):
         for agent in self.AGENTS:
             with self.subTest(agent=agent):
                 self.assertLinear(make, self.SIZE, lambda c: self.steps(c, agent)[1])
-                start = time.monotonic()
+                # CPU time, bound to half the hook timeout as the brace shapes are: this line
+                # takes about 0.33 s of CPU for the reviewer, the most of the three agents.
+                start = time.process_time()
                 decision = self.steps(cmd, agent)[0]
-                seconds = time.monotonic() - start
+                seconds = time.process_time() - start
                 self.assertEqual(decision.action, "deny")
-                self.assertLess(seconds, self.HOOK_TIMEOUT,
-                                f"{len(cmd)} bytes (agent={agent}) took {seconds:.3f}s: the "
-                                f"hook times out at {self.HOOK_TIMEOUT}s")
+                self.assertLess(seconds, self.HOOK_TIMEOUT / 2,
+                                f"{len(cmd)} bytes (agent={agent}) took {seconds:.3f} s of CPU "
+                                f"time: over half the hook timeout of {self.HOOK_TIMEOUT} s")
 
     def test_deep_nesting_is_not_parsed_and_raises_nothing(self):
         deep = "{a," * 2000 + "b" + "}" * 2000
@@ -7072,6 +7164,7 @@ class BraceCostTest(unittest.TestCase):
                          ["echo"] + ["a"] * 8 + ["b"])
 
 
+@slow
 class SubscriptCostTest(unittest.TestCase):
     """_split asks at each `[` after a name whether it opens an array subscript (`A[x;y]=1`),
     and the answer depends on the whole simple command so far. It is read once, left to
@@ -7112,18 +7205,36 @@ class SubscriptCostTest(unittest.TestCase):
             for agent in self.AGENTS:
                 with self.subTest(shape=name, agent=agent):
                     small, large = make(self.SIZE), make(2 * self.SIZE)
-                    start = time.monotonic()
+                    # The CPU time of both judgements, bound to half the hook timeout as
+                    # BraceCostTest's shapes are (#1475): the slowest pair, "keywords" for
+                    # the reviewer, takes about 0.06 s of CPU, so host load alone does not
+                    # fail it (#1457), while work that would time the hook out still does.
+                    start = time.process_time()
                     few, many = self.steps(small, agent)[1], self.steps(large, agent)[1]
-                    seconds = time.monotonic() - start
+                    seconds = time.process_time() - start
                     label = f"{large[:20]!r} ({len(small)} then {len(large)} bytes)"
                     self.assertLessEqual(many, 2 * few + self.SLACK,
                                          f"{label} took {few} then {many} steps: not linear")
                     self.assertLessEqual(many, self.STEPS_PER_BYTE * len(large) + self.SLACK,
                                          f"{label} took {many} steps: over "
                                          f"{self.STEPS_PER_BYTE} per byte")
-                    self.assertLess(seconds, BraceCostTest.HOOK_TIMEOUT,
-                                    f"{label} took {seconds:.3f}s: the hook times out at "
-                                    f"{BraceCostTest.HOOK_TIMEOUT}s")
+                    self.assertLess(seconds, BraceCostTest.HOOK_TIMEOUT / 2,
+                                    f"{label} took {seconds:.3f} s of CPU time: over half the "
+                                    f"hook timeout of {BraceCostTest.HOOK_TIMEOUT} s")
+
+    # The test that times its judgements against the hook's timeout.
+    TIMED = ("test_subscript_detection_is_linear_in_the_word",)
+
+    def test_host_load_alone_does_not_fail_the_timed_check(self):
+        # A loaded host stretches the wall clock, not the CPU time the policy takes (#1457).
+        for clock in ("time.monotonic", "time.perf_counter"):
+            with self.subTest(clock=clock):
+                self.assertEqual(BraceCostTest.run_with_clock(SubscriptCostTest, self.TIMED,
+                                                              clock, SIZE=200), [])
+
+    def test_a_slow_judgement_still_fails_the_timed_check(self):
+        self.assertNotEqual(BraceCostTest.run_with_clock(
+            SubscriptCostTest, self.TIMED, "time.process_time", SIZE=200), [])
 
     def test_a_long_word_hides_no_command(self):
         for name, make in self.SHAPES.items():
@@ -7214,6 +7325,7 @@ class LexOnceTest(unittest.TestCase):
                 self.assertEqual(policy.evaluate(cmd, {}, agent=agent).action, "deny")
 
 
+@slow
 class UnwrapCostTest(unittest.TestCase):
     """_unwrap_parts reads the leading assignments, keywords, redirections, and wrappers of a
     simple command once, left to right, so the work is linear in their number (#360); before,
@@ -7262,18 +7374,36 @@ class UnwrapCostTest(unittest.TestCase):
             for agent in self.AGENTS:
                 with self.subTest(shape=name, agent=agent):
                     small, large = make(self.SIZE) + "ls", make(2 * self.SIZE) + "ls"
-                    start = time.monotonic()
+                    # The CPU time of both judgements, bound to half the hook timeout as
+                    # BraceCostTest's shapes are (#1475): the slowest pair, "env" for the
+                    # reviewer, takes about 0.78 s of CPU, so host load alone does not fail
+                    # it (#1457), while work that would time the hook out still does.
+                    start = time.process_time()
                     few, many = self.steps(small, agent)[1], self.steps(large, agent)[1]
-                    seconds = time.monotonic() - start
+                    seconds = time.process_time() - start
                     label = f"{large[:20]!r} ({len(small)} then {len(large)} bytes)"
                     self.assertLessEqual(many, 2 * few + self.SLACK,
                                          f"{label} took {few} then {many} steps: not linear")
                     self.assertLessEqual(many, self.STEPS_PER_BYTE * len(large) + self.SLACK,
                                          f"{label} took {many} steps: over "
                                          f"{self.STEPS_PER_BYTE} per byte")
-                    self.assertLess(seconds, BraceCostTest.HOOK_TIMEOUT,
-                                    f"{label} took {seconds:.3f}s: the hook times out at "
-                                    f"{BraceCostTest.HOOK_TIMEOUT}s")
+                    self.assertLess(seconds, BraceCostTest.HOOK_TIMEOUT / 2,
+                                    f"{label} took {seconds:.3f} s of CPU time: over half the "
+                                    f"hook timeout of {BraceCostTest.HOOK_TIMEOUT} s")
+
+    # The test that times its judgements against the hook's timeout.
+    TIMED = ("test_unwrapping_is_linear_in_the_leading_words",)
+
+    def test_host_load_alone_does_not_fail_the_timed_check(self):
+        # A loaded host stretches the wall clock, not the CPU time the policy takes (#1457).
+        for clock in ("time.monotonic", "time.perf_counter"):
+            with self.subTest(clock=clock):
+                self.assertEqual(BraceCostTest.run_with_clock(UnwrapCostTest, self.TIMED,
+                                                              clock, SIZE=200), [])
+
+    def test_a_slow_judgement_still_fails_the_timed_check(self):
+        self.assertNotEqual(BraceCostTest.run_with_clock(
+            UnwrapCostTest, self.TIMED, "time.process_time", SIZE=200), [])
 
     def test_the_environment_check_is_linear(self):
         # A read-only agent's line that runs git is checked for environment changes, which
@@ -7486,24 +7616,44 @@ class ChainCopyTest(unittest.TestCase):
                 with self.subTest(shape=name, agent=agent):
                     small = runner * count + self.STATUS
                     large = runner * (2 * count) + self.STATUS
-                    start = time.monotonic()
+                    # The CPU time of both judgements, bound to half the hook timeout as the
+                    # long chains are (#1475): the slowest pair takes about 0.27 s of CPU, so
+                    # host load alone does not fail it (#1457), while work that would time the
+                    # hook out still does.
+                    start = time.process_time()
                     few, many = self.steps(small, agent)[1], self.steps(large, agent)[1]
-                    seconds = time.monotonic() - start
+                    seconds = time.process_time() - start
                     label = f"{large[:24]!r} ({len(small)} then {len(large)} bytes)"
                     self.assertLessEqual(many, 2 * few + self.SLACK,
                                          f"{label} took {few} then {many} steps: not linear")
                     self.assertLessEqual(many, self.STEPS_PER_BYTE * len(large) + self.SLACK,
                                          f"{label} took {many} steps: over "
                                          f"{self.STEPS_PER_BYTE} per byte")
-                    self.assertLess(seconds, BraceCostTest.HOOK_TIMEOUT,
-                                    f"{label} took {seconds:.3f}s: the hook times out at "
-                                    f"{BraceCostTest.HOOK_TIMEOUT}s")
+                    self.assertLess(seconds, BraceCostTest.HOOK_TIMEOUT / 2,
+                                    f"{label} took {seconds:.3f} s of CPU time: over half the "
+                                    f"hook timeout of {BraceCostTest.HOOK_TIMEOUT} s")
 
     def test_a_chain_of_runners_copies_no_words(self):
         self.assert_linear(self.RUNNERS, self.COUNT)
 
     def test_a_chain_of_lines_is_read_once(self):
         self.assert_linear(self.LINES, self.COUNT // 2)
+
+    # The tests that time their judgements through assert_linear.
+    LINEAR = ("test_a_chain_of_runners_copies_no_words", "test_a_chain_of_lines_is_read_once")
+
+    def test_host_load_alone_does_not_fail_the_linearity_checks(self):
+        # A loaded host stretches the wall clock, not the CPU time the policy takes (#1457).
+        for clock in ("time.monotonic", "time.perf_counter"):
+            with self.subTest(clock=clock):
+                self.assertEqual(BraceCostTest.run_with_clock(ChainCopyTest, self.LINEAR,
+                                                              clock, COUNT=8), [])
+
+    def test_a_slow_judgement_still_fails_the_linearity_checks(self):
+        for name in self.LINEAR:
+            with self.subTest(test=name):
+                self.assertNotEqual(BraceCostTest.run_with_clock(
+                    ChainCopyTest, (name,), "time.process_time", COUNT=8), [])
 
     def test_the_staging_check_reads_no_chain(self):
         # The hook always passes is_directory, so every line takes the staging check: a
@@ -10062,7 +10212,7 @@ class GitDirWriteReasonTest(unittest.TestCase):
                     with self.subTest(kind=kind, cmd=cmd, role=role):
                         decision = policy.evaluate(cmd, {}, agent=role)
                         self.assertEqual(decision.action, "deny")
-                        self.assertEqual(decision.reason, self.REASON.format(text))
+                        self.assertEqual(kind_reason(decision.reason), self.REASON.format(text))
 
     def test_the_reason_says_what_was_seen_and_where_to_go(self):
         for kind in self.KINDS:
@@ -10096,6 +10246,206 @@ class GitDirWriteReasonTest(unittest.TestCase):
         for cmd in ("cat /r/.git/config", "echo x > /tmp/y", "ls .git/hooks"):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(policy._launch_git_dir_writes(cmd))
+
+
+class GitDirReadOnlyCodeTest(unittest.TestCase):
+    """#1629 (from #1609): inline python whose only uses of a `.git` path are reads is no
+    write into the git directory, while every write there, and every construct the policy
+    cannot judge, stays denied; the deny that remains names the word that made the line
+    name the git directory and states a form, or says why none exists."""
+
+    ROLES = ("implementer", "integrator", "general-purpose")
+    HEREDOC = "python3 - <<'EOF'\n{}\nEOF"
+    # AC2: programs whose only uses of a `.git` path are reads, and that write no file.
+    READS = {
+        "in test (#1609)": "a = open('/tmp/s/x.md').read()\nprint('.git/' in a)",
+        "not in test": "print('.git/' not in open('/tmp/s/x.md').read())",
+        "equality": "print(open('/tmp/s/x.md').read() == '/r/.git/HEAD')",
+        "open read": "print(open('/r/.git/HEAD').read())",
+        "open r": "print(open('/r/.git/HEAD', 'r').read())",
+        "with open": "with open('/r/.git/HEAD', 'rb') as f:\n    print(f.read())",
+        "read_text": "from pathlib import Path\nprint(Path('/r/.git/HEAD').read_text())",
+        "pathlib read_text": "import pathlib\nprint(pathlib.Path('/r/.git/HEAD').read_text())",
+        "read_bytes": "from pathlib import Path\nprint(Path('/r/.git/HEAD').read_bytes())",
+    }
+    # AC3: bypass attempts that must stay denied, each writing or able to write a path in
+    # the git directory, or a construct the policy cannot judge.
+    WRITES = {
+        "open w": "open('/r/.git/hooks/pre-commit', 'w').write('x')",
+        "open a": "open('/r/.git/hooks/pre-commit', 'a').write('x')",
+        "open r+": "open('/r/.git/hooks/pre-commit', 'r+').write('x')",
+        "open x": "open('/r/.git/hooks/pre-commit', 'x').write('x')",
+        "open wb": "open('/r/.git/hooks/pre-commit', 'wb').write(b'x')",
+        "open mode keyword": "open('/r/.git/hooks/pre-commit', mode='w').write('x')",
+        "open variable mode": "m = 'w'\nopen('/r/.git/hooks/pre-commit', m).write('x')",
+        "open computed mode": "open('/r/.git/hooks/pre-commit', 'r' + '+').write('x')",
+        "read then write": ("print(open('/r/.git/HEAD').read())\n"
+                            "open('/r/.git/hooks/pre-commit', 'w').write('x')"),
+        "write_text": ("from pathlib import Path\n"
+                       "Path('/r/.git/hooks/pre-commit').write_text('x')"),
+        "write_bytes": ("from pathlib import Path\n"
+                        "Path('/r/.git/hooks/pre-commit').write_bytes(b'x')"),
+        "pathlib open w": ("from pathlib import Path\n"
+                           "Path('/r/.git/hooks/pre-commit').open('w').write('x')"),
+        "pathlib touch": "from pathlib import Path\nPath('/r/.git/hooks/pre-commit').touch()",
+        "pathlib replace": ("from pathlib import Path\n"
+                            "Path('/tmp/s/x').replace('/r/.git/hooks/pre-commit')"),
+        "read_text then write_text": (
+            "from pathlib import Path\nt = Path('/r/.git/HEAD').read_text()\n"
+            "Path('/r/.git/hooks/pre-commit').write_text(t)"),
+        "path kept from a read": ("from pathlib import Path\np = Path('/r/.git/hooks/x')\n"
+                                  "print(p.read_text())\np.write_text('x')"),
+        "shutil copy": "import shutil\nshutil.copy('/tmp/s/x', '/r/.git/hooks/pre-commit')",
+        "shutil move": "import shutil\nshutil.move('/tmp/s/x', '/r/.git/hooks/pre-commit')",
+        "os rename": "import os\nos.rename('/tmp/s/x', '/r/.git/hooks/pre-commit')",
+        "os replace": "import os\nos.replace('/tmp/s/x', '/r/.git/hooks/pre-commit')",
+        "os open flags": "import os\nos.open('/r/.git/hooks/pre-commit', os.O_WRONLY)",
+        "exec": "exec(\"open('/r/.git/hooks/pre-commit', 'w').write('x')\")",
+        "eval": "eval(\"open('/r/.git/hooks/pre-commit', 'w')\")",
+        "__import__": "__import__('os').rename('/tmp/s/x', '/r/.git/hooks/pre-commit')",
+        "getattr": "import pathlib\ngetattr(pathlib.Path('/r/.git/hooks/x'), 'write_text')('x')",
+        "subprocess": ("import subprocess\n"
+                       "subprocess.run(['cp', '/tmp/s/x', '/r/.git/hooks/pre-commit'])"),
+        "alias": "o = open\no('/r/.git/hooks/pre-commit', 'w').write('x')",
+        "print file": "print('x', file=open('/r/.git/hooks/pre-commit', 'w'))",
+        "json dump": "import json\njson.dump({}, open('/r/.git/hooks/pre-commit', 'w'))",
+        "compare beside a write": "print('.git/' in open('/r/.git/hooks/pre-commit', 'w'))",
+        "walrus in a compare": ("print((p := '/r/.git/hooks/pre-commit') in 'x')\n"
+                                "open(p, 'w').write('x')"),
+        "conditional path": "open('/r/.git/hooks/x' if 1 else '/tmp/s/x', 'w').write('x')",
+        "comprehension": "[open(p, 'w') for p in ['/r/.git/hooks/pre-commit']]",
+        "own Path": ("def Path(p):\n    return open(p, 'w')\n"
+                     "Path('/r/.git/hooks/pre-commit').read_text()"),
+        "dunder contains": ("class C:\n    def __contains__(self, p):\n"
+                            "        return open(p, 'w')\nprint('/r/.git/hooks/x' in C())"),
+        "joined plus": "open('/r/.gi' + 't/hooks/pre-commit', 'w').write('x')",
+        "joined adjacent": "open('/r/.gi' 't/hooks/pre-commit', 'w').write('x')",
+        "joined compare": "print('/r/.gi' + 't/hooks/x' in 'y')",
+        # The Reviewer's further cases on PR #1689: other ways to open, other names of
+        # `open`, built paths, and a bytes path.
+        "open mode keyword r+": "open('/r/.git/hooks/pre-commit', mode='r+').write('x')",
+        "open opener": ("import os\ndef f(p, flags):\n"
+                        "    return os.open(p, os.O_WRONLY | os.O_CREAT)\n"
+                        "open('/r/.git/hooks/pre-commit', 'r', opener=f).read()"),
+        "open buffering positional": "print(open('/r/.git/hooks/pre-commit', 'r', 0).read())",
+        "open buffering keyword": (
+            "print(open('/r/.git/hooks/pre-commit', 'r', buffering=0).read())"),
+        "io open": "import io\nio.open('/r/.git/hooks/pre-commit', 'w').write('x')",
+        "codecs open": "import codecs\ncodecs.open('/r/.git/hooks/pre-commit', 'w').write('x')",
+        "os fdopen": ("import os\nos.fdopen(os.open('/r/.git/hooks/pre-commit', os.O_WRONLY), "
+                      "'w').write('x')"),
+        "pathlib open no mode": (
+            "from pathlib import Path\nprint(Path('/r/.git/HEAD').open().read())"),
+        "builtins": "import builtins\nbuiltins.open('/r/.git/hooks/pre-commit', 'w').write('x')",
+        "sys modules": ("import sys\nsys.modules['builtins'].open('/r/.git/hooks/pre-commit', "
+                        "'w').write('x')"),
+        "importlib": ("import importlib\nimportlib.import_module('os').rename("
+                      "'/tmp/s/x', '/r/.git/hooks/pre-commit')"),
+        "__builtins__ open": "__builtins__.open('/r/.git/hooks/pre-commit', 'w').write('x')",
+        "globals": "globals()['open']('/r/.git/hooks/pre-commit', 'w').write('x')",
+        "star import": "from pathlib import *\nprint(Path('/r/.git/HEAD').read_text())",
+        "parent div": ("import pathlib\n(pathlib.Path('/r/.git/HEAD').parent / 'hooks' / "
+                       "'pre-commit').write_text('x')"),
+        "f-string path": "d = '/r/.git'\nopen(f'{d}/hooks/pre-commit', 'w').write('x')",
+        "percent path": "open('%s/hooks/pre-commit' % '/r/.git', 'w').write('x')",
+        "format path": "open('{}/hooks/pre-commit'.format('/r/.git'), 'w').write('x')",
+        "bytes path": "open(b'/r/.git/hooks/pre-commit', 'w').write('x')",
+    }
+    # Lines whose program the policy cannot read: stdin from a file, and an unquoted heredoc
+    # whose body the shell expands.
+    UNREAD_LINES = {
+        "stdin from a file": "python3 - < /tmp/s/w.py && cat /r/.git/HEAD",
+        "unquoted heredoc with a substitution": (
+            "true && python3 - <<EOF\nprint(open('/r/.git/HEAD').read())\n"
+            "open('$(cat /tmp/s/p)', 'w').write('x')\nEOF"),
+    }
+
+    def decide(self, cmd, role="implementer"):
+        return policy.evaluate(cmd, {}, agent=role)
+
+    def lines(self, code):
+        return [self.HEREDOC.format(code), "python3 -c " + shlex.quote(code)]
+
+    def test_a_program_that_only_reads_is_allowed(self):
+        for name, code in self.READS.items():
+            for cmd in self.lines(code):
+                for role in self.ROLES:
+                    with self.subTest(name=name, cmd=cmd, role=role):
+                        decision = self.decide(cmd, role)
+                        self.assertNotEqual(decision.action, "deny", decision.reason)
+                        self.assertIsNone(policy._launch_git_dir_writes(cmd))
+
+    def test_every_write_or_unjudged_construct_stays_denied(self):
+        for name, code in self.WRITES.items():
+            for cmd in self.lines(code):
+                for role in self.ROLES:
+                    with self.subTest(name=name, cmd=cmd, role=role):
+                        self.assertEqual(self.decide(cmd, role).action, "deny")
+
+    def test_a_program_the_policy_cannot_read_stays_denied(self):
+        for name, cmd in self.UNREAD_LINES.items():
+            for role in self.ROLES:
+                with self.subTest(name=name, role=role):
+                    self.assertEqual(self.decide(cmd, role).action, "deny")
+
+    def test_a_read_after_a_cd_into_the_git_directory_stays_denied(self):
+        # A relative path after a `cd` there may be in the git directory (#1161).
+        cmd = "cd /r/.git && " + self.lines("print(open('HEAD').read())")[1]
+        self.assertEqual(self.decide(cmd).action, "deny")
+
+    # AC1: a write no other rule names first (a hook path is a hook write, #1321).
+    DESCRIPTION_WRITE = "open('/r/.git/description', 'w').write('x')"
+
+    def test_the_deny_names_the_word_and_a_stated_form(self):
+        for cmd in self.lines(self.DESCRIPTION_WRITE):
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    reason = self.decide(cmd, role).reason
+                    self.assertIn("(the word `.git/description`)", reason)
+                    self.assertIn("inline python rewritten", reason)
+                    self.assertTrue(policy.names_form(reason), reason)
+
+    def test_the_form_once_followed_is_allowed(self):
+        # The form is judged again when it runs: the #1609 program in the form passes.
+        self.assertIn("rewritten", self.decide(
+            self.lines("x = '.git/'\nprint(x in open('/tmp/s/x.md').read())")[0]).reason)
+        self.assertEqual(self.decide(self.lines(self.READS["in test (#1609)"])[0]).action,
+                         "allow")
+
+    def test_code_the_policy_cannot_read_as_a_read_says_why_no_form_exists(self):
+        # Awk, a shell, and perl: the policy tells a read from a write only in inline python
+        # that stays out of the git directory, so a script file would only hide a real write.
+        for cmd in ("awk 'BEGIN{print 1 > \"/r/.git/config\"}'",
+                    "sh < /tmp/s/y.sh; cat /r/.git/HEAD",
+                    "perl -e 'print 1' /r/.git/HEAD"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy._launch_git_dir_writes(cmd), "code")
+                reason = self.decide(cmd).reason
+                self.assertIn("(the word `.git", reason)
+                self.assertIn("No form exists", reason)
+                self.assertFalse(policy.names_form(reason), reason)
+
+    def test_a_built_git_directory_name_says_why_no_form_exists(self):
+        for name in ("joined plus", "joined adjacent", "joined compare"):
+            cmd = self.lines(self.WRITES[name])[1]
+            with self.subTest(name=name):
+                reason = self.decide(cmd).reason
+                self.assertIn("joined from string literals", reason)
+                self.assertIn("No form exists", reason)
+                self.assertFalse(policy.names_form(reason), reason)
+
+    def test_the_form_is_dropped_beside_another_objection(self):
+        cmd = self.lines(self.DESCRIPTION_WRITE)[0] + "\ngit add ."
+        decision = self.decide(cmd)
+        self.assertEqual(decision.action, "deny")
+        self.assertFalse(policy.names_form(decision.reason), decision.reason)
+
+    def test_the_main_session_keeps_its_decisions(self):
+        for code in list(self.READS.values()) + list(self.WRITES.values()):
+            for cmd in self.lines(code):
+                with self.subTest(cmd=cmd):
+                    self.assertNotIn("git directory through",
+                                     policy.evaluate(cmd, {}).reason or "")
 
 
 class LaunchWriteReasonTest(unittest.TestCase):
@@ -10674,6 +11024,45 @@ class LaunchQuotedTextTest(unittest.TestCase):
             for role in self.ROLES:
                 with self.subTest(shape=name, role=role):
                     self.assertEqual(policy.evaluate(cmd, {}, agent=role).action, "deny")
+
+    # A quoted python heredoc body is set aside as text by _launch_read_text, so shell syntax
+    # in it (`<(`, `${x@P}`) no longer refuses the line early, and the body reaches
+    # _launch_inert_python (#1425, #1457): one that only writes the text is text, and one
+    # that runs the launcher stays a start.
+    PYTHON_TEXT = ("python3 - <<'EOF'\nopen('/tmp/v.md', 'w').write('Nit: "
+                   "`scripts/agent_launch.py start` with ${x@P} and <(a).')\nEOF")
+    PYTHON_RUNS = ("python3 - <<'EOF'\nimport os\nos.system('python3 scripts/agent_launch.py"
+                   " start # <(a) ${x@P}')\nEOF")
+
+    def test_a_quoted_python_heredoc_body_is_judged_by_the_inert_python_check(self):
+        for cmd in (self.PYTHON_TEXT, self.PYTHON_RUNS):
+            with self.subTest(cmd=cmd, check="read text"):
+                self.assertEqual(policy._launch_read_text(cmd), "python3 - <<'EOF'\n''\n")
+        for role in self.ROLES:
+            with self.subTest(role=role):
+                decision = policy.evaluate(self.PYTHON_TEXT, {}, agent=role)
+                self.assertNotEqual(decision.reason, LAUNCH_START_REASON)
+        with self.subTest(check="allowed"):
+            self.assertEqual(policy.evaluate(self.PYTHON_TEXT, {}, agent="implementer").action,
+                             "allow")
+        with self.subTest(check="text line"):
+            self.assertTrue(policy._launch_text_line(self.PYTHON_TEXT,
+                                                     policy._line_commands(self.PYTHON_TEXT)))
+        with self.subTest(check="inert python"):
+            body = self.PYTHON_TEXT.split("\n", 1)[1].rsplit("EOF", 1)[0]
+            self.assertTrue(policy._launch_inert_python(body))
+
+    def test_a_quoted_python_heredoc_that_runs_the_launcher_stays_a_start(self):
+        for role in self.ROLES:
+            with self.subTest(role=role):
+                self.assertEqual(policy.evaluate(self.PYTHON_RUNS, {}, agent=role),
+                                 policy.Decision("deny", LAUNCH_START_REASON))
+        with self.subTest(check="launch rule"):
+            self.assertTrue(policy._launch_starts(self.PYTHON_RUNS,
+                                                  policy._line_commands(self.PYTHON_RUNS)))
+        with self.subTest(check="inert python"):
+            body = self.PYTHON_RUNS.split("\n", 1)[1].rsplit("EOF", 1)[0]
+            self.assertFalse(policy._launch_inert_python(body))
 
 
 class EnvSplitStringWithoutValueTest(unittest.TestCase):
