@@ -26,16 +26,21 @@ database (for example `postgresql://postgres:<pw>@127.0.0.1:55432/postgres`).
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
 import threading
 import time
+import tokenize
+import tomllib
 import uuid
-from typing import Any
+from pathlib import Path
+from typing import Any, TypedDict
 
 # Skip only when the packages are absent (the host gates run without them); once they are
 # installed, a renamed API below must fail the module, not skip it, so a pin move is guarded.
@@ -50,7 +55,6 @@ if HAVE_LANGGRAPH:
     from langgraph.errors import EmptyInputError
     from langgraph.graph import START, StateGraph
     from langgraph.runtime import Runtime
-    from typing_extensions import TypedDict
 
 DSN_ENV = "EOA_PG_DSN"
 CHILD_TIMEOUT_S = 60
@@ -211,8 +215,6 @@ def child_main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     sys.exit(child_main(sys.argv[1:]))
-
-from pathlib import Path  # noqa: E402
 
 import pytest  # noqa: E402  (the child process above never needs pytest)
 
@@ -446,3 +448,52 @@ def test_ac4_adr_0002_names_the_key_fields_and_quotes_each_fact() -> None:
         row = next(line for line in decision.splitlines() if line.startswith(f"| {fact} |"))
         cells = [cell.strip() for cell in row.strip("|").split("|")]
         assert len(cells) == 4 and all(cells), row
+
+
+# Ticket 3.4: what this file imports and suppresses -------------------------------------------
+
+PYPROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
+
+
+def _distribution(name: str) -> str:
+    """A module's or a requirement's name, as distribution names compare."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def test_this_file_imports_only_the_standard_library_and_declared_dependencies() -> None:
+    """AC2 (#49): an import that only arrives through another package is not declared."""
+    project = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+    requirements = [*project["project"]["dependencies"], *project["dependency-groups"]["dev"]]
+    declared = {
+        _distribution(name)
+        for requirement in requirements
+        for name in re.findall(r"^[A-Za-z0-9._-]+", requirement)
+    }
+    imported: set[str] = set()
+    for node in ast.walk(ast.parse(Path(__file__).read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            imported.add((node.module or "").split(".")[0])
+    assert {"langgraph", "psycopg", "pytest"} <= imported
+    undeclared = {
+        name
+        for name in imported
+        if name not in sys.stdlib_module_names and _distribution(name) not in declared
+    }
+    assert undeclared == set()
+
+
+def test_every_suppression_in_this_file_gives_its_reason() -> None:
+    """AC3 (#74): a suppression names its rule, then says why in parentheses."""
+    with tokenize.open(__file__) as source:
+        comments = [
+            token.string
+            for token in tokenize.generate_tokens(source.readline)
+            if token.type == tokenize.COMMENT
+        ]
+    suppressions = [
+        found.group() for comment in comments if (found := re.search(r"#\s*noqa\b.*", comment))
+    ]
+    with_reason = re.compile(r"#\s*noqa: [A-Z]+[0-9]+(, ?[A-Z]+[0-9]+)*\s+\(\S.*\)")
+    assert [text for text in suppressions if not with_reason.fullmatch(text)] == []

@@ -196,6 +196,24 @@ class BuildContext(unittest.TestCase):
         self.assertNotIn("!docs/", self.lines)
         self.assertNotIn("!docs", self.lines)
 
+    def test_the_matrix_file_is_in_the_context_and_nothing_else_of_experiments(self):
+        # Ticket 3.2, AC4: the entrypoint's `matrix` role reads /app/experiments/matrix.yaml in
+        # the image, so the image fixes the matrix a result came from. The run directories
+        # that `make matrix` leaves under experiments/runs/ never enter an image.
+        of_experiments = [line for line in self.lines if "experiments" in line]
+        self.assertEqual(of_experiments, ["!experiments/matrix.yaml"])
+
+    def test_no_later_line_takes_the_matrix_file_out_again(self):
+        # A later pattern wins: only the two bytecode patterns may follow the allowlist.
+        after = self.lines[self.lines.index("!experiments/matrix.yaml") + 1:]
+        self.assertEqual([line for line in after if not line.startswith("!")],
+                         ["**/__pycache__", "**/*.pyc"])
+
+    def test_the_project_stage_copies_the_whole_context_to_app(self):
+        # The one COPY that brings the matrix file in, at the harness's default path.
+        found, _ = stages(instructions(DOCKERFILE.read_text(encoding="utf-8")))
+        self.assertIn("COPY . /app/", found["project"][1])
+
 
 if __name__ == "__main__":
     unittest.main()

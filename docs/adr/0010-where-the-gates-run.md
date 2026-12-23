@@ -1,7 +1,7 @@
 # 0010: Where the Gates Run: the Host Through eoa-app, CI Through uv, Never a Silent Skip
 
 **Date**: 2026-12-22
-**Status**: Proposed
+**Status**: Accepted
 
 ## Context
 

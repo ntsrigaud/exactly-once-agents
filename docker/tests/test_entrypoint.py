@@ -505,6 +505,75 @@ class RunnerRole(AppTree):
         self.assertIn("runner", result.stderr)
 
 
+class MatrixRole(AppTree):
+    """`matrix <name> [options]`: the harness of ticket 3.2, `python -m eoa.harness matrix`.
+
+    `make matrix` and `make cell` run it in the Compose stack's runner; `allinone matrix` runs it
+    beside the stack's processes (docker/allinone.sh). The harness itself refuses to run
+    without EOA_GIT_SHA (tests/unit/harness/test_run.py)."""
+
+    def setUp(self):
+        super().setUp()
+        self.stub_python(STUB)
+
+    def test_matrix_runs_the_harness_with_its_arguments(self):
+        result, calls = self.run_role("matrix", "smoke", "--shard", "3/8", "--prefix", "p1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["-m eoa.harness matrix smoke --shard 3/8 --prefix p1"])
+
+    def test_matrix_forwards_a_cell(self):
+        result, calls = self.run_role("matrix", "baseline", "--cell", "sync/none/T4")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["-m eoa.harness matrix baseline --cell sync/none/T4"])
+
+    def test_matrix_needs_the_name_of_a_matrix(self):
+        result, calls = self.run_role("matrix")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("matrix needs", result.stderr)
+        self.assertEqual(calls, [])
+
+    def test_matrix_returns_the_harness_status(self):
+        # 1: a run off its cell's expectation, or failed; 2: the shard could not be run; 70: an
+        # error of the harness itself.
+        for status in (1, 2, 70):
+            with self.subTest(status=status):
+                self.stub_python(f"#!/bin/sh\nexit {status}\n")
+                result, _ = self.run_role("matrix", "smoke")
+                self.assertEqual(result.returncode, status)
+
+    def test_the_roles_named_for_an_unknown_role_include_matrix(self):
+        result, _ = self.run_role("no-such-role")
+        self.assertEqual(result.returncode, 64)
+        self.assertRegex(result.stderr, r"\(.*\bmatrix\b.*\)")
+
+    def test_the_header_describes_the_matrix_role(self):
+        header = ENTRYPOINT.read_text(encoding="utf-8").split("set -euo pipefail")[0]
+        self.assertRegex(header, r"(?m)^#   matrix <name> ")
+        self.assertIn("EOA_GIT_SHA", header)
+        # The image digest of every result (the story of ticket 3.2): the caller's to set.
+        self.assertIn("EOA_IMAGE_ID", header)
+        self.assertIn("The caller sets the commit and the image id, never this script", header)
+        self.assertIn("with 70 on an error of the", header)
+        body = ENTRYPOINT.read_text(encoding="utf-8").split("set -euo pipefail")[1]
+        self.assertNotRegex(body, r"EOA_(GIT_SHA|IMAGE_ID)")
+        # The role gives the harness no file: the image's own matrix file is its default.
+        self.assertIn("/app/experiments/matrix.yaml", header)
+
+    def test_the_header_says_which_run_directories_are_results(self):
+        # For whoever copies the runs out of the role's root (ticket 3.3, #75, under
+        # all-in-one; the Makefile under Compose): only a run directory with its verdict.
+        text = ENTRYPOINT.read_text(encoding="utf-8").split("set -euo pipefail")[0]
+        role = text.split("#   matrix <name> ")[1].split("#   versions ")[0]
+        role = re.sub(r"\s*\n#\s*", " ", role)
+        self.assertIn("only the run directories that hold a verdict.json are results", role)
+        self.assertIn("a prefix is used once", role)
+
+    def test_matrix_names_no_matrix_file_of_its_own(self):
+        result, calls = self.run_role("matrix", "smoke")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["-m eoa.harness matrix smoke"])
+
+
 class ItRole(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

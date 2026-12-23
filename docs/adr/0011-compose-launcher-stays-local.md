@@ -1,7 +1,7 @@
 # 0011: The Compose Launcher Stays Local: No Runner Class Can Run Docker Compose
 
 **Date**: 2026-12-22
-**Status**: Proposed
+**Status**: Accepted
 
 ## Context
 

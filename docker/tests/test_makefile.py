@@ -10,15 +10,21 @@ broken Docker daemon. No real container, network or volume is touched.
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
+import tarfile
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
+# The stub also plays the image store and the engine's containers: `image inspect` prints the
+# id of the image that carries the tag, a stack has the two containers c1 and c2, and `inspect`
+# prints the id of the image each of them runs, the tag's unless STUB_RUNNING names others.
 STUB = """#!/bin/sh
 printf '%s\\n' "$*" >> "$STUB_LOG"
 if [ -n "${STUB_FAIL:-}" ]; then
@@ -26,6 +32,12 @@ if [ -n "${STUB_FAIL:-}" ]; then
     *"$STUB_FAIL"*) echo "stub docker: $* fails" >&2; exit 1 ;;
   esac
 fi
+id="${STUB_IMAGE_ID-sha256:stub}"
+case "$*" in
+  "image inspect "*) printf '%s\\n' "$id" ;;
+  *" ps --all --quiet") printf '%s\\n' ${STUB_CONTAINERS-c1 c2} ;;
+  "inspect --format {{.Image}} "*) printf '%s\\n' ${STUB_RUNNING-$id $id} ;;
+esac
 exit 0
 """
 
@@ -184,6 +196,505 @@ class ImageAndItTargets(StubDocker):
         runs = [call for call in calls if " exec -T runner " in call]
         self.assertEqual(len(runs), 1, calls)
         self.assertTrue(runs[0].endswith(" exec -T runner /app/docker/entrypoint.sh it"), runs[0])
+
+
+# `make matrix` and `make cell` (ticket 3.2, AC4 and AC5). This stub also plays the runner: the
+# archive call prints a tar archive. The harness's call reads nothing: the matrix file is the
+# image's, never the checkout's on standard input.
+# The start of the stack writes the EOA_IMAGE_ID it was given to STUB_UP_ENV, since the log
+# holds arguments only.
+MATRIX_STUB = STUB.replace("exit 0\n", """case "$*" in
+  *" tar -C "*) cat "$STUB_TAR" ;;
+  *" up --detach "*) printf 'EOA_IMAGE_ID=%s\\n' "${EOA_IMAGE_ID-unset}" >> "$STUB_UP_ENV" ;;
+esac
+exit 0
+""")
+MX_CLEAN = "it-down: no container, network or volume of eoa-mx-stub-1of1 remains"
+# What the recipe asks the engine once the stack is up: its containers, then the image of each.
+CONTAINERS = " ps --all --quiet"
+RUNNING = "inspect --format {{.Image}} c1 c2"
+RUN_ID = "p1-w1-sync-none-T4-s000"
+# A run directory a shard that stopped midway leaves: no verdict.json.
+HALF_RUN_ID = "p1-w1-sync-none-T4-s001"
+# Runs of another shard of the same execution.
+OTHER_RUN_ID = "p1-w1-sync-none-none-s000"
+THIRD_RUN_ID = "p1-w1-sync-none-none-s001"
+IMAGE_ID = "sha256:" + "5b5fe805d367f8f5" * 4
+INSPECT = "image inspect --format {{.Id}} eoa-app:stub"
+HARNESS = " exec -T runner /app/docker/entrypoint.sh matrix "
+ARCHIVE = " exec -T runner tar -C /tmp/eoa-harness/experiments/runs -cf - ."
+DOWN = " down --volumes --remove-orphans"
+
+
+class MatrixTargets(StubDocker):
+    def setUp(self):
+        super().setUp()
+        tmp = Path(self.tmp.name)
+        docker = tmp / "bin" / "docker"
+        docker.write_text(MATRIX_STUB, encoding="utf-8")
+        # What the runner holds after a shard: a run directory and the shard's aggregate.
+        self.runs = tmp / "in-the-runner"
+        (self.runs / RUN_ID).mkdir(parents=True)
+        (self.runs / RUN_ID / "verdict.json").write_text('{"duplicates": 1}\n', encoding="utf-8")
+        (self.runs / "p1-cells-1of1.csv").write_text("workload,durability\n", encoding="utf-8")
+        self.archive = tmp / "runs.tar"
+        self.pack()
+        self.out = tmp / "out" / "runs"
+        self.up_env = tmp / "up.env"
+        self.env.update(STUB_TAR=str(self.archive), STUB_IMAGE_ID=IMAGE_ID,
+                        STUB_UP_ENV=str(self.up_env))
+
+    def pack(self):
+        with tarfile.open(self.archive, "w") as archive:
+            archive.add(self.runs, arcname=".")
+
+    def runner_of(self, label, files):
+        """The archive of another runner: `files` maps each path under its runs to its text."""
+        runs = Path(self.tmp.name) / f"in-the-runner-{label}"
+        for name, text in files.items():
+            (runs / name).parent.mkdir(parents=True, exist_ok=True)
+            (runs / name).write_text(text, encoding="utf-8")
+        packed = Path(self.tmp.name) / f"runs-{label}.tar"
+        with tarfile.open(packed, "w") as archive:
+            archive.add(runs, arcname=".")
+        return str(packed)
+
+    def matrix(self, target="matrix", fail="", *variables, **env):
+        # One execution, under the prefix p1, unless the test names another or none.
+        prefix = () if any(each.startswith("RUN_PREFIX=") for each in variables) \
+            else ("RUN_PREFIX=p1",)
+        return self.make(target, fail, f"RUNS_OUT={self.out}", *prefix, *variables, **env)
+
+    def copied(self):
+        return sorted(str(path.relative_to(self.out)) for path in self.out.rglob("*")) \
+            if self.out.exists() else []
+
+    def text(self, name):
+        return (self.out / name).read_text(encoding="utf-8")
+
+    def unplaced(self, label="1of1"):
+        """The directories that keep a shard's copy the recipe refused to move, whole."""
+        return sorted(self.out.glob(f"p1.unplaced-{label}.*"))
+
+    def held(self, directory):
+        return sorted(str(path.relative_to(directory)) for path in directory.rglob("*"))
+
+    def recipe_status(self, result):
+        """The status the recipe ended with, which make names: `Error <n>`."""
+        return [int(status) for status in re.findall(
+            r"(?m)^make(?:\[\d+\])?: \*\*\* .* Error (\d+)$", result.stderr)]
+
+    def test_matrix_runs_the_shard_in_the_runner_of_a_stack_of_its_own(self):
+        result, calls = self.matrix("matrix", "", "MATRIX=smoke", "SHARD=3/8", "RUN_PREFIX=p1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(calls[0], BUILD)
+        compose = "compose -p eoa-mx-stub-3of8 -f deploy/compose.yaml"
+        self.assertEqual(calls[1:8], [
+            INSPECT,
+            f"{compose} up --detach --wait --wait-timeout 180",
+            f"{compose}{CONTAINERS}",
+            RUNNING,
+            f"{compose}{HARNESS}smoke --shard 3/8 --prefix p1",
+            f"{compose}{ARCHIVE}",
+            f"{compose}{DOWN}",
+        ])
+        self.assertIn(MX_CLEAN.replace("1of1", "3of8"), result.lines)
+
+    # The image digest (ticket 3.2, the story): read from the image that was just built, and
+    # given to the stack's start, where deploy/compose.yaml hands it to the runner.
+    def test_the_stack_starts_with_the_id_of_the_image_just_built(self):
+        for target in ("matrix", "cell", "it", "it-up"):
+            with self.subTest(target=target):
+                self.log.unlink(missing_ok=True)
+                self.up_env.unlink(missing_ok=True)
+                result, calls = self.matrix(target, "", "CELL=sync/none/T4", f"RUN_PREFIX={target}")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertRegex(calls[0], BUILD)
+                self.assertEqual(calls[1], INSPECT)
+                self.assertIn(" up --detach ", calls[2])
+                self.assertEqual(self.up_env.read_text(encoding="utf-8"),
+                                 f"EOA_IMAGE_ID={IMAGE_ID}\n")
+
+    def test_the_stack_does_not_start_when_the_image_id_cannot_be_read(self):
+        result, calls = self.matrix("matrix", "image inspect")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.recipe_status(result), [3])
+        self.assertFalse(any(" up --detach " in call or " exec " in call for call in calls), calls)
+        self.assertFalse(self.up_env.exists())
+        self.assertIn(MX_CLEAN, result.lines)
+
+    # The id is read from the tag before the stack starts, and the tag may name another image
+    # by the time Compose creates the containers (a second build of the same commit). So the
+    # recipe compares, once the stack is up, the image every container runs with the id the
+    # runner was given, and runs nothing on a stack that differs (review of 6382e1f).
+    def test_every_container_of_the_stack_runs_the_image_whose_id_the_runner_was_given(self):
+        for target in ("matrix", "cell", "it", "it-up"):
+            with self.subTest(target=target):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.matrix(target, "", "CELL=sync/none/T4", f"RUN_PREFIX={target}")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                up = next(index for index, call in enumerate(calls) if " up --detach " in call)
+                self.assertTrue(calls[up + 1].endswith(CONTAINERS), calls)
+                self.assertEqual(calls[up + 2], RUNNING)
+                project = "eoa-it-stub" if target.startswith("it") else "eoa-mx-stub-1of1"
+                self.assertIn(f"image: the 2 containers of {project} run {IMAGE_ID}, "
+                              "the id given to the runner", result.lines)
+
+    def test_a_stack_that_runs_another_image_runs_no_shard(self):
+        other = "sha256:" + "0123456789abcdef" * 4
+        for target in ("matrix", "cell"):
+            with self.subTest(target=target):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.matrix(target, "", "CELL=sync/none/T4", f"RUN_PREFIX={target}",
+                                            STUB_RUNNING=f"{IMAGE_ID} {other}")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                # Status 2: the shard could not be run. No run was made, nothing was copied.
+                self.assertEqual(self.recipe_status(result), [2])
+                self.assertIn(f"image: eoa-mx-stub-1of1 does not run the image whose id its "
+                              f"runner was given, {IMAGE_ID}: a container runs {other}",
+                              result.stderr)
+                self.assertFalse(any(" exec " in call for call in calls), calls)
+                self.assertEqual(self.copied(), [])
+                self.assertTrue(any(DOWN in call for call in calls), calls)
+                self.assertIn(MX_CLEAN, result.lines)
+
+    def test_the_integration_run_does_not_start_on_a_stack_of_another_image(self):
+        other = "sha256:" + "0123456789abcdef" * 4
+        for target in ("it", "it-up"):
+            with self.subTest(target=target):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.matrix(target, "", STUB_RUNNING=f"{other} {other}")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("does not run the image whose id its runner was given",
+                              result.stderr)
+                self.assertFalse(any(" exec " in call for call in calls), calls)
+                # `it` takes its stack down, as after any failure; `it-up` leaves it to see.
+                self.assertEqual(any(DOWN in call for call in calls), target == "it", calls)
+
+    def test_a_stack_whose_images_cannot_be_read_runs_no_shard(self):
+        for fail, env in ((CONTAINERS.strip(), {}), ("inspect --format {{.Image}}", {}),
+                          ("", {"STUB_CONTAINERS": ""})):
+            with self.subTest(fail=fail, env=env):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.matrix("matrix", fail, f"RUN_PREFIX=p{len(fail)}", **env)
+                self.assertEqual(self.recipe_status(result), [2])
+                self.assertFalse(any(" exec " in call for call in calls), calls)
+                self.assertIn(MX_CLEAN, result.lines)
+
+    def test_the_harness_is_given_no_matrix_file(self):
+        # The image's own experiments/matrix.yaml is the harness's default: no call names a
+        # file, and no variable of make puts one back.
+        for target, variables in (("matrix", ("RUN_PREFIX=a",)),
+                                  ("cell", ("CELL=sync/none/T4", "RUN_PREFIX=b")),
+                                  ("matrix", ("MATRIX_FILE=/elsewhere/matrix.yaml",))):
+            with self.subTest(target=target, variables=variables):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.matrix(target, "", *variables)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for call in calls:
+                    self.assertNotIn("--file", call)
+                    self.assertNotIn("matrix.yaml", call)
+                    self.assertNotIn("stdin", call)
+
+    def test_matrix_copies_the_run_directories_and_the_aggregate_to_the_host(self):
+        result, _ = self.matrix()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Under the execution's own directory, named after its prefix.
+        self.assertEqual(self.copied(), ["p1", "p1/p1-cells-1of1.csv", f"p1/{RUN_ID}",
+                                         f"p1/{RUN_ID}/verdict.json"])
+
+    def test_matrix_without_a_prefix_names_the_execution_after_the_utc_time(self):
+        # The recipe takes the prefix the harness would, so the host's directory and the run
+        # ids carry the same one.
+        result, calls = self.matrix("matrix", "", "RUN_PREFIX=")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = [call for call in calls if HARNESS in call]
+        self.assertEqual(len(run), 1, calls)
+        found = re.fullmatch(rf".*{HARNESS}baseline --shard 1/1 --prefix (\d{{8}}T\d{{6}}Z)", run[0])
+        self.assertIsNotNone(found, run[0])
+        self.assertEqual([path.name for path in self.out.iterdir()], [found.group(1)])
+
+    def test_two_executions_never_share_a_directory(self):
+        for prefix in ("p1", "p2"):
+            result, _ = self.matrix("matrix", "", f"RUN_PREFIX={prefix}")
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(path.name for path in self.out.iterdir()), ["p1", "p2"])
+        self.assertTrue((self.out / "p2" / RUN_ID / "verdict.json").is_file())
+
+    def test_a_prefix_whose_shard_is_there_already_is_refused_before_the_stack_starts(self):
+        result, _ = self.matrix()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.log.unlink()
+        again, calls = self.matrix()
+        self.assertNotEqual(again.returncode, 0, again.stdout)
+        self.assertEqual(self.recipe_status(again), [2])
+        self.assertIn("a prefix names one execution", again.stderr)
+        self.assertFalse([call for call in calls if call.startswith("compose ")], calls)
+        # Another shard of the same execution shares the directory, with runs of its own.
+        other, _ = self.matrix("matrix", "", "SHARD=2/2", STUB_TAR=self.runner_of("2of2", {
+            f"{OTHER_RUN_ID}/verdict.json": '{"duplicates": 0}\n',
+            "p1-cells-2of2.csv": "workload,durability\n"}))
+        self.assertEqual(other.returncode, 0, other.stderr)
+        self.assertEqual(self.copied(), [
+            "p1", "p1/p1-cells-1of1.csv", "p1/p1-cells-2of2.csv",
+            f"p1/{RUN_ID}", f"p1/{RUN_ID}/verdict.json",
+            f"p1/{OTHER_RUN_ID}", f"p1/{OTHER_RUN_ID}/verdict.json"])
+
+    # A shard's runs are unpacked into a directory of its own and moved from there, one whole
+    # run directory at a time: the recipe looks at nothing another shard put under the prefix,
+    # and never writes over a name that is there (PR #93, review of 6382e1f, finding 1).
+    def test_a_shard_never_touches_what_another_shard_of_the_execution_left(self):
+        # What another shard of the same execution has under the prefix while this one copies:
+        # a run directory still without its verdict, and one that has it.
+        (self.out / "p1" / OTHER_RUN_ID).mkdir(parents=True)
+        (self.out / "p1" / OTHER_RUN_ID / "config.json").write_text("theirs\n", encoding="utf-8")
+        (self.out / "p1" / THIRD_RUN_ID).mkdir()
+        (self.out / "p1" / THIRD_RUN_ID / "verdict.json").write_text("theirs\n", encoding="utf-8")
+        result, _ = self.matrix()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(OTHER_RUN_ID, result.stderr)
+        self.assertEqual(self.copied(), [
+            "p1", "p1/p1-cells-1of1.csv",
+            f"p1/{RUN_ID}", f"p1/{RUN_ID}/verdict.json",
+            f"p1/{OTHER_RUN_ID}", f"p1/{OTHER_RUN_ID}/config.json",
+            f"p1/{THIRD_RUN_ID}", f"p1/{THIRD_RUN_ID}/verdict.json"])
+        self.assertEqual(self.text(f"p1/{OTHER_RUN_ID}/config.json"), "theirs\n")
+        self.assertEqual(self.text(f"p1/{THIRD_RUN_ID}/verdict.json"), "theirs\n")
+
+    def test_two_shards_of_one_execution_copy_side_by_side(self):
+        # Both recipes run at once under one prefix, each with its runner's archive: a finished
+        # run and its aggregate, and in shard 2 also a run that has no verdict.
+        archives = {
+            "1/2": self.runner_of("1of2", {
+                f"{RUN_ID}/config.json": "one\n", f"{RUN_ID}/verdict.json": "one\n",
+                "p1-cells-1of2.csv": "one\n"}),
+            "2/2": self.runner_of("2of2", {
+                f"{OTHER_RUN_ID}/config.json": "two\n", f"{OTHER_RUN_ID}/verdict.json": "two\n",
+                f"{HALF_RUN_ID}/config.json": "two\n", "p1-cells-2of2.csv": "two\n"}),
+        }
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            made = [pool.submit(self.matrix, "matrix", "", f"SHARD={shard}", STUB_TAR=archive)
+                    for shard, archive in archives.items()]
+            results = [each.result()[0] for each in made]
+        for result in results:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.copied(), [
+            "p1", "p1.incomplete", f"p1.incomplete/{HALF_RUN_ID}",
+            f"p1.incomplete/{HALF_RUN_ID}/config.json",
+            "p1/p1-cells-1of2.csv", "p1/p1-cells-2of2.csv",
+            f"p1/{RUN_ID}", f"p1/{RUN_ID}/config.json", f"p1/{RUN_ID}/verdict.json",
+            f"p1/{OTHER_RUN_ID}", f"p1/{OTHER_RUN_ID}/config.json",
+            f"p1/{OTHER_RUN_ID}/verdict.json"])
+        for name, text in ((f"p1/{RUN_ID}/config.json", "one\n"),
+                           (f"p1/{RUN_ID}/verdict.json", "one\n"),
+                           (f"p1/{OTHER_RUN_ID}/config.json", "two\n"),
+                           (f"p1/{OTHER_RUN_ID}/verdict.json", "two\n"),
+                           (f"p1.incomplete/{HALF_RUN_ID}/config.json", "two\n")):
+            self.assertEqual(self.text(name), text, name)
+
+    def test_a_prefix_used_again_after_a_shard_stopped_midway_is_refused(self):
+        # The first attempt stopped midway: one judged run, one without a verdict, no aggregate,
+        # so nothing refuses the second attempt before its stack starts.
+        first = self.runner_of("first", {
+            f"{RUN_ID}/config.json": "first\n", f"{RUN_ID}/verdict.json": "first\n",
+            f"{HALF_RUN_ID}/config.json": "first\n"})
+        result, _ = self.matrix("matrix", "entrypoint.sh matrix", STUB_TAR=first)
+        self.assertEqual(self.recipe_status(result), [1])
+        before = [
+            "p1", "p1.incomplete", f"p1.incomplete/{HALF_RUN_ID}",
+            f"p1.incomplete/{HALF_RUN_ID}/config.json",
+            f"p1/{RUN_ID}", f"p1/{RUN_ID}/config.json", f"p1/{RUN_ID}/verdict.json"]
+        self.assertEqual(self.copied(), before)
+        # The second attempt makes the same run ids, whole this time.
+        second = self.runner_of("second", {
+            f"{RUN_ID}/config.json": "second\n", f"{RUN_ID}/verdict.json": "second\n",
+            f"{HALF_RUN_ID}/config.json": "second\n", f"{HALF_RUN_ID}/verdict.json": "second\n",
+            "p1-cells-1of1.csv": "second\n"})
+        again, calls = self.matrix("matrix", "", STUB_TAR=second)
+        self.assertNotEqual(again.returncode, 0, again.stdout)
+        self.assertEqual(self.recipe_status(again), [3])
+        self.assertIn(f"matrix: {self.out}/p1/{RUN_ID} is there already", again.stderr)
+        self.assertIn(f"matrix: {self.out}/p1.incomplete/{HALF_RUN_ID} is there already",
+                      again.stderr)
+        self.assertIn("a prefix is used once", again.stderr)
+        # Both copies are whole: the first where it was, the second in a directory of its own,
+        # which the recipe names.
+        kept = self.unplaced()
+        self.assertEqual(len(kept), 1, self.copied())
+        self.assertIn(str(kept[0]), again.stderr)
+        self.assertEqual(self.held(kept[0]), [
+            "p1-cells-1of1.csv", RUN_ID, f"{RUN_ID}/config.json", f"{RUN_ID}/verdict.json",
+            HALF_RUN_ID, f"{HALF_RUN_ID}/config.json", f"{HALF_RUN_ID}/verdict.json"])
+        self.assertEqual((kept[0] / RUN_ID / "verdict.json").read_text(encoding="utf-8"),
+                         "second\n")
+        self.assertEqual([name for name in self.copied() if not name.startswith(kept[0].name)],
+                         before)
+        for name in (f"p1/{RUN_ID}/config.json", f"p1/{RUN_ID}/verdict.json",
+                     f"p1.incomplete/{HALF_RUN_ID}/config.json"):
+            self.assertEqual(self.text(name), "first\n", name)
+        self.assertTrue(any(DOWN in call for call in calls), calls)
+        self.assertIn(MX_CLEAN, again.lines)
+
+    def test_two_matrices_under_one_prefix_never_overwrite_a_shared_cells_run(self):
+        # `sync/none/T4` is a cell of smoke and of baseline: under one prefix both give its
+        # runs the same ids. Another shard label passes the refusal before the stack starts.
+        result, _ = self.matrix("matrix", "", "MATRIX=smoke")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        placed = self.copied()
+        other = self.runner_of("baseline", {
+            f"{RUN_ID}/verdict.json": '{"duplicates": 2}\n',
+            f"{OTHER_RUN_ID}/verdict.json": '{"duplicates": 0}\n',
+            "p1-cells-1of2.csv": "baseline\n"})
+        again, _ = self.matrix("matrix", "", "MATRIX=baseline", "SHARD=1/2", STUB_TAR=other)
+        self.assertEqual(self.recipe_status(again), [3])
+        self.assertIn(f"matrix: {self.out}/p1/{RUN_ID} is there already", again.stderr)
+        self.assertEqual(self.text(f"p1/{RUN_ID}/verdict.json"), '{"duplicates": 1}\n')
+        # Nothing of the refused shard is among the results, not even the run that is new.
+        kept = self.unplaced("1of2")
+        self.assertEqual(len(kept), 1, self.copied())
+        self.assertEqual([name for name in self.copied() if not name.startswith(kept[0].name)],
+                         placed)
+        self.assertEqual((kept[0] / RUN_ID / "verdict.json").read_text(encoding="utf-8"),
+                         '{"duplicates": 2}\n')
+        self.assertTrue((kept[0] / OTHER_RUN_ID / "verdict.json").is_file())
+        self.assertTrue((kept[0] / "p1-cells-1of2.csv").is_file())
+
+    def test_an_aggregate_that_is_there_already_is_never_overwritten(self):
+        result, _ = self.matrix()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # A runner that holds an aggregate of that name, under a shard label of its own.
+        other = self.runner_of("same-aggregate", {
+            f"{OTHER_RUN_ID}/verdict.json": '{"duplicates": 0}\n',
+            "p1-cells-1of1.csv": "another\n"})
+        again, _ = self.matrix("matrix", "", "SHARD=2/2", STUB_TAR=other)
+        self.assertEqual(self.recipe_status(again), [3])
+        self.assertIn(f"matrix: {self.out}/p1/p1-cells-1of1.csv is there already", again.stderr)
+        self.assertEqual(self.text("p1/p1-cells-1of1.csv"), "workload,durability\n")
+        self.assertFalse((self.out / "p1" / OTHER_RUN_ID).exists())
+        kept = self.unplaced("2of2")
+        self.assertEqual(len(kept), 1, self.copied())
+        self.assertEqual((kept[0] / "p1-cells-1of1.csv").read_text(encoding="utf-8"),
+                         "another\n")
+
+    def test_a_copy_that_cannot_take_its_turn_moves_nothing(self):
+        # Two copies under one prefix move their runs one after the other: <prefix>.lock is
+        # the turn. One that a stopped recipe left fails the copy, which keeps its runs whole.
+        (self.out / "p1.lock").mkdir(parents=True)
+        result, _ = self.matrix("matrix", "", "COPY_TURN_WAIT=1")
+        self.assertEqual(self.recipe_status(result), [3])
+        self.assertIn(f"matrix: {self.out}/p1.lock", result.stderr)
+        self.assertTrue((self.out / "p1.lock").is_dir())
+        self.assertFalse((self.out / "p1" / RUN_ID).exists())
+        kept = self.unplaced()
+        self.assertEqual(len(kept), 1, self.copied())
+        self.assertIn(str(kept[0]), result.stderr)
+        self.assertEqual(self.held(kept[0]), ["p1-cells-1of1.csv", RUN_ID,
+                                              f"{RUN_ID}/verdict.json"])
+        self.assertIn(MX_CLEAN, result.lines)
+
+    def test_a_copy_leaves_neither_its_own_directory_nor_its_turn_behind(self):
+        for fail in ("", "entrypoint.sh matrix"):
+            with self.subTest(fail=fail):
+                self.matrix("matrix", fail, f"RUN_PREFIX=p{len(fail)}")
+        self.assertEqual(sorted(path.name for path in self.out.iterdir()), ["p0", "p20"])
+
+    def test_a_run_directory_without_a_verdict_is_kept_apart_from_the_results(self):
+        # A shard that stopped midway leaves a half-written run directory in the runner. It is
+        # no result: it goes to <prefix>.incomplete/, and the target fails.
+        (self.runs / HALF_RUN_ID).mkdir()
+        (self.runs / HALF_RUN_ID / "config.json").write_text("{}\n", encoding="utf-8")
+        self.pack()
+        result, _ = self.matrix("matrix", "entrypoint.sh matrix")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f"matrix: {HALF_RUN_ID} has no verdict.json", result.stderr)
+        self.assertEqual(self.copied(), [
+            "p1", "p1.incomplete", f"p1.incomplete/{HALF_RUN_ID}",
+            f"p1.incomplete/{HALF_RUN_ID}/config.json",
+            "p1/p1-cells-1of1.csv", f"p1/{RUN_ID}", f"p1/{RUN_ID}/verdict.json"])
+        self.assertIn(MX_CLEAN, result.lines)
+
+    def test_cell_runs_one_cell_of_the_baseline_matrix(self):
+        result, calls = self.matrix("cell", "", "CELL=sync/none/T4")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = [call for call in calls if HARNESS in call]
+        self.assertEqual(len(run), 1, calls)
+        self.assertTrue(run[0].endswith(
+            f"{HARNESS}baseline --shard 1/1 --prefix p1 --cell sync/none/T4"), run[0])
+        self.assertIn(MX_CLEAN, result.lines)
+        self.assertIn(f"p1/{RUN_ID}", self.copied())
+
+    def test_cell_without_a_cell_fails_before_anything_runs(self):
+        result, calls = self.matrix("cell")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("CELL=", result.stderr)
+        self.assertEqual(calls, [])
+
+    def test_a_failing_shard_fails_the_target_and_its_runs_are_still_copied(self):
+        # Status 1 of the harness: a run off its cell's expectation, the evidence one wants.
+        result, calls = self.matrix("matrix", "entrypoint.sh matrix")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        # The stub's failing call ends with 1, as the harness does for such a run.
+        self.assertEqual(self.recipe_status(result), [1])
+        self.assertIn(f"p1/{RUN_ID}", self.copied())
+        self.assertTrue(any(DOWN in call for call in calls), calls)
+        self.assertIn(MX_CLEAN, result.lines)
+
+    # Status 1 is the harness's alone (a run off its expectation, or failed): whatever the
+    # recipe itself fails at ends with 3.
+    def test_a_failing_copy_fails_the_target(self):
+        result, calls = self.matrix("matrix", "tar -C")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.recipe_status(result), [3])
+        self.assertIn("matrix: the runs of this shard were not copied", result.stderr)
+        self.assertEqual(self.copied(), [])
+        self.assertIn(MX_CLEAN, result.lines)
+
+    def test_the_stack_is_taken_down_when_it_does_not_start(self):
+        result, calls = self.matrix("matrix", "up --detach")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.recipe_status(result), [3])
+        self.assertFalse(any(" exec " in call for call in calls), calls)
+        self.assertTrue(any(DOWN in call for call in calls), calls)
+        self.assertIn(MX_CLEAN, result.lines)
+
+    def test_matrix_fails_when_the_leftover_check_fails(self):
+        result, _ = self.matrix("matrix", "ps -a")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.recipe_status(result), [3])
+        self.assertNotIn(MX_CLEAN, result.lines)
+
+    def test_matrix_runs_nothing_when_the_image_build_fails(self):
+        result, calls = self.matrix("matrix", "build -f")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertFalse([call for call in calls if call.startswith("compose ")], calls)
+
+    def test_matrix_and_cell_mount_nothing_and_add_no_privilege(self):
+        for target in ("matrix", "cell"):
+            with self.subTest(target=target):
+                self.log.unlink(missing_ok=True)
+                _, calls = self.matrix(target, "", "CELL=sync/none/T4", f"RUN_PREFIX={target}")
+                self.assertTrue(any(HARNESS in call for call in calls), calls)
+                for call in calls:
+                    self.assertNotRegex(
+                        call, r"(^| )(-v|--volume|--mount|--privileged|--cap-add|--security-opt"
+                              r"|--device|--pid|--userns|--network[ =]host)\b")
+
+    def test_matrix_leaves_no_archive_behind(self):
+        before = set(Path(tempfile.gettempdir()).glob("eoa-runs.*"))
+        for prefix, fail in (("a", ""), ("b", "tar -C")):
+            self.matrix("matrix", fail, f"RUN_PREFIX={prefix}")
+        self.assertEqual(set(Path(tempfile.gettempdir()).glob("eoa-runs.*")), before)
+
+    def test_help_names_matrix_and_cell(self):
+        result, _ = self.make("help")
+        self.assertRegex(result.stdout, r"\n  matrix +\S")
+        self.assertRegex(result.stdout, r"\n  cell +\S")
+
+    def test_help_says_that_a_prefix_is_used_once(self):
+        result, _ = self.make("help")
+        matrix = next(line for line in result.lines if line.startswith("  matrix "))
+        self.assertIn("a prefix is used once", matrix)
+        self.assertIn("never overwritten", matrix)
 
 
 # The configured gates (ticket 2b.1, ADR 0010; ticket 2b.2 points .agents/config.json at them).

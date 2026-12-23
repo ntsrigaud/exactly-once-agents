@@ -17,27 +17,110 @@
 # =============================================================================
 
 .PHONY: help lint test docker-test lock image image-check unit check it-up it-down it \
+	matrix cell \
 	gate-lint gate-test coverage coverage-threshold gate-check gate-unit \
 	native-check-elsewhere native-unit-elsewhere
 
 # eoa-app and its Compose stack (ADR 0009). Every Compose command names an `eoa-` project and
 # deploy/compose.yaml, the one form the command policy exempts (ADR 0003). The image is tagged
 # with the commit; IT_ID names the stack, so stacks of several sessions run side by side.
-EOA_TAG ?= $(shell git rev-parse --short=12 HEAD)
+# EOA_GIT_SHA, the whole commit, goes to the stack's runner, where the harness records it in
+# each run's versions.json (ticket 3.2). IT_PROJECT is the stack of the target that runs:
+# `matrix` and `cell` set their own below.
+# EOA_IMAGE_ID, the id of the image the stack starts from, goes to the runner the same way: the
+# harness records it as image_id and starts no run without it. IT_UP reads it from the image
+# that carries the tag when the stack starts, after `image` built it, so it names the image of
+# this tree also when the tree has uncommitted changes, which the commit alone would misname.
+# A failing inspect fails the start: the stack never runs without the id.
+#
+# The commit is read from the checkout, never taken from the caller: EOA_GIT_SHA is the commit
+# of HEAD and EOA_TAG its first 12 digits, whatever the environment holds (`override`, so not
+# even `make -e` changes it). A value given to make that names another commit is refused, with
+# make's status 2 and before anything runs, for every target the commit names (COMMIT_TARGETS):
+# EOA_GIT_SHA from the environment or the command line, and EOA_TAG from the environment, where
+# a variable a shell still exports would otherwise misname every result. The other targets are
+# never refused, so `it-down` and the gates run whatever the shell exports. EOA_TAG on the
+# command line stays (`make it EOA_TAG=mine`): typed with the command, it names the local image
+# and claims nothing, since each result carries the image's id, compared with the stack below.
+# Without a checkout (a source archive, a job without git) only the caller knows the commit:
+# EOA_GIT_SHA is then required, as 40 hexadecimal digits, and is the tag unless EOA_TAG is set.
+# The values are read with $(value), so make never expands what the environment holds.
+COMMIT_TARGETS := image image-check unit check it-up it matrix cell
+GIT_HEAD := $(shell git rev-parse HEAD 2>/dev/null)
+COMMIT_GIVEN := $(value EOA_GIT_SHA)
+TAG_GIVEN := $(value EOA_TAG)
+COMMIT_REFUSED :=
+ifneq ($(GIT_HEAD),)
+GIT_TAG := $(shell git rev-parse --short=12 HEAD 2>/dev/null)
+ifneq ($(origin EOA_GIT_SHA),undefined)
+ifneq ($(COMMIT_GIVEN),$(GIT_HEAD))
+COMMIT_REFUSED := EOA_GIT_SHA=$(COMMIT_GIVEN) from the $(origin EOA_GIT_SHA) is not the commit of this checkout, $(GIT_HEAD): unset it, the Makefile reads the commit from the checkout
+endif
+endif
+ifneq ($(findstring environment,$(origin EOA_TAG)),)
+ifneq ($(TAG_GIVEN),$(GIT_TAG))
+COMMIT_REFUSED := EOA_TAG=$(TAG_GIVEN) from the environment is not the tag of this checkout's commit, $(GIT_TAG): unset it, or name another tag on the command line of make
+endif
+endif
+override EOA_GIT_SHA := $(GIT_HEAD)
+ifneq ($(origin EOA_TAG),command line)
+override EOA_TAG := $(GIT_TAG)
+endif
+else
+# Hexadecimal digits alone are safe to hand to a shell, which counts them.
+COMMIT_NOT_HEX := $(subst 0,,$(subst 1,,$(subst 2,,$(subst 3,,$(subst 4,,$(subst 5,,$(subst 6,,$(subst 7,,$(subst 8,,$(subst 9,,$(subst a,,$(subst b,,$(subst c,,$(subst d,,$(subst e,,$(subst f,,$(COMMIT_GIVEN)))))))))))))))))
+COMMIT_LENGTH :=
+ifeq ($(words $(COMMIT_GIVEN))$(COMMIT_NOT_HEX),1)
+COMMIT_LENGTH := $(strip $(shell printf '%s' $(COMMIT_GIVEN) | wc -c))
+endif
+ifeq ($(COMMIT_LENGTH),40)
+override EOA_GIT_SHA := $(COMMIT_GIVEN)
+else
+override EOA_GIT_SHA :=
+COMMIT_REFUSED := there is no git checkout here to read the commit from: EOA_GIT_SHA must name it, as 40 hexadecimal digits
+endif
+EOA_TAG ?= $(EOA_GIT_SHA)
+endif
+ifneq ($(COMMIT_REFUSED),)
+ifneq ($(filter $(COMMIT_TARGETS),$(MAKECMDGOALS)),)
+$(error $(COMMIT_REFUSED))
+endif
+endif
 IT_ID ?= local
-IT_PROJECT := eoa-it-$(IT_ID)
-COMPOSE := EOA_TAG=$(EOA_TAG) docker compose -p $(IT_PROJECT) -f deploy/compose.yaml
+IT_PROJECT = eoa-it-$(IT_ID)
+COMPOSE = EOA_GIT_SHA=$(EOA_GIT_SHA) EOA_TAG=$(EOA_TAG) docker compose -p $(IT_PROJECT) -f deploy/compose.yaml
 LOCK_CONTAINER := eoa-lock-$(IT_ID)
-LEFTOVER_FILTER := -q --filter label=com.docker.compose.project=$(IT_PROJECT)
-IT_UP = $(COMPOSE) up --detach --wait --wait-timeout 180
+LEFTOVER_FILTER = -q --filter label=com.docker.compose.project=$(IT_PROJECT)
+IMAGE_ID = docker image inspect --format '{{.Id}}' eoa-app:$(EOA_TAG)
+IT_UP = image_id="$$($(IMAGE_ID))" && \
+	EOA_IMAGE_ID="$$image_id" $(COMPOSE) up --detach --wait --wait-timeout 180
+# The id is read from the tag, and Compose resolves the tag again when it creates each
+# container: a second build of the same commit in between would give the runner the id of an
+# image its stack does not run. So, once the stack is up, the image of every container of the
+# project (all run eoa-app, deploy/compose.yaml) is compared with the id the runner was given,
+# and nothing runs on a stack that differs or whose images cannot be read: `it` and `it-up`
+# fail, `matrix` and `cell` end with status 2. A recorded image_id is therefore the id of the
+# image that made the run.
+IT_SAME_IMAGE = containers="$$($(COMPOSE) ps --all --quiet)" && \
+	{ [ -n "$$containers" ] || { \
+	echo "image: $(IT_PROJECT) has no container whose image could be compared" >&2; false; }; } && \
+	running="$$(docker inspect --format '{{.Image}}' $$containers)" && \
+	{ count=0; others=""; \
+	for id in $$running; do count=$$((count + 1)); \
+	[ "$$id" = "$$image_id" ] || others="$$others $$id"; done; \
+	if [ -n "$$others" ]; then \
+	echo "image: $(IT_PROJECT) does not run the image whose id its runner was given, $$image_id: a container runs$$others" >&2; false; \
+	else echo "image: the $$count containers of $(IT_PROJECT) run $$image_id, the id given to the runner"; fi; }
 # it-down: remove the stack with its volumes, then fail while anything of the project remains.
-# Each listing is its own assignment, so a failing docker command fails the check.
+# Each listing is its own assignment, so a failing docker command fails the check. A leftover
+# ends the recipe with LEFTOVER_STATUS: 3 for `matrix` and `cell`, where 1 is the harness's own.
+LEFTOVER_STATUS = 1
 IT_DOWN = $(COMPOSE) down --volumes --remove-orphans && \
 	containers="$$(docker ps -a $(LEFTOVER_FILTER))" && \
 	networks="$$(docker network ls $(LEFTOVER_FILTER))" && \
 	volumes="$$(docker volume ls $(LEFTOVER_FILTER))" && \
 	if [ -n "$$containers$$networks$$volumes" ]; then \
-	echo "it-down: $(IT_PROJECT) still has: $$containers $$networks $$volumes" >&2; exit 1; fi && \
+	echo "it-down: $(IT_PROJECT) still has: $$containers $$networks $$volumes" >&2; exit $(LEFTOVER_STATUS); fi && \
 	echo "it-down: no container, network or volume of $(IT_PROJECT) remains"
 
 help:
@@ -56,6 +139,8 @@ help:
 	@echo "  it-up        Build the image, start the stack eoa-it-<IT_ID> and wait until it is healthy"
 	@echo "  it           it-up, the integration run in the runner (PYTEST_ARGS=<args> to pytest), then it-down"
 	@echo "  it-down      Remove the stack with its volumes, then fail on any leftover"
+	@echo "  matrix       Run shard SHARD=i/n (default 1/1) of the matrix MATRIX=<name> (default baseline) of experiments/matrix.yaml on a stack of its own; its runs and aggregate land in experiments/runs/<prefix>/ (RUN_PREFIX, default the UTC time); a prefix is used once: what is under it already is never overwritten, and a shard that meets one of its names there ends with status 3 and keeps its copy in experiments/runs/<prefix>.unplaced-<i>of<n>.*"
+	@echo "  cell         Run one cell of the baseline matrix, CELL=<durability>/<fix>/<fault>, the same way, and print its aggregate row"
 
 lint:
 	python3 -m json.tool .agents/config.json > /dev/null
@@ -101,7 +186,7 @@ check: image
 	$(NATIVE_RUN) eoa-app:$(EOA_TAG) check
 
 it-up: image
-	$(IT_UP)
+	$(IT_UP) && $(IT_SAME_IMAGE)
 
 it-down:
 	$(IT_DOWN)
@@ -110,9 +195,139 @@ it-down:
 # with the first failing status. A failed start is taken down too, so it never depends on it-up.
 # No recursive $(MAKE): `make -n it` must print the recipe, never run it.
 it: image
-	status=0; { $(IT_UP) && \
+	status=0; { $(IT_UP) && $(IT_SAME_IMAGE) && \
 	$(COMPOSE) exec -T runner /app/docker/entrypoint.sh it$(if $(PYTEST_ARGS), $(PYTEST_ARGS)); } || status=$$?; \
 	$(IT_DOWN) || exit 1; exit $$status
+
+# The harness on the Compose stack (ticket 3.2; `python -m eoa.harness`, the entrypoint's
+# `matrix` role): `make matrix MATRIX=<name> SHARD=i/n` runs shard i of n of a matrix of
+# experiments/matrix.yaml, and `make cell CELL=<durability>/<fix>/<fault>` one cell of MATRIX,
+# 30 runs in baseline. Both print each run's verdict, then the aggregate of what they ran.
+# Each runs in a stack of its own, eoa-mx-<IT_ID>-<i>of<n>, so the shards of a matrix run side
+# by side and a run id is never met twice by a stack; the stack is removed whatever the outcome,
+# as in `it`. The harness reads the matrix file of the image, /app/experiments/matrix.yaml, which
+# `image` builds from this tree: it is given no file, so each run's versions.json names the
+# image's matrix (matrix_file, matrix_sha256) and the checkout cannot differ from it. The run
+# directories and the shard's aggregate, <prefix>-cells-<i>of<n>.csv, are in the runner's tmpfs,
+# which `docker cp` cannot read: tar writes them to a file of the host, and they end under
+# RUNS_OUT/<prefix>/ (ADR 0005, Section 5).
+# One directory per execution. RUN_PREFIX names one execution: the shards of one matrix share
+# it, and a prefix is used once; unset, the recipe takes the UTC time. Each execution's run
+# directories and aggregates are in RUNS_OUT/<prefix>/, so the runs of two executions are never
+# aggregated as one: the matrix's cells.csv is `python -m eoa.checker aggregate` over that one
+# directory, which holds the run directories of all its shards, since a shard holds only part
+# of a cell's runs. A shard whose aggregate is there already is refused before the stack starts.
+# A run directory without its verdict.json, which a shard that stopped midway leaves, is no
+# result: it is moved to RUNS_OUT/<prefix>.incomplete/, kept for the diagnosis and out of every
+# aggregate.
+# A shard touches nothing but its own runs, and nothing under a prefix is ever overwritten. The
+# archive is unpacked into a fresh directory of this shard, RUNS_OUT/<prefix>.unplaced-<i>of<n>.*,
+# beside the execution's and on its file system, and only what is in there is classified. Each
+# run directory and the aggregate then move whole, by one rename each, so the shards of an
+# execution copy side by side and none ever sees a half-unpacked run of another. Before
+# anything moves, every name is looked for under <prefix>/ and <prefix>.incomplete/: one that
+# is there already (a prefix used again after a shard stopped midway, or by another matrix
+# with a cell in common) ends the recipe with 3, moves nothing, and leaves both copies whole,
+# the earlier where it was and this shard's in its .unplaced directory, each named on stderr.
+# The look and the moves are one turn, held as the directory RUNS_OUT/<prefix>.lock for the
+# milliseconds they take, so two copies under one prefix cannot both find a name free. A turn
+# not free within COPY_TURN_WAIT seconds (a stopped recipe left the directory: remove it by
+# hand) fails the copy the same way.
+# Status of the recipe (make itself then ends with 2, and names this one): the harness's (1: a
+# run off its cell's expectation or ended run_failed, and nothing else; 2: the shard could not
+# be run; 70: an error of the harness itself), 2 for a prefix whose aggregate of this shard is
+# there already or a stack that does not run the image whose id its runner was given, or 3: the stack did not start, the runs could not be copied, something of the
+# stack remains, or a name of this shard is under the prefix already, which ends with 3
+# whatever the harness's own status was.
+MATRIX ?= baseline
+SHARD ?= 1/1
+RUNS_OUT ?= experiments/runs
+COPY_TURN_WAIT ?= 30
+HARNESS_RUNS := /tmp/eoa-harness/experiments/runs
+SHARD_LABEL = $(subst /,of,$(SHARD))
+matrix cell: IT_PROJECT = eoa-mx-$(IT_ID)-$(SHARD_LABEL)
+matrix cell: LEFTOVER_STATUS = 3
+
+ifneq ($(filter cell,$(MAKECMDGOALS)),)
+ifeq ($(strip $(CELL)),)
+$(error cell: set CELL=<durability>/<fix>/<fault>, as in `make cell CELL=sync/none/T4`)
+endif
+endif
+
+MATRIX_RUN = $(COMPOSE) exec -T runner /app/docker/entrypoint.sh matrix $(MATRIX) \
+	--shard $(SHARD) --prefix "$$prefix"$(if $(CELL), --cell $(CELL))
+# The runner's runs, unpacked into a fresh directory of this shard beside the execution's.
+MATRIX_STAGE = $(COMPOSE) exec -T runner tar -C $(HARNESS_RUNS) -cf - . > "$$archive" && \
+	mkdir -p "$(RUNS_OUT)" && \
+	stage="$$(mktemp -d "$(RUNS_OUT)/$$prefix.unplaced-$(SHARD_LABEL).XXXXXX")" && \
+	tar -C "$$stage" -xf "$$archive"
+# Move what the shard unpacked under the prefix, in one turn: 0 when all of it is in place and
+# the shard's directory is gone, 4 when a name was there already and nothing moved, 1 otherwise.
+MATRIX_PLACE = place() { \
+	turn="$$out.lock"; waited=0; \
+	mkdir -p "$$out" || return 1; \
+	until mkdir "$$turn"; do \
+	waited=$$((waited + 1)); \
+	if [ $$waited -ge $(COPY_TURN_WAIT) ]; then \
+	echo "matrix: $$turn was not free within $(COPY_TURN_WAIT) s: another copy under this prefix holds it, or a stopped one left it and it is to be removed by hand" >&2; \
+	return 1; fi; \
+	sleep 1; \
+	done; \
+	taken=0; \
+	for item in "$$stage"/*; do \
+	[ -e "$$item" ] || continue; \
+	name="$$(basename "$$item")"; \
+	for there in "$$out/$$name" "$$out.incomplete/$$name"; do \
+	if [ -e "$$there" ]; then taken=1; \
+	echo "matrix: $$there is there already: it is not overwritten" >&2; fi; \
+	done; \
+	done; \
+	if [ $$taken -ne 0 ]; then \
+	echo "matrix: a prefix is used once: nothing of shard $(SHARD) was moved under $$out, its copy is kept whole in $$stage; take another RUN_PREFIX" >&2; \
+	rmdir "$$turn"; return 4; fi; \
+	moved=0; \
+	for item in "$$stage"/*; do \
+	[ -e "$$item" ] || continue; \
+	name="$$(basename "$$item")"; dest="$$out"; \
+	if [ -d "$$item" ] && [ ! -f "$$item/verdict.json" ]; then \
+	dest="$$out.incomplete"; \
+	echo "matrix: $$name has no verdict.json: moved to $$dest, it is no result" >&2; \
+	mkdir -p "$$dest" || moved=1; \
+	fi; \
+	mv "$$item" "$$dest/$$name" || moved=1; \
+	done; \
+	rmdir "$$turn" || moved=1; \
+	[ $$moved -eq 0 ] && rmdir "$$stage"; \
+	}; place
+# No recursive $(MAKE), as in `it`. The archive is a temporary file, removed in every case.
+MATRIX_RECIPE = status=0; prefix="$(RUN_PREFIX)"; \
+	[ -n "$$prefix" ] || prefix="$$(date -u +%Y%m%dT%H%M%SZ)"; \
+	out="$(RUNS_OUT)/$$prefix"; \
+	if [ -e "$$out/$$prefix-cells-$(SHARD_LABEL).csv" ]; then \
+	echo "matrix: $$out holds the aggregate of shard $(SHARD) already; a prefix names one execution: take another RUN_PREFIX" >&2; \
+	exit 2; fi; \
+	archive="$$(mktemp "$${TMPDIR:-/tmp}/eoa-runs.XXXXXX")" || exit 3; stage=""; \
+	{ $(IT_UP); } || status=3; \
+	if [ $$status -eq 0 ]; then { $(IT_SAME_IMAGE); } || status=2; fi; \
+	if [ $$status -eq 0 ]; then \
+	$(MATRIX_RUN) || status=$$?; \
+	placed=0; \
+	if { $(MATRIX_STAGE); }; then $(MATRIX_PLACE) || placed=$$?; else placed=1; fi; \
+	case $$placed in \
+	0) ;; \
+	4) status=3 ;; \
+	*) echo "matrix: the runs of this shard were not copied whole to $$out$${stage:+; what is not there is in $$stage}" >&2; \
+	[ $$status -ne 0 ] || status=3 ;; \
+	esac; \
+	fi; \
+	rm -f "$$archive"; \
+	$(IT_DOWN) || exit 3; exit $$status
+
+matrix: image
+	$(MATRIX_RECIPE)
+
+cell: image
+	$(MATRIX_RECIPE)
 
 # The configured gates (ADR 0010; .agents/config.json names them, ticket 2b.2): the template's
 # checks, then the project's own. On a host, the project's run as RUN steps of a gate stage of

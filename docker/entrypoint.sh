@@ -14,6 +14,24 @@
 #   hello               reach Postgres through libpq and print one JSON line (docker/hello.py)
 #   it                  hello, then the integration tests under tests/integration; fails without
 #                       EOA_PG_DSN or without those tests
+#   matrix <name> [--shard i/n] [--cell <durability>/<fix>/<fault>] [--prefix <p>] [--file <f>]
+#                       run a shard of the matrix <name>, or of one of its cells, on the running
+#                       stack and write its aggregate beside its run directories: the harness,
+#                       `python -m eoa.harness matrix` (ticket 3.2). Needs EOA_GIT_SHA, the
+#                       commit of the image, EOA_IMAGE_ID, the id of the image (`sha256:` and
+#                       64 hexadecimal digits), and the stack's addresses (`make matrix` in
+#                       the Compose runner, `allinone matrix` beside the stack's processes).
+#                       The caller sets the commit and the image id, never this script: the
+#                       Makefile for Compose, and allinone.sh says how for all-in-one. The
+#                       matrix file is the image's, /app/experiments/matrix.yaml, unless
+#                       --file or EOA_MATRIX_FILE names another; each run records which. Ends
+#                       with 1 when a run is off its cell's expectation or ended run_failed,
+#                       with 2 when the shard could not be run, with 70 on an error of the
+#                       harness itself. Whoever copies the runs out of the role's root
+#                       (the Makefile under Compose, the caller under all-in-one): only the
+#                       run directories that hold a verdict.json are results, one without
+#                       it is a run the shard did not finish; and a prefix is used once,
+#                       nothing copied over what an earlier execution left (allinone.sh)
 #   versions            print /etc/eoa/versions.json
 #   check               ruff on src and tests, its format check on them (a file ruff would
 #                       reformat fails, ticket 2b.1), then mypy on src/eoa (pyproject.toml
@@ -87,6 +105,10 @@ case "${role}" in
     python "${here}/hello.py"
     exec python -m pytest "${tests_dir}" "$@"
     ;;
+  matrix)
+    : "${1:?matrix needs the name of a matrix of experiments/matrix.yaml, then the options of the harness}"
+    exec python -m eoa.harness matrix "$@"
+    ;;
   versions)
     exec cat /etc/eoa/versions.json
     ;;
@@ -139,7 +161,7 @@ case "${role}" in
     exit "${status}"
     ;;
   *)
-    echo "entrypoint: unknown role '${role}' (postgres, service, agent-host, runner, allinone, hello, it, versions, check, unit)" >&2
+    echo "entrypoint: unknown role '${role}' (postgres, service, agent-host, runner, allinone, hello, it, matrix, versions, check, unit)" >&2
     exit 64
     ;;
 esac
