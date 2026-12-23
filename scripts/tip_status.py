@@ -41,15 +41,23 @@ The branch is read before and after the other reads, so a head that moves during
 named rather than judged. A failed, partial, malformed, or hung read (GH_TIMEOUT seconds per
 `gh` call) is a `gh` error, never a pass.
 
+Every read goes through `scripts/lib/commands.py`, as in `scripts/pr_wait.py` (#1620): a rate
+limit is waited out within --timeout (none without it), else exit 4; a repeated REST read, such
+as the branch's second read in a poll, sends its stored ETag; and the wait between polls starts
+at --interval, grows by half while the summary line stays the same, up to 120 s, with 20% of
+jitter either way.
+
 Exit codes, as in `scripts/pr_wait.py`:
   0  the tip is green: the run and the check count are named on the last line
   1  a check failed or was cancelled (named on the last line); the wait stops at once
   2  still pending, unproven, or stale when --timeout ran out (the reasons are named), or the
      head moved (both heads are named: check the new tip)
   3  usage error, or gh could not be read
+  4  a rate limit outlasts --timeout (`RATE LIMITED: retry after <n> s`): run it again then
 """
 import argparse
 import json
+import random
 import re
 import sys
 import time
@@ -59,6 +67,7 @@ from urllib.parse import quote
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_merge  # noqa: E402
 import pr_wait  # noqa: E402
+from lib import commands  # noqa: E402
 
 # The merge helper's reads carry no time limit of their own; here they run under pr_wait's, so a
 # hung `gh` cannot outlast the wait's bound.
@@ -311,7 +320,7 @@ def judge(head, checks, suites, states, gate, replaced):
     return groups["passed"], groups["pending"], groups["failed"]
 
 
-def main(argv=None, sleep=time.sleep, clock=time.monotonic):
+def main(argv=None, sleep=time.sleep, clock=time.monotonic, now=time.time, rand=random.random):
     parser = pr_wait.Parser(description=__doc__.splitlines()[0])
     parser.add_argument("branch", type=branch_name, help="the branch whose tip to check")
     parser.add_argument("--timeout", type=pr_wait.bounded(0, pr_wait.MAX_TIMEOUT), default=0,
@@ -319,8 +328,9 @@ def main(argv=None, sleep=time.sleep, clock=time.monotonic):
                              f"{pr_wait.MAX_TIMEOUT})")
     parser.add_argument("--interval", type=pr_wait.bounded(pr_wait.MIN_INTERVAL, None),
                         default=pr_wait.DEFAULT_INTERVAL,
-                        help=f"seconds between polls (default {pr_wait.DEFAULT_INTERVAL}, "
-                             f"at least {pr_wait.MIN_INTERVAL})")
+                        help=f"seconds of the first wait between polls (default "
+                             f"{pr_wait.DEFAULT_INTERVAL}, at least {pr_wait.MIN_INTERVAL}); it "
+                             f"grows by half while nothing changes, up to {commands.POLL_MAX}")
     try:
         args = parser.parse_args(argv)
     except pr_wait.UsageError as error:
@@ -329,6 +339,10 @@ def main(argv=None, sleep=time.sleep, clock=time.monotonic):
         return 3
 
     deadline = clock() + args.timeout
+    # pr_wait.gh, which agent_merge's reads call too, runs through this session.
+    pr_wait.SESSION = commands.Gh(deadline=deadline, clock=clock, sleep=sleep, now=now,
+                                  rand=rand)
+    interval = commands.PollInterval(start=args.interval, rand=rand)
     first = None
     try:
         while True:
@@ -345,7 +359,8 @@ def main(argv=None, sleep=time.sleep, clock=time.monotonic):
             if replaced:
                 print(f"ignored, cancelled with no jobs: "
                       f"{', '.join(run_label(run) for run in replaced)}")
-            print(pr_wait.summary(head, passed, pending, failed), flush=True)
+            line = pr_wait.summary(head, passed, pending, failed)
+            print(line, flush=True)
             if failed:
                 print(f"FAILED: {', '.join(failed)} on {head}.")
                 return 1
@@ -359,7 +374,10 @@ def main(argv=None, sleep=time.sleep, clock=time.monotonic):
                 print(f"PENDING: {head}, the tip of {args.branch}, is not proven: "
                       f"{', '.join(pending)}.")
                 return 2
-            sleep(min(args.interval, remaining))
+            sleep(min(interval.after(line), remaining))
+    except commands.RateLimited as error:
+        print(error)
+        return 4
     except (agent_merge.Refused, pr_wait.GhError, ValueError, KeyError, TypeError,
             AttributeError) as error:
         print(f"Error: {error}", file=sys.stderr)
