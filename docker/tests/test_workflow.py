@@ -2,7 +2,9 @@
 AC1 and AC5 (the native tier), ticket 2b.3, AC1 and AC2 (sprint-branch pushes; ADR 0011), and
 ticket 3.3, AC1 (the smoke matrix); and of .github/workflows/matrix.yml: ticket 3.3, AC2 to
 AC4 (`MatrixWorkflow`, below); and of the step that copies a shard's runs out of the working
-container in both workflows: ticket 3b.1 (#102), AC1 to AC3 (`CopyOutOfTheContainer`, below).
+container in both workflows: ticket 3b.1 (#102), AC1 to AC3 (`CopyOutOfTheContainer`, below),
+with the other values that leave a working container on standard output (cells.csv, the run
+list, the numbers of the matrix).
 
 The project's own workflow (the template's ci.yml is template-owned and never edited) runs the
 native tier on the three runner classes (the static checks, then ruff and mypy, then the unit
@@ -13,6 +15,7 @@ dev, main and the sprint branches, and no job runs Compose (ADR 0011). Every job
 runner from a repository variable, with no fallback to a GitHub-hosted runner (ADR 0004).
 """
 
+import json
 import os
 import re
 import shutil
@@ -760,6 +763,111 @@ class MatrixWorkflow(unittest.TestCase):
         # Published only when every step before passed.
         self.assertNotIn("if", upload)
 
+    CELLS_CSV = ("workload,durability,fix,fault,runs,failed_runs,duplicates\n"
+                 "w1,sync,none,none,30,0,0\n"
+                 "w1,sync,none,T4,30,2,7\n")
+
+    def aggregate(self, cut="whole"):
+        """Run the `cells` step that aggregates the runs and takes cells.csv out of the
+        working container, where `eoa.checker aggregate` writes `CELLS_CSV`, with `cut` as
+        the stand-in for `sudo` cuts what leaves the container. Gives the step's result,
+        the cells.csv it left where the upload step reads it (None: no file) and the
+        commands that ran `python` in the container."""
+        script = self.step("cells", r"eoa\.checker aggregate\b")["run"]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "container" / "tmp").mkdir(parents=True)
+            result, _, inside = run_step(script, root, cut=cut, STAND_IN_CELLS=self.CELLS_CSV,
+                                         STAND_IN_ROOT=str(root / "container"))
+            published = root / "runner" / "cells" / "cells.csv"
+            cells = published.read_text(encoding="utf-8") if published.exists() else None
+        return result, cells, inside
+
+    def test_cells_csv_leaves_the_container_with_its_digest_checked(self):
+        # Ticket 3b.1 (#102): cells.csv is the artifact the result is read from. It is a
+        # file in the container, whose SHA-256 is computed there, and the file on the runner
+        # must have the same SHA-256 before it lies where the upload step reads it.
+        result, cells, inside = self.aggregate()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(cells, self.CELLS_CSV)
+        self.assertEqual(inside,
+                         ["python -m eoa.checker aggregate /tmp/eoa-cells/runs /tmp/cells.csv"])
+        digests = DIGEST.findall(result.stdout)
+        self.assertEqual(len(digests), 2, result.stdout)
+        self.assertEqual(len(set(digests)), 1, result.stdout)
+        self.assertIn(self.CELLS_CSV, result.stdout)
+
+    def test_a_cells_csv_cut_short_fails_the_job_and_is_not_published(self):
+        # A cells.csv cut after a whole row has a row too few, which the rows check sees;
+        # cut after the fifth field of its last row it has every row and every `runs`
+        # value, and the rows check passes it (shown below, on the step's own script). The
+        # digests differ in both: the step fails with both in its message and leaves no
+        # cells.csv for the upload. A cut or empty digest line is no digest.
+        for cut in ("line", "field"):
+            with self.subTest(cut=cut):
+                result, cells, _ = self.aggregate(cut)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                errors = [line for line in result.stdout.splitlines()
+                          if line.startswith("::error::")]
+                self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+                self.assertIn("incomplete copy", errors[0])
+                self.assertEqual(len(set(DIGEST.findall(errors[0]))), 2, errors[0])
+                self.assertIsNone(cells)
+        for cut in ("digest", "empty"):
+            with self.subTest(cut=cut):
+                result, cells, _ = self.aggregate(cut)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("::error::incomplete copy", result.stdout)
+                self.assertIsNone(cells)
+        rows = self.step("cells", r'-v cells="')["run"]
+        with tempfile.TemporaryDirectory() as temp:
+            Path(temp, "cells").mkdir()
+            Path(temp, "cells", "cells.csv").write_text(
+                self.CELLS_CSV[: self.CELLS_CSV.rindex(",2,7")], encoding="utf-8")
+            passed = subprocess.run(
+                ["bash", "-c", rows], capture_output=True, text=True, check=False,
+                env={"PATH": os.environ["PATH"], "RUNNER_TEMP": temp, "CELLS": "2",
+                     "RUNS": "30"})
+        self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
+
+    SHOWN = {"file": "/app/experiments/matrix.yaml", "sha256": "b" * 64, "name": "baseline",
+             "runs": 30, "shards": 8, "cells": [f"sync/none/T{cell}" for cell in range(18)],
+             "total_runs": 540, "expect": {}}
+
+    def plan(self, cut="whole"):
+        """Run the `build` step that reads the matrix in the image, where `eoa.harness show`
+        prints `SHOWN`, with `cut` as the stand-in for `sudo` cuts what leaves the
+        container. Gives the step's result and the outputs it wrote."""
+        script = self.step("build", r"python -m eoa\.harness show\b")["run"]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            written = root / "output"
+            result, _, _ = run_step(
+                script, root, cut=cut, IMAGE=f"localhost/eoa-app:{HEAD}", MATRIX="baseline",
+                SHARDS_INPUT="", GITHUB_OUTPUT=str(written),
+                STAND_IN_SHOWN=json.dumps(self.SHOWN) + "\n")
+            lines = written.read_text(encoding="utf-8").splitlines() if written.exists() else []
+        return result, dict(line.split("=", 1) for line in lines)
+
+    def test_the_numbers_of_the_matrix_cut_short_fail_the_build_job(self):
+        # The shard count, the runs per cell, the cell count and the run count leave the
+        # working container on one line of standard output. Cut inside its last number, the
+        # line still holds four numbers, with 54 runs for 540: so the line ends with a word
+        # after the numbers, and a line without that whole word fails the step, which then
+        # writes no output.
+        result, outputs = self.plan()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([outputs[name] for name in ("shards", "runs", "cells", "total_runs")],
+                         ["8", "30", "18", "540"])
+        for cut in ("number", "word"):
+            with self.subTest(cut=cut):
+                result, outputs = self.plan(cut)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(len([line for line in result.stdout.splitlines()
+                                      if line.startswith("::error::")]), 1,
+                                 result.stdout + result.stderr)
+                self.assertEqual(outputs, {})
+
     def test_no_script_interpolates_an_expression(self):
         # An input, a label and a branch name are data: they reach a script through `env:`.
         for name, job in self.jobs.items():
@@ -816,16 +924,25 @@ class MatrixWorkflow(unittest.TestCase):
                                 inputs=dispatched("amd64", "smoke", "2")[1]), groups[-1])
 
 
-# A stand-in for `sudo`, which the copy step calls as `sudo buildah run <options> <container>
-# -- <command>`: it does what the command would do in the working container, on the directory
-# the test made, and writes each call to STAND_IN_CALLS. STAND_IN_CUT cuts what leaves the
-# container on standard output: `byte` cuts the archive inside a member, `member` at the start
-# of its last member, where what is left still extracts without an error, and `digest` cuts
-# the digest line itself. The run ids `eoa.harness list` prints are STAND_IN_LIST.
+# A stand-in for `sudo`, which a step calls as `sudo buildah run <options> <container> --
+# <command>`: it does what the command would do in the working container, on the directory
+# the test made (STAND_IN_ROOT stands for the container's root, when a step names a path of
+# the container itself), and writes each call to STAND_IN_CALLS. `buildah copy` does nothing
+# and `buildah from` names the container. STAND_IN_CUT cuts what leaves the container on
+# standard output:
+#   byte, member   the archive, inside a member, or at the start of its last member, where
+#                  what is left still extracts without an error
+#   digest, empty  the line of `sha256sum`, cut inside the digest, or with nothing left
+#   line, field    a file that is no archive, cut at the end of its last line but one, or
+#                  after the fifth field of its last line
+#   number, word   what `python -c` prints, cut before its last digit, or before its last
+#                  character
+# `tar`, `sh` and `python` run as they are; `python` is the stand-in below.
 SUDO_STAND_IN = '''\
 #!{python}
 import hashlib
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -833,29 +950,74 @@ import tarfile
 args = sys.argv[1:]
 with open(os.environ["STAND_IN_CALLS"], "a", encoding="utf-8") as calls:
     calls.write(" ".join(args) + "\\n")
+if args[:2] == ["buildah", "copy"]:
+    sys.exit(0)
+if args[:2] == ["buildah", "from"]:
+    print("eoa-app-working-container")
+    sys.exit(0)
 if args[:2] != ["buildah", "run"] or "--" not in args:
     sys.exit(f"stand-in: not a buildah run: {args}")
 command = args[args.index("--") + 1:]
 cut = os.environ["STAND_IN_CUT"]
-if command[0] == "tar":
+root = os.environ.get("STAND_IN_ROOT", "")
+if command[0] in ("tar", "sh"):
     sys.exit(subprocess.run(command, check=False).returncode)
+if command[0] == "python":
+    done = subprocess.run(command, check=False, stdout=subprocess.PIPE, text=True)
+    printed = done.stdout
+    if command[1] == "-c" and cut == "number":
+        printed = printed[: [found.start() for found in re.finditer(r"[0-9]", printed)][-1]]
+    elif command[1] == "-c" and cut == "word":
+        printed = printed.rstrip("\\n")[:-1]
+    sys.stdout.write(printed)
+    sys.exit(done.returncode)
 if command[0] == "sha256sum":
-    with open(command[1], "rb") as archive:
-        line = f"{hashlib.sha256(archive.read()).hexdigest()}  {command[1]}\\n"
-    sys.stdout.write(line[:40] if cut == "digest" else line)
+    with open(root + command[1], "rb") as file:
+        line = f"{hashlib.sha256(file.read()).hexdigest()}  {command[1]}\\n"
+    sys.stdout.write({"digest": line[:40], "empty": ""}.get(cut, line))
 elif command[0] == "cat":
-    with open(command[1], "rb") as archive:
-        data = archive.read()
-    if cut == "byte":
-        data = data[: len(data) // 2 + 7]
-    elif cut == "member":
-        with tarfile.open(command[1]) as archive:
-            data = data[: archive.getmembers()[-1].offset]
+    with open(root + command[1], "rb") as file:
+        data = file.read()
+    last = data.rstrip(b"\\n").rfind(b"\\n") + 1
+    if command[1].endswith(".tar"):
+        if cut == "byte":
+            data = data[: len(data) // 2 + 7]
+        elif cut == "member":
+            with tarfile.open(command[1]) as archive:
+                data = data[: archive.getmembers()[-1].offset]
+    elif cut == "line":
+        data = data[:last]
+    elif cut == "field":
+        data = data[:last] + b",".join(data[last:].split(b",")[:5])
     sys.stdout.buffer.write(data)
-elif command[:4] == ["python", "-m", "eoa.harness", "list"]:
-    sys.stdout.write(os.environ["STAND_IN_LIST"])
 else:
     sys.exit(f"stand-in: no such command in the container: {command}")
+'''
+
+# A stand-in for the image's `python`, which the stand-in for `sudo` runs, also through `sh`:
+# it writes each call to STAND_IN_INSIDE. `eoa.harness list` prints STAND_IN_LIST and
+# `eoa.harness show` STAND_IN_SHOWN, `eoa.checker aggregate` writes STAND_IN_CELLS to the
+# file it is given, and `-c` runs the program it is given.
+PYTHON_STAND_IN = '''\
+#!{python}
+import os
+import subprocess
+import sys
+
+args = sys.argv[1:]
+with open(os.environ["STAND_IN_INSIDE"], "a", encoding="utf-8") as calls:
+    calls.write("python " + " ".join(args) + "\\n")
+if args[:3] == ["-m", "eoa.harness", "list"]:
+    sys.stdout.write(os.environ["STAND_IN_LIST"])
+elif args[:3] == ["-m", "eoa.harness", "show"]:
+    sys.stdout.write(os.environ["STAND_IN_SHOWN"])
+elif args[:3] == ["-m", "eoa.checker", "aggregate"]:
+    with open(os.environ["STAND_IN_ROOT"] + args[4], "w", encoding="utf-8") as cells:
+        cells.write(os.environ["STAND_IN_CELLS"])
+elif args[0] == "-c":
+    sys.exit(subprocess.run([sys.executable, *args], check=False).returncode)
+else:
+    sys.exit(f"stand-in: no such python command in the container: {args}")
 '''
 
 # `sha256sum` for a host without it (macOS has `shasum`): the runner's side of the step.
@@ -874,6 +1036,34 @@ BUILDAH_RUN = ("buildah run --isolation chroot --storage-driver vfs --user 10001
 DIGEST = re.compile(r"\bsha256 ([0-9a-f]{64})\b")
 
 
+def run_step(script, root, *, cut="whole", **env):
+    """Run a step's own `script` with bash, the stand-ins first on its PATH.
+
+    `root` is a directory of the test: the runner's RUNNER_TEMP is `root`/runner. `cut` is
+    how the stand-in for `sudo` cuts what leaves the container, `env` the rest of the step's
+    environment. Gives the step's result, the commands it ran through `sudo` and the
+    commands that ran `python` in the container."""
+    tools = root / "bin"
+    tools.mkdir()
+    stand_ins = {"sudo": SUDO_STAND_IN, "python": PYTHON_STAND_IN}
+    if shutil.which("sha256sum") is None:
+        stand_ins["sha256sum"] = SHA256SUM_STAND_IN
+    for name, text in stand_ins.items():
+        (tools / name).write_text(text.replace("{python}", sys.executable), encoding="utf-8")
+        (tools / name).chmod(0o755)
+    (root / "runner").mkdir()
+    logs = {name: root / name for name in ("calls", "inside")}
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, check=False,
+        env={"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+             "RUNNER_TEMP": str(root / "runner"), "container": "eoa-app-working-container",
+             "STAND_IN_CALLS": str(logs["calls"]), "STAND_IN_INSIDE": str(logs["inside"]),
+             "STAND_IN_CUT": cut, **env})
+    calls, inside = (log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+                     for log in logs.values())
+    return result, calls, inside
+
+
 def copy_out(script, runs, *, listed=None, outcome="success", cut="whole", aggregate=True):
     """Run a copy step's own `script` with bash, against the stand-in for `sudo buildah run`.
 
@@ -882,7 +1072,8 @@ def copy_out(script, runs, *, listed=None, outcome="success", cut="whole", aggre
     is what `eoa.harness list` prints for the shard (default: the run directories), `outcome`
     the outcome of the step that ran the shard, `cut` how the stand-in cuts what leaves the
     container. Gives the step's result, what it left in the destination ({name: the files of
-    a directory, None for a file}) and the commands it ran through `sudo`."""
+    a directory, None for a file}) and the commands it ran through `sudo`, then, each after
+    `inside: `, the commands that ran `python` in the container."""
     listed = sorted(runs) if listed is None else listed
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
@@ -895,28 +1086,22 @@ def copy_out(script, runs, *, listed=None, outcome="success", cut="whole", aggre
                 (source / run / "verdict.json").write_text("{}", encoding="utf-8")
         if aggregate:
             (source / f"{PREFIX}-cells-1of1.csv").write_text("workload\n", encoding="utf-8")
-        tools = root / "bin"
-        tools.mkdir()
-        stand_ins = {"sudo": SUDO_STAND_IN}
-        if shutil.which("sha256sum") is None:
-            stand_ins["sha256sum"] = SHA256SUM_STAND_IN
-        for name, text in stand_ins.items():
-            (tools / name).write_text(text.replace("{python}", sys.executable), encoding="utf-8")
-            (tools / name).chmod(0o755)
-        (root / "runner").mkdir()
         destination = root / "runner" / "out"
-        result = subprocess.run(
-            ["bash", "-c", script], capture_output=True, text=True, check=False,
-            env={"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
-                 "RUNNER_TEMP": str(root / "runner"), "container": "eoa-app-working-container",
-                 "RUNS_DIR": str(source), "DEST": str(destination), "MATRIX": "smoke",
-                 "SHARD": "1", "SHARDS": "1", "EOA_RUN_PREFIX": PREFIX, "RUN_OUTCOME": outcome,
-                 "STAND_IN_CALLS": str(root / "calls"), "STAND_IN_CUT": cut,
-                 "STAND_IN_LIST": "".join(f"{run}\n" for run in listed)})
+        result, calls, inside = run_step(
+            script, root, cut=cut, RUNS_DIR=str(source), DEST=str(destination), MATRIX="smoke",
+            SHARD="1", SHARDS="1", EOA_RUN_PREFIX=PREFIX, RUN_OUTCOME=outcome,
+            STAND_IN_LIST="".join(f"{run}\n" for run in listed))
         copied = {path.name: sorted(file.name for file in path.iterdir()) if path.is_dir()
                   else None for path in destination.glob("*")}
-        calls = (root / "calls").read_text(encoding="utf-8").splitlines()
-    return result, copied, calls
+    return result, copied, calls + [f"inside: {call}" for call in inside]
+
+
+def checked_out(script):
+    """The text of the functions with which a step's `script` takes a file out of the
+    working container, `in_container` and `checked_out`."""
+    found = re.search(r"^in_container\(\) \{\n.*?^checked_out\(\) \{\n.*?^\}\n", script,
+                      re.MULTILINE | re.DOTALL)
+    return found.group(0) if found else None
 
 
 class CopyOutOfTheContainer:
@@ -952,21 +1137,31 @@ class CopyOutOfTheContainer:
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(copied, self.COPIED)
         self.assertEqual(self.errors(result), [])
+        # Two files leave the container, the archive and the run list: for each, the digest
+        # in the container and the digest on the runner, which are equal.
         digests = DIGEST.findall(result.stdout)
-        self.assertGreaterEqual(len(digests), 2, result.stdout)
-        self.assertEqual(len(set(digests)), 1, result.stdout)
+        self.assertEqual(len(digests), 4, result.stdout)
+        self.assertEqual(digests[0::2], digests[1::2], result.stdout)
+        self.assertEqual(len(set(digests)), 2, result.stdout)
+        inside = [call[len("inside: "):] for call in calls if call.startswith("inside: ")]
+        calls = [call for call in calls if not call.startswith("inside: ")]
         for call in calls:
             with self.subTest(call=call):
                 self.assertTrue(call.startswith(BUILDAH_RUN), call)
         commands = [call[len(BUILDAH_RUN):] for call in calls]
         self.assertEqual([command.split()[0] for command in commands],
-                         ["tar", "sha256sum", "cat", "python"])
+                         ["tar", "sha256sum", "cat", "sh", "sha256sum", "cat"])
         archive = commands[1].split()[1]
         self.assertRegex(commands[0], rf"^tar -C \S+/experiments/runs -cf {re.escape(archive)} \.$")
         self.assertEqual(commands[2], f"cat {archive}")
-        # AC2: the runs the shard was to make, from the harness in the image.
-        self.assertEqual(commands[3],
-                         f"python -m eoa.harness list smoke --shard 1/1 --prefix {PREFIX}")
+        # AC2: the runs the shard was to make, from the harness in the image, written to a
+        # file in the container, beside the archive, and taken out as the archive is.
+        self.assertEqual(inside,
+                         [f"python -m eoa.harness list smoke --shard 1/1 --prefix {PREFIX}"])
+        listed = commands[4].split()[1]
+        self.assertEqual((Path(listed).parent, commands[5]),
+                         (Path(archive).parent, f"cat {listed}"))
+        self.assertNotEqual(listed, archive)
 
     def test_an_archive_cut_short_fails_the_step_before_anything_is_extracted(self):
         # AC3: a stream cut inside a member, which tar refuses by itself, and one cut at a
@@ -991,6 +1186,41 @@ class CopyOutOfTheContainer:
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(len(self.errors(result)), 1, result.stdout + result.stderr)
         self.assertEqual(copied, {})
+
+    def test_an_empty_digest_line_fails_the_step(self):
+        # Standard output that ended before `sha256sum` printed anything: no digest, so no
+        # byte is copied, whatever the shard's own outcome.
+        for outcome in ("success", "failure"):
+            with self.subTest(outcome=outcome):
+                result, copied, calls = copy_out(self.copy_step()["run"], self.RUNS,
+                                                 cut="empty", outcome=outcome)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                errors = self.errors(result)
+                self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+                self.assertIn("incomplete copy", errors[0])
+                self.assertEqual(copied, {})
+                self.assertFalse([call for call in calls if " -- cat " in call], calls)
+
+    def test_a_run_list_cut_short_fails_the_step_after_any_shard(self):
+        # The run list leaves the container on standard output too. Cut at the end of a
+        # line it is a shorter list of whole run ids: after a shard that failed, the warning
+        # would name fewer missing runs than there are. So the list is a file in the
+        # container, taken out as the archive is: a difference of the digests fails the
+        # step, with both in the message, and no run is called missing or made.
+        first, second, third = sorted(self.RUNS)
+        script = self.copy_step()["run"]
+        for runs, outcome, aggregate in ((self.RUNS, "success", True),
+                                         ({first: True, second: False}, "failure", False)):
+            with self.subTest(outcome=outcome):
+                result, _, _ = copy_out(script, runs, listed=[first, second, third], cut="line",
+                                        outcome=outcome, aggregate=aggregate)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                errors = self.errors(result)
+                self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+                self.assertIn("incomplete copy", errors[0])
+                self.assertEqual(len(set(DIGEST.findall(errors[0]))), 2, errors[0])
+                self.assertNotIn("::warning::", result.stdout)
+                self.assertNotIn("missing:", result.stdout)
 
     def test_runs_other_than_the_shards_fail_the_step_naming_them(self):
         # AC2: after a shard that passed, the run directories that hold a verdict.json are
@@ -1118,6 +1348,32 @@ class MatrixCopyOut(CopyOutOfTheContainer, unittest.TestCase):
                .values() for step in job["steps"]
                if re.fullmatch(r"Copy the .* out of the container", step.get("name", ""))]
         self.assertEqual([step["run"] for step in eoa], [self.copy_step()["run"]])
+
+    def test_every_file_leaves_a_container_through_one_checked_copy(self):
+        # One function, the same text wherever a step takes a file out of a working
+        # container, in both workflows: what the tests show of it in one step holds in all.
+        # Only that function writes what `cat` prints in a container to a file.
+        texts, names = set(), []
+        for workflow in (WORKFLOW, MATRIX_WORKFLOW):
+            jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
+            for step in (step for job in jobs.values() for step in job["steps"]):
+                run = step.get("run", "")
+                function = checked_out(run)
+                rest = run.replace(function or "", "")
+                with self.subTest(step=step.get("name")):
+                    self.assertNotRegex(rest, r"\bcat [^\n|>]*[^\n|>]>\s")
+                if function is not None:
+                    texts.add(function)
+                    names.append(step["name"])
+                    with self.subTest(step=step["name"]):
+                        self.assertRegex(rest, r"(?m)^checked_out \S+ \S+$")
+        self.assertEqual(len(texts), 1, texts)
+        self.assertEqual(names, ["Copy the smoke runs and their aggregate out of the container",
+                                 "Copy the runs and the shard's aggregate out of the container",
+                                 "Aggregate the runs of all shards"])
+        function = texts.pop()
+        self.assertEqual(function.count(' > "$2"'), 1, function)
+        self.assertIn('in_container cat "$1" > "$2"', function)
 
 
 if __name__ == "__main__":
