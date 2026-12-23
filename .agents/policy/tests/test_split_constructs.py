@@ -36,6 +36,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import policy  # noqa: E402
+from tiers import slow  # noqa: E402
 
 AGENTS = (None, "implementer", "reviewer", "integrator")
 CONFIG = {"read_only_agents": ["reviewer"]}
@@ -580,6 +581,9 @@ def cpu_seconds(run):
     return time.process_time() - start
 
 
+# The cost tests measure how the work scales: the slow tier (#1617), which runs on every change
+# to .agents/policy/.
+@slow
 class ConstructCostTest(unittest.TestCase):
     """Following the constructs keeps _split and the word lexer linear in the command: a line
     of construct openers SCALE times as long takes about SCALE times the work.
@@ -709,6 +713,7 @@ def quadratic_openers(command):
     return pairs
 
 
+@slow
 class ConstructCostSelfCheckTest(unittest.TestCase):
     """The cost checks catch a quadratic scan on every run, whatever the load (#1287)."""
 
