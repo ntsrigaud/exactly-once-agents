@@ -127,7 +127,9 @@ it: image
 # 30 runs in baseline. Both print each run's verdict, then the aggregate of what they ran.
 # Each runs in a stack of its own, eoa-mx-<IT_ID>-<i>of<n>, so the shards of a matrix run side
 # by side and a run id is never met twice by a stack; the stack is removed whatever the outcome,
-# as in `it`. The harness reads the matrix file of the checkout on its standard input. The run
+# as in `it`. The harness reads the matrix file of the image, /app/experiments/matrix.yaml, which
+# `image` builds from this tree: it is given no file, so each run's versions.json names the
+# image's matrix (matrix_file, matrix_sha256) and the checkout cannot differ from it. The run
 # directories and the shard's aggregate, <prefix>-cells-<i>of<n>.csv, are in the runner's tmpfs,
 # which `docker cp` cannot read: tar writes them to a file of the host, unpacked under RUNS_OUT
 # (ADR 0005, Section 5). RUN_PREFIX names one execution: the shards of one matrix share it, and
@@ -138,7 +140,6 @@ it: image
 # or 1 when the runs could not be copied or something of the stack remains.
 MATRIX ?= baseline
 SHARD ?= 1/1
-MATRIX_FILE ?= experiments/matrix.yaml
 RUNS_OUT ?= experiments/runs
 HARNESS_RUNS := /tmp/eoa-harness/experiments/runs
 matrix cell: IT_PROJECT = eoa-mx-$(IT_ID)-$(subst /,of,$(SHARD))
@@ -150,7 +151,7 @@ endif
 endif
 
 MATRIX_RUN = $(COMPOSE) exec -T runner /app/docker/entrypoint.sh matrix $(MATRIX) \
-	--file /dev/stdin --shard $(SHARD)$(if $(RUN_PREFIX), --prefix $(RUN_PREFIX))$(if $(CELL), --cell $(CELL)) < $(MATRIX_FILE)
+	--shard $(SHARD)$(if $(RUN_PREFIX), --prefix $(RUN_PREFIX))$(if $(CELL), --cell $(CELL))
 MATRIX_COPY = $(COMPOSE) exec -T runner tar -C $(HARNESS_RUNS) -cf - . > "$$archive" && \
 	mkdir -p $(RUNS_OUT) && tar -C $(RUNS_OUT) -xf "$$archive"
 # No recursive $(MAKE), as in `it`. The archive is a temporary file, removed in every case.
