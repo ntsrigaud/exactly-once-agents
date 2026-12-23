@@ -16,6 +16,14 @@ bounded. A step the stack fails, a reply that is not this run's end and a run th
 judge raise `HarnessError`, naming the run: the harness never writes a verdict from a guess. A
 run that ended with `run_failed` is judged like any other (ADR 0008).
 
+**What is a run that could not be made, and what is a defect.** `HarnessError` also covers a
+run directory that cannot be created and a file of it that cannot be written (a root without
+permission, a full disk): the `OSError` of each write, naming the path, whether the harness
+writes the file or the checker writes `verdict.json`. Of the checker's errors, only its
+`InputError` (`eoa.checker.files`) is "a run the checker cannot judge". Any other exception, a
+`ValueError` of the checker's own logic included, and an `OSError` or `ValueError` of a call to
+the stack, is passed on as it is: the command line ends with status 70 for it, never with 2.
+
 `versions` is the run's `versions.json`: the image's `/etc/eoa/versions.json` plus the fields
 of `VERSION_FIELDS`, which ADR 0005, Section 5 names: the launcher (`EOA_LAUNCHER`), the host,
 its architecture and kernel, the commit (`git_sha`, from `EOA_GIT_SHA`) and the image's digest
@@ -47,6 +55,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
+from eoa.checker.files import InputError
 from eoa.checker.verdict import WORKLOADS, write_verdict
 from eoa.harness import HarnessError, StackError
 from eoa.services import contract
@@ -184,12 +193,20 @@ def final_state(values: Mapping[str, Any]) -> dict[str, Any]:
     return {key: values[key] for key in STATE_KEYS if values.get(key) is not None}
 
 
+def _write_text(path: Path, text: str) -> None:
+    """Write a file of a run directory; a write the system refuses is a run that was not made."""
+    try:
+        path.write_text(text, encoding="utf-8")
+    except OSError as error:
+        raise HarnessError(f"{path} cannot be written: {error}") from error
+
+
 def _write_json(path: Path, data: Mapping[str, Any]) -> None:
     try:
         text = json.dumps(data, indent=2) + "\n"
     except (TypeError, ValueError) as error:
         raise HarnessError(f"{path} cannot be written: its content is not JSON: {error}") from error
-    path.write_text(text, encoding="utf-8")
+    _write_text(path, text)
 
 
 def _end_status(reply: object, run_id: str) -> str | None:
@@ -213,6 +230,8 @@ def run_one(config: RunConfig, root: Path, stack: Stack, versions: Mapping[str, 
             f"the run directory {directory} exists already: a run id is run once, so a re-run"
             " takes a new prefix"
         ) from error
+    except OSError as error:
+        raise HarnessError(f"the run directory {directory} cannot be created: {error}") from error
     # Step 1.
     _write_json(directory / "config.json", config.to_json())
     _write_json(directory / "versions.json", versions)
@@ -233,13 +252,22 @@ def run_one(config: RunConfig, root: Path, stack: Stack, versions: Mapping[str, 
         state = stack.state(run_id)
     except StackError as error:
         raise HarnessError(f"run {run_id}: {error}") from error
-    (directory / "events.jsonl").write_text(events, encoding="utf-8")
-    (directory / "ledger.csv").write_text(ledger_csv(effects), encoding="utf-8")
+    _write_text(directory / "events.jsonl", events)
+    _write_text(directory / "ledger.csv", ledger_csv(effects))
     _write_json(directory / "state.json", final_state(state))
     try:
         verdict = write_verdict(directory)
-    except (ValueError, OSError) as error:
+    except InputError as error:
+        # The checker's "this file is wrong", and nothing else: any other error of the checker
+        # is a defect, which the command line reports as one (status 70).
         raise HarnessError(f"run {run_id}: the checker cannot judge it: {error}") from error
+    except OSError as error:
+        # The system's refusal, which names the path: a file of the run directory the checker
+        # could not read, or `verdict.json`, which it could not write.
+        raise HarnessError(
+            f"run {run_id}: the checker cannot read the run directory or write its verdict:"
+            f" {error}"
+        ) from error
     # The checker judged the run, so it knows the workload; both counts are of the same rows.
     by_tool = duplicated(config.workload, effects)
     if sum(by_tool.values()) != verdict.duplicates:
