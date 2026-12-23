@@ -2,6 +2,7 @@
 
 **Date**: 2026-12-22
 **Status**: Accepted
+**Amended**: 2026-12-23 (ticket 4a.3, #97): exit status 70 for an error of the checker itself, and three more kinds of input refused with status 2 (Sections 1 and 4)
 
 ## Context
 
@@ -74,6 +75,8 @@ The duplicate-run rate is the headline metric: `duplicate_runs` over `runs`, wit
 Runs are deterministic, so the same matrix on arm64 and on x86_64 must give the same counts in every cell. `python -m eoa.checker compare <a.csv> <b.csv>` compares the count columns of two aggregates (`runs`, `failed_runs`, `duplicate_runs`, `missing_runs`, `belief_mismatch_runs`, `duplicates`) and prints one line per cell whose counts differ and one per cell only one aggregate holds; it prints nothing when they agree, and exits 1 when it printed a line, as `diff` does. No tolerance and no test of significance applies: every differing cell is listed and explained in the report, since a difference between deterministic runs is a finding about the runtime or the harness, not noise. The intervals follow from the counts, and the times (`recovery_ms`, `run_ms`) differ between hosts by nature, so neither is compared; latency is reported per architecture, never pooled (plan Section 4.5).
 
 A file that is not an aggregate is not compared: `compare` stops with exit status 2 and a reason that names the file, and prints no line, for a file that is missing, empty or not UTF-8, a header that lacks a compared column or names one twice, a row with a value too few or too many (a truncated `cells.csv`), a cell listed twice, a count that is not a decimal integer as the aggregate writes one, and a file with a header and no cell. Two damaged files never "agree", and a damaged file never "differs".
+
+**Status 70, and three more kinds of input refused** (amended 2026-12-23, ticket 4a.3, #97). `verdict`, `aggregate` and `compare` end with exit status 70 and the traceback on stderr for an error of the checker itself: any exception that is not the checker's refusal of its input, a `ValueError` of its own logic included. Before, such a defect ended with status 2 when it was a `ValueError`, as if a file were damaged, and with Python's own status 1 otherwise, as if `compare` had printed a difference; with 70, status 1 "means nothing else in any command" (Section 1) for a defect too. Status 2 is unchanged, for input that cannot be read or judged, and so is status 1, `compare`'s "a difference was printed". Three kinds of input join those Sections 1 and 4 refuse with status 2 and a reason that names the file: in `state.json`, an effect id under 1 (`0` or a negative integer), since a service numbers its rows from 1, which Section 1 already requires of `ledger.csv`; in an aggregate `compare` reads, a cell whose workload, durability, fix or fault is not a value of the contract (`eoa.services.contract`), since `aggregate` writes only the cell of a `RunConfig`; and input nested too deeply to read, a JSON value deeper than the decoder reads or, in `config.json` and `verdict.json`, within a few levels of that depth, where it parses and cannot then be checked. The verdict's fields, the aggregate's columns, the file formats and the statuses of valid input are unchanged.
 
 ## Alternatives Considered
 
