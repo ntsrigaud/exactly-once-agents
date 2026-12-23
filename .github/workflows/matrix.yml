@@ -153,6 +153,11 @@ jobs:
       # shards read: its shard count, unless a dispatch gives one, its runs per cell and its
       # cells. An unknown matrix ends `show` with 2, and the step with it. The prefix names
       # this execution and is the same in every shard (docker/allinone.sh).
+      # Both values leave the working container on standard output, which can end early
+      # (ticket 3b.1, #102). `show` prints one JSON object, of which no shorter text is
+      # one: cut, it fails `json.loads` and the step. The four numbers are one line, which
+      # cut inside its last number still holds four numbers: so the line ends with the
+      # word `end`, and a line without that whole word fails the step.
       - name: Read the matrix in the image
         id: plan
         run: |
@@ -160,8 +165,12 @@ jobs:
           container="$(sudo buildah from --storage-driver vfs "${IMAGE}")"
           shown="$(sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- python -m eoa.harness show "${MATRIX}")"
           echo "${shown}"
-          fields="$(sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- python -c 'import json, sys; m = json.loads(sys.argv[1]); print(m["shards"], m["runs"], len(m["cells"]), m["total_runs"])' "${shown}")"
-          read -r shards runs cells total_runs <<< "${fields}"
+          fields="$(sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- python -c 'import json, sys; m = json.loads(sys.argv[1]); print(m["shards"], m["runs"], len(m["cells"]), m["total_runs"], "end")' "${shown}")"
+          read -r shards runs cells total_runs end <<< "${fields}"
+          if [[ "${end}" != end ]]; then
+            echo "::error::standard output ended before the whole line of the shard count, runs per cell, cell count and run count"
+            exit 1
+          fi
           for value in "${shards}" "${runs}" "${cells}" "${total_runs}"; do
             if [[ ! "${value}" =~ ^[1-9][0-9]*$ ]]; then
               echo "::error::eoa.harness show gave no shard count, runs per cell, cell count and run count"
@@ -269,21 +278,25 @@ jobs:
       #   2. its bytes still leave on the standard output of `buildah run ... cat`, into a
       #      file on the runner: what proves them is that this file's SHA-256 is the one
       #      computed in the container. A difference fails the step with both digests,
-      #      before anything is extracted; the step never tries a copy twice;
+      #      before anything is extracted; the step never tries a copy twice. The digest
+      #      leaves on standard output too: it must be 64 hexadecimal digits, which a cut
+      #      or empty line is not, before a byte is copied (`checked_out`, the one function
+      #      through which a file leaves a working container, here and in eoa CI);
       #   3. the run directories that hold a verdict.json must be the runs the shard was to
       #      make, which `python -m eoa.harness list` prints in the image, and the shard's
-      #      aggregate must be there. A list or a digest that standard output cut short
-      #      fails the step too: a digest must be 64 hexadecimal digits, and a shorter list
-      #      leaves run directories unexpected.
+      #      aggregate must be there. The list is written to a file in the container and
+      #      leaves it as the archive does: cut at the end of a line it would be a shorter
+      #      list of whole run ids, which names fewer missing runs than there are.
       # It is copied and uploaded whatever the shard's outcome. A run directory without a
       # verdict.json is a run the shard did not finish, no result: it is copied as it is,
       # and the `cells` job then publishes no cells.csv. After a shard that failed, missing
       # runs or a missing aggregate are what the shard left out, not the copy: the step
-      # passes with a warning that names them, so its own failure always means an
-      # incomplete copy or a run the shard was not to make. The artifact holds one
-      # directory, named for the shard, with the run directories in it: the `cells` job
-      # unpacks every shard's artifact into one directory, where each shard so keeps a
-      # directory of its own.
+      # passes with a warning that names them. So the step fails on an incomplete copy, of
+      # the archive or of the list; on a run the shard was not to make; and, after a shard
+      # that succeeded, on a listed run without a verdict.json or on a missing aggregate,
+      # which are then no result of the shard. The artifact holds one directory, named for
+      # the shard, with the run directories in it: the `cells` job unpacks every shard's
+      # artifact into one directory, where each shard so keeps a directory of its own.
       # The script is the one of eoa CI's smoke copy: `env:` alone tells them apart.
       - name: Copy the runs and the shard's aggregate out of the container
         if: always() && steps.run.conclusion != 'skipped'
@@ -298,32 +311,38 @@ jobs:
           in_container() {
             sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- "$@"
           }
+          checked_out() {
+            local inside outside size
+            inside="$(in_container sha256sum "$1")"
+            inside="${inside%% *}"
+            if [[ ! "${inside}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::incomplete copy: sha256sum in the container printed no SHA-256 of $1: no byte of it is copied"
+              exit 1
+            fi
+            in_container cat "$1" > "$2"
+            outside="$(sha256sum "$2")"
+            outside="${outside%% *}"
+            size="$(( $(wc -c < "$2") ))"
+            echo "$1 in the container: sha256 ${inside}"
+            echo "${2##*/} on the runner: sha256 ${outside}, ${size} bytes"
+            if [[ "${outside}" != "${inside}" ]]; then
+              echo "::error::incomplete copy: $1 is sha256 ${inside} in the container and sha256 ${outside} on the runner, where ${size} bytes arrived: it is not used"
+              exit 1
+            fi
+          }
           archive="${RUNS_DIR%/*}/runs.tar"
+          listed="${RUNS_DIR%/*}/runs.txt"
           work="${RUNNER_TEMP}/copy"
           mkdir -p "${work}" "${DEST}"
 
           in_container tar -C "${RUNS_DIR}" -cf "${archive}" .
-          inside="$(in_container sha256sum "${archive}")"
-          inside="${inside%% *}"
-          if [[ ! "${inside}" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "::error::incomplete copy: sha256sum in the container printed no SHA-256 of ${archive}: nothing is extracted"
-            exit 1
-          fi
-          in_container cat "${archive}" > "${work}/runs.tar"
-          outside="$(sha256sum "${work}/runs.tar")"
-          outside="${outside%% *}"
-          size="$(( $(wc -c < "${work}/runs.tar") ))"
-          echo "the archive in the container: sha256 ${inside}"
-          echo "the archive on the runner:    sha256 ${outside}, ${size} bytes"
-          if [[ "${outside}" != "${inside}" ]]; then
-            echo "::error::incomplete copy: the archive is sha256 ${inside} in the container and sha256 ${outside} on the runner, where ${size} bytes arrived: nothing is extracted"
-            exit 1
-          fi
+          checked_out "${archive}" "${work}/runs.tar"
           tar -C "${DEST}" -xf "${work}/runs.tar"
           ls "${DEST}"
 
           shard="shard ${SHARD}/${SHARDS} of the matrix ${MATRIX}"
-          in_container python -m eoa.harness list "${MATRIX}" --shard "${SHARD}/${SHARDS}" --prefix "${EOA_RUN_PREFIX}" > "${work}/listed.txt"
+          in_container sh -c 'file="$1"; shift; exec "$@" > "${file}"' to-file "${listed}" python -m eoa.harness list "${MATRIX}" --shard "${SHARD}/${SHARDS}" --prefix "${EOA_RUN_PREFIX}"
+          checked_out "${listed}" "${work}/listed.txt"
           sort "${work}/listed.txt" > "${work}/expected.txt"
           for verdict in "${DEST}"/*/verdict.json; do
             run="${verdict%/verdict.json}"
@@ -450,6 +469,9 @@ jobs:
 
       # The run directories must be the runs the matrix defines, each once and no other:
       # `list` prints the run ids of the whole matrix under this execution's prefix.
+      # A list that standard output cut short cannot pass: cut at the end of a line it has
+      # fewer lines than the run count the build job read, and cut inside a line it holds
+      # a line that is no run directory, which `diff` shows.
       - name: Check that the run directories are the runs of the matrix
         run: |
           set -euo pipefail
@@ -469,15 +491,44 @@ jobs:
 
       # `aggregate` reads the directories under the runs directory and no file beside them,
       # so the shards' own aggregates take no part; it ends with 2 on a run directory
-      # without a verdict.json. The runs enter the working container with `buildah copy`,
-      # and cells.csv leaves it on standard output.
+      # without a verdict.json. The runs enter the working container with `buildah copy`.
+      # cells.csv, the file the result is read from, leaves it as a shard's archive does
+      # (ticket 3b.1, #102; `checked_out` is the function of the shard job's copy step):
+      # its SHA-256 is computed in the container, on the file `aggregate` wrote, and the
+      # file that arrives on the runner must have the same SHA-256. Only then is it moved
+      # to where the upload step reads it: a cells.csv cut after a whole row, or after the
+      # fifth field of its last row, which the rows check below would pass, fails the step
+      # with both digests and leaves nothing to upload.
       - name: Aggregate the runs of all shards
         run: |
           set -euo pipefail
+          in_container() {
+            sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- "$@"
+          }
+          checked_out() {
+            local inside outside size
+            inside="$(in_container sha256sum "$1")"
+            inside="${inside%% *}"
+            if [[ ! "${inside}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::incomplete copy: sha256sum in the container printed no SHA-256 of $1: no byte of it is copied"
+              exit 1
+            fi
+            in_container cat "$1" > "$2"
+            outside="$(sha256sum "$2")"
+            outside="${outside%% *}"
+            size="$(( $(wc -c < "$2") ))"
+            echo "$1 in the container: sha256 ${inside}"
+            echo "${2##*/} on the runner: sha256 ${outside}, ${size} bytes"
+            if [[ "${outside}" != "${inside}" ]]; then
+              echo "::error::incomplete copy: $1 is sha256 ${inside} in the container and sha256 ${outside} on the runner, where ${size} bytes arrived: it is not used"
+              exit 1
+            fi
+          }
           sudo buildah copy --storage-driver vfs --chown 10001:10001 "${container}" "${RUNNER_TEMP}/runs" /tmp/eoa-cells/runs
           sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- python -m eoa.checker aggregate /tmp/eoa-cells/runs /tmp/cells.csv
-          mkdir -p "${RUNNER_TEMP}/cells"
-          sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- cat /tmp/cells.csv > "${RUNNER_TEMP}/cells/cells.csv"
+          mkdir -p "${RUNNER_TEMP}/cells" "${RUNNER_TEMP}/copy"
+          checked_out /tmp/cells.csv "${RUNNER_TEMP}/copy/cells.csv"
+          mv "${RUNNER_TEMP}/copy/cells.csv" "${RUNNER_TEMP}/cells/cells.csv"
           cat "${RUNNER_TEMP}/cells/cells.csv"
 
       # One row per cell of the matrix, each with the matrix's runs per cell (the fifth
