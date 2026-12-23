@@ -48,12 +48,19 @@ on:
 permissions:
   contents: read
 
-# The runs of one pull request, or of one branch, wait for each other: none is cancelled. The
-# label is part of the group, so a run that another label starts and skips neither waits for
-# a matrix run nor takes the place of a waiting one. So are a dispatch's matrix and class: an
-# `arm64` and an `amd64` dispatch of one matrix share no runner and do not wait for each other.
+# The runs of one group wait for each other, and a run that runs is never cancelled. A group
+# holds one run that runs and one that waits: a third that enters it takes the place of the
+# one that waits, which GitHub cancels. So a group holds only runs of which a later one stands
+# for an earlier one: the runs of one pull request, or of one branch, with one label, or with
+# one matrix, class and shard count.
+# The label is part of the group, so a run that another label starts and skips neither waits
+# for a matrix run nor takes the place of a waiting one. So are a dispatch's matrix and class:
+# an `arm64` and an `amd64` dispatch of one matrix share no runner and do not wait for each
+# other. So is its shard count (#98): a dispatch with another count is another execution of
+# the matrix, which a third dispatch must not cancel while it waits. An empty count, the
+# matrix file's, is a count of its own.
 concurrency:
-  group: matrix-${{ github.event.pull_request.number || github.ref }}-${{ github.event.label.name || format('{0}-{1}', inputs.matrix, inputs.class) }}
+  group: matrix-${{ github.event.pull_request.number || github.ref }}-${{ github.event.label.name || format('{0}-{1}-{2}', inputs.matrix, inputs.class, inputs.shards) }}
   cancel-in-progress: false
 
 # On a pull request, the commit is the PR's head, not the merge commit GITHUB_SHA names.
