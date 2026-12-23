@@ -17,6 +17,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import tomllib
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -1082,6 +1083,8 @@ GATE_BUILD = (
     "buildx build -f docker/Dockerfile --progress=plain --output type=cacheonly "
     "--no-cache-filter gate-{role} --target gate-{role} ."
 )
+# Before it builds, a gate stage asks for the buildx plugin, and so for BuildKit (ticket 4a.5).
+BUILDX_CHECK = "buildx version"
 # Every docker option that would create, load or push an image, or tag one.
 IMAGE_OUTPUT = r"(^| )(-t|--tag|--load|--push|-o|--output(?! type=cacheonly( |$)))( |=|$)"
 
@@ -1091,7 +1094,7 @@ class GateTargetsOnAHost(StubDocker):
     Dockerfile, built from the tree with no image output."""
 
     def assert_one_gate_build(self, calls, role):
-        self.assertEqual(calls, [GATE_BUILD.format(role=role)])
+        self.assertEqual(calls, [BUILDX_CHECK, GATE_BUILD.format(role=role)])
         for call in calls:
             self.assertNotRegex(call, IMAGE_OUTPUT)
             self.assertFalse(call.startswith(("run ", "build ", "create ", "image ")), call)
@@ -1106,6 +1109,28 @@ class GateTargetsOnAHost(StubDocker):
         result, calls = self.make("gate-lint", "--target gate-check")
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertEqual(calls[-1], GATE_BUILD.format(role="check"))
+
+    def test_a_gate_without_buildx_fails_with_a_clear_message_and_builds_nothing(self):
+        # Ticket 4a.5 (#88), AC2: the legacy builder knows neither the cache-only output nor
+        # `RUN --network=none`, and its own failure does not say so.
+        for target in ("gate-check", "gate-unit", "gate-lint", "gate-test", "coverage"):
+            with self.subTest(target=target):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.make(target, BUILDX_CHECK, SKIP_POLICY)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(calls, [BUILDX_CHECK])
+                self.assertRegex(
+                    result.stderr, r"(?m)^gate-(check|unit): [^\n]*BuildKit[^\n]*buildx"
+                )
+                self.assertIn("docs/testing.md", result.stderr)
+
+    def test_the_testing_guide_states_the_buildkit_need_the_message_points_to(self):
+        guide = (ROOT / "docs" / "testing.md").read_text(encoding="utf-8")
+        stated = [line for line in guide.splitlines() if "BuildKit" in line]
+        self.assertEqual(len(stated), 1, stated)
+        for words in ("host gates", "`docker buildx version`", "GB10", "buildx v", "BuildKit v"):
+            with self.subTest(words=words):
+                self.assertIn(words, stated[0])
 
     def test_gate_test_runs_the_unit_stage_with_no_image(self):
         result, calls = self.make("gate-test", "", SKIP_POLICY)
@@ -1211,6 +1236,24 @@ class HelpNamesTheGates(StubDocker):
         for target in ("gate-lint", "gate-test", "coverage"):
             with self.subTest(target=target):
                 self.assertRegex(result.stdout, rf"\n  {target} +\S")
+
+    def test_help_of_check_names_the_paths_its_role_runs_on(self):
+        # The entrypoint's `check` role and pyproject.toml's mypy files are the source: the
+        # help line follows them (ticket 4a.4 added docker/ to both, #87).
+        entrypoint = (ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
+        ruff = re.search(r"python -m ruff check --no-cache ([^|\n]+) \|\|", entrypoint)
+        self.assertIsNotNone(ruff, "the check role's ruff line is not found")
+        pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        result, _ = self.make("help")
+        line = [line for line in result.lines if line.startswith("  check ")]
+        self.assertEqual(len(line), 1, line)
+        self.assertIn(f"ruff on {listing(ruff.group(1).split())} and mypy on ", line[0])
+        self.assertIn(f"mypy on {listing(pyproject['tool']['mypy']['files'])} ", line[0])
+
+
+def listing(names):
+    """`a, b and c`."""
+    return f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 if __name__ == "__main__":
