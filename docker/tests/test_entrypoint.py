@@ -533,8 +533,9 @@ class MatrixRole(AppTree):
         self.assertEqual(calls, [])
 
     def test_matrix_returns_the_harness_status(self):
-        # 1: a run off its cell's expectation; 2: the shard could not be run.
-        for status in (1, 2):
+        # 1: a run off its cell's expectation, or failed; 2: the shard could not be run; 70: an
+        # error of the harness itself.
+        for status in (1, 2, 70):
             with self.subTest(status=status):
                 self.stub_python(f"#!/bin/sh\nexit {status}\n")
                 result, _ = self.run_role("matrix", "smoke")
@@ -549,6 +550,12 @@ class MatrixRole(AppTree):
         header = ENTRYPOINT.read_text(encoding="utf-8").split("set -euo pipefail")[0]
         self.assertRegex(header, r"(?m)^#   matrix <name> ")
         self.assertIn("EOA_GIT_SHA", header)
+        # The image digest of every result (the story of ticket 3.2): the caller's to set.
+        self.assertIn("EOA_IMAGE_ID", header)
+        self.assertIn("The caller sets the commit and the image id, never this script", header)
+        self.assertIn("with 70 on an error of the", header)
+        body = ENTRYPOINT.read_text(encoding="utf-8").split("set -euo pipefail")[1]
+        self.assertNotRegex(body, r"EOA_(GIT_SHA|IMAGE_ID)")
         # The role gives the harness no file: the image's own matrix file is its default.
         self.assertIn("/app/experiments/matrix.yaml", header)
 
