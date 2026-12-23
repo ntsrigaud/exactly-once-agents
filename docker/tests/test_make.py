@@ -121,18 +121,42 @@ class MatrixTargets(unittest.TestCase):
 
     def test_the_default_is_the_whole_baseline_matrix(self):
         self.assertIn(" exec -T runner /app/docker/entrypoint.sh matrix baseline "
-                      "--shard 1/1 || status=",
+                      '--shard 1/1 --prefix "$prefix" || status=',
                       recipe("matrix"))
 
     def test_matrix_names_the_matrix_the_shard_and_the_prefix(self):
+        text = recipe("matrix", "MATRIX=smoke", "SHARD=3/8", "RUN_PREFIX=p1")
         self.assertIn(" exec -T runner /app/docker/entrypoint.sh matrix smoke "
-                      "--shard 3/8 --prefix p1 || status=",
-                      recipe("matrix", "MATRIX=smoke", "SHARD=3/8", "RUN_PREFIX=p1"))
+                      '--shard 3/8 --prefix "$prefix" || status=', text)
+        self.assertIn('prefix="p1"; ', text)
+
+    def test_the_recipe_names_the_prefix_when_none_is_given(self):
+        # The execution's directory on the host is named after the prefix, so the recipe, not
+        # the harness, takes the UTC time when RUN_PREFIX is unset: the form the harness uses.
+        text = recipe("matrix")
+        self.assertIn('prefix=""; ', text)
+        self.assertIn('[ -n "$prefix" ] || prefix="$(date -u +%Y%m%dT%H%M%SZ)"', text)
 
     def test_cell_runs_that_cell_of_the_baseline_matrix(self):
         self.assertIn(" exec -T runner /app/docker/entrypoint.sh matrix baseline "
-                      "--shard 1/1 --cell sync/none/T4 || status=",
+                      '--shard 1/1 --prefix "$prefix" --cell sync/none/T4 || status=',
                       recipe("cell", self.CELL))
+
+    def test_the_stack_is_given_the_id_of_the_image_it_starts_from(self):
+        # ticket 3.2, the story: every result is tied to an image digest. The id is read from
+        # the image that carries the tag, after `image` built it, and handed to the stack's
+        # start, where deploy/compose.yaml gives it to the runner. A failing inspect fails the
+        # start (`&&`): the stack never runs without the id.
+        for target in ("matrix", "cell", "it", "it-up"):
+            with self.subTest(target=target):
+                text = recipe(target, self.CELL, "EOA_TAG=abc123")
+                self.assertIn("image_id=\"$(docker image inspect --format '{{.Id}}' "
+                              'eoa-app:abc123)" && EOA_IMAGE_ID="$image_id" EOA_GIT_SHA=', text)
+                self.assertEqual(text.count(" up --detach"), 1, text)
+                self.assertRegex(
+                    text, r'EOA_IMAGE_ID="\$image_id" EOA_GIT_SHA=[0-9a-f]{40} EOA_TAG=abc123 '
+                          r"docker compose -p eoa-[a-z0-9-]+ -f deploy/compose\.yaml up --detach ")
+                self.assertLess(text.index("docker build "), text.index("docker image inspect"))
 
     def test_the_harness_reads_the_matrix_file_of_the_image(self):
         # The image carries experiments/matrix.yaml (docker/Dockerfile.dockerignore) and
@@ -165,10 +189,28 @@ class MatrixTargets(unittest.TestCase):
 
     def test_the_runs_are_copied_out_of_the_runner_as_an_archive(self):
         # The runner's /tmp is a tmpfs, which `docker cp` cannot read: tar writes the run
-        # directories and the aggregate to a file of the host, unpacked under experiments/runs.
+        # directories and the aggregate to a file of the host, unpacked under the execution's
+        # own directory, experiments/runs/<prefix>/.
         text = recipe("matrix")
         self.assertIn(" exec -T runner tar -C /tmp/eoa-harness/experiments/runs -cf - . >", text)
-        self.assertRegex(text, r"tar -C experiments/runs -xf ")
+        self.assertIn('out="experiments/runs/$prefix"; ', text)
+        self.assertIn('tar -C "$out" -xf ', text)
+        self.assertIn('out="/elsewhere/$prefix"; ', recipe("matrix", "RUNS_OUT=/elsewhere"))
+
+    def test_a_run_directory_without_a_verdict_is_moved_out_of_the_results(self):
+        text = recipe("matrix")
+        self.assertIn('[ ! -f "$run/verdict.json" ]', text)
+        self.assertIn('mv "$out/$name" "$out.incomplete/$name"', text)
+
+    def test_the_recipe_never_ends_with_status_1_of_its_own(self):
+        # Status 1 is the harness's alone: a run off its expectation, or failed. What the recipe
+        # itself can fail at ends with 2 (a prefix used already) or 3.
+        text = recipe("matrix")
+        self.assertNotRegex(text, r"exit 1\b")
+        self.assertNotRegex(text, r"status=1\b")
+        self.assertIn("--wait-timeout 180; } || status=3; ", text)
+        self.assertIn("[ $status -ne 0 ] || status=3; }", text)
+        self.assertRegex(text, r"remains\" \|\| exit 3; exit \$status")
 
 
 class MatrixFile(unittest.TestCase):
@@ -206,7 +248,7 @@ class MatrixFile(unittest.TestCase):
                                              for fault in self.FAULTS])
         self.assertEqual(len(baseline["cells"]), 18)
         self.assertEqual(baseline["runs"], 30)
-        self.assertNotIn("expect_duplicates", baseline)
+        self.assertNotIn("expect", baseline)
 
     def test_smoke_is_five_cells_of_baseline_three_times(self):
         smoke = self.matrices["smoke"]
@@ -219,16 +261,23 @@ class MatrixFile(unittest.TestCase):
 
     def test_smoke_expects_what_adr_0002_established(self):
         # No duplicate without a fault, one duplicate charge in every run that crashes at T4
-        # (ticket 3.2, AC6); the other expectations are those tests/integration/
-        # test_w1_faults.py asserts.
-        expected = self.matrices["smoke"]["expect_duplicates"]
-        self.assertEqual(expected["sync/none/none"], 0)
-        self.assertEqual(expected["sync/none/T4"], 1)
-        self.assertLessEqual(set(expected), set(self.matrices["smoke"]["cells"]))
-        for cell, duplicates in expected.items():
-            fault = cell.rsplit("/", 1)[1]
-            self.assertIn(fault, ("none", "T4", "T5", "T6"), "T2 and T3 are recorded, not asserted")
-            self.assertIn(duplicates, (0, 1))
+        # (ticket 3.2, AC6); the T5 expectations are those tests/integration/
+        # test_w1_faults.py asserts; T3 is the duplicate plan Section 4.3 predicts, a charge
+        # sent again in the same worker, so without a restart.
+        expected = self.matrices["smoke"]["expect"]
+        self.assertEqual(set(expected), set(self.matrices["smoke"]["cells"]))
+        charges = {cell: stated["duplicates"]["payments.charge"]
+                   for cell, stated in expected.items()}
+        self.assertEqual(charges, {"sync/none/none": 0, "sync/none/T4": 1, "exit/none/T5": 1,
+                                   "async/none/T5": 0, "async/none/T3": 1})
+        for cell, stated in expected.items():
+            with self.subTest(cell=cell):
+                # The duplicate is named by its tool and is never an email; a duplicate charge
+                # is a belief mismatch; only T3 duplicates without a restart.
+                self.assertEqual(stated["duplicates"]["email.send"], 0)
+                self.assertIs(stated["belief_mismatch"], charges[cell] == 1)
+                fault = cell.rsplit("/", 1)[1]
+                self.assertEqual(stated["restarts"], 1 if fault in ("T4", "T5") else 0)
 
     def test_the_harness_reads_the_file_as_pyyaml_does(self):
         for name, matrix in self.matrices.items():
@@ -239,7 +288,7 @@ class MatrixFile(unittest.TestCase):
                 self.assertEqual((shown["runs"], shown["shards"]),
                                  (matrix["runs"], matrix["shards"]))
                 self.assertEqual(shown["total_runs"], matrix["runs"] * len(matrix["cells"]))
-                self.assertEqual(shown["expect_duplicates"], matrix.get("expect_duplicates", {}))
+                self.assertEqual(shown["expect"], matrix.get("expect", {}))
 
     def test_the_matrices_have_540_and_15_runs(self):
         self.assertEqual(json.loads(self.harness("show", "baseline"))["total_runs"], 540)
