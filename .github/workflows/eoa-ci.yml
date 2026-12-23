@@ -199,26 +199,122 @@ jobs:
       # step. The commit is the one this job checked out and built, GITHUB_SHA: on a pull
       # request that is the merge commit of the PR's head and its base.
       # A cluster directory and a harness root of its own, as the integration tier has.
+      # The prefix of the run ids is the UTC time, as the harness would take it by itself:
+      # named here and written to the job's environment before the run, so the copy step
+      # can ask the harness for the runs of this shard, also after a run that failed.
       - name: Smoke matrix in the all-in-one launcher with buildah run
         id: smoke
         if: matrix.arch == 'arm64'
         timeout-minutes: 4
         run: |
           set -euo pipefail
-          sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- /usr/bin/env EOA_LAUNCHER=allinone-buildah-run EOA_ALLINONE_DIR=/tmp/eoa-allinone-smoke EOA_HARNESS_ROOT=/tmp/eoa-harness-smoke EOA_GIT_SHA="${GITHUB_SHA}" EOA_IMAGE_ID="${EOA_IMAGE_ID}" /app/docker/entrypoint.sh allinone matrix smoke
+          EOA_RUN_PREFIX="$(date -u +%Y%m%dT%H%M%SZ)"
+          echo "EOA_RUN_PREFIX=${EOA_RUN_PREFIX}" >> "${GITHUB_ENV}"
+          sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- /usr/bin/env EOA_LAUNCHER=allinone-buildah-run EOA_ALLINONE_DIR=/tmp/eoa-allinone-smoke EOA_HARNESS_ROOT=/tmp/eoa-harness-smoke EOA_GIT_SHA="${GITHUB_SHA}" EOA_IMAGE_ID="${EOA_IMAGE_ID}" EOA_RUN_PREFIX="${EOA_RUN_PREFIX}" /app/docker/entrypoint.sh allinone matrix smoke
 
-      # What the harness wrote leaves the working container as a tar stream on standard
-      # output, as `make matrix` takes it from the Compose runner: no bind mount. It is copied
-      # whatever the smoke step's outcome, since a failed run is the one to read; a run
-      # directory without a verdict.json is a run the shard did not finish, no result
-      # (docker/allinone.sh). When the smoke step did not start, there is nothing to copy.
+      # What the harness wrote leaves the working container proven complete (ticket 3b.1,
+      # #102), with no bind mount. Once, a tar stream extracted straight from the standard
+      # output of `buildah run` ended early (run 51277349520), and a stream that ends at a
+      # member boundary extracts without an error. So:
+      #   1. the archive is written to a file in the container, beside the runs directory,
+      #      and its SHA-256 is computed there, on that file;
+      #   2. its bytes still leave on the standard output of `buildah run ... cat`, into a
+      #      file on the runner: what proves them is that this file's SHA-256 is the one
+      #      computed in the container. A difference fails the step with both digests,
+      #      before anything is extracted; the step never tries a copy twice. The digest
+      #      leaves on standard output too: it must be 64 hexadecimal digits, which a cut
+      #      or empty line is not, before a byte is copied (`checked_out`, the one function
+      #      through which a file leaves a working container, here and in matrix.yml);
+      #   3. the run directories that hold a verdict.json must be the runs the shard was to
+      #      make, which `python -m eoa.harness list` prints in the image, and the shard's
+      #      aggregate must be there. The list is written to a file in the container and
+      #      leaves it as the archive does: cut at the end of a line it would be a shorter
+      #      list of whole run ids, which names fewer missing runs than there are.
+      # It is copied whatever the smoke step's outcome, since a failed run is the one to
+      # read; a run directory without a verdict.json is a run the shard did not finish, no
+      # result (docker/allinone.sh), and is copied and uploaded as it is. After a smoke
+      # step that failed, missing runs or a missing aggregate are what the shard left out,
+      # not the copy: the step passes with a warning that names them. So the step fails on
+      # an incomplete copy, of the archive or of the list; on a run the shard was not to
+      # make; and, after a smoke step that succeeded, on a listed run without a
+      # verdict.json or on a missing aggregate, which are then no result of the shard.
+      # When the smoke step did not start, there is nothing to copy.
+      # The script is the one of matrix.yml's shard job: `env:` alone tells them apart.
       - name: Copy the smoke runs and their aggregate out of the container
         if: always() && matrix.arch == 'arm64' && steps.smoke.conclusion != 'skipped'
+        env:
+          RUNS_DIR: /tmp/eoa-harness-smoke/experiments/runs
+          DEST: ${{ runner.temp }}/smoke
+          MATRIX: smoke
+          SHARD: 1
+          SHARDS: 1
+          RUN_OUTCOME: ${{ steps.smoke.outcome }}
         run: |
           set -euo pipefail
-          mkdir -p "${RUNNER_TEMP}/smoke"
-          sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- tar -C /tmp/eoa-harness-smoke/experiments/runs -cf - . | tar -C "${RUNNER_TEMP}/smoke" -xf -
-          ls "${RUNNER_TEMP}/smoke"
+          export LC_ALL=C
+          shopt -s nullglob
+          in_container() {
+            sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- "$@"
+          }
+          checked_out() {
+            local inside outside size
+            inside="$(in_container sha256sum "$1")"
+            inside="${inside%% *}"
+            if [[ ! "${inside}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::incomplete copy: sha256sum in the container printed no SHA-256 of $1: no byte of it is copied"
+              exit 1
+            fi
+            in_container cat "$1" > "$2"
+            outside="$(sha256sum "$2")"
+            outside="${outside%% *}"
+            size="$(( $(wc -c < "$2") ))"
+            echo "$1 in the container: sha256 ${inside}"
+            echo "${2##*/} on the runner: sha256 ${outside}, ${size} bytes"
+            if [[ "${outside}" != "${inside}" ]]; then
+              echo "::error::incomplete copy: $1 is sha256 ${inside} in the container and sha256 ${outside} on the runner, where ${size} bytes arrived: it is not used"
+              exit 1
+            fi
+          }
+          archive="${RUNS_DIR%/*}/runs.tar"
+          listed="${RUNS_DIR%/*}/runs.txt"
+          work="${RUNNER_TEMP}/copy"
+          mkdir -p "${work}" "${DEST}"
+
+          in_container tar -C "${RUNS_DIR}" -cf "${archive}" .
+          checked_out "${archive}" "${work}/runs.tar"
+          tar -C "${DEST}" -xf "${work}/runs.tar"
+          ls "${DEST}"
+
+          shard="shard ${SHARD}/${SHARDS} of the matrix ${MATRIX}"
+          in_container sh -c 'file="$1"; shift; exec "$@" > "${file}"' to-file "${listed}" python -m eoa.harness list "${MATRIX}" --shard "${SHARD}/${SHARDS}" --prefix "${EOA_RUN_PREFIX}"
+          checked_out "${listed}" "${work}/listed.txt"
+          sort "${work}/listed.txt" > "${work}/expected.txt"
+          for verdict in "${DEST}"/*/verdict.json; do
+            run="${verdict%/verdict.json}"
+            echo "${run##*/}"
+          done | sort > "${work}/made.txt"
+          missing="$(comm -23 "${work}/expected.txt" "${work}/made.txt" | paste -s -d ' ' -)"
+          unexpected="$(comm -13 "${work}/expected.txt" "${work}/made.txt" | paste -s -d ' ' -)"
+          aggregate="${EOA_RUN_PREFIX}-cells-${SHARD}of${SHARDS}.csv"
+          found="$(( $(wc -l < "${work}/made.txt") )) of $(( $(wc -l < "${work}/expected.txt") )) runs of ${shard} hold a verdict.json"
+          if [[ -n "${unexpected}" ]]; then
+            echo "::error::the run directories with a verdict.json are not the runs of ${shard}: missing: ${missing:-none}; unexpected: ${unexpected}"
+            exit 1
+          fi
+          left_out="missing: ${missing:-none}; the aggregate ${aggregate}: "
+          if [[ -f "${DEST}/${aggregate}" ]]; then
+            left_out+="there"
+          else
+            left_out+="missing"
+          fi
+          if [[ -z "${missing}" && -f "${DEST}/${aggregate}" ]]; then
+            echo "complete copy: ${found}, with the aggregate ${aggregate}"
+          elif [[ "${RUN_OUTCOME}" == success ]]; then
+            echo "::error::the copy is not the result of ${shard}: ${found}; ${left_out}"
+            exit 1
+          else
+            echo "::warning::complete copy of a failed shard (its run step: ${RUN_OUTCOME}): ${found}; ${left_out}"
+          fi
 
       - name: Upload the smoke runs and their aggregate
         if: always() && matrix.arch == 'arm64' && steps.smoke.conclusion != 'skipped'
