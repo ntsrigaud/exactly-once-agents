@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -255,8 +256,23 @@ LINE_WAIT_S = 30.0
 
 
 def line_within(stream: IO[str], seconds: float) -> str:
-    """The next line of a child's `stream`; a TimeoutError when it has not come in `seconds`."""
-    return stream.readline()
+    """The next line of a child's `stream`; a TimeoutError when it has not come in `seconds`.
+
+    Read from the pipe itself, one byte at a time and only when one is there, so no read blocks
+    and nothing past the line is taken: `stream` must not have been read before. An empty or
+    unfinished line means the child closed its output.
+    """
+    deadline = time.monotonic() + seconds
+    line = b""
+    while not line.endswith(b"\n"):
+        left = deadline - time.monotonic()
+        if left <= 0 or not select.select([stream], [], [], left)[0]:
+            raise TimeoutError(f"no line from the child within {seconds} s; read {line!r}")
+        byte = os.read(stream.fileno(), 1)
+        if not byte:
+            break
+        line += byte
+    return line.decode("utf-8")
 
 
 def silent_child(code: str) -> subprocess.Popen[str]:
