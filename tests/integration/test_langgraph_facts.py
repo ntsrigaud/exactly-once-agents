@@ -89,12 +89,12 @@ if HAVE_LANGGRAPH:
 
         scenario: str = "none"
 
-        def put(self, config, checkpoint, metadata, new_versions):  # type: ignore[override]
+        def put(self, config, checkpoint, metadata, new_versions):
             if self.scenario == "gap" and metadata.get("step") == 0:
                 time.sleep(GAP_DELAY_S)
             return super().put(config, checkpoint, metadata, new_versions)
 
-        def put_writes(self, config, writes, task_id, task_path=""):  # type: ignore[override]
+        def put_writes(self, config, writes, task_id, task_path=""):
             if self.scenario == "race" and any(chan == "a_out" for chan, _ in writes):
                 if not A_RETURNED.is_set():
                     raise RuntimeError("a's writes reached the saver before a returned")
