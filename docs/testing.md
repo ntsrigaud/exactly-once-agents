@@ -13,6 +13,8 @@ Where each test goes, the command that runs it, and the rules each tier sets. Th
 
 `make check` and `make unit` build the image from the working tree and run the same `check` and `unit` roles inside `eoa-app` (`docker run --rm --read-only --network none`), so no host needs uv, ruff, mypy or pytest. The native CI jobs run those roles on the runner instead, in the environment `uv sync --frozen` builds from `uv.lock`.
 
+The host gates need BuildKit with the buildx plugin: `make gate-check` and `make gate-unit` (and so `make gate-lint`, `make gate-test` and `make coverage`) build a stage of `docker/Dockerfile` with `docker buildx build --output type=cacheonly --no-cache-filter`, and the stage runs its role with `RUN --network=none`, none of which the legacy builder knows. Each gate first runs `docker buildx version` and, when that fails, stops before any build with a message that names BuildKit and this guide. The gates are checked on the GB10 with Docker 29.2.1, buildx v0.31.1 and BuildKit v0.27.1 (`docker buildx inspect`), the lowest versions they were run with: nothing older was tried, and the Makefile checks that buildx is there, not its version. The targets that build `eoa-app:<commit>` use `docker build` and are outside this check, as are the CI jobs, which build with buildah.
+
 The configured gates, `make lint` and `make test` (`lint_command` and `test_command` in `.agents/config.json`), still check the agent configuration and policy only; ADR 0010 (ticket 2b.1, #77) will set the configured gate commands for the project's own code.
 
 ## The Gates a Reviewer Runs
