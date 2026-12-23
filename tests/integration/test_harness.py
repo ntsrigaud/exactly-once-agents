@@ -442,7 +442,7 @@ def test_a_locked_read_stops_the_shard_as_any_run_that_cannot_be_made(
                 lock(holder)
                 return text
 
-            stack.events = events_then_lock  # type: ignore[method-assign]
+            stack.events = events_then_lock  # type: ignore[method-assign]  # the test wraps events
             return stack
 
         argv = ["matrix", "smoke", "--cell", CLEAN, "--prefix", prefix, "--root", str(tmp_path)]
