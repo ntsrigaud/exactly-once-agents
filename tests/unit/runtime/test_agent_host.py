@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import httpx
 import pytest
@@ -249,6 +249,70 @@ def process_exists(pid: int) -> bool:
     return True
 
 
+# The longest a test waits for a line of its child: a child that never writes fails the test
+# then, not at the job's limit (#99). A start of the agent host takes a second or two.
+LINE_WAIT_S = 30.0
+
+
+def line_within(stream: IO[str], seconds: float) -> str:
+    """The next line of a child's `stream`; a TimeoutError when it has not come in `seconds`."""
+    return stream.readline()
+
+
+def silent_child(code: str) -> subprocess.Popen[str]:
+    return subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+
+
+def stop_child(child: subprocess.Popen[str]) -> None:
+    if child.poll() is None:
+        child.kill()
+    child.wait()
+    assert child.stdout is not None
+    child.stdout.close()
+
+
+@pytest.mark.parametrize(
+    ("code", "read"),
+    [
+        # The child writes nothing, as an agent host that hangs before it serves.
+        ("import time; time.sleep(3)", "b''"),
+        # A line that never ends is no line: the wait is for the newline.
+        ("import sys, time; sys.stdout.write('{'); sys.stdout.flush(); time.sleep(3)", "b'{'"),
+    ],
+)
+def test_the_wait_for_a_child_s_line_fails_within_its_bound(code: str, read: str) -> None:
+    """#99, AC1: a child that writes no line fails the wait at the bound, not when it exits."""
+    child = silent_child(code)
+    try:
+        assert child.stdout is not None
+        started = time.monotonic()
+        with pytest.raises(TimeoutError) as caught:
+            line_within(child.stdout, 0.5)
+        assert time.monotonic() - started < 2.5
+        assert str(caught.value) == f"no line from the child within 0.5 s; read {read}"
+    finally:
+        stop_child(child)
+
+
+def test_the_wait_for_a_child_s_line_returns_the_line_and_leaves_the_rest() -> None:
+    child = silent_child("print('first'); print('second')")
+    try:
+        assert child.stdout is not None
+        assert line_within(child.stdout, LINE_WAIT_S) == "first\n"
+        assert child.stdout.read() == "second\n"
+    finally:
+        stop_child(child)
+
+
+def test_the_wait_for_a_child_s_line_ends_at_once_when_the_child_closes_its_output() -> None:
+    child = silent_child("pass")
+    try:
+        assert child.stdout is not None
+        assert line_within(child.stdout, LINE_WAIT_S) == ""
+    finally:
+        stop_child(child)
+
+
 def test_sigterm_to_a_serving_agent_host_kills_and_reaps_its_worker_then_exits_0(
     tmp_path: Path,
 ) -> None:
@@ -285,7 +349,7 @@ def test_sigterm_to_a_serving_agent_host_kills_and_reaps_its_worker_then_exits_0
     pid = None
     try:
         assert host.stdout is not None
-        serving = json.loads(host.stdout.readline())
+        serving = json.loads(line_within(host.stdout, LINE_WAIT_S))
         assert "port" in serving, serving
         with ThreadPoolExecutor(1) as pool:
             pool.submit(request_run, f"http://127.0.0.1:{serving['port']}")
