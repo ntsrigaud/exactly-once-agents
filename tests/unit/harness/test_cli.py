@@ -7,6 +7,7 @@ shard could not be run, with the reason on stderr. The stack is `FakeStack`.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Callable, Mapping
@@ -39,6 +40,8 @@ matrices:
     expect_duplicates:
       sync/none/T4: 0
 """
+
+DIGEST = hashlib.sha256(MATRICES.encode("utf-8")).hexdigest()
 
 Cli = Callable[..., int]
 
@@ -79,9 +82,45 @@ def test_matrix_runs_the_whole_matrix_by_default(
     assert len(stack.ran) == 6
     assert len(run_ids(tmp_path / "root")) == 6
     out = capsys.readouterr().out
-    assert out.splitlines()[0] == "matrix smoke shard 1/1: 6 runs under the prefix p1"
+    assert out.splitlines()[1] == "matrix smoke shard 1/1: 6 runs under the prefix p1"
     assert (tmp_path / "root" / contract.RUNS_ROOT / "p1-cells-1of1.csv").is_file()
     assert stack.closed
+
+
+def test_matrix_names_its_matrix_file_and_digest_before_the_first_run(
+    harness: Cli, matrix_file: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert harness("matrix", "smoke") == 0
+    first = capsys.readouterr().out.splitlines()[0]
+    assert first == f"matrix file {matrix_file} sha256 {DIGEST}"
+
+
+def test_the_versions_of_every_run_hold_the_matrix_file_and_its_digest(
+    harness: Cli, tmp_path: Path, matrix_file: Path
+) -> None:
+    # The image's file is the default; `--file` and EOA_MATRIX_FILE override it. Whichever was
+    # read, each run records its path and the SHA-256 of its bytes, so a result whose matrix is
+    # not its image's shows it.
+    assert harness("matrix", "smoke", "--cell", "sync/none/T4") == 0
+    for run_id in run_ids(tmp_path / "root"):
+        path = contract.run_dir(tmp_path / "root", run_id) / "versions.json"
+        versions = json.loads(path.read_text(encoding="utf-8"))
+        assert versions["matrix_file"] == str(matrix_file)
+        assert versions["matrix_sha256"] == DIGEST
+
+
+def test_an_overriding_file_is_the_one_recorded(
+    harness: Cli, tmp_path: Path, matrix_file: Path
+) -> None:
+    other = tmp_path / "other.yaml"
+    other.write_text(MATRICES + "# another file\n", encoding="utf-8")
+    assert harness("matrix", "smoke", "--cell", "sync/none/T4", "--file", str(other)) == 0
+    digest = hashlib.sha256(other.read_bytes()).hexdigest()
+    assert digest != DIGEST
+    for run_id in run_ids(tmp_path / "root"):
+        path = contract.run_dir(tmp_path / "root", run_id) / "versions.json"
+        versions = json.loads(path.read_text(encoding="utf-8"))
+        assert (versions["matrix_file"], versions["matrix_sha256"]) == (str(other), digest)
 
 
 def test_matrix_runs_its_shard_under_its_prefix_in_its_root(
@@ -201,12 +240,14 @@ def test_list_prints_the_run_ids_of_a_shard_without_a_stack(
 
 
 def test_show_prints_the_matrix_as_one_json_line(
-    harness: Cli, capsys: pytest.CaptureFixture[str]
+    harness: Cli, matrix_file: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert harness("show", "smoke") == 0
     out = capsys.readouterr().out
     assert out.count("\n") == 1
     assert json.loads(out) == {
+        "file": str(matrix_file),
+        "sha256": DIGEST,
         "name": "smoke",
         "runs": 3,
         "shards": 2,
