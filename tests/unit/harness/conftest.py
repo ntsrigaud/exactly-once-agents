@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
-from harness_fakes import GIT_SHA, IMAGE_VERSIONS, FakeStack
+from harness_fakes import GIT_SHA, IMAGE_ID, IMAGE_VERSIONS, FakeStack
 
 
 @pytest.fixture
@@ -25,4 +25,4 @@ def image_versions(tmp_path: Path) -> Path:
 @pytest.fixture
 def env() -> dict[str, str]:
     """The environment a launcher gives the harness."""
-    return {"EOA_GIT_SHA": GIT_SHA, "EOA_LAUNCHER": "allinone"}
+    return {"EOA_GIT_SHA": GIT_SHA, "EOA_IMAGE_ID": IMAGE_ID, "EOA_LAUNCHER": "allinone"}
