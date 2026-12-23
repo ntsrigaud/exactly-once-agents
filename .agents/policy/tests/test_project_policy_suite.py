@@ -31,6 +31,9 @@ class SuiteWithProjectPolicyTest(unittest.TestCase):
                             ignore=shutil.ignore_patterns("__pycache__", "project_policy.py"))
             (root / "scripts").mkdir()
             shutil.copy(REPO_ROOT / "scripts" / "pr_wait.py", root / "scripts" / "pr_wait.py")
+            # pr_wait.py calls gh through scripts/lib/commands.py (#1620).
+            shutil.copytree(REPO_ROOT / "scripts" / "lib", root / "scripts" / "lib",
+                            ignore=shutil.ignore_patterns("__pycache__"))
             (root / ".agents" / "policy" / "project_policy.py").write_text(PROJECT_POLICY)
             policy_dir = root / ".agents" / "policy"
             # The adapters run from the policy directory, where `from policy import Rule` resolves.
