@@ -31,17 +31,21 @@ with `UNEXPECTED`, or ended with `run_failed`, each on a line starting with `FAI
 matrix; every run of the shard was made and aggregated, and 1 means nothing else. 2 when the
 command could not be carried out, with the reason on stderr: a wrong argument, a missing
 `EOA_GIT_SHA` or `EOA_IMAGE_ID`, a stack that cannot be reached, a run that could not be made,
-which a step past its deadline is. 70 on an error of the harness itself, any exception it does
-not expect, with its traceback on stderr: Python's own status for one is 1, which would read as
-a run off its expectation. A shard is checked whole before its first run: an unknown matrix or
-cell, a shard that would be empty and a missing commit or image id end the command with 2
+which a step past its deadline is, and a root, a run directory or a file of one that cannot be
+written (no permission, a full disk), named in the reason. 70 on an error of the harness itself,
+any exception it does not expect, with its traceback on stderr: Python's own status for one is
+1, which would read as a run off its expectation. A shard is checked whole before its first
+run: an unknown matrix or cell, a shard that would be empty, a root under which the runs
+directory cannot be created or written and a missing commit or image id end the command with 2
 before the stack is reached.
 
-**Which errors are status 2.** `HarnessError` only: what the harness expects of the stack and
-of a run, and `BadInputError`, which is what reading the command's input raised, a `ValueError`
-or an `OSError` of the arguments, the prefix or the matrix file. Past that reading, either of
-the two is an exception the harness does not expect, like any other: status 70, never "the
-input was wrong". A run directory that cannot be written is one of them.
+**Which errors are status 2.** `HarnessError` only. It is what the harness expects of the stack
+and of a run, the system's refusal to write a run directory, one of its files or the shard's
+aggregate included (`eoa.harness.run`, `eoa.harness.shard`), and `BadInputError`: what reading
+the command's input raised, a `ValueError` or an `OSError` of the arguments, the prefix or the
+matrix file, and a root that cannot be written. Anywhere else, either of the two is an exception
+the harness does not expect, like any other: status 70, never "the input was wrong". So is an
+error of the checker that is not its `InputError`, met while a shard is judged or aggregated.
 
 `list` and `show` need the standard library alone: the modules that reach the stack are
 imported by the `matrix` command only.
@@ -61,7 +65,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from eoa.harness import HarnessError
 from eoa.harness.matrix import MATRIX_FILE, Cell, Matrix, MatrixSource, Shard, get, read
-from eoa.services.contract import RunConfig
+from eoa.services.contract import RUNS_ROOT, RunConfig
 
 if TYPE_CHECKING:
     from eoa.harness.run import Stack
@@ -121,10 +125,11 @@ def parser() -> argparse.ArgumentParser:
 
 
 class BadInputError(HarnessError):
-    """The command's input is wrong: an argument, the prefix or the matrix file.
+    """The command's input is wrong: an argument, the prefix, the matrix file or the root.
 
-    Only the two functions that read that input raise it, `_named` and `_shard`, from the
-    `ValueError` or `OSError` the reading raised: nowhere else is either of the two "bad input".
+    Only the functions that read that input raise it: `_named` and `_shard`, from the
+    `ValueError` or `OSError` the reading raised, and `_writable`, for a root nothing can be
+    written under. Nowhere else is either of the two "bad input".
     """
 
 
@@ -151,6 +156,30 @@ def _shard(
         raise BadInputError(str(error)) from error
 
 
+def _writable(root: Path) -> None:
+    """Refuse a root under which the runs directory cannot be created or written.
+
+    It creates nothing: it looks at the nearest directory that exists, the runs directory or
+    the one its first missing part would be made in. A write that fails later all the same (a
+    full disk) is the `HarnessError` of `eoa.harness.run` and `eoa.harness.shard`: status 2 too.
+    """
+    runs = root / RUNS_ROOT
+    try:
+        nearest = next(path for path in (runs, *runs.parents) if path.exists())
+        if not nearest.is_dir():
+            reason = f"{nearest} is not a directory"
+        elif not os.access(nearest, os.W_OK | os.X_OK):
+            reason = f"no permission to write in {nearest}"
+        else:
+            return
+    except OSError as error:
+        reason = str(error)
+    raise BadInputError(
+        f"the runs directory {runs} cannot be created or written: {reason}; name a root that"
+        " can be written (--root, EOA_HARNESS_ROOT)"
+    )
+
+
 def _matrix(args: argparse.Namespace, env: Mapping[str, str], connect: Connect | None) -> int:
     # Imported here: they load the workload and the stack's clients, which `list` and `show`
     # do without.
@@ -158,6 +187,8 @@ def _matrix(args: argparse.Namespace, env: Mapping[str, str], connect: Connect |
     from eoa.harness.shard import run_shard
 
     source, matrix, shard, cell, prefix, _ = _shard(args, env)
+    root = args.root or harness_root(env)
+    _writable(root)
     recorded = {
         **versions(env, Path(env.get("EOA_IMAGE_VERSIONS") or IMAGE_VERSIONS)),
         "matrix_file": source.file,
@@ -174,7 +205,7 @@ def _matrix(args: argparse.Namespace, env: Mapping[str, str], connect: Connect |
             matrix,
             shard,
             prefix,
-            args.root or harness_root(env),
+            root,
             stack,
             recorded,
             cell=cell,
