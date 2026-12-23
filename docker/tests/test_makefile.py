@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import tarfile
@@ -203,9 +204,19 @@ class ImageAndItTargets(StubDocker):
 # image's, never the checkout's on standard input.
 # The start of the stack writes the EOA_IMAGE_ID it was given to STUB_UP_ENV, since the log
 # holds arguments only.
-MATRIX_STUB = STUB.replace("exit 0\n", """case "$*" in
+# A stopped run (ticket 4a.1, #98, AC2): the call whose arguments contain STUB_SIGNAL_AT sends
+# STUB_SIGNAL to the shell that runs the recipe, its parent, as a terminal or a supervisor
+# would while that call runs, and fails. STUB_LEFTOVER is what `docker ps -a` lists: the
+# containers a stopped run left.
+MATRIX_STUB = STUB.replace("exit 0\n", """if [ -n "${STUB_SIGNAL_AT:-}" ]; then
+  case "$*" in
+    *"$STUB_SIGNAL_AT"*) kill -s "$STUB_SIGNAL" "$PPID"; exit 1 ;;
+  esac
+fi
+case "$*" in
   *" tar -C "*) cat "$STUB_TAR" ;;
   *" up --detach "*) printf 'EOA_IMAGE_ID=%s\\n' "${EOA_IMAGE_ID-unset}" >> "$STUB_UP_ENV" ;;
+  "ps -a "*) [ -z "${STUB_LEFTOVER:-}" ] || printf '%s\\n' "$STUB_LEFTOVER" ;;
 esac
 exit 0
 """)
@@ -224,9 +235,13 @@ INSPECT = "image inspect --format {{.Id}} eoa-app:stub"
 HARNESS = " exec -T runner /app/docker/entrypoint.sh matrix "
 ARCHIVE = " exec -T runner tar -C /tmp/eoa-harness/experiments/runs -cf - ."
 DOWN = " down --volumes --remove-orphans"
+# What the recipe asks the engine before it starts a stack: the containers of the project.
+LEFT = "ps -a -q --filter label=com.docker.compose.project=eoa-mx-stub-"
 
 
-class MatrixTargets(StubDocker):
+class MatrixStub(StubDocker):
+    """The stub that also plays the runner, what a shard left in it, and `make matrix`."""
+
     def setUp(self):
         super().setUp()
         tmp = Path(self.tmp.name)
@@ -284,12 +299,15 @@ class MatrixTargets(StubDocker):
         return [int(status) for status in re.findall(
             r"(?m)^make(?:\[\d+\])?: \*\*\* .* Error (\d+)$", result.stderr)]
 
+
+class MatrixTargets(MatrixStub):
     def test_matrix_runs_the_shard_in_the_runner_of_a_stack_of_its_own(self):
         result, calls = self.matrix("matrix", "", "MATRIX=smoke", "SHARD=3/8", "RUN_PREFIX=p1")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertRegex(calls[0], BUILD)
         compose = "compose -p eoa-mx-stub-3of8 -f deploy/compose.yaml"
-        self.assertEqual(calls[1:8], [
+        self.assertEqual(calls[1:9], [
+            f"{LEFT}3of8",
             INSPECT,
             f"{compose} up --detach --wait --wait-timeout 180",
             f"{compose}{CONTAINERS}",
@@ -310,8 +328,11 @@ class MatrixTargets(StubDocker):
                 result, calls = self.matrix(target, "", "CELL=sync/none/T4", f"RUN_PREFIX={target}")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertRegex(calls[0], BUILD)
-                self.assertEqual(calls[1], INSPECT)
-                self.assertIn(" up --detach ", calls[2])
+                # `matrix` and `cell` first ask for the containers a stopped run left.
+                asked = [call for call in calls[1:2] if call.startswith(LEFT)]
+                self.assertEqual(len(asked), 0 if target.startswith("it") else 1, calls)
+                self.assertEqual(calls[1 + len(asked)], INSPECT)
+                self.assertIn(" up --detach ", calls[2 + len(asked)])
                 self.assertEqual(self.up_env.read_text(encoding="utf-8"),
                                  f"EOA_IMAGE_ID={IMAGE_ID}\n")
 
@@ -583,6 +604,8 @@ class MatrixTargets(StubDocker):
         result, _ = self.matrix("matrix", "", "COPY_TURN_WAIT=1")
         self.assertEqual(self.recipe_status(result), [3])
         self.assertIn(f"matrix: {self.out}/p1.lock", result.stderr)
+        # #98, AC2: the run after a stopped one says exactly what to remove, and how.
+        self.assertIn(f"remove it with: rmdir {self.out}/p1.lock", result.stderr)
         self.assertTrue((self.out / "p1.lock").is_dir())
         self.assertFalse((self.out / "p1" / RUN_ID).exists())
         kept = self.unplaced()
@@ -658,9 +681,12 @@ class MatrixTargets(StubDocker):
         self.assertIn(MX_CLEAN, result.lines)
 
     def test_matrix_fails_when_the_leftover_check_fails(self):
-        result, _ = self.matrix("matrix", "ps -a")
+        # `network ls`: a command of the check after the stack is down. `ps -a` is also
+        # what the recipe asks before the stack starts (InterruptedMatrix, below).
+        result, calls = self.matrix("matrix", "network ls")
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.recipe_status(result), [3])
+        self.assertTrue(any(DOWN in call for call in calls), calls)
         self.assertNotIn(MX_CLEAN, result.lines)
 
     def test_matrix_runs_nothing_when_the_image_build_fails(self):
@@ -695,6 +721,164 @@ class MatrixTargets(StubDocker):
         matrix = next(line for line in result.lines if line.startswith("  matrix "))
         self.assertIn("a prefix is used once", matrix)
         self.assertIn("never overwritten", matrix)
+
+
+# A tool of the host that the recipe calls, played by a stand-in that first sends SIGTERM to
+# the shell that runs the recipe, its parent: the signal arrives while that very step runs.
+SIGNALLING_TOOL = """#!/bin/sh
+kill -s TERM "$PPID"
+{then}
+"""
+SIGNALS = (("HUP", 129), ("INT", 130), ("TERM", 143))
+
+
+def default_signals():
+    """A shell cannot trap a signal it was started ignoring: the three start at their default,
+    whatever the process that runs these tests ignores."""
+    for name in ("SIGHUP", "SIGINT", "SIGTERM"):
+        signal.signal(getattr(signal, name), signal.SIG_DFL)
+
+
+class InterruptedMatrix(MatrixStub):
+    """A `make matrix` or `make cell` that a signal stops (ticket 4a.1, #98, AC2).
+
+    The recipe ran no teardown: its stack stayed up, and a copy stopped in its turn left
+    RUNS_OUT/<prefix>.lock, which failed every later copy under the prefix. Now SIGHUP, SIGINT
+    and SIGTERM release the turn the recipe holds, remove its archive, take its stack down and
+    end the recipe with 128 plus the signal's number. What no shell can catch (SIGKILL, a host
+    that stops) still leaves both: the next run then names what is there and the command that
+    removes it, and starts nothing on a stack it did not make."""
+
+    def stopped(self, target="matrix", *variables, **env):
+        """`make <target>` under the prefix p1, as `matrix`, with the signals at their default."""
+        result = subprocess.run(
+            ["make", "--no-print-directory", "-C", str(ROOT), target, "IT_ID=stub",
+             "EOA_TAG=stub", f"RUNS_OUT={self.out}", "RUN_PREFIX=p1", *variables],
+            capture_output=True, text=True, check=False,
+            env={**self.env, "STUB_FAIL": "", **env}, preexec_fn=default_signals)
+        result.lines = result.stdout.splitlines()
+        calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+        return result, calls
+
+    def tool(self, name, then):
+        """Put a stand-in for the host's `name` first on PATH: SIGTERM to the recipe's shell,
+        then `then`, where {real} is the host's own tool."""
+        path = Path(self.tmp.name) / "bin" / name
+        path.write_text(SIGNALLING_TOOL.replace("{then}", then.replace(
+            "{real}", shutil.which(name))), encoding="utf-8")
+        path.chmod(0o755)
+
+    def archives(self):
+        return set(Path(tempfile.gettempdir()).glob("eoa-runs.*"))
+
+    def test_a_signal_during_the_shard_takes_the_stack_down_and_leaves_nothing(self):
+        for target in ("matrix", "cell"):
+            for name, status in SIGNALS:
+                with self.subTest(target=target, signal=name):
+                    self.log.unlink(missing_ok=True)
+                    before = self.archives()
+                    result, calls = self.stopped(target, "CELL=sync/none/T4", STUB_SIGNAL=name,
+                                                 STUB_SIGNAL_AT="entrypoint.sh matrix")
+                    self.assertEqual(self.recipe_status(result), [status], result.stderr)
+                    self.assertIn(f"matrix: stopped by SIG{name}", result.stderr)
+                    ran = next(index for index, call in enumerate(calls) if HARNESS in call)
+                    self.assertTrue(any(DOWN in call for call in calls[ran + 1:]), calls)
+                    self.assertIn(MX_CLEAN, result.lines)
+                    # Nothing ran after the signal but the teardown, and nothing is left.
+                    self.assertFalse(any(ARCHIVE in call for call in calls), calls)
+                    self.assertEqual(self.copied(), [])
+                    self.assertEqual(self.archives(), before)
+
+    def test_a_signal_while_the_stack_starts_takes_it_down(self):
+        result, calls = self.stopped(STUB_SIGNAL="INT", STUB_SIGNAL_AT="up --detach")
+        self.assertEqual(self.recipe_status(result), [130], result.stderr)
+        self.assertFalse(any(" exec " in call for call in calls), calls)
+        self.assertTrue(any(DOWN in call for call in calls), calls)
+        self.assertIn(MX_CLEAN, result.lines)
+
+    def test_a_signal_during_the_copy_releases_the_turn_this_copy_holds(self):
+        # The first move of the copy is stopped: the turn, RUNS_OUT/p1.lock, is this
+        # recipe's, and it is released. What was not moved yet stays whole in the shard's
+        # own directory, which the message names; nothing is lost and nothing is half-moved.
+        self.tool("mv", 'exec {real} "$@"')
+        result, calls = self.stopped()
+        self.assertEqual(self.recipe_status(result), [143], result.stderr)
+        self.assertFalse((self.out / "p1.lock").exists(), self.copied())
+        kept = self.unplaced()
+        self.assertEqual(len(kept), 1, self.copied())
+        self.assertIn(f"is kept in {kept[0]}", result.stderr)
+        self.assertEqual(sorted(self.held(self.out / "p1") + self.held(kept[0])),
+                         ["p1-cells-1of1.csv", RUN_ID, f"{RUN_ID}/verdict.json"])
+        self.assertEqual(self.held(self.out / "p1"), ["p1-cells-1of1.csv"])
+        self.assertTrue(any(DOWN in call for call in calls), calls)
+        self.assertIn(MX_CLEAN, result.lines)
+        # The next copy under the prefix takes its turn at once.
+        self.log.unlink()
+        other, _ = self.matrix("matrix", "", "SHARD=2/2", "COPY_TURN_WAIT=1",
+                               STUB_TAR=self.runner_of("2of2", {
+                                   f"{OTHER_RUN_ID}/verdict.json": '{"duplicates": 0}\n',
+                                   "p1-cells-2of2.csv": "workload,durability\n"}))
+        self.assertEqual(other.returncode, 0, other.stderr)
+        self.assertTrue((self.out / "p1" / OTHER_RUN_ID / "verdict.json").is_file())
+
+    def test_a_signal_while_waiting_never_releases_the_turn_of_another_copy(self):
+        # Another copy under the prefix holds the turn; this one is stopped while it waits.
+        (self.out / "p1.lock").mkdir(parents=True)
+        self.tool("sleep", "exit 0")
+        result, calls = self.stopped("matrix", "COPY_TURN_WAIT=5")
+        self.assertEqual(self.recipe_status(result), [143], result.stderr)
+        self.assertTrue((self.out / "p1.lock").is_dir())
+        self.assertFalse((self.out / "p1").exists() and self.held(self.out / "p1"))
+        kept = self.unplaced()
+        self.assertEqual(len(kept), 1, self.copied())
+        self.assertEqual(self.held(kept[0]), ["p1-cells-1of1.csv", RUN_ID,
+                                              f"{RUN_ID}/verdict.json"])
+        self.assertTrue(any(DOWN in call for call in calls), calls)
+        self.assertIn(MX_CLEAN, result.lines)
+
+    def test_a_stack_that_cannot_be_taken_down_after_a_signal_is_named_with_its_command(self):
+        result, _ = self.stopped(STUB_SIGNAL="TERM", STUB_SIGNAL_AT="entrypoint.sh matrix",
+                                 STUB_FAIL="down --volumes")
+        self.assertEqual(self.recipe_status(result), [143], result.stderr)
+        self.assertNotIn(MX_CLEAN, result.lines)
+        self.assertIn("take it down with: make it-down IT_PROJECT=eoa-mx-stub-1of1",
+                      result.stderr)
+
+    def test_the_run_after_a_killed_one_names_the_stack_it_left_and_starts_nothing(self):
+        # SIGKILL runs no teardown: the containers of the shard's project are still there.
+        # The next run of that shard starts nothing on them, runs no shard and takes
+        # nothing down, since the stack may be a run's that is still going: it ends with 3
+        # and the command that removes the stack.
+        for target in ("matrix", "cell"):
+            with self.subTest(target=target):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.matrix(target, "", "CELL=sync/none/T4",
+                                            STUB_LEFTOVER="c1\nc2")
+                self.assertEqual(self.recipe_status(result), [3], result.stderr)
+                self.assertEqual(calls[1:], [f"{LEFT}1of1"], calls)
+                self.assertIn("matrix: eoa-mx-stub-1of1 has containers already", result.stderr)
+                self.assertIn("take it down with: make it-down IT_PROJECT=eoa-mx-stub-1of1",
+                              result.stderr)
+                self.assertEqual(self.copied(), [])
+
+    def test_the_command_the_messages_name_takes_that_stack_down(self):
+        result, calls = self.make("it-down", "", "IT_PROJECT=eoa-mx-stub-1of1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls[0], f"compose -p eoa-mx-stub-1of1 -f deploy/compose.yaml{DOWN}")
+        self.assertIn(MX_CLEAN, result.lines)
+
+    def test_a_stack_whose_containers_cannot_be_listed_is_not_started(self):
+        result, calls = self.matrix("matrix", "ps -a")
+        self.assertEqual(self.recipe_status(result), [3], result.stderr)
+        self.assertFalse([call for call in calls if call.startswith("compose ")], calls)
+        self.assertEqual(self.copied(), [])
+
+    def test_a_run_that_no_signal_stops_is_as_before(self):
+        result, _ = self.stopped()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("stopped by", result.stderr)
+        self.assertEqual(self.copied(), ["p1", "p1/p1-cells-1of1.csv", f"p1/{RUN_ID}",
+                                         f"p1/{RUN_ID}/verdict.json"])
 
 
 # The configured gates (ticket 2b.1, ADR 0010; ticket 2b.2 points .agents/config.json at them).
