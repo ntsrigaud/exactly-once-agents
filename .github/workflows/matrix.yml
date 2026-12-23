@@ -78,9 +78,12 @@ env:
 # condition of `build` holds. GitHub shows the name of a skipped job as written, expression
 # and all, and would show the other name if it evaluated it: neither is a run's check. A
 # shard's job has no name of its own: it is `shard (n)` when it runs, `shard` when skipped.
+# The text of the expression is thus what a pull request lists for a skipped job, so it is
+# the shortest that follows the condition (#98): the jobs are skipped only for a label that
+# is there and is not `matrix`; a dispatch has no label, and takes the plain name.
 jobs:
   build:
-    name: ${{ (github.event_name == 'workflow_dispatch' || github.event.label.name == 'matrix') && 'build' || 'build (no matrix label)' }}
+    name: ${{ github.event.label.name != 'matrix' && github.event.label.name && 'no matrix label' || 'build' }}
     if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'matrix'
     runs-on: ${{ fromJSON(vars[inputs.class == 'amd64' && 'AMD64_RUNS_ON' || 'CI_RUNS_ON']) }}
     timeout-minutes: 30
@@ -390,7 +393,7 @@ jobs:
   # the cells.csv over them is what shows the failed run in its cell. The run stays red,
   # and after a shard that stopped midway the checks below publish nothing.
   cells:
-    name: ${{ (github.event_name == 'workflow_dispatch' || github.event.label.name == 'matrix') && 'cells.csv' || 'cells.csv (no matrix label)' }}
+    name: ${{ github.event.label.name != 'matrix' && github.event.label.name && 'no matrix label' || 'cells.csv' }}
     needs: [build, shard]
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ${{ fromJSON(vars[inputs.class == 'amd64' && 'AMD64_RUNS_ON' || 'CI_RUNS_ON']) }}
