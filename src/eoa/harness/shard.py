@@ -12,13 +12,27 @@ the run directories of all its shards together, never a merge of the shards' fil
 directory must hold no run directory when a shard starts, so that its aggregate covers its runs
 and no other; each shard has a root of its own (`--root`).
 
-**Expectations.** For a cell the matrix gives `expect_duplicates`, every run must end with
-`run_complete`, miss no effect and show exactly that many duplicates. A run that does not is
-printed on a line starting with `UNEXPECTED`, after every run was made and aggregated, and the
-shard returns 1. A cell without an expectation is only recorded.
+**Expectations.** For a cell the matrix gives an expectation (`matrix.Expectation`), every run
+must end with `run_complete`, miss no effect and show exactly the duplicates it states of each
+ledger tool, none of a tool it does not name: one duplicate email never passes for one duplicate
+charge. Where the expectation states `restarts` or `belief_mismatch`, the run must show that
+too. A run that does not is printed on a line starting with `UNEXPECTED`, after every run was
+made and aggregated, and the shard returns 1. A cell without an expectation is only recorded.
+
+**Failed runs.** A run that ends with `run_failed` is judged and aggregated like any other, and
+counted in the aggregate's `failed_runs` (ADR 0008): it is never dropped. It also fails its
+shard, in every matrix and whether or not its cell has an expectation: no fault of a cell makes
+a run fail (plan Section 4.3), only a worker past its timeout, the restart limit or a stopped
+agent host do, so a failed run is trouble to look at, never a measurement to pass over. Each is
+printed on a line starting with `FAILED`, and the shard returns 1.
+
+**The summary.** The last line counts the runs made, those that ended `run_failed`, by their
+ids, and those off their cell's expectation.
 
 A run that cannot be made (`HarnessError`) stops the shard at once, without an aggregate: an
-aggregate never covers fewer runs than the shard has.
+aggregate never covers fewer runs than the shard has. A step past its deadline
+(`eoa.harness.stack`) is such a run, and stopping is also what keeps the step it abandoned from
+meeting a later run: the harness makes none.
 """
 
 from __future__ import annotations
@@ -30,7 +44,7 @@ from typing import Any, TextIO
 
 from eoa.checker.aggregate import write_cells
 from eoa.harness import HarnessError
-from eoa.harness.matrix import Cell, Matrix, Shard
+from eoa.harness.matrix import LEDGER_TOOLS, Cell, Expectation, Matrix, Shard
 from eoa.harness.run import Result, Stack, run_one
 from eoa.services import contract
 from eoa.services.contract import RunConfig
@@ -51,15 +65,28 @@ def off_expectation(matrix: Matrix, result: Result) -> str | None:
     """Why the run is off its cell's expectation; `None` when it meets it or the cell has none."""
     config, verdict = result.config, result.verdict
     cell = cell_of(config)
-    expected = matrix.expect_duplicates.get(cell)
+    expected = matrix.expect.get(cell)
     if expected is None:
         return None
-    if result.status == "run_complete" and verdict.missing == 0 and verdict.duplicates == expected:
+    shown = Expectation(
+        duplicates={tool: result.duplicated.get(tool, 0) for tool in LEDGER_TOOLS},
+        restarts=verdict.restarts,
+        belief_mismatch=verdict.belief_mismatch,
+    )
+    if (
+        result.status == "run_complete"
+        and verdict.missing == 0
+        # Every tool, also one off `LEDGER_TOOLS` that the ledger file should never hold.
+        and verdict.duplicates == sum(shown.duplicates.values())
+        and shown.duplicates == expected.of_each_tool()
+        and expected.restarts in (None, shown.restarts)
+        and expected.belief_mismatch in (None, shown.belief_mismatch)
+    ):
         return None
     return (
-        f"{config.run_id} ({cell.label}) has {verdict.duplicates} duplicates,"
-        f" {verdict.missing} missing and ended {result.status}; its cell expects {expected}"
-        " duplicates, none missing and run_complete"
+        f"{config.run_id} ({cell.label}) shows {shown.text()}, {verdict.missing} missing and"
+        f" ended {result.status}; its cell expects {expected.text()}, none missing and"
+        " run_complete"
     )
 
 
@@ -74,7 +101,10 @@ def run_shard(
     cell: Cell | None = None,
     out: TextIO,
 ) -> int:
-    """Run shard `shard` of `matrix` (of its one cell `cell`); 1 when a run is off, else 0."""
+    """Run shard `shard` of `matrix` (of its one cell `cell`).
+
+    1 when a run is off its cell's expectation or ended with `run_failed`, else 0.
+    """
     configs = shard.take(matrix.configs(prefix, cell))
     scope = f" cell {cell.label}" if cell is not None else ""
     title = f"matrix {matrix.name}{scope} shard {shard.index}/{shard.count}"
@@ -88,22 +118,27 @@ def run_shard(
     started = time.monotonic()
     print(f"{title}: {len(configs)} runs under the prefix {prefix}", file=out, flush=True)
     off: list[str] = []
+    failed: list[RunConfig] = []
     expected = 0
     for number, config in enumerate(configs, start=1):
         result = run_one(config, root, stack, versions)
         verdict = result.verdict
+        by_tool = ",".join(f"{tool}:{count}" for tool, count in result.duplicated.items())
         print(
             f"[{number}/{len(configs)}] {config.run_id} {result.status}"
-            f" duplicates={verdict.duplicates} missing={verdict.missing}"
+            f" duplicates={verdict.duplicates} duplicated={by_tool or '-'}"
+            f" missing={verdict.missing}"
             f" belief_mismatch={str(verdict.belief_mismatch).lower()}"
             f" restarts={verdict.restarts} run_ms={verdict.run_ms:.0f}",
             file=out,
             flush=True,
         )
-        expected += cell_of(config) in matrix.expect_duplicates
+        expected += cell_of(config) in matrix.expect
         reason = off_expectation(matrix, result)
         if reason is not None:
             off.append(reason)
+        if result.status != "run_complete":
+            failed.append(config)
     path = aggregate_path(root, prefix, shard)
     try:
         write_cells(runs, path)
@@ -113,12 +148,23 @@ def run_shard(
     print(path.read_text(encoding="utf-8"), end="", file=out)
     for reason in off:
         print(f"UNEXPECTED: {reason}", file=out)
-    if off:
-        outcome = f"{len(off)} runs off their cell's expectation"
+    for config in failed:
+        print(
+            f"FAILED: {config.run_id} ({cell_of(config).label}) ended run_failed",
+            file=out,
+        )
+    if off or failed:
+        outcome = "NOT AS EXPECTED"
     elif expected:
         outcome = "every expectation met"
     else:
         outcome = "no expectation to meet"
+    ids = f" ({', '.join(config.run_id for config in failed)})" if failed else ""
     seconds = time.monotonic() - started
-    print(f"{title}: {len(configs)} runs in {seconds:.1f} s, {outcome}", file=out, flush=True)
-    return 1 if off else 0
+    print(
+        f"{title}: {len(configs)} runs made in {seconds:.1f} s, {len(failed)} ended run_failed"
+        f"{ids}, {len(off)} off their cell's expectation: {outcome}",
+        file=out,
+        flush=True,
+    )
+    return 1 if off or failed else 0
