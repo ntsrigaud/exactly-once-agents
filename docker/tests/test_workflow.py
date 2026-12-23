@@ -1,0 +1,1380 @@
+"""Checks of .github/workflows/eoa-ci.yml: ticket 1.1, AC5 and AC6 (ADR 0009), ticket 2.4,
+AC1 and AC5 (the native tier), ticket 2b.3, AC1 and AC2 (sprint-branch pushes; ADR 0011), and
+ticket 3.3, AC1 (the smoke matrix); and of .github/workflows/matrix.yml: ticket 3.3, AC2 to
+AC4 (`MatrixWorkflow`, below); and of the step that copies a shard's runs out of the working
+container in both workflows: ticket 3b.1 (#102), AC1 to AC3 (`CopyOutOfTheContainer`, below),
+with the other values that leave a working container on standard output (cells.csv, the run
+list, the numbers of the matrix).
+
+The project's own workflow (the template's ci.yml is template-owned and never edited) runs the
+native tier on the three runner classes (the static checks, then ruff and mypy, then the unit
+and property tests, in the locked environment of a pinned uv), builds eoa-app with buildah on
+the two Linux classes,
+and runs the all-in-one spike in the GB10 build job. It runs on pull requests and on pushes to
+dev, main and the sprint branches, and no job runs Compose (ADR 0011). Every job reads its
+runner from a repository variable, with no fallback to a GitHub-hosted runner (ADR 0004).
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = ROOT / ".github" / "workflows" / "eoa-ci.yml"
+MATRIX_WORKFLOW = ROOT / ".github" / "workflows" / "matrix.yml"
+
+RUNS_ON = re.compile(r"^\$\{\{ fromJSON\(vars(?:\.([A-Z0-9_]+)|\[matrix\.variable\])\) \}\}$")
+LINUX_CLASSES = {"BUILD_RUNS_ON", "AMD64_RUNS_ON"}
+NATIVE_CLASSES = {"CI_RUNS_ON", "MACOS_RUNS_ON", "AMD64_RUNS_ON"}
+
+# The uv 0.14.0 release archives of the native classes and their sha256, as the release's
+# `.sha256` assets publish them (`gh release view 0.14.0 --repo astral-sh/uv --json assets`).
+UV_ARCHIVES = {
+    "aarch64-unknown-linux-gnu": "8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef",
+    "x86_64-unknown-linux-gnu": "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9",
+    "aarch64-apple-darwin": "9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1",
+    "x86_64-apple-darwin": "07fdb9ee2c47f75a690aa112499a47795d16f4d4c6003e1fb039d129a7f75f45",
+}
+
+
+def runner_variables(job):
+    """The repository variables a job runs on, one per matrix entry."""
+    match = RUNS_ON.match(job["runs-on"])
+    if match is None:
+        raise AssertionError(f"runs-on is not a bare fromJSON(vars...): {job['runs-on']!r}")
+    if match.group(1):
+        return {match.group(1)}
+    matrix = job["strategy"]["matrix"]
+    entries = matrix.get("include") or [{"variable": value} for value in matrix["variable"]]
+    return {entry["variable"] for entry in entries}
+
+
+def scripts(job):
+    return "\n".join(step.get("run", "") for step in job["steps"])
+
+
+def github_glob(pattern):
+    """A branch filter pattern as GitHub reads it: `**` crosses `/`, `*` does not."""
+    parts = re.split(r"(\*\*|\*)", pattern)
+    body = "".join({"**": ".*", "*": "[^/]*"}.get(part, re.escape(part)) for part in parts)
+    return re.compile(rf"^{body}$")
+
+
+class _Null:
+    """GitHub's null: any property of it is null, and it reads as false and as ''."""
+
+    def __getattr__(self, name):
+        return self
+
+    def __bool__(self):
+        return False
+
+    def __str__(self):
+        return ""
+
+
+def _context(value):
+    if isinstance(value, dict):
+        return type("Context", (), {k: _context(v) for k, v in value.items()})()
+    return _Null() if value is None else value
+
+
+def _evaluate(expression, github, **contexts):
+    """Evaluate the expressions the workflows use: property paths of `github` and of the
+    other `contexts` given, `==`, `!=`, `!`, `||`, `&&`, string literals, `format()`,
+    `always()` and `cancelled()` (a run that is not cancelled). Anything else fails the eval.
+    `inputs.class` is read as `inputs.class_`: `class` is no Python name."""
+    python = expression.replace("||", " or ").replace("&&", " and ")
+    python = re.sub(r"!(?!=)", " not ", python)
+    python = re.sub(r"\binputs\.class\b", "inputs.class_", python)
+    names = {"github": _context(github), "format": lambda f, *a: f.format(*map(str, a)),
+             "always": lambda: True, "cancelled": lambda: False}
+    names.update({name: _context(value) for name, value in contexts.items()})
+    return eval(python, {"__builtins__": {}}, names)  # noqa: S307 - a pinned repo file
+
+
+def render(template, github, **contexts):
+    """`template` with each `${{ }}` expression replaced by its value."""
+    return re.sub(r"\$\{\{(.*?)\}\}",
+                  lambda found: str(_evaluate(found.group(1), github, **contexts)), template)
+
+
+def concurrency(workflow, event, *, ref=None, sha, number=None):
+    """The (group, cancel-in-progress) a run of `event` resolves to."""
+    if event == "pull_request":
+        ref = f"refs/pull/{number}/merge"
+    github = {"event_name": event, "ref": ref, "sha": sha,
+              "event": {"pull_request": {"number": number} if number else None}}
+    block = workflow["concurrency"]
+    group = re.sub(r"\$\{\{(.*?)\}\}", lambda m: str(_evaluate(m.group(1), github)),
+                   block["group"])
+    cancel = block["cancel-in-progress"]
+    if isinstance(cancel, str):
+        whole = re.fullmatch(r"\$\{\{(.*)\}\}", cancel.strip())
+        assert whole, cancel
+        cancel = _evaluate(whole.group(1), github)
+    return group, bool(cancel)
+
+
+class EoaWorkflow(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.text = WORKFLOW.read_text(encoding="utf-8")
+        cls.workflow = yaml.safe_load(cls.text)
+        cls.jobs = cls.workflow["jobs"]
+
+    def jobs_named(self, prefix):
+        jobs = {name: job for name, job in self.jobs.items() if name.startswith(prefix)}
+        self.assertTrue(jobs, prefix)
+        return jobs
+
+    def test_runs_on_pull_requests(self):
+        self.assertIn("pull_request", self.workflow[True])
+
+    def test_runs_on_pushes_to_sprint_branches(self):
+        # Ticket 2b.3, AC1 (#54): a merge into a sprint branch runs eoa CI on the new tip, so
+        # a break between two ticket PRs that pass alone shows at the merge that caused it.
+        # The filter names the persistent branches and the sprint branches, never a ticket
+        # branch, whose PR run already covers it.
+        branches = self.workflow[True]["push"]["branches"]
+        for ref in ("dev", "main", "feat/sprint-3-checker", "feat/sprint-2b-debt",
+                    "feat/sprint-4/part"):
+            with self.subTest(ref=ref):
+                self.assertTrue(any(github_glob(pattern).match(ref) for pattern in branches))
+        for ref in ("feat/ticket-3.1-matrix", "ci/sprint-branch-ci", "docs/sprint-2-changelog",
+                    "feat/sprint", "proto/sprint-1"):
+            with self.subTest(ref=ref):
+                self.assertFalse(any(github_glob(pattern).match(ref) for pattern in branches))
+
+    def test_concurrency_never_cancels_a_push_run(self):
+        # Ticket 2b.3, AC1: a newer head of the same PR cancels the older PR run, since only
+        # the latest head matters there. A push run is never cancelled: each merge into a
+        # sprint branch keeps its own run, so a break shows at that merge and not only at a
+        # later tip, and the push run of a tip never shares a group with a PR run of the same
+        # commit (the sprint PR's head is its sprint branch's tip).
+        sprint = "refs/heads/feat/sprint-3-checker"
+        first = concurrency(self.workflow, "push", ref=sprint, sha="a" * 40)
+        second = concurrency(self.workflow, "push", ref=sprint, sha="b" * 40)
+        self.assertNotEqual(first[0], second[0])
+        self.assertFalse(first[1])
+        self.assertFalse(concurrency(self.workflow, "push", ref="refs/heads/dev", sha="c" * 40)[1])
+        older = concurrency(self.workflow, "pull_request", number=90, sha="a" * 40)
+        newer = concurrency(self.workflow, "pull_request", number=90, sha="b" * 40)
+        self.assertEqual(older[0], newer[0])
+        self.assertTrue(newer[1])
+        self.assertNotEqual(concurrency(self.workflow, "pull_request", number=91, sha="a" * 40)[0],
+                            first[0])
+
+    def test_every_job_reads_its_runner_from_a_variable_without_fallback(self):
+        for name, job in self.jobs.items():
+            with self.subTest(job=name):
+                self.assertTrue(runner_variables(job))
+        self.assertNotRegex(self.text, r"(ubuntu|macos|windows)-latest|\|\|\s*'")
+
+    def test_native_tier_runs_on_the_three_classes(self):
+        variables = set()
+        for name, job in self.jobs_named("native").items():
+            variables |= runner_variables(job)
+            with self.subTest(job=name):
+                self.assertIn("make docker-test", scripts(job))
+        self.assertEqual(variables, NATIVE_CLASSES)
+
+    def test_image_builds_with_buildah_on_the_two_linux_classes(self):
+        jobs = self.jobs_named("image")
+        variables = set()
+        for name, job in jobs.items():
+            variables |= runner_variables(job)
+            with self.subTest(job=name):
+                self.assertRegex(
+                    scripts(job),
+                    r"sudo buildah build --isolation chroot --storage-driver vfs\b.*"
+                    r"--ignorefile docker/Dockerfile\.dockerignore -f docker/Dockerfile\b")
+        self.assertEqual(variables, LINUX_CLASSES)
+
+    def allinone_steps(self, role):
+        return [
+            step for job in self.jobs_named("image").values() for step in job["steps"]
+            if "buildah" in step.get("run", "") and " run " in step.get("run", "")
+            and re.search(rf"\ballinone {role}\b", step.get("run", ""))
+        ]
+
+    def test_the_spike_runs_allinone_with_buildah_run_on_the_gb10(self):
+        spikes = self.allinone_steps("hello")
+        self.assertEqual(len(spikes), 1)
+        self.assertRegex(spikes[0]["run"], r"sudo buildah run --isolation chroot\b")
+        self.assertIn("arm64", spikes[0]["if"])
+
+    def test_the_integration_tier_runs_in_allinone_on_the_gb10(self):
+        # The CI form of `make it`: Compose cannot run in a paddock job (ADR 0003), so the
+        # entrypoint's `it` role (hello, then pytest /app/tests/integration) runs under the
+        # all-in-one launcher inside the built image, hardened as the spike: UID 10001.
+        steps = self.allinone_steps("it")
+        self.assertEqual(len(steps), 1)
+        run = steps[0]["run"]
+        self.assertRegex(run, r"sudo buildah run --isolation chroot --storage-driver vfs "
+                              r"--user 10001:10001\b")
+        self.assertRegex(run, r"/app/docker/entrypoint\.sh allinone it\b")
+        self.assertNotRegex(run, r"\|\|\s*true|--cap-add|--privileged|--security-opt")
+        self.assertIn("arm64", steps[0]["if"])
+
+    def image_steps(self):
+        jobs = self.jobs_named("image")
+        self.assertEqual(len(jobs), 1, "one image job, a matrix over the two Linux classes")
+        return next(iter(jobs.values()))["steps"]
+
+    def image_step(self, pattern):
+        steps = [step for step in self.image_steps() if re.search(pattern, step.get("run", ""))]
+        self.assertEqual(len(steps), 1, pattern)
+        return steps[0]
+
+    def test_the_smoke_matrix_runs_in_allinone_on_the_gb10_after_the_integration_tier(self):
+        # Ticket 3.3, AC1 (#75): the harness's `smoke` matrix (experiments/matrix.yaml, five
+        # cells with an expectation each) runs on every PR under the all-in-one launcher,
+        # hardened as the integration tier and after it. The harness ends with 1 on a run off
+        # its cell's expectation, so the step fails on it as long as nothing swallows the
+        # status; the step is bounded under five minutes.
+        steps = self.allinone_steps("matrix smoke")
+        self.assertEqual(len(steps), 1)
+        smoke = steps[0]
+        run = smoke["run"]
+        self.assertIn("set -euo pipefail", run)
+        self.assertRegex(run, r"sudo buildah run --isolation chroot --storage-driver vfs "
+                              r"--user 10001:10001\b")
+        self.assertRegex(run, r"/app/docker/entrypoint\.sh allinone matrix smoke\s*$")
+        self.assertNotRegex(run, r"\|\|\s*(true|:)\b|set \+e|--cap-add|--privileged"
+                                 r"|--security-opt")
+        self.assertNotIn("continue-on-error", smoke)
+        self.assertIn("arm64", smoke["if"])
+        self.assertNotIn("always()", smoke["if"])
+        self.assertLess(smoke["timeout-minutes"], 5)
+        steps = self.image_steps()
+        self.assertGreater(steps.index(smoke), steps.index(self.allinone_steps("it")[0]))
+        # The harness refuses to run without the commit and the image id (allinone.sh).
+        self.assertIn('EOA_GIT_SHA="${GITHUB_SHA}"', run)
+        self.assertIn('EOA_IMAGE_ID="${EOA_IMAGE_ID}"', run)
+        # A cluster directory and a harness root of its own: the working container keeps
+        # what the steps before left.
+        clusters = re.findall(r"EOA_ALLINONE_DIR=(\S+)", "\n".join(
+            step.get("run", "") for step in steps))
+        self.assertEqual(len(clusters), len(set(clusters)), clusters)
+        self.assertRegex(run, r"\bEOA_ALLINONE_DIR=/tmp/eoa-allinone-smoke\b")
+        self.assertRegex(run, r"\bEOA_HARNESS_ROOT=/tmp/eoa-harness-smoke\b")
+
+    def test_the_image_id_is_read_from_buildah_and_checked_before_the_smoke_matrix(self):
+        # The harness records EOA_IMAGE_ID as `sha256:` and 64 hexadecimal digits and refuses
+        # another form. The step that reads it from buildah fails by itself on another form,
+        # naming what buildah printed, before any run is made.
+        step = self.image_step(r"FromImageID")
+        run = step["run"]
+        self.assertIn("set -euo pipefail", run)
+        self.assertIn("sudo buildah inspect --storage-driver vfs --type image "
+                      "--format '{{.FromImageID}}' \"${IMAGE}\"", run)
+        self.assertIn("^sha256:[0-9a-f]{64}$", run)
+        self.assertRegex(run, r"::error::[^\n]*\n\s*exit 1\b")
+        self.assertIn('echo "EOA_IMAGE_ID=${image_id}" >> "${GITHUB_ENV}"', run)
+        self.assertIn("arm64", step["if"])
+        steps = self.image_steps()
+        self.assertLess(steps.index(step), steps.index(self.allinone_steps("matrix smoke")[0]))
+
+    def test_the_smoke_runs_and_aggregate_are_uploaded_whatever_the_outcome(self):
+        # Ticket 3.3, AC1: the run directories and the aggregate the harness wrote leave the
+        # working container (no bind mount) and are uploaded as one artifact, named with the
+        # matrix, the commit and the architecture, also when the smoke step failed: a red run
+        # is the one whose directories are read. Ticket 3b.1 (#102): they leave it as an
+        # archive whose digest is checked, never as a tar stream extracted from a live pipe
+        # (`CopyOutOfTheContainer`, below, runs the step).
+        steps = self.image_steps()
+        smoke = self.allinone_steps("matrix smoke")[0]
+        collect = self.image_step(r"\bsha256sum\b")
+        self.assertIn("set -euo pipefail", collect["run"])
+        self.assertRegex(collect["run"], r"sudo buildah run --isolation chroot --storage-driver "
+                                         r"vfs --user 10001:10001\b")
+        self.assertNotRegex(collect["run"], r"-cf -|\|\s*tar\b")
+        self.assertEqual(collect["env"]["RUNS_DIR"], "/tmp/eoa-harness-smoke/experiments/runs")
+        self.assertEqual(collect["env"]["DEST"], "${{ runner.temp }}/smoke")
+        uploads = [step for step in steps
+                   if step.get("uses", "").startswith("actions/upload-artifact@")]
+        self.assertEqual(len(uploads), 1)
+        upload = uploads[0]
+        self.assertEqual(upload["with"]["name"], "smoke-${{ github.sha }}-${{ matrix.arch }}")
+        self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/smoke")
+        self.assertEqual(upload["with"]["if-no-files-found"], "error")
+        for step in (collect, upload):
+            with self.subTest(step=step["name"]):
+                self.assertIn("always()", step["if"])
+                self.assertIn("arm64", step["if"])
+                self.assertIn("steps.smoke.conclusion != 'skipped'", step["if"])
+                self.assertNotIn("continue-on-error", step)
+        self.assertEqual(smoke["id"], "smoke")
+        positions = [steps.index(step) for step in (smoke, collect, upload)]
+        self.assertEqual(positions, sorted(positions))
+        self.assertNotRegex(scripts({"steps": steps}),
+                            r"buildah[^\n]*(--volume\b|--mount\b|\s-v\s)")
+
+    def test_no_job_runs_compose(self):
+        # Ticket 2b.3, AC2 (#50; ADR 0011): no runner class of ADR 0004 can run Docker
+        # Compose, so the Compose launcher stays a local run (`make it`) and no job pretends
+        # to run it: the all-in-one step above is CI's form of the integration tier.
+        for name, job in self.jobs.items():
+            with self.subTest(job=name):
+                self.assertNotRegex(scripts(job), r"\b(docker|podman)[ -]compose\b"
+                                                  r"|\bmake (it|it-up|it-down)\b")
+
+    def test_third_party_actions_are_pinned_by_commit(self):
+        for uses in re.findall(r"uses:\s*(\S+)", self.text):
+            with self.subTest(uses=uses):
+                self.assertRegex(uses, r"^(\./|[\w.-]+/[\w.-]+@[0-9a-f]{40}$)")
+
+    def test_no_job_uses_setup_python(self):
+        # actions/setup-python is for GitHub-hosted runners only (template ADR 0044): on the
+        # self-hosted Mac it cannot create /Users/runner.
+        uses = [step.get("uses", "") for job in self.jobs.values() for step in job["steps"]]
+        self.assertFalse([action for action in uses if action.startswith("actions/setup-python")])
+
+    def native_steps(self):
+        jobs = self.jobs_named("native")
+        self.assertEqual(len(jobs), 1, "one native job, a matrix over the three classes")
+        return next(iter(jobs.values()))["steps"]
+
+    def step_running(self, pattern):
+        steps = [step for step in self.native_steps() if re.search(pattern, step.get("run", ""))]
+        self.assertEqual(len(steps), 1, pattern)
+        return steps[0]
+
+    def test_native_python_312_and_the_locked_dependencies_come_from_pinned_uv(self):
+        # The uv 0.14.0 release archive of each class, pinned by the sha256 that the release
+        # publishes; uv then installs its managed CPython 3.12 and the locked environment.
+        script = self.step_running(r"uv\" sync\b")["run"]
+        self.assertIn("set -euo pipefail", script)
+        self.assertRegex(script, r"https://github\.com/astral-sh/uv/releases/download/0\.14\.0/")
+        for target, sha256 in UV_ARCHIVES.items():
+            with self.subTest(target=target):
+                self.assertRegex(script, rf"target={re.escape(target)}\s+sha256={sha256}\b")
+        self.assertRegex(script, r"sha256sum -c -")
+        self.assertRegex(script, r"shasum -a 256 -c -")
+        self.assertRegex(script, r"uv\" sync --frozen --python 3\.12 --python-preference "
+                                 r"only-managed\b")
+        self.assertIn('echo "${UV_PROJECT_ENVIRONMENT}/bin" >> "${GITHUB_PATH}"', script)
+
+    def test_native_tier_runs_check_and_unit_after_the_static_checks(self):
+        steps = self.native_steps()
+        runs = [step.get("run", "") for step in steps]
+        order = [self.step_running(pattern) for pattern in
+                 (r"uv\" sync\b", r"^make docker-test$", r"^bash docker/entrypoint\.sh check$",
+                  r"^bash docker/entrypoint\.sh unit$")]
+        positions = [steps.index(step) for step in order]
+        self.assertEqual(positions, sorted(positions), runs)
+        for step in order[2:]:
+            with self.subTest(step=step["name"]):
+                self.assertNotIn("if", step)
+                self.assertNotIn("continue-on-error", step)
+
+    def test_native_tier_swallows_no_error(self):
+        for step in self.native_steps():
+            with self.subTest(step=step.get("name")):
+                self.assertNotRegex(step.get("run", ""), r"\|\|\s*(true|:)\b|set \+e")
+                self.assertNotIn("continue-on-error", step)
+
+    def test_permissions_are_read_only(self):
+        self.assertEqual(self.workflow["permissions"], {"contents": "read"})
+
+    def test_no_script_interpolates_an_expression(self):
+        # A value reaches a script through `env:`, never as text pasted into the script.
+        for name, job in self.jobs.items():
+            with self.subTest(job=name):
+                self.assertNotIn("${{", scripts(job))
+
+
+HEAD = "c" * 40
+MERGE = "d" * 40
+NO_INPUTS = {"class_": None, "matrix": None, "shards": None}
+BUILD_OUTPUTS = {"shards": 8, "shard_list": "[1,2,3,4,5,6,7,8]", "runs": 30, "cells": 18,
+                 "total_runs": 540, "prefix": "20261223T040313Z", "image_id": "sha256:" + "a" * 64}
+
+
+def labeled(label):
+    """The contexts of a run that adding `label` to pull request 93 starts."""
+    github = {"event_name": "pull_request", "ref": "refs/pull/93/merge", "sha": MERGE,
+              "event": {"label": {"name": label},
+                        "pull_request": {"number": 93, "head": {"sha": HEAD}}}}
+    return github, dict(NO_INPUTS)
+
+
+def dispatched(runner_class="arm64", matrix="baseline", shards=""):
+    """The contexts of a `workflow_dispatch` run on a branch whose tip is `HEAD`."""
+    github = {"event_name": "workflow_dispatch", "ref": "refs/heads/feat/sprint-3-baseline",
+              "sha": HEAD, "event": {"label": None, "pull_request": None}}
+    return github, {"class_": runner_class, "matrix": matrix, "shards": shards}
+
+
+class MatrixWorkflow(unittest.TestCase):
+    """Checks of .github/workflows/matrix.yml: ticket 3.3, AC2 to AC4 (#75).
+
+    The workflow runs a matrix of experiments/matrix.yaml in shards, one job per shard, on
+    one image, and builds the matrix's cells.csv over the runs of all shards. The label
+    `matrix` on a pull request starts it on that PR's head, on the GB10 class and with the
+    `baseline` matrix; `workflow_dispatch` starts it with a class, a matrix and a shard count.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = MATRIX_WORKFLOW.read_text(encoding="utf-8")
+        cls.workflow = yaml.safe_load(cls.text)
+        cls.jobs = cls.workflow["jobs"]
+
+    def contexts(self, github, inputs, **more):
+        """The contexts of a run, with the workflow's own `env` evaluated."""
+        env = {name: render(str(value), github, inputs=inputs)
+               for name, value in self.workflow["env"].items()}
+        return {"inputs": inputs, "env": env, "runner": {"temp": "/tmp/runner"},
+                "needs": {"build": {"result": "success", "outputs": BUILD_OUTPUTS},
+                          "shard": {"result": "success"}}, **more}
+
+    def render(self, template, event, **more):
+        github, inputs = event
+        return render(template, github, **self.contexts(github, inputs, **more))
+
+    def step(self, job, pattern):
+        steps = [step for step in self.jobs[job]["steps"]
+                 if re.search(pattern, step.get("run", "") + step.get("uses", ""))]
+        self.assertEqual(len(steps), 1, (job, pattern))
+        return steps[0]
+
+    def test_starts_on_a_label_and_on_a_dispatch_with_three_inputs(self):
+        triggers = self.workflow[True]
+        self.assertEqual(set(triggers), {"pull_request", "workflow_dispatch"})
+        self.assertEqual(triggers["pull_request"], {"types": ["labeled"]})
+        inputs = triggers["workflow_dispatch"]["inputs"]
+        self.assertEqual(set(inputs), {"class", "matrix", "shards"})
+        self.assertEqual(inputs["class"]["type"], "choice")
+        self.assertEqual(inputs["class"]["options"], ["arm64", "amd64"])
+        self.assertEqual(inputs["matrix"]["default"], "baseline")
+        # No shard count of its own: an empty input takes the matrix file's.
+        self.assertEqual(inputs["shards"]["default"], "")
+
+    def test_only_the_label_matrix_starts_the_jobs(self):
+        # Every job hangs on `build`, the one job without `needs`, and `build` runs for the
+        # label `matrix` and for a dispatch, and for no other label.
+        roots = [name for name, job in self.jobs.items() if "needs" not in job]
+        self.assertEqual(roots, ["build"])
+        condition = self.jobs["build"]["if"]
+        for event, runs in ((labeled("matrix"), True), (labeled("bug"), False),
+                            (labeled("matrix-later"), False), (dispatched(), True)):
+            with self.subTest(event=event[0]["event"]["label"]):
+                self.assertEqual(bool(_evaluate(condition, event[0], inputs=event[1])), runs)
+        for name, job in self.jobs.items():
+            if name == "build":
+                continue
+            needs = job["needs"] if isinstance(job["needs"], list) else [job["needs"]]
+            with self.subTest(job=name):
+                self.assertIn("build", needs)
+        # A job that also runs when a shard failed still needs `build` to have succeeded,
+        # so another label starts it no more than `build`.
+        skipped = self.contexts(*labeled("bug"))
+        skipped["needs"] = {"build": {"result": "skipped"}, "shard": {"result": "skipped"}}
+        for name, job in self.jobs.items():
+            if "cancelled()" in str(job.get("if", "")) or "always()" in str(job.get("if", "")):
+                with self.subTest(job=name):
+                    self.assertFalse(_evaluate(job["if"].strip("${} "), labeled("bug")[0],
+                                               **skipped))
+
+    def test_every_job_reads_its_runner_from_the_class_variables(self):
+        # The label run is on the GB10 class, CI_RUNS_ON; a dispatch picks the class, and
+        # `amd64` is AMD64_RUNS_ON. No fallback to a GitHub-hosted runner (template ADR 0044).
+        runs_on = re.compile(r"^\$\{\{ fromJSON\(vars\[(.+)\]\) \}\}$")
+        for name, job in self.jobs.items():
+            found = runs_on.match(job["runs-on"])
+            self.assertIsNotNone(found, (name, job["runs-on"]))
+            for event, variable in ((labeled("matrix"), "CI_RUNS_ON"),
+                                    (dispatched("arm64"), "CI_RUNS_ON"),
+                                    (dispatched("amd64"), "AMD64_RUNS_ON")):
+                with self.subTest(job=name, variable=variable):
+                    self.assertEqual(_evaluate(found.group(1), event[0], inputs=event[1]),
+                                     variable)
+        self.assertNotRegex(self.text, r"(ubuntu|macos|windows)-latest")
+        self.assertEqual(set(re.findall(r"\b[A-Z0-9]+_RUNS_ON\b", self.text)),
+                         {"CI_RUNS_ON", "AMD64_RUNS_ON"})
+
+    def test_every_job_has_a_bounded_timeout(self):
+        for name, job in self.jobs.items():
+            with self.subTest(job=name):
+                self.assertIsInstance(job["timeout-minutes"], int)
+                self.assertTrue(0 < job["timeout-minutes"] <= 60, job["timeout-minutes"])
+
+    def test_a_skipped_job_never_takes_the_check_name_of_a_job_that_ran(self):
+        # Every label added to a pull request starts a run, and for any label but `matrix`
+        # its jobs are skipped. A PR's checks keep the latest check of each name, so a job
+        # skipped under the name of a job of an earlier matrix run would stand in for that
+        # job's result: a red cells.csv would read as skipped. GitHub shows a skipped job's
+        # name as written, without evaluating it (run 51248052120), so the name of `build`
+        # and of `cells` is an expression that gives the plain name only where the job's own
+        # condition holds: whether or not the name is evaluated, a skipped job has another.
+        matrix_runs = (labeled("matrix"), dispatched(), dispatched("amd64", "smoke", "2"))
+        plain = {"build": "build", "cells": "cells.csv"}
+        for job, name in plain.items():
+            template = self.jobs[job]["name"]
+            for event in matrix_runs:
+                with self.subTest(job=job, event=event[0]["event_name"]):
+                    self.assertEqual(self.render(template, event), name)
+        ran = set(plain.values()) | {"shard"} | {f"shard ({n})" for n in range(1, 9)}
+        for job in plain:
+            template = self.jobs[job]["name"]
+            for label in ("bug", "docs", "matrix-later"):
+                with self.subTest(job=job, label=label):
+                    self.assertNotIn(self.render(template, labeled(label)), ran)
+            with self.subTest(job=job, shown="as written"):
+                self.assertNotIn(template, ran)
+        # The name follows the condition that runs `build`, on which `cells` hangs: every
+        # event that runs the jobs gives the plain name, every other one does not.
+        condition = self.jobs["build"]["if"]
+        for job, name in plain.items():
+            for event in (*matrix_runs, labeled("bug"), labeled("matrix-later")):
+                runs = bool(_evaluate(condition, event[0], inputs=event[1]))
+                with self.subTest(job=job, label=str(event[0]["event"]["label"])):
+                    self.assertEqual(self.render(self.jobs[job]["name"], event) == name, runs)
+        # A shard's job has no name of its own: GitHub names it `shard (n)` when it runs and
+        # `shard` when it is skipped, which is no check of a run either.
+        self.assertNotIn("name", self.jobs["shard"])
+
+    def test_a_label_run_takes_the_baseline_matrix_at_the_head_of_the_pull_request(self):
+        # AC2: the image is the PR's head, not the merge commit GITHUB_SHA names on a pull
+        # request, and the harness records that commit.
+        env = self.contexts(*labeled("matrix"))["env"]
+        self.assertEqual((env["MATRIX"], env["ARCH"], env["COMMIT"]), ("baseline", "arm64", HEAD))
+        self.assertEqual(env["IMAGE"], f"localhost/eoa-app:{HEAD}")
+        env = self.contexts(*dispatched("amd64", "smoke", "2"))["env"]
+        self.assertEqual((env["MATRIX"], env["ARCH"], env["COMMIT"]), ("smoke", "amd64", HEAD))
+        self.assertEqual(env["SHARDS_INPUT"], "2")
+        checkout = self.step("build", r"^actions/checkout@")
+        self.assertEqual(checkout["with"]["ref"], "${{ env.COMMIT }}")
+        self.assertIs(checkout["with"]["persist-credentials"], False)
+        self.assertRegex(
+            scripts(self.jobs["build"]),
+            r"sudo buildah build --isolation chroot --storage-driver vfs\b.*"
+            r"--ignorefile docker/Dockerfile\.dockerignore -f docker/Dockerfile -t \"\$\{IMAGE\}\"")
+
+    def test_the_inputs_are_checked_before_they_are_used(self):
+        # A dispatch's inputs are data: the first script checks their form, and that the
+        # class asked for is the architecture of the runner the job landed on.
+        steps = self.jobs["build"]["steps"]
+        check = self.step("build", r"\$\{RUNNER_ARCH\}")
+        self.assertLess(steps.index(check), steps.index(self.step("build", r"buildah build\b")))
+        for pattern in (r'"\$\{MATRIX\}" =~ \^\[a-z\]\[a-z0-9-\]\{0,31\}\$',
+                        r'"\$\{SHARDS_INPUT\}" =~ \^\[1-9\]\[0-9\]\{0,2\}\$',
+                        r'"\$\{COMMIT\}" =~ \^\[0-9a-f\]\{40\}\$',
+                        r"arm64-ARM64\|amd64-X64\)"):
+            with self.subTest(pattern=pattern):
+                self.assertRegex(check["run"], pattern)
+
+    def test_the_shard_count_is_the_one_the_matrix_file_gives(self):
+        # AC2: `python -m eoa.harness show` in the built image gives the shard count, the
+        # runs per cell and the cells; no count is written in the workflow. One job per shard.
+        plan = self.step("build", r"python -m eoa\.harness show\b")
+        self.assertRegex(plan["run"], r'-- python -m eoa\.harness show "\$\{MATRIX\}"')
+        outputs = self.jobs["build"]["outputs"]
+        for name in ("shards", "shard_list", "runs", "cells", "total_runs", "prefix", "image_id"):
+            with self.subTest(output=name):
+                self.assertRegex(outputs[name], rf"^\$\{{\{{ steps\.\w+\.outputs\.{name} \}}\}}$")
+                self.assertRegex(scripts(self.jobs["build"]),
+                                 rf'echo "{name}=\$\{{\w+\}}" >> "\$\{{GITHUB_OUTPUT\}}"')
+        shard = self.jobs["shard"]
+        self.assertEqual(shard["strategy"]["matrix"]["shard"],
+                         "${{ fromJSON(needs.build.outputs.shard_list) }}")
+        self.assertIs(shard["strategy"]["fail-fast"], False)
+        self.assertEqual(shard["env"]["SHARD"], "${{ matrix.shard }}")
+        self.assertEqual(shard["env"]["SHARDS"], "${{ needs.build.outputs.shards }}")
+        self.assertNotRegex(self.text, r"--shard \S*\d|shard: \[")
+
+    def test_each_shard_runs_the_matrix_in_allinone_on_the_one_image(self):
+        # One image for every shard: `build` pushes it to an artifact, and each later job
+        # loads it and stops unless its id is the one `build` read. The harness gets the
+        # commit, that image id and the execution's one prefix.
+        push = self.step("build", r"buildah push\b")
+        self.assertRegex(push["run"], r'sudo buildah push --storage-driver vfs "\$\{IMAGE\}" '
+                                      r'"oci-archive:\$\{RUNNER_TEMP\}/eoa-app\.tar"')
+        image = "eoa-app-${{ env.COMMIT }}-${{ env.ARCH }}"
+        self.assertEqual(self.step("build", r"^actions/upload-artifact@")["with"]["name"], image)
+        for name in ("shard", "cells"):
+            with self.subTest(job=name):
+                job = self.jobs[name]
+                downloads = [step for step in job["steps"]
+                             if step.get("uses", "").startswith("actions/download-artifact@")
+                             and step["with"].get("name") == image]
+                self.assertEqual(len(downloads), 1)
+                load = self.step(name, r"buildah pull\b")
+                self.assertRegex(load["run"], r'sudo buildah pull --storage-driver vfs '
+                                              r'"oci-archive:\$\{RUNNER_TEMP\}/image/eoa-app\.tar"')
+                self.assertRegex(load["run"], r'"\$\{loaded\}" != "\$\{EOA_IMAGE_ID\}"[^\n]*\n'
+                                              r"\s*echo \"::error::[^\n]*\n\s*exit 1\b")
+                self.assertEqual(job["env"]["EOA_IMAGE_ID"],
+                                 "${{ needs.build.outputs.image_id }}")
+                self.assertEqual(job["env"]["EOA_RUN_PREFIX"],
+                                 "${{ needs.build.outputs.prefix }}")
+        run = self.step("shard", r"\ballinone matrix\b")
+        self.assertEqual(run["id"], "run")
+        self.assertRegex(run["run"], r"sudo buildah run --isolation chroot --storage-driver vfs "
+                                     r"--user 10001:10001\b")
+        self.assertRegex(run["run"], r'/app/docker/entrypoint\.sh allinone matrix "\$\{MATRIX\}" '
+                                     r'--shard "\$\{SHARD\}/\$\{SHARDS\}"\s*$')
+        for variable in ('EOA_GIT_SHA="${COMMIT}"', 'EOA_IMAGE_ID="${EOA_IMAGE_ID}"',
+                         'EOA_RUN_PREFIX="${EOA_RUN_PREFIX}"', "EOA_HARNESS_ROOT=/tmp/eoa-harness"):
+            with self.subTest(variable=variable):
+                self.assertIn(variable, run["run"])
+        self.assertNotIn("if", run)
+
+    def test_a_shard_uploads_its_runs_named_with_matrix_commit_architecture_and_shard(self):
+        # AC2: the artifact of shard 3 of 8 of the label run, and of a dispatched one. Its
+        # run directories lie in one directory named for the shard, so the artifacts of all
+        # shards unpack side by side and no shard's directory lands on another's.
+        steps = self.jobs["shard"]["steps"]
+        # Ticket 3b.1 (#102): they leave the container as an archive whose digest is checked,
+        # never as a tar stream extracted from a live pipe (`CopyOutOfTheContainer`, below).
+        collect = self.step("shard", r"\bsha256sum\b")
+        self.assertNotRegex(collect["run"], r"-cf -|\|\s*tar\b")
+        self.assertEqual(collect["env"]["RUNS_DIR"], "/tmp/eoa-harness/experiments/runs")
+        self.assertEqual(
+            self.render(collect["env"]["DEST"], labeled("matrix"), matrix={"shard": 3}),
+            "/tmp/runner/upload/shard-3of8")
+        upload = self.step("shard", r"^actions/upload-artifact@")
+        self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/upload")
+        self.assertEqual(upload["with"]["if-no-files-found"], "error")
+        self.assertEqual(
+            self.render(upload["with"]["name"], labeled("matrix"), matrix={"shard": 3}),
+            f"baseline-{HEAD}-arm64-shard-3of8")
+        self.assertEqual(
+            self.render(upload["with"]["name"], dispatched("amd64", "smoke"), matrix={"shard": 1}),
+            f"smoke-{HEAD}-amd64-shard-1of8")
+        for step in (collect, upload):
+            with self.subTest(step=step["name"]):
+                self.assertIn("always()", step["if"])
+                self.assertIn("steps.run.conclusion != 'skipped'", step["if"])
+        run = self.step("shard", r"\ballinone matrix\b")
+        positions = [steps.index(step) for step in (run, collect, upload)]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_the_final_job_builds_cells_csv_over_the_runs_of_all_shards(self):
+        # AC2: a shard holds some runs of every cell, so the matrix's cells.csv is the
+        # checker's aggregate over the run directories of all shards, never the shards' files
+        # joined. Before it is published, the run directories must be exactly the runs the
+        # matrix defines, and each row must hold the matrix's runs per cell.
+        cells = self.jobs["cells"]
+        self.assertEqual(cells["needs"], ["build", "shard"])
+        for shard, runs in (("success", True), ("failure", True)):
+            contexts = self.contexts(*labeled("matrix"))
+            contexts["needs"]["shard"]["result"] = shard
+            with self.subTest(shard=shard):
+                self.assertEqual(bool(_evaluate(cells["if"].strip("${} "), labeled("matrix")[0],
+                                                **contexts)), runs)
+        download = [step for step in cells["steps"] if "pattern" in step.get("with", {})]
+        self.assertEqual(len(download), 1)
+        self.assertEqual(self.render(download[0]["with"]["pattern"], labeled("matrix")),
+                         f"baseline-{HEAD}-arm64-shard-*")
+        # Each artifact holds one directory named for its shard, so unpacked into one
+        # directory the shards stay apart, whether one artifact matches or several (the
+        # action unpacks a lone match without a directory of its own unless merged).
+        self.assertIs(download[0]["with"]["merge-multiple"], True)
+        self.assertEqual(download[0]["with"]["path"], "${{ runner.temp }}/shards")
+        script = scripts(cells)
+        self.assertRegex(script, r'-- python -m eoa\.harness list "\$\{MATRIX\}" '
+                                 r'--prefix "\$\{EOA_RUN_PREFIX\}"')
+        self.assertRegex(script, r"\bdiff \S+expected\S+ \S+made\S+")
+        self.assertRegex(script, r"-- python -m eoa\.checker aggregate /tmp/eoa-cells/runs "
+                                 r"/tmp/cells\.csv")
+        self.assertRegex(script, r'-v cells="\$\{CELLS\}" -v runs="\$\{RUNS\}"')
+        self.assertNotRegex(script, r"cells-\S*\.csv")
+        for name in ("CELLS", "RUNS", "TOTAL_RUNS"):
+            with self.subTest(variable=name):
+                self.assertEqual(cells["env"][name],
+                                 f"${{{{ needs.build.outputs.{name.lower()} }}}}")
+        steps = cells["steps"]
+        order = [download[0]] + [self.step("cells", pattern) for pattern in
+                 (r"uploaded by", r"eoa\.harness list\b", r"eoa\.checker aggregate\b",
+                  r'-v cells="', r"^actions/upload-artifact@")]
+        positions = [steps.index(step) for step in order]
+        self.assertEqual(positions, sorted(positions))
+
+    def gather(self, shards):
+        """Run the `cells` step that puts the shards' run directories side by side, on
+        `shards` ({shard directory: [run directory, ...]}) as the download leaves them.
+        Gives the step's result and what it left under runs/: {run directory: its shard}."""
+        script = self.step("cells", r"uploaded by")["run"]
+        with tempfile.TemporaryDirectory() as temp:
+            for shard, runs in shards.items():
+                directory = Path(temp, "shards", shard)
+                directory.mkdir(parents=True)
+                (directory / f"cells-{shard}.csv").write_text("", encoding="utf-8")
+                for run in runs:
+                    (directory / run).mkdir()
+                    (directory / run / "verdict.json").write_text(shard, encoding="utf-8")
+            result = subprocess.run(
+                ["bash", "-c", script], capture_output=True, text=True, check=False,
+                env={"PATH": os.environ["PATH"], "RUNNER_TEMP": temp})
+            made = {path.name: (path / "verdict.json").read_text(encoding="utf-8")
+                    for path in Path(temp, "runs").glob("*") if path.is_dir()}
+        return result, made
+
+    def test_the_runs_of_all_shards_are_put_side_by_side(self):
+        result, made = self.gather({"shard-1of2": ["p-cell-a-0", "p-cell-b-1"],
+                                    "shard-2of2": ["p-cell-a-1", "p-cell-b-0"]})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(made, {"p-cell-a-0": "shard-1of2", "p-cell-b-1": "shard-1of2",
+                                "p-cell-a-1": "shard-2of2", "p-cell-b-0": "shard-2of2"})
+        # A lone shard, and no shard at all: the step gathers what there is, and the check
+        # against the matrix's own list of runs, the next step, judges it.
+        result, made = self.gather({"shard-1of1": ["p-cell-a-0"]})
+        self.assertEqual((result.returncode, made), (0, {"p-cell-a-0": "shard-1of1"}),
+                         result.stdout + result.stderr)
+        result, made = self.gather({})
+        self.assertEqual((result.returncode, made), (0, {}), result.stdout + result.stderr)
+
+    def test_a_run_directory_uploaded_by_two_shards_fails_the_cells_job(self):
+        # Two shards that both made one run are a partition gone wrong: merged into one
+        # directory, one copy would silently replace the other and the count of run
+        # directories would still be the matrix's. The step fails, names the run directory
+        # and both shards, and gathers nothing for the aggregate.
+        result, made = self.gather({"shard-1of3": ["p-cell-a-0", "p-cell-b-1"],
+                                    "shard-2of3": ["p-cell-a-1"],
+                                    "shard-3of3": ["p-cell-b-1", "p-cell-b-0"]})
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        errors = [line for line in result.stdout.splitlines() if line.startswith("::error::")]
+        self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+        for part in ("p-cell-b-1", "shard-1of3", "shard-3of3"):
+            with self.subTest(part=part):
+                self.assertIn(part, errors[0])
+        self.assertNotIn("shard-2of3", errors[0])
+        self.assertEqual(made, {})
+
+    def test_cells_csv_is_uploaded_named_with_matrix_commit_and_architecture(self):
+        upload = self.step("cells", r"^actions/upload-artifact@")
+        self.assertEqual(self.render(upload["with"]["name"], labeled("matrix")),
+                         f"baseline-{HEAD}-arm64-cells")
+        self.assertEqual(self.render(upload["with"]["name"], dispatched("amd64", "smoke")),
+                         f"smoke-{HEAD}-amd64-cells")
+        self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/cells/cells.csv")
+        self.assertEqual(upload["with"]["if-no-files-found"], "error")
+        # Published only when every step before passed.
+        self.assertNotIn("if", upload)
+
+    CELLS_CSV = ("workload,durability,fix,fault,runs,failed_runs,duplicates\n"
+                 "w1,sync,none,none,30,0,0\n"
+                 "w1,sync,none,T4,30,2,7\n")
+
+    def aggregate(self, cut="whole"):
+        """Run the `cells` step that aggregates the runs and takes cells.csv out of the
+        working container, where `eoa.checker aggregate` writes `CELLS_CSV`, with `cut` as
+        the stand-in for `sudo` cuts what leaves the container. Gives the step's result,
+        the cells.csv it left where the upload step reads it (None: no file) and the
+        commands that ran `python` in the container."""
+        script = self.step("cells", r"eoa\.checker aggregate\b")["run"]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "container" / "tmp").mkdir(parents=True)
+            result, _, inside = run_step(script, root, cut=cut, STAND_IN_CELLS=self.CELLS_CSV,
+                                         STAND_IN_ROOT=str(root / "container"))
+            published = root / "runner" / "cells" / "cells.csv"
+            cells = published.read_text(encoding="utf-8") if published.exists() else None
+        return result, cells, inside
+
+    def test_cells_csv_leaves_the_container_with_its_digest_checked(self):
+        # Ticket 3b.1 (#102): cells.csv is the artifact the result is read from. It is a
+        # file in the container, whose SHA-256 is computed there, and the file on the runner
+        # must have the same SHA-256 before it lies where the upload step reads it.
+        result, cells, inside = self.aggregate()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(cells, self.CELLS_CSV)
+        self.assertEqual(inside,
+                         ["python -m eoa.checker aggregate /tmp/eoa-cells/runs /tmp/cells.csv"])
+        digests = DIGEST.findall(result.stdout)
+        self.assertEqual(len(digests), 2, result.stdout)
+        self.assertEqual(len(set(digests)), 1, result.stdout)
+        self.assertIn(self.CELLS_CSV, result.stdout)
+
+    def test_a_cells_csv_cut_short_fails_the_job_and_is_not_published(self):
+        # A cells.csv cut after a whole row has a row too few, which the rows check sees;
+        # cut after the fifth field of its last row it has every row and every `runs`
+        # value, and the rows check passes it (shown below, on the step's own script). The
+        # digests differ in both: the step fails with both in its message and leaves no
+        # cells.csv for the upload. A cut or empty digest line is no digest.
+        for cut in ("line", "field"):
+            with self.subTest(cut=cut):
+                result, cells, _ = self.aggregate(cut)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                errors = [line for line in result.stdout.splitlines()
+                          if line.startswith("::error::")]
+                self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+                self.assertIn("incomplete copy", errors[0])
+                self.assertEqual(len(set(DIGEST.findall(errors[0]))), 2, errors[0])
+                self.assertIsNone(cells)
+        for cut in ("digest", "empty"):
+            with self.subTest(cut=cut):
+                result, cells, _ = self.aggregate(cut)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("::error::incomplete copy", result.stdout)
+                self.assertIsNone(cells)
+        rows = self.step("cells", r'-v cells="')["run"]
+        with tempfile.TemporaryDirectory() as temp:
+            Path(temp, "cells").mkdir()
+            Path(temp, "cells", "cells.csv").write_text(
+                self.CELLS_CSV[: self.CELLS_CSV.rindex(",2,7")], encoding="utf-8")
+            passed = subprocess.run(
+                ["bash", "-c", rows], capture_output=True, text=True, check=False,
+                env={"PATH": os.environ["PATH"], "RUNNER_TEMP": temp, "CELLS": "2",
+                     "RUNS": "30"})
+        self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
+
+    SHOWN = {"file": "/app/experiments/matrix.yaml", "sha256": "b" * 64, "name": "baseline",
+             "runs": 30, "shards": 8, "cells": [f"sync/none/T{cell}" for cell in range(18)],
+             "total_runs": 540, "expect": {}}
+
+    def plan(self, cut="whole"):
+        """Run the `build` step that reads the matrix in the image, where `eoa.harness show`
+        prints `SHOWN`, with `cut` as the stand-in for `sudo` cuts what leaves the
+        container. Gives the step's result and the outputs it wrote."""
+        script = self.step("build", r"python -m eoa\.harness show\b")["run"]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            written = root / "output"
+            result, _, _ = run_step(
+                script, root, cut=cut, IMAGE=f"localhost/eoa-app:{HEAD}", MATRIX="baseline",
+                SHARDS_INPUT="", GITHUB_OUTPUT=str(written),
+                STAND_IN_SHOWN=json.dumps(self.SHOWN) + "\n")
+            lines = written.read_text(encoding="utf-8").splitlines() if written.exists() else []
+        return result, dict(line.split("=", 1) for line in lines)
+
+    def test_the_numbers_of_the_matrix_cut_short_fail_the_build_job(self):
+        # The shard count, the runs per cell, the cell count and the run count leave the
+        # working container on one line of standard output. Cut inside its last number, the
+        # line still holds four numbers, with 54 runs for 540: so the line ends with a word
+        # after the numbers, and a line without that whole word fails the step, which then
+        # writes no output.
+        result, outputs = self.plan()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([outputs[name] for name in ("shards", "runs", "cells", "total_runs")],
+                         ["8", "30", "18", "540"])
+        for cut in ("number", "word"):
+            with self.subTest(cut=cut):
+                result, outputs = self.plan(cut)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(len([line for line in result.stdout.splitlines()
+                                      if line.startswith("::error::")]), 1,
+                                 result.stdout + result.stderr)
+                self.assertEqual(outputs, {})
+
+    def test_no_script_interpolates_an_expression(self):
+        # An input, a label and a branch name are data: they reach a script through `env:`.
+        for name, job in self.jobs.items():
+            with self.subTest(job=name):
+                self.assertNotIn("${{", scripts(job))
+
+    def test_no_step_swallows_an_error_binds_a_mount_or_runs_compose(self):
+        self.assertNotRegex(self.text, r"continue-on-error")
+        for name, job in self.jobs.items():
+            script = scripts(job)
+            with self.subTest(job=name):
+                self.assertNotRegex(script, r"\|\|\s*(true|:)\b|set \+e")
+                self.assertNotRegex(script, r"buildah[^\n]*(--volume\b|--mount\b|\s-v\s)"
+                                            r"|--cap-add|--privileged|--security-opt")
+                self.assertNotRegex(script, r"\b(docker|podman)[ -]compose\b|\bmake \w")
+            for step in job["steps"]:
+                if "run" in step:
+                    with self.subTest(job=name, step=step["name"]):
+                        self.assertIn("set -euo pipefail", step["run"])
+
+    def test_third_party_actions_are_pinned_by_commit(self):
+        uses = [step["uses"] for job in self.jobs.values() for step in job["steps"]
+                if "uses" in step]
+        self.assertEqual(len(uses), len(re.findall(r"^\s+uses: ", self.text, re.MULTILINE)))
+        for action in uses:
+            with self.subTest(uses=action):
+                self.assertRegex(action, r"^[\w.-]+/[\w.-]+@[0-9a-f]{40}$")
+
+    def test_permissions_are_read_only(self):
+        self.assertEqual(self.workflow["permissions"], {"contents": "read"})
+        for name, job in self.jobs.items():
+            with self.subTest(job=name):
+                self.assertNotIn("permissions", job)
+
+    def test_runs_of_one_pull_request_or_branch_queue(self):
+        # A second label run of the same pull request waits for the first: it is not
+        # cancelled, and a label other than `matrix` never takes the group of a matrix run,
+        # so the run it starts and skips neither cancels a matrix run nor takes the place of
+        # a waiting one. A dispatch's group holds its matrix and its class: an `arm64` and an
+        # `amd64` dispatch of one matrix on one branch run on different runners and neither
+        # waits for the other, nor does a third replace the one that waits.
+        block = self.workflow["concurrency"]
+        self.assertIs(block["cancel-in-progress"], False)
+        groups = [render(block["group"], github, inputs=inputs) for github, inputs in
+                  (labeled("matrix"), labeled("bug"), labeled("docs"), dispatched(),
+                   dispatched("amd64"), dispatched("arm64", "smoke"),
+                   dispatched("amd64", "smoke"))]
+        self.assertEqual(len(set(groups)), len(groups), groups)
+        self.assertEqual(groups[0], render(block["group"], *labeled("matrix")[:1],
+                                           inputs=labeled("matrix")[1]))
+        # The shard count is no part of the group: two dispatches of one matrix on one class
+        # share the runners, and queue.
+        self.assertEqual(render(block["group"], dispatched("amd64", "smoke", "2")[0],
+                                inputs=dispatched("amd64", "smoke", "2")[1]), groups[-1])
+
+
+# A stand-in for `sudo`, which a step calls as `sudo buildah run <options> <container> --
+# <command>`: it does what the command would do in the working container, on the directory
+# the test made (STAND_IN_ROOT stands for the container's root, when a step names a path of
+# the container itself), and writes each call to STAND_IN_CALLS. `buildah copy` does nothing
+# and `buildah from` names the container. STAND_IN_CUT cuts what leaves the container on
+# standard output:
+#   byte, member   the archive, inside a member, or at the start of its last member, where
+#                  what is left still extracts without an error
+#   digest, empty  the line of `sha256sum`, cut inside the digest, or with nothing left
+#   line, field    a file that is no archive, cut at the end of its last line but one, or
+#                  after the fifth field of its last line
+#   number, word   what `python -c` prints, cut before its last digit, or before its last
+#                  character
+# `tar`, `sh` and `python` run as they are; `python` is the stand-in below.
+SUDO_STAND_IN = '''\
+#!{python}
+import hashlib
+import os
+import re
+import subprocess
+import sys
+import tarfile
+
+args = sys.argv[1:]
+with open(os.environ["STAND_IN_CALLS"], "a", encoding="utf-8") as calls:
+    calls.write(" ".join(args) + "\\n")
+if args[:2] == ["buildah", "copy"]:
+    sys.exit(0)
+if args[:2] == ["buildah", "from"]:
+    print("eoa-app-working-container")
+    sys.exit(0)
+if args[:2] != ["buildah", "run"] or "--" not in args:
+    sys.exit(f"stand-in: not a buildah run: {args}")
+command = args[args.index("--") + 1:]
+cut = os.environ["STAND_IN_CUT"]
+root = os.environ.get("STAND_IN_ROOT", "")
+if command[0] in ("tar", "sh"):
+    sys.exit(subprocess.run(command, check=False).returncode)
+if command[0] == "python":
+    done = subprocess.run(command, check=False, stdout=subprocess.PIPE, text=True)
+    printed = done.stdout
+    if command[1] == "-c" and cut == "number":
+        printed = printed[: [found.start() for found in re.finditer(r"[0-9]", printed)][-1]]
+    elif command[1] == "-c" and cut == "word":
+        printed = printed.rstrip("\\n")[:-1]
+    sys.stdout.write(printed)
+    sys.exit(done.returncode)
+if command[0] == "sha256sum":
+    with open(root + command[1], "rb") as file:
+        line = f"{hashlib.sha256(file.read()).hexdigest()}  {command[1]}\\n"
+    sys.stdout.write({"digest": line[:40], "empty": ""}.get(cut, line))
+elif command[0] == "cat":
+    with open(root + command[1], "rb") as file:
+        data = file.read()
+    last = data.rstrip(b"\\n").rfind(b"\\n") + 1
+    if command[1].endswith(".tar"):
+        if cut == "byte":
+            data = data[: len(data) // 2 + 7]
+        elif cut == "member":
+            with tarfile.open(command[1]) as archive:
+                data = data[: archive.getmembers()[-1].offset]
+    elif cut == "line":
+        data = data[:last]
+    elif cut == "field":
+        data = data[:last] + b",".join(data[last:].split(b",")[:5])
+    sys.stdout.buffer.write(data)
+else:
+    sys.exit(f"stand-in: no such command in the container: {command}")
+'''
+
+# A stand-in for the image's `python`, which the stand-in for `sudo` runs, also through `sh`:
+# it writes each call to STAND_IN_INSIDE. `eoa.harness list` prints STAND_IN_LIST and
+# `eoa.harness show` STAND_IN_SHOWN, `eoa.checker aggregate` writes STAND_IN_CELLS to the
+# file it is given, and `-c` runs the program it is given.
+PYTHON_STAND_IN = '''\
+#!{python}
+import os
+import subprocess
+import sys
+
+args = sys.argv[1:]
+with open(os.environ["STAND_IN_INSIDE"], "a", encoding="utf-8") as calls:
+    calls.write("python " + " ".join(args) + "\\n")
+if args[:3] == ["-m", "eoa.harness", "list"]:
+    sys.stdout.write(os.environ["STAND_IN_LIST"])
+elif args[:3] == ["-m", "eoa.harness", "show"]:
+    sys.stdout.write(os.environ["STAND_IN_SHOWN"])
+elif args[:3] == ["-m", "eoa.checker", "aggregate"]:
+    with open(os.environ["STAND_IN_ROOT"] + args[4], "w", encoding="utf-8") as cells:
+        cells.write(os.environ["STAND_IN_CELLS"])
+elif args[0] == "-c":
+    sys.exit(subprocess.run([sys.executable, *args], check=False).returncode)
+else:
+    sys.exit(f"stand-in: no such python command in the container: {args}")
+'''
+
+# `sha256sum` for a host without it (macOS has `shasum`): the runner's side of the step.
+SHA256SUM_STAND_IN = '''\
+#!{python}
+import hashlib
+import sys
+
+with open(sys.argv[1], "rb") as file:
+    print(f"{hashlib.sha256(file.read()).hexdigest()}  {sys.argv[1]}")
+'''
+
+PREFIX = "20261223T075329Z"
+BUILDAH_RUN = ("buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "
+               "eoa-app-working-container -- ")
+DIGEST = re.compile(r"\bsha256 ([0-9a-f]{64})\b")
+
+
+def run_step(script, root, *, cut="whole", **env):
+    """Run a step's own `script` with bash, the stand-ins first on its PATH.
+
+    `root` is a directory of the test: the runner's RUNNER_TEMP is `root`/runner. `cut` is
+    how the stand-in for `sudo` cuts what leaves the container, `env` the rest of the step's
+    environment. Gives the step's result, the commands it ran through `sudo` and the
+    commands that ran `python` in the container."""
+    tools = root / "bin"
+    tools.mkdir()
+    stand_ins = {"sudo": SUDO_STAND_IN, "python": PYTHON_STAND_IN}
+    if shutil.which("sha256sum") is None:
+        stand_ins["sha256sum"] = SHA256SUM_STAND_IN
+    for name, text in stand_ins.items():
+        (tools / name).write_text(text.replace("{python}", sys.executable), encoding="utf-8")
+        (tools / name).chmod(0o755)
+    (root / "runner").mkdir()
+    logs = {name: root / name for name in ("calls", "inside")}
+    result = subprocess.run(
+        ["bash", "-c", script], capture_output=True, text=True, check=False,
+        env={"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+             "RUNNER_TEMP": str(root / "runner"), "container": "eoa-app-working-container",
+             "STAND_IN_CALLS": str(logs["calls"]), "STAND_IN_INSIDE": str(logs["inside"]),
+             "STAND_IN_CUT": cut, **env})
+    calls, inside = (log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+                     for log in logs.values())
+    return result, calls, inside
+
+
+def copy_out(script, runs, *, listed=None, outcome="success", cut="whole", aggregate=True):
+    """Run a copy step's own `script` with bash, against the stand-in for `sudo buildah run`.
+
+    `runs` is what the shard left in the container: {run directory: whether it holds a
+    verdict.json}, with the shard's aggregate beside them unless `aggregate` is false. `listed`
+    is what `eoa.harness list` prints for the shard (default: the run directories), `outcome`
+    the outcome of the step that ran the shard, `cut` how the stand-in cuts what leaves the
+    container. Gives the step's result, what it left in the destination ({name: the files of
+    a directory, None for a file}) and the commands it ran through `sudo`, then, each after
+    `inside: `, the commands that ran `python` in the container."""
+    listed = sorted(runs) if listed is None else listed
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        source = root / "container" / "experiments" / "runs"
+        source.mkdir(parents=True)
+        for run, verdict in runs.items():
+            (source / run).mkdir()
+            (source / run / "config.json").write_text(run * 40, encoding="utf-8")
+            if verdict:
+                (source / run / "verdict.json").write_text("{}", encoding="utf-8")
+        if aggregate:
+            (source / f"{PREFIX}-cells-1of1.csv").write_text("workload\n", encoding="utf-8")
+        destination = root / "runner" / "out"
+        result, calls, inside = run_step(
+            script, root, cut=cut, RUNS_DIR=str(source), DEST=str(destination), MATRIX="smoke",
+            SHARD="1", SHARDS="1", EOA_RUN_PREFIX=PREFIX, RUN_OUTCOME=outcome,
+            STAND_IN_LIST="".join(f"{run}\n" for run in listed))
+        copied = {path.name: sorted(file.name for file in path.iterdir()) if path.is_dir()
+                  else None for path in destination.glob("*")}
+    return result, copied, calls + [f"inside: {call}" for call in inside]
+
+
+def checked_out(script):
+    """The text of the functions with which a step's `script` takes a file out of the
+    working container, `in_container` and `checked_out`."""
+    found = re.search(r"^in_container\(\) \{\n.*?^checked_out\(\) \{\n.*?^\}\n", script,
+                      re.MULTILINE | re.DOTALL)
+    return found.group(0) if found else None
+
+
+class CopyOutOfTheContainer:
+    """Ticket 3b.1 (#102): the step that takes a shard's run directories and aggregate out of
+    the buildah working container, in eoa CI's smoke job and in matrix.yml's shard job.
+
+    On the Sprint 3 tip that step once extracted a tar stream that ended early (eoa CI run
+    51277349520). So the archive is a file in the container, whose SHA-256 is computed
+    there; what arrives on the runner is a file whose SHA-256 must be the same before
+    anything is extracted (AC1); and the run directories that hold a verdict.json must be
+    the runs `eoa.harness list` gives for the shard, with the shard's aggregate (AC2). Each
+    test runs the workflow's own script against a stand-in for `sudo buildah run` (AC3).
+    """
+
+    RUNS = {f"{PREFIX}-w1-sync-none-none-s000": True, f"{PREFIX}-w1-sync-none-T4-s000": True,
+            f"{PREFIX}-w1-exit-none-T5-s000": True}
+    COPIED = {**{run: ["config.json", "verdict.json"] for run in RUNS},
+              f"{PREFIX}-cells-1of1.csv": None}
+
+    def copy_step(self):
+        steps = [step for job in self.workflow["jobs"].values() for step in job["steps"]
+                 if re.fullmatch(r"Copy the .* out of the container", step.get("name", ""))]
+        self.assertEqual(len(steps), 1)
+        return steps[0]
+
+    def errors(self, result):
+        return [line for line in result.stdout.splitlines() if line.startswith("::error::")]
+
+    def test_a_whole_archive_is_extracted_once_its_digest_on_the_runner_is_the_containers(self):
+        # AC1, AC3: the archive is written to a file in the container and its SHA-256 read
+        # there, before its bytes leave; the step prints both digests.
+        result, copied, calls = copy_out(self.copy_step()["run"], self.RUNS)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(copied, self.COPIED)
+        self.assertEqual(self.errors(result), [])
+        # Two files leave the container, the archive and the run list: for each, the digest
+        # in the container and the digest on the runner, which are equal.
+        digests = DIGEST.findall(result.stdout)
+        self.assertEqual(len(digests), 4, result.stdout)
+        self.assertEqual(digests[0::2], digests[1::2], result.stdout)
+        self.assertEqual(len(set(digests)), 2, result.stdout)
+        inside = [call[len("inside: "):] for call in calls if call.startswith("inside: ")]
+        calls = [call for call in calls if not call.startswith("inside: ")]
+        for call in calls:
+            with self.subTest(call=call):
+                self.assertTrue(call.startswith(BUILDAH_RUN), call)
+        commands = [call[len(BUILDAH_RUN):] for call in calls]
+        self.assertEqual([command.split()[0] for command in commands],
+                         ["tar", "sha256sum", "cat", "sh", "sha256sum", "cat"])
+        archive = commands[1].split()[1]
+        self.assertRegex(commands[0], rf"^tar -C \S+/experiments/runs -cf {re.escape(archive)} \.$")
+        self.assertEqual(commands[2], f"cat {archive}")
+        # AC2: the runs the shard was to make, from the harness in the image, written to a
+        # file in the container, beside the archive, and taken out as the archive is.
+        self.assertEqual(inside,
+                         [f"python -m eoa.harness list smoke --shard 1/1 --prefix {PREFIX}"])
+        listed = commands[4].split()[1]
+        self.assertEqual((Path(listed).parent, commands[5]),
+                         (Path(archive).parent, f"cat {listed}"))
+        self.assertNotEqual(listed, archive)
+
+    def test_an_archive_cut_short_fails_the_step_before_anything_is_extracted(self):
+        # AC3: a stream cut inside a member, which tar refuses by itself, and one cut at a
+        # member boundary, which tar extracts without an error. AC1: the step fails on the
+        # digests, names both, and extracts nothing, whatever the shard's own outcome.
+        for cut in ("byte", "member"):
+            for outcome in ("success", "failure"):
+                with self.subTest(cut=cut, outcome=outcome):
+                    result, copied, _ = copy_out(self.copy_step()["run"], self.RUNS, cut=cut,
+                                                 outcome=outcome)
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    errors = self.errors(result)
+                    self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+                    self.assertIn("incomplete copy", errors[0])
+                    self.assertEqual(len(set(DIGEST.findall(errors[0]))), 2, errors[0])
+                    self.assertEqual(copied, {})
+
+    def test_a_digest_line_cut_short_fails_the_step(self):
+        # The digest leaves the container on standard output too: a line that holds no whole
+        # digest is no digest, and nothing is compared with it or extracted.
+        result, copied, _ = copy_out(self.copy_step()["run"], self.RUNS, cut="digest")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(self.errors(result)), 1, result.stdout + result.stderr)
+        self.assertEqual(copied, {})
+
+    def test_an_empty_digest_line_fails_the_step(self):
+        # Standard output that ended before `sha256sum` printed anything: no digest, so no
+        # byte is copied, whatever the shard's own outcome.
+        for outcome in ("success", "failure"):
+            with self.subTest(outcome=outcome):
+                result, copied, calls = copy_out(self.copy_step()["run"], self.RUNS,
+                                                 cut="empty", outcome=outcome)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                errors = self.errors(result)
+                self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+                self.assertIn("incomplete copy", errors[0])
+                self.assertEqual(copied, {})
+                self.assertFalse([call for call in calls if " -- cat " in call], calls)
+
+    def test_a_run_list_cut_short_fails_the_step_after_any_shard(self):
+        # The run list leaves the container on standard output too. Cut at the end of a
+        # line it is a shorter list of whole run ids: after a shard that failed, the warning
+        # would name fewer missing runs than there are. So the list is a file in the
+        # container, taken out as the archive is: a difference of the digests fails the
+        # step, with both in the message, and no run is called missing or made.
+        first, second, third = sorted(self.RUNS)
+        script = self.copy_step()["run"]
+        for runs, outcome, aggregate in ((self.RUNS, "success", True),
+                                         ({first: True, second: False}, "failure", False)):
+            with self.subTest(outcome=outcome):
+                result, _, _ = copy_out(script, runs, listed=[first, second, third], cut="line",
+                                        outcome=outcome, aggregate=aggregate)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                errors = self.errors(result)
+                self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+                self.assertIn("incomplete copy", errors[0])
+                self.assertEqual(len(set(DIGEST.findall(errors[0]))), 2, errors[0])
+                self.assertNotIn("::warning::", result.stdout)
+                self.assertNotIn("missing:", result.stdout)
+
+    def test_runs_other_than_the_shards_fail_the_step_naming_them(self):
+        # AC2: after a shard that passed, the run directories that hold a verdict.json are
+        # exactly the runs the shard was to make. A listed run without one is missing, also
+        # when its directory is there; a run that is not listed is unexpected.
+        first, second, third = sorted(self.RUNS)
+        script = self.copy_step()["run"]
+        result, copied, _ = copy_out(script, {**self.RUNS, second: False})
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        errors = self.errors(result)
+        self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+        self.assertRegex(errors[0], rf"missing: {second}\b")
+        self.assertNotIn(first, errors[0])
+        self.assertNotIn(third, errors[0])
+        # The copy itself was whole: what the shard left is there to read and to upload.
+        self.assertEqual(copied, {**self.COPIED, second: ["config.json"]})
+        result, _, _ = copy_out(script, self.RUNS, listed=[first, third])
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        errors = self.errors(result)
+        self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+        self.assertRegex(errors[0], rf"unexpected: {second}\b")
+        absent = f"{PREFIX}-w1-async-none-T3-s000"
+        result, _, _ = copy_out(script, self.RUNS, listed=[first, third, absent])
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        errors = self.errors(result)
+        self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+        self.assertRegex(errors[0], rf"missing: {absent}\b")
+        self.assertRegex(errors[0], rf"unexpected: {second}\b")
+
+    def test_a_missing_aggregate_fails_the_step_after_a_shard_that_passed(self):
+        # AC2: the shard's aggregate, `<prefix>-cells-<i>of<n>.csv`, is part of the result.
+        result, copied, _ = copy_out(self.copy_step()["run"], self.RUNS, aggregate=False)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        errors = self.errors(result)
+        self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+        self.assertIn(f"{PREFIX}-cells-1of1.csv", errors[0])
+        self.assertEqual(copied, {run: files for run, files in self.COPIED.items() if files})
+
+    def test_a_complete_copy_of_a_failed_shard_passes_and_says_what_the_shard_left_out(self):
+        # AC2: a shard that stopped midway left a run without a verdict.json and no
+        # aggregate. The copy is whole, so the step passes, the incomplete run is copied for
+        # the upload, and a warning names what the shard did not make: the step's status is
+        # that of the copy, and the run step's own failure keeps the job red. An unexpected
+        # run is no trace of a shard that stopped: it fails the step after any shard.
+        first, second, third = sorted(self.RUNS)
+        script = self.copy_step()["run"]
+        left = {first: True, second: False}
+        result, copied, _ = copy_out(script, left, listed=[first, second, third],
+                                     outcome="failure", aggregate=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(copied, {first: ["config.json", "verdict.json"],
+                                  second: ["config.json"]})
+        self.assertEqual(self.errors(result), [])
+        warnings = [line for line in result.stdout.splitlines()
+                    if line.startswith("::warning::")]
+        self.assertEqual(len(warnings), 1, result.stdout + result.stderr)
+        self.assertIn("complete copy of a failed shard", warnings[0])
+        self.assertRegex(warnings[0], rf"missing: {second} {third}\b")
+        self.assertIn(f"{PREFIX}-cells-1of1.csv", warnings[0])
+        result, _, _ = copy_out(script, self.RUNS, listed=[first, third], outcome="failure")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex("\n".join(self.errors(result)), rf"unexpected: {second}\b")
+        # A shard that made all its runs and ended with 1, a run off its expectation: whole.
+        result, copied, _ = copy_out(script, self.RUNS, outcome="failure")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(copied, self.COPIED)
+        self.assertNotIn("::warning::", result.stdout)
+
+    def test_the_step_hides_no_failed_copy(self):
+        # AC4: no retry loop, no swallowed status, no bind mount; the step runs whatever the
+        # outcome of the step that ran the shard, which reaches it through `env:`.
+        step = self.copy_step()
+        self.assertIn("set -euo pipefail", step["run"])
+        self.assertNotRegex(step["run"], r"\b(for|while|until)\b[^\n]*\b(retry|attempt|tries)"
+                                         r"|\bretry\b|\|\|\s*(true|:)\b|set \+e")
+        self.assertNotRegex(step["run"], r"buildah[^\n]*(--volume\b|--mount\b|\s-v\s)")
+        self.assertNotIn("continue-on-error", step)
+        self.assertNotIn("${{", step["run"])
+        self.assertIn("always()", step["if"])
+        self.assertRegex(step["env"]["RUN_OUTCOME"], r"^\$\{\{ steps\.\w+\.outcome \}\}$")
+
+
+class EoaCopyOut(CopyOutOfTheContainer, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+
+    def test_the_smoke_step_names_the_shard_for_the_copy(self):
+        # The copy step asks the harness for the runs of the shard the smoke step ran: the
+        # matrix `smoke`, whole, under the prefix the smoke step gave the harness and wrote
+        # to the job's environment before the run, so it is there after a failed run too.
+        step = self.copy_step()
+        self.assertEqual(step["env"]["RUN_OUTCOME"], "${{ steps.smoke.outcome }}")
+        self.assertEqual((step["env"]["MATRIX"], str(step["env"]["SHARD"]),
+                          str(step["env"]["SHARDS"])), ("smoke", "1", "1"))
+        smoke = [other for job in self.workflow["jobs"].values() for other in job["steps"]
+                 if other.get("id") == "smoke"][0]["run"]
+        named = smoke.index('echo "EOA_RUN_PREFIX=${EOA_RUN_PREFIX}" >> "${GITHUB_ENV}"')
+        self.assertRegex(smoke[:named], r'EOA_RUN_PREFIX="\$\(date -u \+%Y%m%dT%H%M%SZ\)"')
+        self.assertLess(named, smoke.index("sudo buildah run"))
+        self.assertIn('EOA_RUN_PREFIX="${EOA_RUN_PREFIX}" /app/docker/entrypoint.sh', smoke)
+
+
+class MatrixCopyOut(CopyOutOfTheContainer, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = yaml.safe_load(MATRIX_WORKFLOW.read_text(encoding="utf-8"))
+
+    def test_the_shard_job_names_the_shard_for_the_copy(self):
+        # The matrix, the shard and the execution's prefix are the job's own environment,
+        # the one the step that ran the shard read; the step's env names nothing else.
+        step = self.copy_step()
+        self.assertEqual(step["env"]["RUN_OUTCOME"], "${{ steps.run.outcome }}")
+        self.assertEqual(set(step["env"]), {"RUNS_DIR", "DEST", "RUN_OUTCOME"})
+        shard = self.workflow["jobs"]["shard"]
+        self.assertIn(step, shard["steps"])
+        for name in ("SHARD", "SHARDS", "EOA_RUN_PREFIX"):
+            with self.subTest(variable=name):
+                self.assertIn(name, shard["env"])
+        self.assertIn("MATRIX", self.workflow["env"])
+
+    def test_both_workflows_run_one_copy_script(self):
+        # One script, told apart by `env:` alone: what these tests show of one holds for both.
+        eoa = [step for job in yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+               .values() for step in job["steps"]
+               if re.fullmatch(r"Copy the .* out of the container", step.get("name", ""))]
+        self.assertEqual([step["run"] for step in eoa], [self.copy_step()["run"]])
+
+    def test_every_file_leaves_a_container_through_one_checked_copy(self):
+        # One function, the same text wherever a step takes a file out of a working
+        # container, in both workflows: what the tests show of it in one step holds in all.
+        # Only that function writes what `cat` prints in a container to a file.
+        texts, names = set(), []
+        for workflow in (WORKFLOW, MATRIX_WORKFLOW):
+            jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
+            for step in (step for job in jobs.values() for step in job["steps"]):
+                run = step.get("run", "")
+                function = checked_out(run)
+                rest = run.replace(function or "", "")
+                with self.subTest(step=step.get("name")):
+                    self.assertNotRegex(rest, r"\bcat [^\n|>]*[^\n|>]>\s")
+                if function is not None:
+                    texts.add(function)
+                    names.append(step["name"])
+                    with self.subTest(step=step["name"]):
+                        self.assertRegex(rest, r"(?m)^checked_out \S+ \S+$")
+        self.assertEqual(len(texts), 1, texts)
+        self.assertEqual(names, ["Copy the smoke runs and their aggregate out of the container",
+                                 "Copy the runs and the shard's aggregate out of the container",
+                                 "Aggregate the runs of all shards"])
+        function = texts.pop()
+        self.assertEqual(function.count(' > "$2"'), 1, function)
+        self.assertIn('in_container cat "$1" > "$2"', function)
+
+
+if __name__ == "__main__":
+    unittest.main()

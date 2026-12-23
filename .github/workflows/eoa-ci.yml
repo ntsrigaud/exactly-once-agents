@@ -1,0 +1,325 @@
+name: eoa CI
+
+# The project's own tiers (ADR 0009; plan Section 5.5). The template's ci.yml, which is
+# template-owned and never edited, runs the Quality Gate; this workflow adds:
+#   native  with no container, on the three runner classes, in the locked environment of a
+#           pinned uv: the static checks of docker/tests, then ruff and mypy (the entrypoint's
+#           `check` role), then pytest on tests/unit and tests/property (its `unit` role);
+#           `make check` and `make unit` run the same roles inside eoa-app (ticket 2.4)
+#   image   eoa-app built with buildah on the two Linux classes; in the GB10 job, the
+#           all-in-one hello-world run inside the built image with `buildah run` (the spike of
+#           ticket 1.1, AC5), then the integration tier and the harness's smoke matrix, whose
+#           run directories and aggregate are uploaded as an artifact (ticket 3.3, AC1)
+# Every job reads its runner from a repository variable (ADR 0004). There is no fallback to a
+# GitHub-hosted runner: an unset variable fails its job. A Linux job runs in a fresh rootless
+# Podman container with sudo and no Docker socket, so images build and run only with
+# `sudo buildah --isolation chroot --storage-driver vfs` (paddock ADR 0037).
+
+# Pull requests, and pushes to dev, main and the sprint branches: a merge into a sprint branch
+# runs this workflow on the new tip, so two ticket PRs that pass alone but break together fail
+# at the merge that joins them (ticket 2b.3, #54). `**` crosses `/`, as in the template's ci.yml;
+# a ticket branch matches no pattern, since its PR run covers it.
+on:
+  pull_request:
+  push:
+    branches: [dev, main, 'feat/sprint-**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer head of a PR cancels the PR's older run, since only its latest head matters. A push
+# or dispatch run has a group of its own commit and branch, so it is never cancelled: each
+# merge keeps its own verdict, and the push run of a sprint tip never shares a group with the
+# sprint PR's run of the same commit.
+concurrency:
+  group: eoa-ci-${{ github.event_name }}-${{ github.event.pull_request.number || format('{0}@{1}', github.ref, github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  native:
+    name: native ${{ matrix.variable }}
+    strategy:
+      fail-fast: false
+      matrix:
+        variable: [CI_RUNS_ON, AMD64_RUNS_ON, MACOS_RUNS_ON]
+    runs-on: ${{ fromJSON(vars[matrix.variable]) }}
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # A Linux job's container lacks make and perhaps curl: the runner image's own archive,
+      # as scripts/ci_tools.sh installs the gate's tools. The Mac has both.
+      - name: Install make, git and curl
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          bash scripts/ci_tools.sh make git curl
+
+      # Python 3.12 from uv, not actions/setup-python: that action serves GitHub-hosted runners
+      # only (template ADR 0044) and on the Mac cannot create /Users/runner, while no host's
+      # python3 is sure to be 3.12. The uv 0.14.0 release archive of each class is pinned by the
+      # sha256 the release publishes; uv then installs its managed CPython 3.12, which it checks
+      # against the hashes it carries, and the dependencies and dev group of uv.lock, which it
+      # checks against the lock's hashes (`--frozen`: the lock as committed, never re-resolved).
+      # Everything lands in RUNNER_TEMP, which the job's end removes.
+      - name: Set up Python 3.12 and the locked dependencies with uv
+        run: |
+          set -euo pipefail
+          case "${RUNNER_OS}-${RUNNER_ARCH}" in
+            Linux-ARM64)
+              target=aarch64-unknown-linux-gnu
+              sha256=8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef ;;
+            Linux-X64)
+              target=x86_64-unknown-linux-gnu
+              sha256=5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9 ;;
+            macOS-ARM64)
+              target=aarch64-apple-darwin
+              sha256=9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1 ;;
+            macOS-X64)
+              target=x86_64-apple-darwin
+              sha256=07fdb9ee2c47f75a690aa112499a47795d16f4d4c6003e1fb039d129a7f75f45 ;;
+            *)
+              echo "::error::no pinned uv for ${RUNNER_OS}-${RUNNER_ARCH}"
+              exit 1 ;;
+          esac
+          archive="${RUNNER_TEMP}/uv-${target}.tar.gz"
+          curl -fsSL --proto '=https' -o "${archive}" \
+            "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-${target}.tar.gz"
+          if command -v sha256sum > /dev/null; then
+            echo "${sha256}  ${archive}" | sha256sum -c -
+          else
+            echo "${sha256}  ${archive}" | shasum -a 256 -c -
+          fi
+          mkdir -p "${RUNNER_TEMP}/uv"
+          tar -xzf "${archive}" -C "${RUNNER_TEMP}/uv" --strip-components 1
+          export UV_CACHE_DIR="${RUNNER_TEMP}/uv-cache" \
+            UV_PYTHON_INSTALL_DIR="${RUNNER_TEMP}/uv-python" \
+            UV_PROJECT_ENVIRONMENT="${RUNNER_TEMP}/venv"
+          "${RUNNER_TEMP}/uv/uv" --version
+          "${RUNNER_TEMP}/uv/uv" sync --frozen --python 3.12 --python-preference only-managed
+          echo "${UV_PROJECT_ENVIRONMENT}/bin" >> "${GITHUB_PATH}"
+          echo "UV_CACHE_DIR=${UV_CACHE_DIR}" >> "${GITHUB_ENV}"
+          "${UV_PROJECT_ENVIRONMENT}/bin/python" -c 'import sys; print(sys.version); sys.exit(sys.version_info[:2] != (3, 12))'
+
+      - name: Static checks of the image, lock, stack, Makefile and workflow
+        run: make docker-test
+
+      - name: Lint and type-check (ruff, mypy)
+        run: bash docker/entrypoint.sh check
+
+      - name: Unit and property tests (pytest)
+        run: bash docker/entrypoint.sh unit
+
+  image:
+    name: image ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            variable: BUILD_RUNS_ON
+          - arch: amd64
+            variable: AMD64_RUNS_ON
+    runs-on: ${{ fromJSON(vars[matrix.variable]) }}
+    timeout-minutes: 120
+    env:
+      IMAGE: localhost/eoa-app:${{ github.sha }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install buildah
+        run: |
+          set -euo pipefail
+          if ! command -v buildah > /dev/null; then
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends buildah
+          fi
+          sudo buildah version
+          . /etc/os-release && echo "runner image: ${PRETTY_NAME}"
+
+      - name: Build eoa-app
+        run: |
+          set -euo pipefail
+          sudo buildah build --isolation chroot --storage-driver vfs --layers=false --ignorefile docker/Dockerfile.dockerignore -f docker/Dockerfile -t "${IMAGE}" .
+
+      - name: Record versions.json
+        run: |
+          set -euo pipefail
+          container="$(sudo buildah from --storage-driver vfs "${IMAGE}")"
+          echo "container=${container}" >> "${GITHUB_ENV}"
+          sudo buildah run --isolation chroot --storage-driver vfs "${container}" -- cat /etc/eoa/versions.json
+
+      # Spike (ticket 1.1, AC5): run the image's all-in-one launcher inside the built image,
+      # as UID 10001, and reach its Postgres with the hello-world run.
+      - name: All-in-one hello-world with buildah run (spike)
+        if: matrix.arch == 'arm64'
+        run: |
+          set -euo pipefail
+          sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- /usr/bin/env EOA_LAUNCHER=allinone-buildah-run /app/docker/entrypoint.sh allinone hello
+
+      # The CI form of `make it` (no runner class can run Compose, ADR 0011): the entrypoint's
+      # `it` role, hello then pytest /app/tests/integration, against the all-in-one Postgres,
+      # as UID 10001.
+      # A fresh EOA_ALLINONE_DIR: the spike's cluster directory stays in this container.
+      - name: Integration tier in the all-in-one launcher with buildah run
+        if: matrix.arch == 'arm64'
+        run: |
+          set -euo pipefail
+          sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- /usr/bin/env EOA_LAUNCHER=allinone-buildah-run EOA_ALLINONE_DIR=/tmp/eoa-allinone-it /app/docker/entrypoint.sh allinone it -rs
+
+      # The id of the built image, which the harness records in each run's versions.json and
+      # requires as `sha256:` and 64 hexadecimal digits (docker/allinone.sh). buildah prints
+      # an image's id as the 64 digits alone, as the last line of `buildah build` shows, so
+      # the prefix is added here to a value of exactly that form and to no other. Any other
+      # output fails the step, naming it, before a run is made.
+      - name: Read the image id
+        if: matrix.arch == 'arm64'
+        run: |
+          set -euo pipefail
+          printed="$(sudo buildah inspect --storage-driver vfs --type image --format '{{.FromImageID}}' "${IMAGE}")"
+          echo "buildah inspect printed the image id as: ${printed}"
+          image_id="${printed}"
+          if [[ "${printed}" =~ ^[0-9a-f]{64}$ ]]; then
+            image_id="sha256:${printed}"
+          fi
+          if [[ ! "${image_id}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::buildah inspect gave no image id of the form sha256: and 64 hexadecimal digits"
+            exit 1
+          fi
+          echo "EOA_IMAGE_ID=${image_id}"
+          echo "EOA_IMAGE_ID=${image_id}" >> "${GITHUB_ENV}"
+
+      # The smoke matrix (ticket 3.3, AC1): `allinone matrix smoke`, the harness on the image's
+      # own experiments/matrix.yaml, five cells of three runs, each with an expectation. The
+      # harness ends with 1 on a run off its cell's expectation or ended run_failed, with 2
+      # when the shard could not be run and with 70 on an error of its own: each fails the
+      # step. The commit is the one this job checked out and built, GITHUB_SHA: on a pull
+      # request that is the merge commit of the PR's head and its base.
+      # A cluster directory and a harness root of its own, as the integration tier has.
+      # The prefix of the run ids is the UTC time, as the harness would take it by itself:
+      # named here and written to the job's environment before the run, so the copy step
+      # can ask the harness for the runs of this shard, also after a run that failed.
+      - name: Smoke matrix in the all-in-one launcher with buildah run
+        id: smoke
+        if: matrix.arch == 'arm64'
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          EOA_RUN_PREFIX="$(date -u +%Y%m%dT%H%M%SZ)"
+          echo "EOA_RUN_PREFIX=${EOA_RUN_PREFIX}" >> "${GITHUB_ENV}"
+          sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- /usr/bin/env EOA_LAUNCHER=allinone-buildah-run EOA_ALLINONE_DIR=/tmp/eoa-allinone-smoke EOA_HARNESS_ROOT=/tmp/eoa-harness-smoke EOA_GIT_SHA="${GITHUB_SHA}" EOA_IMAGE_ID="${EOA_IMAGE_ID}" EOA_RUN_PREFIX="${EOA_RUN_PREFIX}" /app/docker/entrypoint.sh allinone matrix smoke
+
+      # What the harness wrote leaves the working container proven complete (ticket 3b.1,
+      # #102), with no bind mount. Once, a tar stream extracted straight from the standard
+      # output of `buildah run` ended early (run 51277349520), and a stream that ends at a
+      # member boundary extracts without an error. So:
+      #   1. the archive is written to a file in the container, beside the runs directory,
+      #      and its SHA-256 is computed there, on that file;
+      #   2. its bytes still leave on the standard output of `buildah run ... cat`, into a
+      #      file on the runner: what proves them is that this file's SHA-256 is the one
+      #      computed in the container. A difference fails the step with both digests,
+      #      before anything is extracted; the step never tries a copy twice. The digest
+      #      leaves on standard output too: it must be 64 hexadecimal digits, which a cut
+      #      or empty line is not, before a byte is copied (`checked_out`, the one function
+      #      through which a file leaves a working container, here and in matrix.yml);
+      #   3. the run directories that hold a verdict.json must be the runs the shard was to
+      #      make, which `python -m eoa.harness list` prints in the image, and the shard's
+      #      aggregate must be there. The list is written to a file in the container and
+      #      leaves it as the archive does: cut at the end of a line it would be a shorter
+      #      list of whole run ids, which names fewer missing runs than there are.
+      # It is copied whatever the smoke step's outcome, since a failed run is the one to
+      # read; a run directory without a verdict.json is a run the shard did not finish, no
+      # result (docker/allinone.sh), and is copied and uploaded as it is. After a smoke
+      # step that failed, missing runs or a missing aggregate are what the shard left out,
+      # not the copy: the step passes with a warning that names them. So the step fails on
+      # an incomplete copy, of the archive or of the list; on a run the shard was not to
+      # make; and, after a smoke step that succeeded, on a listed run without a
+      # verdict.json or on a missing aggregate, which are then no result of the shard.
+      # When the smoke step did not start, there is nothing to copy.
+      # The script is the one of matrix.yml's shard job: `env:` alone tells them apart.
+      - name: Copy the smoke runs and their aggregate out of the container
+        if: always() && matrix.arch == 'arm64' && steps.smoke.conclusion != 'skipped'
+        env:
+          RUNS_DIR: /tmp/eoa-harness-smoke/experiments/runs
+          DEST: ${{ runner.temp }}/smoke
+          MATRIX: smoke
+          SHARD: 1
+          SHARDS: 1
+          RUN_OUTCOME: ${{ steps.smoke.outcome }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          shopt -s nullglob
+          in_container() {
+            sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- "$@"
+          }
+          checked_out() {
+            local inside outside size
+            inside="$(in_container sha256sum "$1")"
+            inside="${inside%% *}"
+            if [[ ! "${inside}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::incomplete copy: sha256sum in the container printed no SHA-256 of $1: no byte of it is copied"
+              exit 1
+            fi
+            in_container cat "$1" > "$2"
+            outside="$(sha256sum "$2")"
+            outside="${outside%% *}"
+            size="$(( $(wc -c < "$2") ))"
+            echo "$1 in the container: sha256 ${inside}"
+            echo "${2##*/} on the runner: sha256 ${outside}, ${size} bytes"
+            if [[ "${outside}" != "${inside}" ]]; then
+              echo "::error::incomplete copy: $1 is sha256 ${inside} in the container and sha256 ${outside} on the runner, where ${size} bytes arrived: it is not used"
+              exit 1
+            fi
+          }
+          archive="${RUNS_DIR%/*}/runs.tar"
+          listed="${RUNS_DIR%/*}/runs.txt"
+          work="${RUNNER_TEMP}/copy"
+          mkdir -p "${work}" "${DEST}"
+
+          in_container tar -C "${RUNS_DIR}" -cf "${archive}" .
+          checked_out "${archive}" "${work}/runs.tar"
+          tar -C "${DEST}" -xf "${work}/runs.tar"
+          ls "${DEST}"
+
+          shard="shard ${SHARD}/${SHARDS} of the matrix ${MATRIX}"
+          in_container sh -c 'file="$1"; shift; exec "$@" > "${file}"' to-file "${listed}" python -m eoa.harness list "${MATRIX}" --shard "${SHARD}/${SHARDS}" --prefix "${EOA_RUN_PREFIX}"
+          checked_out "${listed}" "${work}/listed.txt"
+          sort "${work}/listed.txt" > "${work}/expected.txt"
+          for verdict in "${DEST}"/*/verdict.json; do
+            run="${verdict%/verdict.json}"
+            echo "${run##*/}"
+          done | sort > "${work}/made.txt"
+          missing="$(comm -23 "${work}/expected.txt" "${work}/made.txt" | paste -s -d ' ' -)"
+          unexpected="$(comm -13 "${work}/expected.txt" "${work}/made.txt" | paste -s -d ' ' -)"
+          aggregate="${EOA_RUN_PREFIX}-cells-${SHARD}of${SHARDS}.csv"
+          found="$(( $(wc -l < "${work}/made.txt") )) of $(( $(wc -l < "${work}/expected.txt") )) runs of ${shard} hold a verdict.json"
+          if [[ -n "${unexpected}" ]]; then
+            echo "::error::the run directories with a verdict.json are not the runs of ${shard}: missing: ${missing:-none}; unexpected: ${unexpected}"
+            exit 1
+          fi
+          left_out="missing: ${missing:-none}; the aggregate ${aggregate}: "
+          if [[ -f "${DEST}/${aggregate}" ]]; then
+            left_out+="there"
+          else
+            left_out+="missing"
+          fi
+          if [[ -z "${missing}" && -f "${DEST}/${aggregate}" ]]; then
+            echo "complete copy: ${found}, with the aggregate ${aggregate}"
+          elif [[ "${RUN_OUTCOME}" == success ]]; then
+            echo "::error::the copy is not the result of ${shard}: ${found}; ${left_out}"
+            exit 1
+          else
+            echo "::warning::complete copy of a failed shard (its run step: ${RUN_OUTCOME}): ${found}; ${left_out}"
+          fi
+
+      - name: Upload the smoke runs and their aggregate
+        if: always() && matrix.arch == 'arm64' && steps.smoke.conclusion != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-${{ github.sha }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/smoke
+          if-no-files-found: error

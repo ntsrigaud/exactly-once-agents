@@ -1,0 +1,554 @@
+name: matrix
+
+# A matrix of experiments/matrix.yaml, run in shards on one image (ticket 3.3, #75; plan
+# Sections 4.5, 5.2 and 5.6):
+#   build   builds eoa-app at the commit with buildah, reads its id and, in it, the matrix
+#           (`python -m eoa.harness show`: the shard count, the runs per cell, the cells),
+#           and hands the image to the other jobs as an artifact
+#   shard   one job per shard: `allinone matrix <name> --shard i/n` inside that image with
+#           `buildah run`, then its run directories and its aggregate as an artifact
+#   cells   the matrix's cells.csv: `python -m eoa.checker aggregate` over the run
+#           directories of all shards, published once they are exactly the matrix's runs
+#
+# Two ways in. The label `matrix` added to a pull request runs the `baseline` matrix at that
+# PR's head on the GB10 class: GitHub dispatches a workflow only when its file is on the
+# default branch, which this one reaches with the release, so the Sprint 3 baseline runs from
+# the sprint PR. Any other label starts a run whose jobs are all skipped, under names that are
+# not those of a matrix run's checks (see `jobs`). `workflow_dispatch`
+# runs the matrix, the class and the shard count it is given, at the tip of the branch it is
+# dispatched from.
+#
+# Every job reads its runner from a repository variable (ADR 0004; template ADR 0044), with no
+# fallback to a GitHub-hosted runner: CI_RUNS_ON, the GB10, or AMD64_RUNS_ON, the x86_64 pair,
+# on which the all-in-one launcher has not run before (ADR 0009). A job runs in a fresh
+# rootless Podman container, so nothing but an artifact passes from one job to the next, and
+# images build and run only with `sudo buildah --isolation chroot --storage-driver vfs`.
+#
+# An input, a label and a commit reach a script through `env:` only, never as text of the
+# script, and `build` checks their form before anything uses them.
+on:
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      class:
+        description: 'The runner class: arm64 (the GB10) or amd64 (the x86_64 pair)'
+        type: choice
+        options: [arm64, amd64]
+        default: arm64
+      matrix:
+        description: The matrix of experiments/matrix.yaml to run
+        type: string
+        default: baseline
+      shards:
+        description: The shard count; empty takes the one the matrix file gives
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+# The runs of one pull request, or of one branch, wait for each other: none is cancelled. The
+# label is part of the group, so a run that another label starts and skips neither waits for
+# a matrix run nor takes the place of a waiting one. So are a dispatch's matrix and class: an
+# `arm64` and an `amd64` dispatch of one matrix share no runner and do not wait for each other.
+concurrency:
+  group: matrix-${{ github.event.pull_request.number || github.ref }}-${{ github.event.label.name || format('{0}-{1}', inputs.matrix, inputs.class) }}
+  cancel-in-progress: false
+
+# On a pull request, the commit is the PR's head, not the merge commit GITHUB_SHA names.
+env:
+  MATRIX: ${{ inputs.matrix || 'baseline' }}
+  ARCH: ${{ inputs.class || 'arm64' }}
+  COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+  SHARDS_INPUT: ${{ inputs.shards }}
+  IMAGE: localhost/eoa-app:${{ github.event.pull_request.head.sha || github.sha }}
+
+# A label other than `matrix` skips the jobs, and GitHub lists each skipped job among the
+# PR's checks, where the latest check of a name stands for that name: skipped as `build` or
+# `cells.csv`, a job would take the place of the result of an earlier matrix run. So the
+# name of `build` and of `cells` is an expression that gives the plain name only where the
+# condition of `build` holds. GitHub shows the name of a skipped job as written, expression
+# and all, and would show the other name if it evaluated it: neither is a run's check. A
+# shard's job has no name of its own: it is `shard (n)` when it runs, `shard` when skipped.
+jobs:
+  build:
+    name: ${{ (github.event_name == 'workflow_dispatch' || github.event.label.name == 'matrix') && 'build' || 'build (no matrix label)' }}
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'matrix'
+    runs-on: ${{ fromJSON(vars[inputs.class == 'amd64' && 'AMD64_RUNS_ON' || 'CI_RUNS_ON']) }}
+    timeout-minutes: 30
+    outputs:
+      image_id: ${{ steps.image.outputs.image_id }}
+      shards: ${{ steps.plan.outputs.shards }}
+      shard_list: ${{ steps.plan.outputs.shard_list }}
+      runs: ${{ steps.plan.outputs.runs }}
+      cells: ${{ steps.plan.outputs.cells }}
+      total_runs: ${{ steps.plan.outputs.total_runs }}
+      prefix: ${{ steps.plan.outputs.prefix }}
+    steps:
+      # Nothing below prints a value it refuses: an input is data, also in a log.
+      - name: Check the inputs
+        run: |
+          set -euo pipefail
+          if [[ ! "${MATRIX}" =~ ^[a-z][a-z0-9-]{0,31}$ ]]; then
+            echo "::error::the matrix must be a name of experiments/matrix.yaml: [a-z][a-z0-9-]{0,31}"
+            exit 1
+          fi
+          if [[ -n "${SHARDS_INPUT}" && ! "${SHARDS_INPUT}" =~ ^[1-9][0-9]{0,2}$ ]]; then
+            echo "::error::the shard count must be empty or a number from 1 to 999"
+            exit 1
+          fi
+          if [[ ! "${COMMIT}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::the commit is not 40 hexadecimal digits"
+            exit 1
+          fi
+          case "${ARCH}-${RUNNER_ARCH}" in
+            arm64-ARM64|amd64-X64) ;;
+            *)
+              echo "::error::the class is neither arm64 on an ARM64 runner nor amd64 on an X64 runner"
+              exit 1 ;;
+          esac
+
+      - name: Check out the commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.COMMIT }}
+          persist-credentials: false
+
+      - name: Install buildah
+        run: |
+          set -euo pipefail
+          if ! command -v buildah > /dev/null; then
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends buildah
+          fi
+          sudo buildah version
+
+      - name: Build eoa-app
+        run: |
+          set -euo pipefail
+          sudo buildah build --isolation chroot --storage-driver vfs --layers=false --ignorefile docker/Dockerfile.dockerignore -f docker/Dockerfile -t "${IMAGE}" .
+
+      # The id the harness records in each run's versions.json, `sha256:` and 64 hexadecimal
+      # digits (docker/allinone.sh). buildah prints an image's id as the 64 digits alone, so
+      # the prefix is added to a value of exactly that form and to no other; any other output
+      # fails the step.
+      - name: Read the image id
+        id: image
+        run: |
+          set -euo pipefail
+          printed="$(sudo buildah inspect --storage-driver vfs --type image --format '{{.FromImageID}}' "${IMAGE}")"
+          echo "buildah inspect printed the image id as: ${printed}"
+          image_id="${printed}"
+          if [[ "${printed}" =~ ^[0-9a-f]{64}$ ]]; then
+            image_id="sha256:${printed}"
+          fi
+          if [[ ! "${image_id}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::buildah inspect gave no image id of the form sha256: and 64 hexadecimal digits"
+            exit 1
+          fi
+          echo "image_id=${image_id}" >> "${GITHUB_OUTPUT}"
+
+      # The matrix as the image holds it, /app/experiments/matrix.yaml, which is the file the
+      # shards read: its shard count, unless a dispatch gives one, its runs per cell and its
+      # cells. An unknown matrix ends `show` with 2, and the step with it. The prefix names
+      # this execution and is the same in every shard (docker/allinone.sh).
+      # Both values leave the working container on standard output, which can end early
+      # (ticket 3b.1, #102). `show` prints one JSON object, of which no shorter text is
+      # one: cut, it fails `json.loads` and the step. The four numbers are one line, which
+      # cut inside its last number still holds four numbers: so the line ends with the
+      # word `end`, and a line without that whole word fails the step.
+      - name: Read the matrix in the image
+        id: plan
+        run: |
+          set -euo pipefail
+          container="$(sudo buildah from --storage-driver vfs "${IMAGE}")"
+          shown="$(sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- python -m eoa.harness show "${MATRIX}")"
+          echo "${shown}"
+          fields="$(sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- python -c 'import json, sys; m = json.loads(sys.argv[1]); print(m["shards"], m["runs"], len(m["cells"]), m["total_runs"], "end")' "${shown}")"
+          read -r shards runs cells total_runs end <<< "${fields}"
+          if [[ "${end}" != end ]]; then
+            echo "::error::standard output ended before the whole line of the shard count, runs per cell, cell count and run count"
+            exit 1
+          fi
+          for value in "${shards}" "${runs}" "${cells}" "${total_runs}"; do
+            if [[ ! "${value}" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::eoa.harness show gave no shard count, runs per cell, cell count and run count"
+              exit 1
+            fi
+          done
+          if [[ -n "${SHARDS_INPUT}" ]]; then
+            shards="${SHARDS_INPUT}"
+          fi
+          if (( shards > total_runs || shards > 256 )); then
+            echo "::error::${shards} shards: more than the matrix's ${total_runs} runs, or than the 256 jobs of one workflow matrix"
+            exit 1
+          fi
+          shard_list="[$(seq -s , 1 "${shards}")]"
+          prefix="$(date -u +%Y%m%dT%H%M%SZ)"
+          echo "matrix ${MATRIX}: ${cells} cells of ${runs} runs, ${total_runs} runs in ${shards} shards under the prefix ${prefix}"
+          echo "shards=${shards}" >> "${GITHUB_OUTPUT}"
+          echo "shard_list=${shard_list}" >> "${GITHUB_OUTPUT}"
+          echo "runs=${runs}" >> "${GITHUB_OUTPUT}"
+          echo "cells=${cells}" >> "${GITHUB_OUTPUT}"
+          echo "total_runs=${total_runs}" >> "${GITHUB_OUTPUT}"
+          echo "prefix=${prefix}" >> "${GITHUB_OUTPUT}"
+
+      # One image for every shard: a second build of the same commit would have another id.
+      - name: Write the image to an archive
+        run: |
+          set -euo pipefail
+          sudo buildah push --storage-driver vfs "${IMAGE}" "oci-archive:${RUNNER_TEMP}/eoa-app.tar"
+          sudo chown "$(id -u):$(id -g)" "${RUNNER_TEMP}/eoa-app.tar"
+          ls -l "${RUNNER_TEMP}/eoa-app.tar"
+
+      # The archive's layers are compressed already; it is of use to this run's jobs only.
+      - name: Upload the image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: eoa-app-${{ env.COMMIT }}-${{ env.ARCH }}
+          path: ${{ runner.temp }}/eoa-app.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  shard:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.build.outputs.shard_list) }}
+    runs-on: ${{ fromJSON(vars[inputs.class == 'amd64' && 'AMD64_RUNS_ON' || 'CI_RUNS_ON']) }}
+    timeout-minutes: 45
+    env:
+      SHARD: ${{ matrix.shard }}
+      SHARDS: ${{ needs.build.outputs.shards }}
+      EOA_IMAGE_ID: ${{ needs.build.outputs.image_id }}
+      EOA_RUN_PREFIX: ${{ needs.build.outputs.prefix }}
+    steps:
+      - name: Install buildah
+        run: |
+          set -euo pipefail
+          if ! command -v buildah > /dev/null; then
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends buildah
+          fi
+          sudo buildah version
+
+      - name: Download the image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: eoa-app-${{ env.COMMIT }}-${{ env.ARCH }}
+          path: ${{ runner.temp }}/image
+
+      # The id of the image as this job's buildah loads it must be the one `build` read:
+      # the harness records it, and every shard of one execution runs one image.
+      - name: Load the image and check its id
+        run: |
+          set -euo pipefail
+          printed="$(sudo buildah pull --storage-driver vfs "oci-archive:${RUNNER_TEMP}/image/eoa-app.tar" | tail -n 1)"
+          echo "buildah pull printed the image id as: ${printed}"
+          loaded="${printed}"
+          if [[ "${printed}" =~ ^[0-9a-f]{64}$ ]]; then
+            loaded="sha256:${printed}"
+          fi
+          if [[ "${loaded}" != "${EOA_IMAGE_ID}" ]]; then
+            echo "::error::the image loaded from the artifact is not the image the build job read, ${EOA_IMAGE_ID}"
+            exit 1
+          fi
+          container="$(sudo buildah from --storage-driver vfs "${printed}")"
+          echo "container=${container}" >> "${GITHUB_ENV}"
+
+      # The shard, as UID 10001, in a working container of this job alone, so the cluster
+      # directory and the harness root are fresh. The harness ends with 1 when a run is off
+      # its cell's expectation or ended run_failed, with 2 when the shard could not be run
+      # and with 70 on an error of its own: each fails the job.
+      - name: Run the shard in the all-in-one launcher with buildah run
+        id: run
+        run: |
+          set -euo pipefail
+          sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- /usr/bin/env EOA_LAUNCHER=allinone-buildah-run EOA_HARNESS_ROOT=/tmp/eoa-harness EOA_GIT_SHA="${COMMIT}" EOA_IMAGE_ID="${EOA_IMAGE_ID}" EOA_RUN_PREFIX="${EOA_RUN_PREFIX}" /app/docker/entrypoint.sh allinone matrix "${MATRIX}" --shard "${SHARD}/${SHARDS}"
+
+      # What the shard wrote leaves the working container proven complete (ticket 3b.1,
+      # #102), with no bind mount. In eoa CI, a tar stream extracted straight from the
+      # standard output of `buildah run` once ended early (run 51277349520), and a stream
+      # that ends at a member boundary extracts without an error. So:
+      #   1. the archive is written to a file in the container, beside the runs directory,
+      #      and its SHA-256 is computed there, on that file;
+      #   2. its bytes still leave on the standard output of `buildah run ... cat`, into a
+      #      file on the runner: what proves them is that this file's SHA-256 is the one
+      #      computed in the container. A difference fails the step with both digests,
+      #      before anything is extracted; the step never tries a copy twice. The digest
+      #      leaves on standard output too: it must be 64 hexadecimal digits, which a cut
+      #      or empty line is not, before a byte is copied (`checked_out`, the one function
+      #      through which a file leaves a working container, here and in eoa CI);
+      #   3. the run directories that hold a verdict.json must be the runs the shard was to
+      #      make, which `python -m eoa.harness list` prints in the image, and the shard's
+      #      aggregate must be there. The list is written to a file in the container and
+      #      leaves it as the archive does: cut at the end of a line it would be a shorter
+      #      list of whole run ids, which names fewer missing runs than there are.
+      # It is copied and uploaded whatever the shard's outcome. A run directory without a
+      # verdict.json is a run the shard did not finish, no result: it is copied as it is,
+      # and the `cells` job then publishes no cells.csv. After a shard that failed, missing
+      # runs or a missing aggregate are what the shard left out, not the copy: the step
+      # passes with a warning that names them. So the step fails on an incomplete copy, of
+      # the archive or of the list; on a run the shard was not to make; and, after a shard
+      # that succeeded, on a listed run without a verdict.json or on a missing aggregate,
+      # which are then no result of the shard. The artifact holds one directory, named for
+      # the shard, with the run directories in it: the `cells` job unpacks every shard's
+      # artifact into one directory, where each shard so keeps a directory of its own.
+      # The script is the one of eoa CI's smoke copy: `env:` alone tells them apart.
+      - name: Copy the runs and the shard's aggregate out of the container
+        if: always() && steps.run.conclusion != 'skipped'
+        env:
+          RUNS_DIR: /tmp/eoa-harness/experiments/runs
+          DEST: ${{ runner.temp }}/upload/shard-${{ matrix.shard }}of${{ needs.build.outputs.shards }}
+          RUN_OUTCOME: ${{ steps.run.outcome }}
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          shopt -s nullglob
+          in_container() {
+            sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- "$@"
+          }
+          checked_out() {
+            local inside outside size
+            inside="$(in_container sha256sum "$1")"
+            inside="${inside%% *}"
+            if [[ ! "${inside}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::incomplete copy: sha256sum in the container printed no SHA-256 of $1: no byte of it is copied"
+              exit 1
+            fi
+            in_container cat "$1" > "$2"
+            outside="$(sha256sum "$2")"
+            outside="${outside%% *}"
+            size="$(( $(wc -c < "$2") ))"
+            echo "$1 in the container: sha256 ${inside}"
+            echo "${2##*/} on the runner: sha256 ${outside}, ${size} bytes"
+            if [[ "${outside}" != "${inside}" ]]; then
+              echo "::error::incomplete copy: $1 is sha256 ${inside} in the container and sha256 ${outside} on the runner, where ${size} bytes arrived: it is not used"
+              exit 1
+            fi
+          }
+          archive="${RUNS_DIR%/*}/runs.tar"
+          listed="${RUNS_DIR%/*}/runs.txt"
+          work="${RUNNER_TEMP}/copy"
+          mkdir -p "${work}" "${DEST}"
+
+          in_container tar -C "${RUNS_DIR}" -cf "${archive}" .
+          checked_out "${archive}" "${work}/runs.tar"
+          tar -C "${DEST}" -xf "${work}/runs.tar"
+          ls "${DEST}"
+
+          shard="shard ${SHARD}/${SHARDS} of the matrix ${MATRIX}"
+          in_container sh -c 'file="$1"; shift; exec "$@" > "${file}"' to-file "${listed}" python -m eoa.harness list "${MATRIX}" --shard "${SHARD}/${SHARDS}" --prefix "${EOA_RUN_PREFIX}"
+          checked_out "${listed}" "${work}/listed.txt"
+          sort "${work}/listed.txt" > "${work}/expected.txt"
+          for verdict in "${DEST}"/*/verdict.json; do
+            run="${verdict%/verdict.json}"
+            echo "${run##*/}"
+          done | sort > "${work}/made.txt"
+          missing="$(comm -23 "${work}/expected.txt" "${work}/made.txt" | paste -s -d ' ' -)"
+          unexpected="$(comm -13 "${work}/expected.txt" "${work}/made.txt" | paste -s -d ' ' -)"
+          aggregate="${EOA_RUN_PREFIX}-cells-${SHARD}of${SHARDS}.csv"
+          found="$(( $(wc -l < "${work}/made.txt") )) of $(( $(wc -l < "${work}/expected.txt") )) runs of ${shard} hold a verdict.json"
+          if [[ -n "${unexpected}" ]]; then
+            echo "::error::the run directories with a verdict.json are not the runs of ${shard}: missing: ${missing:-none}; unexpected: ${unexpected}"
+            exit 1
+          fi
+          left_out="missing: ${missing:-none}; the aggregate ${aggregate}: "
+          if [[ -f "${DEST}/${aggregate}" ]]; then
+            left_out+="there"
+          else
+            left_out+="missing"
+          fi
+          if [[ -z "${missing}" && -f "${DEST}/${aggregate}" ]]; then
+            echo "complete copy: ${found}, with the aggregate ${aggregate}"
+          elif [[ "${RUN_OUTCOME}" == success ]]; then
+            echo "::error::the copy is not the result of ${shard}: ${found}; ${left_out}"
+            exit 1
+          else
+            echo "::warning::complete copy of a failed shard (its run step: ${RUN_OUTCOME}): ${found}; ${left_out}"
+          fi
+
+      - name: Upload the runs and the shard's aggregate
+        if: always() && steps.run.conclusion != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.MATRIX }}-${{ env.COMMIT }}-${{ env.ARCH }}-shard-${{ matrix.shard }}of${{ needs.build.outputs.shards }}
+          path: ${{ runner.temp }}/upload
+          if-no-files-found: error
+
+  # Also after a failed shard: a shard that ends with 1 made and wrote all its runs, and
+  # the cells.csv over them is what shows the failed run in its cell. The run stays red,
+  # and after a shard that stopped midway the checks below publish nothing.
+  cells:
+    name: ${{ (github.event_name == 'workflow_dispatch' || github.event.label.name == 'matrix') && 'cells.csv' || 'cells.csv (no matrix label)' }}
+    needs: [build, shard]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ${{ fromJSON(vars[inputs.class == 'amd64' && 'AMD64_RUNS_ON' || 'CI_RUNS_ON']) }}
+    timeout-minutes: 30
+    env:
+      RUNS: ${{ needs.build.outputs.runs }}
+      CELLS: ${{ needs.build.outputs.cells }}
+      TOTAL_RUNS: ${{ needs.build.outputs.total_runs }}
+      EOA_IMAGE_ID: ${{ needs.build.outputs.image_id }}
+      EOA_RUN_PREFIX: ${{ needs.build.outputs.prefix }}
+    steps:
+      - name: Install buildah
+        run: |
+          set -euo pipefail
+          if ! command -v buildah > /dev/null; then
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends buildah
+          fi
+          sudo buildah version
+
+      - name: Download the image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: eoa-app-${{ env.COMMIT }}-${{ env.ARCH }}
+          path: ${{ runner.temp }}/image
+
+      # The checker that aggregates is the one of the image the shards ran.
+      - name: Load the image and check its id
+        run: |
+          set -euo pipefail
+          printed="$(sudo buildah pull --storage-driver vfs "oci-archive:${RUNNER_TEMP}/image/eoa-app.tar" | tail -n 1)"
+          echo "buildah pull printed the image id as: ${printed}"
+          loaded="${printed}"
+          if [[ "${printed}" =~ ^[0-9a-f]{64}$ ]]; then
+            loaded="sha256:${printed}"
+          fi
+          if [[ "${loaded}" != "${EOA_IMAGE_ID}" ]]; then
+            echo "::error::the image loaded from the artifact is not the image the build job read, ${EOA_IMAGE_ID}"
+            exit 1
+          fi
+          container="$(sudo buildah from --storage-driver vfs "${printed}")"
+          echo "container=${container}" >> "${GITHUB_ENV}"
+
+      # Every shard's artifact, unpacked into one directory. An artifact holds one directory
+      # named for its shard, so each shard's run directories stay in a directory of their
+      # own, whether one artifact matches or several: the action gives a lone match no
+      # directory of its own, and merged they all unpack the same way.
+      - name: Download the runs of every shard
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ env.MATRIX }}-${{ env.COMMIT }}-${{ env.ARCH }}-shard-*
+          path: ${{ runner.temp }}/shards
+          merge-multiple: true
+
+      # The run directories of all shards, side by side in one directory, with the shards'
+      # own aggregates beside them. A run directory that two shards both uploaded is a
+      # partition gone wrong: copied into one directory, one would replace the other and
+      # leave the matrix's count of run directories. It fails the job before any copy.
+      - name: Put the runs of all shards side by side
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir -p "${RUNNER_TEMP}/shards" "${RUNNER_TEMP}/runs"
+          cd "${RUNNER_TEMP}/shards"
+          twice=0
+          for run in */*/; do
+            run="${run%/}"
+            name="${run#*/}"
+            holders=(*/"${name}"/)
+            if (( ${#holders[@]} > 1 )) && [[ "${holders[0]}" == "${run}/" ]]; then
+              shards="${holders[*]%%/*}"
+              echo "::error::the run directory ${name} was uploaded by ${#holders[@]} shards, ${shards// / and }: no cells.csv"
+              twice=1
+            fi
+          done
+          if (( twice )); then
+            exit 1
+          fi
+          for shard in */; do
+            cp -R "${shard}." "${RUNNER_TEMP}/runs/"
+          done
+          ls "${RUNNER_TEMP}/runs"
+
+      # The run directories must be the runs the matrix defines, each once and no other:
+      # `list` prints the run ids of the whole matrix under this execution's prefix.
+      # A list that standard output cut short cannot pass: cut at the end of a line it has
+      # fewer lines than the run count the build job read, and cut inside a line it holds
+      # a line that is no run directory, which `diff` shows.
+      - name: Check that the run directories are the runs of the matrix
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- python -m eoa.harness list "${MATRIX}" --prefix "${EOA_RUN_PREFIX}" | sort > "${RUNNER_TEMP}/expected.txt"
+          find "${RUNNER_TEMP}/runs" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort > "${RUNNER_TEMP}/made.txt"
+          expected="$(wc -l < "${RUNNER_TEMP}/expected.txt")"
+          if [[ "${expected}" -ne "${TOTAL_RUNS}" ]]; then
+            echo "::error::the matrix lists ${expected} runs, the build job read ${TOTAL_RUNS}"
+            exit 1
+          fi
+          if ! diff "${RUNNER_TEMP}/expected.txt" "${RUNNER_TEMP}/made.txt"; then
+            echo "::error::the run directories of the shards are not the runs of the matrix: no cells.csv"
+            exit 1
+          fi
+          echo "${expected} run directories, the runs of the matrix ${MATRIX}"
+
+      # `aggregate` reads the directories under the runs directory and no file beside them,
+      # so the shards' own aggregates take no part; it ends with 2 on a run directory
+      # without a verdict.json. The runs enter the working container with `buildah copy`.
+      # cells.csv, the file the result is read from, leaves it as a shard's archive does
+      # (ticket 3b.1, #102; `checked_out` is the function of the shard job's copy step):
+      # its SHA-256 is computed in the container, on the file `aggregate` wrote, and the
+      # file that arrives on the runner must have the same SHA-256. Only then is it moved
+      # to where the upload step reads it: a cells.csv cut after a whole row, or after the
+      # fifth field of its last row, which the rows check below would pass, fails the step
+      # with both digests and leaves nothing to upload.
+      - name: Aggregate the runs of all shards
+        run: |
+          set -euo pipefail
+          in_container() {
+            sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- "$@"
+          }
+          checked_out() {
+            local inside outside size
+            inside="$(in_container sha256sum "$1")"
+            inside="${inside%% *}"
+            if [[ ! "${inside}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::incomplete copy: sha256sum in the container printed no SHA-256 of $1: no byte of it is copied"
+              exit 1
+            fi
+            in_container cat "$1" > "$2"
+            outside="$(sha256sum "$2")"
+            outside="${outside%% *}"
+            size="$(( $(wc -c < "$2") ))"
+            echo "$1 in the container: sha256 ${inside}"
+            echo "${2##*/} on the runner: sha256 ${outside}, ${size} bytes"
+            if [[ "${outside}" != "${inside}" ]]; then
+              echo "::error::incomplete copy: $1 is sha256 ${inside} in the container and sha256 ${outside} on the runner, where ${size} bytes arrived: it is not used"
+              exit 1
+            fi
+          }
+          sudo buildah copy --storage-driver vfs --chown 10001:10001 "${container}" "${RUNNER_TEMP}/runs" /tmp/eoa-cells/runs
+          sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- python -m eoa.checker aggregate /tmp/eoa-cells/runs /tmp/cells.csv
+          mkdir -p "${RUNNER_TEMP}/cells" "${RUNNER_TEMP}/copy"
+          checked_out /tmp/cells.csv "${RUNNER_TEMP}/copy/cells.csv"
+          mv "${RUNNER_TEMP}/copy/cells.csv" "${RUNNER_TEMP}/cells/cells.csv"
+          cat "${RUNNER_TEMP}/cells/cells.csv"
+
+      # One row per cell of the matrix, each with the matrix's runs per cell (the fifth
+      # column of eoa.checker.aggregate.COLUMNS, `runs`).
+      - name: Check the rows of cells.csv against the matrix
+        run: |
+          set -euo pipefail
+          awk -F , -v cells="${CELLS}" -v runs="${RUNS}" '
+            NR == 1 { if ($5 != "runs") { print "the fifth column is " $5 ", not runs"; bad = 1 }; next }
+            $5 != runs { print $1 "/" $2 "/" $3 "/" $4 " has " $5 " runs, the matrix gives " runs; bad = 1 }
+            END {
+              if (NR - 1 != cells) { print (NR - 1) " rows, the matrix has " cells " cells"; bad = 1 }
+              if (bad) { print "::error::cells.csv is not the matrix: not published" }
+              exit bad
+            }' "${RUNNER_TEMP}/cells/cells.csv"
+          echo "cells.csv: ${CELLS} cells of ${RUNS} runs"
+
+      - name: Upload cells.csv
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.MATRIX }}-${{ env.COMMIT }}-${{ env.ARCH }}-cells
+          path: ${{ runner.temp }}/cells/cells.csv
+          if-no-files-found: error

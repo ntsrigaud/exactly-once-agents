@@ -1,0 +1,66 @@
+## [Unreleased]
+
+## [0.1.0] - 2026-12-23
+
+### Highlights
+
+The first release measures the problem: an agent that crashes between a payment and its checkpoint charges twice, and every run is judged against the ledgers.
+
+- One pinned image, `eoa-app`, runs the whole stack under two launchers: Docker Compose (`make it`) and all-in-one, in a single container.
+- Workload W1 pays, then notifies, through `payments` and `email` services that record every call in a Postgres ledger.
+- A worker with crash points T2, T4, T5 and T6 and a supervisor that restarts it reproduce the duplicate charge: two charges after a crash at T4.
+- `python -m eoa.checker` judges each run from its run directory and summarises each cell of a matrix with Wilson 95% intervals.
+- `make matrix` and `make cell` run the `baseline` (18 cells of 30 runs) and `smoke` matrices; CI runs `smoke` on every PR and a matrix on the label `matrix`.
+
+**Not in this release**: the fix. Calls carry no idempotency key and the services' `dedup` variant is a stub; both are planned for v0.2.0.
+
+### Added
+
+- **Image**: `eoa-app`, one pinned image (Python 3.12.16, Postgres 17.12, uv 0.14.0, `uv.lock`) that records its versions in `/etc/eoa/versions.json` (#5)
+- **Compose**: `deploy/compose.yaml`, the reference stack, run with `make it-up`, `make it` (runs `tests/integration` against its Postgres) and `make it-down` (#5)
+- **CI**: `eoa-ci.yml` runs the native tier on the three runner classes, builds the image on the two Linux classes, and runs the integration tier in the image on the GB10 (#5)
+- **Runtime**: integration tests that pin LangGraph 1.3.4's node identity fields and crash-resume behaviour on Postgres; ADR 0002 names the fields the logical-step key reads (#6)
+- **Harness**: the canonical reproduction: a crash at T4 without the fix leaves two charges per W1 run in 10 of 10 runs under both launchers, with a minimal payments service and W1 (#7)
+- **CI**: a native tier runs ruff, strict mypy on `src/eoa`, and `tests/unit` and `tests/property` on all three runner classes with a pinned uv; a suite that collects no test fails (#57)
+- **Make**: `make check` and `make unit` run the native tier's checks inside `eoa-app`, with no host tool (#57)
+- **Harness**: workload W1 (`plan`, `charge`, `notify`, `done`) driven by a deterministic scripted chat model, with injected tools, its expected effects and a bounded retry on connection errors (#9)
+- **Services**: `payments` and `email` record every call in a Postgres ledger, with per-run `readback` and `lost_reply` variants (`dedup` is a stub), under both launchers (#8)
+- **Runtime**: a worker that dies by SIGKILL at crash points T2, T4, T5 and T6, and a supervisor that restarts it at most 3 times and resumes it per durability mode, recording `events.jsonl` (#10)
+- **Runtime**: an agent host that runs W1 runs side by side under both launchers, serves each run's events, and kills and reaps its in-flight workers when it stops (#10)
+- **Harness**: the W1 fault matrix, as charges/emails: none and T2 1/1; T3 and T4 2/1; T5 and T6 2/1 under `exit` and 1/1 under `async` and `sync`, under both launchers (#10)
+- **ADRs**: ADR 0005 (frozen harness interfaces, amended with the agent host's API) and ADR 0006 (the scripted model is the MVP's only model) are accepted (#8, #9, #10)
+- **Gates**: `make gate-lint` and `make gate-test` run the template's checks, then the `check` or `unit` role in a Dockerfile stage leaving no image; `make coverage` runs `unit` there (ADR 0010) (#77)
+- **Gates**: the `check` role adds `ruff format --check` over `src` and `tests`; the `unit` role measures the line and branch coverage of `eoa` with pytest-cov and fails under 85% (#77)
+- **Docs**: `docs/testing.md` names the test tiers, their commands and where a test goes: no load-time `psycopg` import outside two `postgres.py` modules, Postgres tests in `tests/integration` (#80)
+- **Checker**: `python -m eoa.checker verdict <run_dir>` judges one run from its run directory and writes `verdict.json`: duplicates, missing effects, belief mismatch, restarts and times (#11)
+- **Checker**: `aggregate` writes one row per cell with Wilson 95% intervals; `compare` lists the cells two aggregates differ on, with status 1; input that cannot be read or judged ends with 2 (#11)
+- **Harness**: `python -m eoa.harness` makes each run through the run protocol of ADR 0005, with every wait bounded, and writes its run directory, `state.json` and `verdict.json` included (#11, #12)
+- **Experiments**: `experiments/matrix.yaml`, carried by the image, defines `baseline` (18 cells x 30 runs, 8 shards) and `smoke` (5 cells x 3 runs, each cell with its expected verdict) (#12)
+- **Make**: `make matrix MATRIX=<name> SHARD=i/n` and `make cell CELL=<durability>/<fix>/<fault>` run a shard or one cell on its own Compose stack, as the `matrix` role does under all-in-one (#12)
+- **Harness**: a shard writes its aggregate beside its runs and ends with status 1 on a run off its cell's expectation or ended `run_failed`, 2 when it could not be run, 70 on a harness error (#12)
+- **Harness**: every `versions.json` names the launcher, host, commit, image id and matrix file with its SHA-256; no run starts without `EOA_GIT_SHA` and `EOA_IMAGE_ID` (#12)
+- **Make**: an execution's runs and aggregates land in `experiments/runs/<prefix>/`; a prefix is used once, and a shard that meets one of its names there moves nothing and ends with status 3 (#12)
+- **CI**: eoa CI runs the `smoke` matrix in the `image arm64` job after the integration tier and uploads its runs and aggregate as `smoke-<sha>-arm64` (#75)
+- **CI**: `matrix.yml` runs a matrix in shards on the PR label `matrix` or a dispatch and uploads each shard's runs and one `cells.csv`, named by matrix, commit and architecture (#75)
+- **ADRs**: ADR 0008 (statistics), ADR 0010 (where the gates run) and ADR 0011 (Compose stays local) are accepted; ADR 0005 gains `state.json`, `versions.json` fields and the host layout (#11, #12)
+
+### Changed
+
+- **Harness**: the canonical reproduction runs W1 through the agent host and crash point T4, and still leaves two charges in 10 of 10 runs (#9, #10)
+- **All-in-one**: `allinone.sh` starts both tool services and the agent host before every role (#8, #10)
+- **Config**: `lint_command`, `test_command` and `coverage_command` are `make gate-lint`, `make gate-test` and `make coverage`; in GitHub Actions the project part names eoa CI's `native` job (#78)
+- **Config**: `review_commands` holds `make docker-test`, so the read-only Reviewer may run it (#51, #78)
+- **CI**: eoa CI also runs on every push to a `feat/sprint-*` branch, and a later push no longer cancels a push run; ADR 0011 keeps the Compose launcher (`make it`) a local run (#50, #54, #79)
+- **Make**: `make it PYTEST_ARGS="<args>"` passes the arguments to pytest in the runner (#52)
+- **ADRs**: ADR 0009 is amended: the developer override `deploy/compose.dev.yaml` is dropped, and every result comes from the built image (#80)
+- **Make**: the image and stack targets read the commit from the checkout and refuse an `EOA_GIT_SHA`, or an `EOA_TAG` of the environment, that names another commit (#12)
+- **Make**: `make it` and `make it-up` fail when a container of the stack does not run the image whose id the runner was given (#12)
+- **Runtime**: `agent_host.serve` takes the worker command, as `AgentHost` does, and the agent host's SIGTERM stop is tested end to end (#71, #76)
+
+### Fixed
+
+- **Integration tier**: `make it` and `make it-down` fail on a failed stack or Docker command; the image's `it` role fails without `EOA_PG_DSN` or `tests/integration` instead of skipping (#41)
+- **Harness**: the reproduction waits for its start checkpoint before the T4 crash, so its resume never fails with `EmptyInputError` under `async`; W1 no longer imports `typing_extensions` (#45)
+- **Gates**: the `unit` role fails on a missing suite, naming it, unless declared not yet present; `make image-check` builds the image it checks; `langchain-core` is declared at 1.9.6 (#68, #69, #70)
+- **Runtime**: the LangGraph facts test imports `TypedDict` from `typing`, not the undeclared `typing_extensions`, and checks its own imports and `noqa` reasons (#49, #74, #76)
+- **CI**: the smoke step and `matrix.yml` compare the SHA-256 of results copied out of the CI container before extracting or uploading them, and check the runs against the shard's run list (#102)

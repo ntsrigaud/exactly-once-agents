@@ -414,6 +414,24 @@ class AgentDefinitionTest(unittest.TestCase):
                 self.assertIn("`agent-delivery` Section 7, Local gates in parts", lifecycle_role)
                 self.assertNotIn("listed in `README.md`", lifecycle_role)
 
+    def test_the_implementer_and_integrator_run_each_suite_through_the_runner(self):
+        # #1614 AC1, AC6: one runner command per suite, with a `--timeout` under the shell's
+        # foreground limit, in place of the part loops. The Reviewer keeps the parts until its
+        # allowlist runs the runner (#1641), so its definition is not pinned here.
+        adapter = (AGENTS_DIR.parents[1] / "CLAUDE.md").read_text(encoding="utf-8")
+        texts = [(f"{name}.md Session Lifecycle", section(parse(name)[1], "Session Lifecycle"))
+                 for name in ("implementer", "integrator")]
+        texts.append(("CLAUDE.md Session lifecycle",
+                      re.search(r"^- \*\*Session lifecycle\*\*.*$", adapter, re.MULTILINE)
+                      .group(0)))
+        for name, text in texts:
+            for suite in (".agents/policy/tests", "tests"):
+                with self.subTest(text=name, suite=suite):
+                    timeouts = re.findall(rf"`python3 scripts/run_tests\.py -s {re.escape(suite)}"
+                                          r" --timeout (\d+)`", text)
+                    self.assertEqual(len(timeouts), 1, text)
+                    self.assertLess(int(timeouts[0]), 180)
+
     def test_template_adr_0057_amends_0050_and_is_indexed(self):
         decisions = AGENTS_DIR.parents[1] / ".agents" / "decisions"
         record = next(decisions.glob("0057-*.md")).read_text(encoding="utf-8")
@@ -821,7 +839,12 @@ class AgentDefinitionTest(unittest.TestCase):
                        "one ticket through review"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase.lower(), rule.lower())
-        self.assertEqual(json.loads((root / ".agents" / "config.json").read_text())["max_parallel_implementers"], 3)
+        # The template ships 3; an installed project sets its own limit (#1618).
+        limit = json.loads((root / ".agents" / "config.json").read_text())["max_parallel_implementers"]
+        self.assertIsInstance(limit, int)
+        self.assertGreaterEqual(limit, 1)
+        if not MISSING_TEMPLATE_SOURCES:
+            self.assertEqual(limit, 3)
         # The rule is stated once: no other rules file hard-codes a count (ADRs keep their history).
         files = [root / "AGENTS.md", root / "CLAUDE.md", *AGENTS_DIR.glob("*.md"),
                  *(root / ".agents" / "skills").glob("*/SKILL.md"),

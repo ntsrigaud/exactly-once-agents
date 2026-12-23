@@ -1,0 +1,186 @@
+# The reference topology of eoa-app (ADR 0009, plan Section 5.3): every service runs the one
+# image, picked by its role, on one internal network with no published port.
+#
+# Run it only through the Makefile, which names the project `eoa-it-<id>` (`eoa-mx-<id>-<shard>`
+# for a matrix) and this file, the form the command policy exempts (ADR 0003):
+#   make it-up      build eoa-app:<commit>, start the stack and wait until every service is healthy
+#   make it         it-up, the integration run in the runner, then it-down
+#   make it-down    remove the stack with its volumes, then fail on any leftover
+#   make matrix     a shard of a matrix in the runner of a stack of its own, then its removal
+#   make cell       one cell of the baseline matrix, the same way
+#
+# Hardening (maintainer decision of 2026-12-21: it lives here, not on a command line): every
+# service runs as UID 10001, read-only, with all capabilities dropped, no-new-privileges, an
+# init process, a sized tmpfs for /tmp as its only writable path, and CPU, memory and PID
+# limits. Postgres keeps its cluster on that tmpfs with fsync on: the agent's durability is
+# under test, not Postgres's.
+#
+# The tool services (payments, email; ticket 2.1) and the agent host (ticket 2.3) run here; the
+# runner sends the agent host its runs.
+
+name: eoa-it-local
+
+x-hardening: &hardening
+  image: eoa-app:${EOA_TAG:?set EOA_TAG, or run it through make it-up}
+  pull_policy: never
+  user: "10001:10001"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  init: true
+  networks: [stack]
+
+services:
+  postgres:
+    <<: *hardening
+    command: ["postgres"]
+    environment:
+      PGDATA: /tmp/pgdata
+      EOA_PG_SOCKET_DIR: /tmp
+    tmpfs:
+      - /tmp:size=384m,mode=1777
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512m
+          pids: 256
+    healthcheck:
+      test: ["CMD", "pg_isready", "--host=/tmp", "--username=postgres", "--dbname=postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  # The tool services (ticket 2.1, ADR 0005): each keeps its ledger table in the stack's
+  # Postgres and listens on its frozen port on the stack network, where the runner and the
+  # agent host reach it as http://<service>:<port>.
+  payments:
+    <<: *hardening
+    command: ["service", "payments"]
+    environment:
+      EOA_PG_DSN: postgresql://postgres@postgres:5432/postgres
+      EOA_SERVICE_HOST: 0.0.0.0
+      EOA_SERVICE_PORT: "8001"
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
+          pids: 128
+    healthcheck:
+      test: ["CMD", "python", "-m", "eoa.services.payments", "health"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  email:
+    <<: *hardening
+    command: ["service", "email"]
+    environment:
+      EOA_PG_DSN: postgresql://postgres@postgres:5432/postgres
+      EOA_SERVICE_HOST: 0.0.0.0
+      EOA_SERVICE_PORT: "8002"
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
+          pids: 128
+    healthcheck:
+      test: ["CMD", "python", "-m", "eoa.services.email", "health"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  # The agent host (ticket 2.3, eoa.runtime.agent_host): takes the runner's run requests and
+  # runs a supervisor and its workers for each as its own child processes; a crash point kills
+  # only that worker. Healthy once it answers and reaches both tool services. Its state (each
+  # run's events.jsonl, the workers' logs) stays on its tmpfs; the runner reads the events over
+  # HTTP. Room for 4 concurrent runs, each worker a Python process.
+  agent-host:
+    <<: *hardening
+    command: ["agent-host"]
+    environment:
+      EOA_PG_DSN: postgresql://postgres@postgres:5432/postgres
+      EOA_LAUNCHER: compose
+      EOA_AGENT_HOST_HOST: 0.0.0.0
+      EOA_AGENT_HOST_PORT: "8003"
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    depends_on:
+      postgres:
+        condition: service_healthy
+      payments:
+        condition: service_healthy
+      email:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1g
+          pids: 256
+    healthcheck:
+      test: ["CMD", "python", "-m", "eoa.runtime.agent_host", "health"]
+      interval: 2s
+      timeout: 10s
+      retries: 30
+      start_period: 10s
+
+  runner:
+    <<: *hardening
+    command: ["runner"]
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: postgres
+      PGDATABASE: postgres
+      # The integration tests' Postgres (tests/integration/test_langgraph_facts.py): the same
+      # server, user and trust auth as the hello-world run.
+      EOA_PG_DSN: postgresql://postgres@postgres:5432/postgres
+      EOA_LAUNCHER: compose
+      # The commit of the checkout (the Makefile sets it): the harness records it in each
+      # run's versions.json and refuses to run without it (ticket 3.2). Empty when unset.
+      EOA_GIT_SHA: ${EOA_GIT_SHA:-}
+      # The id of the image this stack runs (the Makefile reads it from the built image when
+      # the stack starts): the harness records it as image_id in each run's versions.json and
+      # refuses to run without it, as without the commit. Empty when unset. Once the stack is
+      # up the Makefile compares it with the image of every container, and runs nothing on a
+      # stack that differs (IT_SAME_IMAGE).
+      EOA_IMAGE_ID: ${EOA_IMAGE_ID:-}
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+    depends_on:
+      postgres:
+        condition: service_healthy
+      agent-host:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512m
+          pids: 256
+    healthcheck:
+      test: ["CMD", "python", "/app/docker/hello.py"]
+      interval: 5s
+      timeout: 10s
+      retries: 12
+      start_period: 10s
+
+networks:
+  stack:
+    internal: true

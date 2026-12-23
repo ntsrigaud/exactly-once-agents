@@ -1307,6 +1307,32 @@ class ClaudeSettingsTest(unittest.TestCase):
                     expected = {"ask", "deny"} if kind == "ask" else {"deny"}
                     self.assertIn(decided, expected)
 
+    @staticmethod
+    def exempted_rules_left(config, settings):
+        """Each rule in permission_exemptions still in permissions.deny or permissions.ask,
+        as `permissions.<kind>: <rule>`; `scripts/install.sh --update` removes them (#1607)."""
+        exempted = config.get("permission_exemptions") or []
+        permissions = settings.get("permissions", {})
+        return [f"permissions.{kind}: {rule}" for kind in ("deny", "ask")
+                for rule in permissions.get(kind, []) if rule in exempted]
+
+    def test_no_exempted_rule_is_left_in_permissions(self):
+        """A template rule the project exempted on purpose (template ADR 0009) no longer
+        denies or asks; in the template repository the list is empty."""
+        left = self.exempted_rules_left(policy.load_config(REPO_ROOT / ".agents" / "config.json"),
+                                        self.settings())
+        self.assertEqual(left, [], "rules listed in permission_exemptions but still in "
+                                   ".claude/settings.json; run scripts/install.sh --update or "
+                                   "remove them: " + ", ".join(left))
+
+    def test_exempted_rules_left_names_each_rule_still_present(self):
+        settings = {"permissions": {"deny": ["Bash(a:*)", "Bash(b:*)"], "ask": ["Bash(c:*)"],
+                                    "allow": ["Bash(d:*)"]}}
+        config = {"permission_exemptions": ["Bash(a:*)", "Bash(c:*)", "Bash(d:*)", "Bash(z:*)"]}
+        self.assertEqual(self.exempted_rules_left(config, settings),
+                         ["permissions.deny: Bash(a:*)", "permissions.ask: Bash(c:*)"])
+        self.assertEqual(self.exempted_rules_left({}, settings), [])
+
     def test_compose_and_service_forms_are_mirrored_in_permissions_deny(self):
         """The prefix forms of the #625 rules are in permissions.deny; the policy, the
         authority, judges the rest (`run` without `--no-deps`, global options, wrappers)."""

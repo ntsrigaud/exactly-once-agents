@@ -30,8 +30,8 @@
 # Security: `pull_request_target` runs this file and the script as they are on the default
 # branch, and the checkout takes the default branch on every event, so no PR code runs with the
 # write token, and no PR text reaches a command line (the script reads the event payload as
-# data). The token is GITHUB_TOKEN with contents: write (the deletes) and issues: write (the
-# record), nothing else; the checkout keeps no credential, and git reads GH_TOKEN through a
+# data). The token is GITHUB_TOKEN with contents: write (the deletes), issues: write (the
+# record) and pull-requests: read (the PR lists, #1643), nothing else; the checkout keeps no credential, and git reads GH_TOKEN through a
 # credential helper. Third-party actions are pinned by commit.
 #
 # Runner (template ADR 0044): the repository variable RELEASE_RUNS_ON, else ubuntu-latest, the
@@ -58,6 +58,7 @@ on:
 permissions:
   contents: write
   issues: write
+  pull-requests: read
 
 jobs:
   cleanup:

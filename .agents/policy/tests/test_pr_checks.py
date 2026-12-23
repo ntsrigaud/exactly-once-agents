@@ -16,6 +16,7 @@ import urllib.error
 from pathlib import Path
 from unittest import mock
 
+from git_fixtures import Commit, repository_copy
 from script_harness import QUIET_GIT, run_script
 from skill_text import skill_text
 
@@ -95,6 +96,10 @@ class AllowedScopeTest(unittest.TestCase):
                     pr_checks.allowed_scopes(path)
 
 
+# ci.yml's checkout ref: the merge ref of `pr` on a merge-check dispatch, else empty (#1621).
+MERGE_CHECK_REF = "${{ inputs.pr && format('refs/pull/{0}/merge', inputs.pr) || '' }}"
+
+
 class WorkflowConfigTest(unittest.TestCase):
     """CI reads the config the PR itself carries, never one an older ref controls (#266).
 
@@ -110,7 +115,10 @@ class WorkflowConfigTest(unittest.TestCase):
                 self.assertIn("scripts/pr_checks.py", text)
                 self.assertIn("  pull_request:", text)
                 self.assertNotIn("pull_request_target", text)
-                self.assertNotRegex(text, r"(?m)^\s+ref:")
+                # The one `ref:` allowed is ci.yml's merge check (#1621): empty, so the event's
+                # own ref, on every event but a workflow_dispatch with `pr`.
+                refs = re.findall(r"(?m)^\s+ref:(.*)$", text)
+                self.assertEqual([value for value in refs if value.strip() != MERGE_CHECK_REF], [])
 
     def test_the_workflows_pass_the_pr_author_from_the_event(self):
         # #402: the Issue Reference exemption reads the author only from the event payload.
@@ -371,14 +379,18 @@ class ExemptAuthorsTest(unittest.TestCase):
 
 
 class RepoFixture:
-    """A temporary repository with one base commit, and helpers to commit and configure it."""
+    """A temporary repository with one base commit, and helpers to commit and configure it.
+
+    The repository holds HISTORY, built once per class (git_fixtures, #1615); each test, and
+    each subTest that calls setUp again, gets its own copy. `self.base` is the commit BASE.
+    """
+
+    HISTORY = (Commit("base", "chore: base"),)
+    BASE = "base"
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.repo = Path(self.tmp.name)
-        self.git("init", "-q")
-        self.base = self.commit("chore: base")
+        self.repo, shas = repository_copy(self, self.HISTORY)
+        self.base = shas[self.BASE]
 
     def git(self, *args, env=None):
         return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c",
@@ -630,8 +642,10 @@ class ScriptTest(RepoFixture, unittest.TestCase):
 
     def test_the_summary_records_warnings_and_skips(self):
         self.merge_range("fix(core): side fix")
-        summary = Path(self.tmp.name) / "summary.md"
-        env = {**os.environ, "PR_TITLE": "feat(core): " + "x" * 62, "PR_BODY": "Closes #1",
+        summary = self.repo / "summary.md"
+        # GITHUB_HEAD_REF names the PR's branch in CI; it would leak into this fake PR.
+        inherited = {k: v for k, v in os.environ.items() if k != "GITHUB_HEAD_REF"}
+        env = {**inherited, "PR_TITLE": "feat(core): " + "x" * 62, "PR_BODY": "Closes #1",
                "BASE_SHA": self.base, "HEAD_SHA": self.git("rev-parse", "HEAD"),
                "GITHUB_BASE_REF": "dev", "GITHUB_STEP_SUMMARY": str(summary)}
         result = subprocess.run([sys.executable, str(SCRIPT)], cwd=self.repo, env=env,
@@ -1480,11 +1494,9 @@ class ChangelogSectionTest(RepoFixture, unittest.TestCase):
     """A sprint changelog PR changes no line outside `## [Unreleased]` of CHANGELOG.md (#460)."""
 
     CHANGELOG_BRANCH = "docs/sprint-3-changelog"
-
-    def setUp(self):
-        super().setUp()
-        self.write_changelog(BASE_CHANGELOG, "docs(changelog): release 0.2.0")
-        self.base = self.git("rev-parse", "HEAD")
+    HISTORY = RepoFixture.HISTORY + (Commit("released", "docs(changelog): release 0.2.0",
+                                            files={"CHANGELOG.md": BASE_CHANGELOG}),)
+    BASE = "released"
 
     def write_changelog(self, text, message="docs(changelog): add the sprint 3 entries"):
         (self.repo / "CHANGELOG.md").write_text(text, encoding="utf-8")
@@ -1668,10 +1680,8 @@ class ReleaseHighlightsTest(RepoFixture, unittest.TestCase):
     """A PR that changes CHANGELOG.md passes the check of `release_notes.py --unreleased` on the
     `### Highlights` block of its `## [Unreleased]` section, when it has one (#1463)."""
 
-    def setUp(self):
-        super().setUp()
-        self.write_changelog(BASE_CHANGELOG, "docs(changelog): release 0.2.0")
-        self.base = self.git("rev-parse", "HEAD")
+    HISTORY = ChangelogSectionTest.HISTORY
+    BASE = ChangelogSectionTest.BASE
 
     def write_changelog(self, text, message="docs(changelog): add the sprint 3 entries"):
         ChangelogSectionTest.write_changelog(self, text, message)
@@ -2764,7 +2774,9 @@ class CurrentPullRequestScriptTest(RepoFixture, unittest.TestCase):
 
     def test_the_script_checks_the_current_body(self):
         self.commit("feat(core): add a thing")
-        env = {**os.environ, "PR_TITLE": "feat(core): add a thing", "PR_BODY": "no issue yet",
+        # GITHUB_HEAD_REF names the PR's branch in CI; it would leak into this fake PR.
+        inherited = {k: v for k, v in os.environ.items() if k != "GITHUB_HEAD_REF"}
+        env = {**inherited, "PR_TITLE": "feat(core): add a thing", "PR_BODY": "no issue yet",
                "BASE_SHA": self.base, "HEAD_SHA": self.git("rev-parse", "HEAD"),
                "GITHUB_BASE_REF": "dev", "PR_NUMBER": "7", "GITHUB_TOKEN": "t",
                "GITHUB_REPOSITORY": "owner/repo"}

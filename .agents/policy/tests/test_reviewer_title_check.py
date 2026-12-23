@@ -94,6 +94,35 @@ class ReviewerQuotedTitleTest(unittest.TestCase):
         "(python3 scripts/pr_checks.py --local x --title \"fix(x): y\")",
     ]
 
+    # The three escape cases of #1457 that _shell_read_characters handles (review of PR #1449):
+    # each title alone, then followed by what the shell reads. The last line of each case
+    # ends with a quote in a comment: a matcher that took the escape the other way would
+    # read the pipe and the comment as quoted text and allow the line.
+    ESCAPES = {
+        # `\\` in double quotes is one backslash, so the next `"` closes the title.
+        "a double-quoted title ending in an escaped backslash": [
+            (CHECK + ' --title "fix(x): a\\\\"', "allow"),
+            (CHECK + ' --title "fix(x): a\\\\ ; b"', "allow"),
+            (CHECK + ' --title "fix(x): a\\\\"; git push origin x', "deny"),
+            (CHECK + ' --title "fix(x): a\\\\" | tail -n 1', "deny"),
+            (CHECK + ' --title "fix(x): a\\\\" # c', "deny"),
+            (CHECK + ' --title "fix(x): a\\\\" | tail -n 1 # "', "deny"),
+        ],
+        # `\"` outside quotes is a literal quote that opens nothing, so `;` or `|` still splits.
+        "an escaped double quote outside quotes around an operator": [
+            (CHECK + ' --title \\"a;b\\"', "deny"),
+            (CHECK + ' --title \\"fix(x): a; b\\"', "deny"),
+            (CHECK + ' --title \\"a | tail -n 1 # "', "deny"),
+        ],
+        # A backslash in single quotes is text and escapes nothing, so the next `'` closes.
+        "a single-quoted title with a backslash before its closing quote": [
+            (CHECK + " --title 'fix(x): a\\'", "allow"),
+            (CHECK + " --title 'fix(x): a\\' # c", "deny"),
+            (CHECK + " --title 'fix(x): a\\' | tail # c", "deny"),
+            (CHECK + " --title 'fix(x): a\\' | tail -n 1 # '", "deny"),
+        ],
+    }
+
     def decide(self, command, agent="reviewer", config=None, is_script=lambda path: True):
         return policy.evaluate(command, self.CONFIG if config is None else config,
                                agent=agent, project=None, is_script=is_script)
@@ -108,6 +137,13 @@ class ReviewerQuotedTitleTest(unittest.TestCase):
         for cmd in self.DENIED:
             with self.subTest(cmd=cmd):
                 self.assertEqual(self.decide(cmd).action, "deny")
+
+    def test_the_escape_cases_keep_the_judgment_the_matcher_gives(self):
+        for name, lines in self.ESCAPES.items():
+            for cmd, action in lines:
+                with self.subTest(case=name, cmd=cmd[len(CHECK):]):
+                    decision = self.decide(cmd)
+                    self.assertEqual(decision.action, action, decision.reason)
 
     def test_it_follows_the_configured_read_only_agents(self):
         config = dict(self.CONFIG, read_only_agents=["auditor"])

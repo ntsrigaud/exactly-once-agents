@@ -3,6 +3,7 @@
 **Date**: 2026-11-02
 **Status**: Accepted
 **Amended by**: [0054](./0054-integrator-verifies-the-sprint-tip-from-ci.md), [0057](./0057-the-lead-waits-for-ci-before-a-review.md)
+**Amended**: 2026-12-22 (issues #1614, #1456): the Validation's update-report case is in `tests/test_install_report.py` (see the amendment below).
 
 ## Context
 
@@ -53,3 +54,7 @@ Maintainer decision (M16 triage, 2026-11-02, recorded on #507): add `reviewer_lo
 ## References
 
 - Issue #507; `.agents/skills/agent-delivery/SKILL.md` Section 3; `.claude/agents/reviewer.md` steps 4 and Re-review After a Verdict; `scripts/install.sh`; `scripts/install_migrations.json`.
+
+## Amendment: The Validation Names the Test File as It Is (2026-12-22, issues #1614, #1456)
+
+Sprint 80 split the installer tests by subject (#1354, PR #1450), and the update-report cases moved to `tests/test_install_report.py` (`UpdateReportTest`). The second Validation item reads with that path: `tests/test_install_report.py` (`UpdateReportTest`), not `tests/test_install_update.py`, checks that an update of a 0.22.0 project lacking the key reports `reviewer_local_gates = true` with this record and writes it. The decision is unchanged.

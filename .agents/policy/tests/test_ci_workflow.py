@@ -174,9 +174,10 @@ def runner_files(root):
 
 
 RUNS_ON = re.compile(r"^\s*runs-on:(.*)$")
-# The one form a job's runs-on takes: a repository variable, else ubuntu-latest.
+# The one form a job's runs-on takes: one or more repository variables, the first one set
+# winning, else ubuntu-latest (#1329: Runner Image Tools reads its own variable first).
 VARIABLE_RUNNER = re.compile(
-    r"""^\$\{\{ fromJSON\(vars\.([A-Z][A-Z0-9_]*) \|\| '("ubuntu-latest")'\) \}\}$""")
+    r"""^\$\{\{ fromJSON\(((?:vars\.[A-Z][A-Z0-9_]* \|\| )+)'("ubuntu-latest")'\) \}\}$""")
 TEMPLATE_CI = WORKFLOWS / "template-ci.yml"
 
 
@@ -188,7 +189,10 @@ def resolve_runner(value, variables):
     match = VARIABLE_RUNNER.match(value.strip())
     if match is None:
         raise ValueError(f"not a variable runner: {value!r}")
-    return json.loads(variables.get(match.group(1)) or match.group(2))
+    for name in re.findall(r"vars\.([A-Z][A-Z0-9_]*)", match.group(1)):
+        if variables.get(name):
+            return json.loads(variables[name])
+    return json.loads(match.group(2))
 
 
 def light_runner(variable):
@@ -216,8 +220,10 @@ class LightJobRunnerTest(unittest.TestCase):
         self.assertIn(light_runner("CI_RUNS_ON"), self.job_lines(WORKFLOW, "quality-gate"))
 
     @unittest.skipUnless(TEMPLATE_CI.exists(), "project has no template-ci.yml")
-    def test_template_integrity_runs_on_ci_runs_on(self):
-        self.assertIn(light_runner("CI_RUNS_ON"), self.job_lines(TEMPLATE_CI, "validate-template"))
+    def test_the_template_integrity_check_runs_on_ci_light_runs_on(self):
+        # It only reads the other jobs' results (#1613 AC5).
+        self.assertIn(light_runner("CI_LIGHT_RUNS_ON"),
+                      self.job_lines(TEMPLATE_CI, "validate-template"))
 
     @unittest.skipUnless(TEMPLATE_CI.exists(), "project has no template-ci.yml")
     def test_template_integrity_sets_up_python_only_on_hosted_runners(self):
@@ -227,7 +233,7 @@ class LightJobRunnerTest(unittest.TestCase):
 
     def test_the_gate_resolves_the_variable_then_ubuntu_latest(self):
         jobs = [(WORKFLOW, "quality-gate")]
-        jobs += [(TEMPLATE_CI, "validate-template")] if TEMPLATE_CI.exists() else []
+        jobs += [(TEMPLATE_CI, "static")] if TEMPLATE_CI.exists() else []
         cases = (({}, "ubuntu-latest"), ({"CI_RUNS_ON": ""}, "ubuntu-latest"),
                  ({"CI_RUNS_ON": '"self-hosted"'}, "self-hosted"),
                  ({"CI_RUNS_ON": '["self-hosted", "gpu"]'}, ["self-hosted", "gpu"]),
@@ -830,7 +836,8 @@ def job_steps(job_text):
 
 @unittest.skipUnless(TEMPLATE_CI.exists(), "project has no template-ci.yml")
 class TemplateIntegrityJobsTest(unittest.TestCase):
-    """The template tests run as parallel parts, and one check still reports the whole result (#658)."""
+    """The template tests run in one job through the parallel runner, and one check still
+    reports the whole result (#658, #1613)."""
 
     CHECK = "Template Validation & Integrity"
     STATIC_STEPS = ("Validate Skill Frontmatter Integrity", "Validate Runtime Neutrality of Shared Layer",
@@ -847,14 +854,43 @@ class TemplateIntegrityJobsTest(unittest.TestCase):
         self.assertEqual(sorted(self.jobs),
                          ["runner-image", "static", "template-tests", "validate-template"])
 
-    def test_the_parts_are_a_matrix_of_the_gate_parts_that_never_stops_early(self):
+    def test_the_template_tests_run_in_one_job_through_the_runner(self):
+        # #1613 AC2: one job instead of a matrix of the parts, every module of tests/ in its own
+        # process through scripts/run_tests.py, so a push takes five fewer runner slots.
         job = self.jobs["template-tests"]
-        self.assertIn("      fail-fast: false\n", job)
-        listed = re.findall(r"^          - '([^']+)'$", job, re.MULTILINE)
-        self.assertEqual(tuple(listed), gate_parts())
-        # The pattern reaches the shell as data, and each job runs exactly its part.
-        self.assertIn("PART: ${{ matrix.part }}", job)
-        self.assertIn('run: python3 -m unittest discover -s tests -p "$PART"', job)
+        self.assertNotIn("strategy:", job)
+        self.assertNotIn("matrix", job)
+        self.assertNotIn("unittest discover", job)
+        runs = re.findall(r"^        run: (.*)$", job, re.MULTILINE)
+        self.assertIn("python3 scripts/run_tests.py -s tests", runs)
+        self.assertEqual([run for run in runs if "run_tests" in run],
+                         ["python3 scripts/run_tests.py -s tests"])
+        # The parts stay for the local gate (tests/test_gate_parts.py); CI no longer names them.
+        for pattern in gate_parts():
+            with self.subTest(part=pattern):
+                self.assertNotIn(f"'{pattern}'", job)
+
+    MAKE_STEP = "Check make for the Modules That Run It"
+
+    def test_make_is_checked_only_for_the_modules_that_run_it(self):
+        # #1613 AC2: the job's tool step checks no make; a step of its own does, for the modules
+        # its hashFiles pattern names, which are exactly the tests/ modules that run make.
+        job = self.jobs["template-tests"]
+        steps = job_steps(job)
+        names = [name for name, _ in steps]
+        self.assertIn(self.MAKE_STEP, names)
+        self.assertLess(names.index("Check CI Tools"), names.index(self.MAKE_STEP))
+        self.assertLess(names.index(self.MAKE_STEP), names.index("Template Tests"))
+        step = dict(steps)[self.MAKE_STEP]
+        self.assertIn("run: scripts/ci_tools.sh make\n", step)
+        pattern = re.search(r"^        if: hashFiles\('tests/([^']+)'\) != ''$", step, re.MULTILINE)
+        self.assertIsNotNone(pattern, "the make step names its modules in a hashFiles condition")
+        tests_dir = ROOT / "tests"
+        modules = sorted(path.name for path in tests_dir.glob("test*.py"))
+        run_make = [name for name in modules
+                    if 'shutil.which("make")' in (tests_dir / name).read_text()]
+        self.assertTrue(run_make)
+        self.assertEqual(sorted(path.name for path in tests_dir.glob(pattern.group(1))), run_make)
 
     def test_the_static_job_runs_every_other_check(self):
         job = self.jobs["static"]
@@ -876,34 +912,59 @@ class TemplateIntegrityJobsTest(unittest.TestCase):
         self.assertEqual(sum(f"name: {self.CHECK}" in text for text in self.jobs.values()), 1)
 
     def test_the_check_passes_only_when_every_job_succeeded(self):
+        # Or, on a PR the push run of the same commit gates (#1613 AC3), when every job was
+        # skipped: the check still reports, and passes.
         script = job_step(self.jobs["validate-template"], "Require Every Job").split("run: |\n", 1)[1]
         script = textwrap.dedent(script)
         outcomes = ("success", "failure", "cancelled", "skipped", "")
-        for static in outcomes:
-            for parts in outcomes:
-                for image in outcomes:
-                    with self.subTest(static=static, parts=parts, image=image):
-                        env = dict(os.environ, STATIC_RESULT=static, PARTS_RESULT=parts,
-                                   IMAGE_RESULT=image)
-                        run = subprocess.run(["bash", "-e", "-c", script], env=env,
-                                             capture_output=True, text=True, check=False)
-                        expected = 0 if (static, parts, image) == ("success",) * 3 else 1
-                        self.assertEqual(run.returncode, expected, run.stdout + run.stderr)
+        for gated in ("false", "true", ""):
+            for static in outcomes:
+                for parts in outcomes:
+                    for image in outcomes:
+                        with self.subTest(gated=gated, static=static, parts=parts, image=image):
+                            env = dict(os.environ, STATIC_RESULT=static, PARTS_RESULT=parts,
+                                       IMAGE_RESULT=image, PUSH_RUN_GATES=gated)
+                            run = subprocess.run(["bash", "-e", "-c", script], env=env,
+                                                 capture_output=True, text=True, check=False)
+                            results = (static, parts, image)
+                            expected = 0 if results == ("success",) * 3 or (
+                                gated == "true" and results == ("skipped",) * 3) else 1
+                            self.assertEqual(run.returncode, expected, run.stdout + run.stderr)
         step = job_step(self.jobs["validate-template"], "Require Every Job")
         self.assertIn("STATIC_RESULT: ${{ needs.static.result }}", step)
         self.assertIn("PARTS_RESULT: ${{ needs.template-tests.result }}", step)
         self.assertIn("IMAGE_RESULT: ${{ needs.runner-image.result }}", step)
 
-    def test_every_job_runs_on_ci_runs_on_and_sets_up_python_only_on_hosted_runners(self):
+    # Each job's runner (#1613 AC4 and AC5): the check only reads results, on the light runner;
+    # Runner Image Tools reads its own variable first (#1329).
+    JOB_RUNNERS = {
+        "static": light_runner("CI_RUNS_ON"),
+        "template-tests": light_runner("CI_RUNS_ON"),
+        "runner-image": "    runs-on: ${{ fromJSON(vars.RUNNER_IMAGE_RUNS_ON || vars.CI_RUNS_ON"
+                        " || '\"ubuntu-latest\"') }}",
+        "validate-template": light_runner("CI_LIGHT_RUNS_ON"),
+    }
+
+    def test_each_job_runs_on_its_variable_and_sets_up_python_only_on_hosted_runners(self):
+        self.assertEqual(sorted(self.JOB_RUNNERS), sorted(self.jobs))
         for job, text in self.jobs.items():
             with self.subTest(job=job):
-                self.assertIn(light_runner("CI_RUNS_ON") + "\n", "\n" + text)
+                runners = re.findall(r"^    runs-on: .*$", text, re.MULTILINE)
+                self.assertEqual(runners, [self.JOB_RUNNERS[job]])
                 for step in text.split("uses: actions/setup-python@")[:-1]:
                     self.assertIn("if: runner.environment == 'github-hosted'", step[-200:])
 
+    def test_every_job_sets_a_timeout(self):
+        # #1613 AC5: a hung job ends at its own bound, not at GitHub's six hours.
+        for job, text in self.jobs.items():
+            with self.subTest(job=job):
+                timeouts = re.findall(r"^    timeout-minutes: (\d+)$", text, re.MULTILINE)
+                self.assertEqual(len(timeouts), 1, f"{job} sets no literal timeout-minutes")
+                self.assertTrue(1 <= int(timeouts[0]) <= 60, timeouts[0])
+
     # The tools each job runs, checked (and on a self-hosted runner installed) by
-    # scripts/ci_tools.sh before any step uses them (#673).
-    JOB_TOOLS = {"static": "python3 git", "template-tests": "make python3 git"}
+    # scripts/ci_tools.sh before any step uses them (#673); make only in its own step (#1613).
+    JOB_TOOLS = {"static": "python3 git", "template-tests": "python3 git"}
 
     def test_each_job_checks_its_tools_before_any_step_runs_them(self):
         for job, tools in self.JOB_TOOLS.items():
@@ -950,38 +1011,160 @@ class TemplateIntegrityJobsTest(unittest.TestCase):
         self.assertRegex(step, r"TEST_TARGET=\$\(mktemp -d\)\n\s*trap 'rm -rf \"\$TEST_TARGET\"' EXIT\n")
         self.assertNotIn('rm -rf "$TEST_TARGET"', step.split("trap 'rm -rf \"$TEST_TARGET\"' EXIT", 1)[1])
 
-    def test_the_installed_policy_suite_removes_target_on_failure_without_swallowing_error(self):
-        # Given a failing part in the installed suite, the step still fails and its temporary
-        # install directory is removed on exit (#1056).
+    def test_the_installed_policy_suite_runs_in_one_command_through_the_runner(self):
+        # #1613 AC1: the fresh install's own scripts/run_tests.py runs its whole suite in one
+        # command, its modules in parallel, instead of a loop over the parts.
+        step = job_step(self.jobs["static"], "Installed Policy Suite")
+        script = step.split("run: |\n", 1)[1]
+        self.assertEqual(re.findall(r"python3 scripts/run_tests\.py[^\n;]*", script),
+                         ["python3 scripts/run_tests.py -s .agents/policy/tests"])
+        self.assertLess(script.index('cd "$TEST_TARGET"'), script.index("scripts/run_tests.py"))
+        for loop in ("test_suite_parts", "PARTS", "while ", "unittest discover"):
+            with self.subTest(gone=loop):
+                self.assertNotIn(loop, script)
+
+    def install_fake(self, root, body):
+        """A scripts/install.sh that writes a policy suite of one module and the real runner."""
+        (root / "scripts").mkdir()
+        installer = root / "scripts" / "install.sh"
+        installer.write_text(f"""#!/bin/sh
+target="$3"
+mkdir -p "$target/.agents/policy/tests" "$target/scripts"
+cp "{ROOT / 'scripts' / 'run_tests.py'}" "$target/scripts/run_tests.py"
+cat << "EOF" > "$target/.agents/policy/tests/test_one.py"
+import unittest
+class T(unittest.TestCase):
+    def test_one(self):
+        {body}
+EOF
+""")
+        installer.chmod(0o755)
+
+    def run_installed_suite(self, body):
         step = job_step(self.jobs["static"], "Installed Policy Suite")
         script = textwrap.dedent(step.split("run: |\n", 1)[1])
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             target_parent = root / "targets"
             target_parent.mkdir()
-            (root / "scripts").mkdir()
-            installer = root / "scripts" / "install.sh"
-            installer.write_text("""#!/bin/sh
-target="$3"
-mkdir -p "$target/.agents/policy/tests"
-cat << "EOF" > "$target/.agents/policy/tests/test_suite_parts.py"
-PARTS = ["test_fail.py"]
-EOF
-cat << "EOF" > "$target/.agents/policy/tests/test_fail.py"
-import unittest
-class T(unittest.TestCase):
-    def test_fail(self):
-        self.fail("intentional failure")
-EOF
-""")
-            installer.chmod(0o755)
+            self.install_fake(root, body)
             run = subprocess.run(["bash", "-e", "-c", script], cwd=str(root),
                                  env=dict(os.environ, TMPDIR=str(target_parent)),
                                  capture_output=True, text=True, check=False)
-            self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
             self.assertEqual(list(target_parent.iterdir()), [],
-                             "temporary install directory was not removed on failure exit")
-            self.assertIn("Error: the policy suite failed in a fresh install", run.stdout)
+                             "temporary install directory was not removed on exit")
+            return run
+
+    def test_the_installed_policy_suite_removes_target_on_failure_without_swallowing_error(self):
+        # Given a failing module in the installed suite, the step still fails and its temporary
+        # install directory is removed on exit (#1056).
+        run = self.run_installed_suite('self.fail("intentional failure")')
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertIn("Error: the policy suite failed in a fresh install", run.stdout)
+        self.assertIn("intentional failure", run.stdout + run.stderr)
+
+    def test_the_installed_policy_suite_passes_when_every_module_passed(self):
+        run = self.run_installed_suite("pass")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertNotIn("Error:", run.stdout)
+
+
+# The skip condition of Template Integrity's test jobs (#1613 AC3): the form of ci.yml's tested
+# live on #542 (template ADR 0055), with the branches of this workflow's push filter.
+TEMPLATE_SKIP_CONDITION = (
+    "github.event_name != 'pull_request' || "
+    "github.event.pull_request.head.repo.full_name != github.repository || "
+    "!(github.head_ref == 'main' || github.head_ref == 'dev')"
+)
+TEMPLATE_TEST_JOBS = ("static", "template-tests", "runner-image")
+
+
+def job_conditions(text):
+    """Each job's `if: >-` condition on one line, by job id, for the jobs that have one."""
+    found = {}
+    for name, job in workflow_jobs(text).items():
+        match = re.search(r"^    if: >-\n((?:      .*\n)+)", job, re.MULTILINE)
+        if match is not None:
+            found[name] = " ".join(match.group(1).split())
+    return found
+
+
+def template_drift(text):
+    """What keeps a PR the test jobs skip from having a push run: a `push` key other than
+    `branches`, jobs with different conditions, or branches only one side names."""
+    keys = push_keys(text)
+    if keys != ["branches"]:
+        return [f"push holds {keys}, not only branches"]
+    conditions = set(job_conditions(text).values())
+    if len(conditions) != 1:
+        return [f"the jobs hold {len(conditions)} conditions, not one"]
+    return sorted(set(trigger_branches(text, "push")) ^ set(skipped_heads(conditions.pop())))
+
+
+@unittest.skipUnless(TEMPLATE_CI.exists(), "project has no template-ci.yml")
+class TemplateIntegrityOneRunPerCommitTest(unittest.TestCase):
+    """#1613 AC3: a PR whose head branch is in the push filter takes its result from the push
+    run of the same commit, as ci.yml does (template ADR 0055); the check still reports."""
+
+    def setUp(self):
+        self.text = TEMPLATE_CI.read_text()
+
+    def test_every_test_job_carries_the_one_condition(self):
+        self.assertEqual(job_conditions(self.text),
+                         {job: TEMPLATE_SKIP_CONDITION for job in TEMPLATE_TEST_JOBS})
+
+    def test_the_push_filter_and_the_skip_condition_name_the_same_branches(self):
+        self.assertEqual(trigger_branches(self.text, "push"), ["main", "dev"])
+        self.assertEqual(template_drift(self.text), [])
+
+    def test_a_change_to_either_side_alone_is_drift(self):
+        filter_line = "    branches: [main, dev]\n"
+        # (old, new, how many to replace: -1 for every one).
+        mutations = {
+            "filter loses a branch": (filter_line, "    branches: [main]\n", 1),
+            "filter gains a branch": (filter_line,
+                                      "    branches: [main, dev, 'feat/sprint-**']\n", 1),
+            "push gains paths": (filter_line, f"{filter_line}    paths: ['src/**']\n", 1),
+            "condition loses a branch": ("!(github.head_ref == 'main' || github.head_ref == 'dev')",
+                                         "!(github.head_ref == 'main')", -1),
+            "condition gains a branch": ("github.head_ref == 'dev')",
+                                         "github.head_ref == 'dev' || github.head_ref == 'rc')",
+                                         -1),
+            "one job's condition differs": ("github.head_ref == 'dev')\n",
+                                            "github.head_ref == 'rc')\n", 1),
+        }
+        for name, (old, new, count) in mutations.items():
+            with self.subTest(mutation=name):
+                self.assertIn(old, self.text)
+                self.assertNotEqual(template_drift(self.text.replace(old, new, count)), [])
+
+    def test_a_pull_request_from_main_or_dev_skips_the_test_jobs(self):
+        for head in ("main", "dev"):
+            with self.subTest(head=head):
+                self.assertFalse(settings_runs(TEMPLATE_SKIP_CONDITION, "pull_request", head))
+
+    def test_every_other_pull_request_and_every_push_runs_them(self):
+        # A sprint branch is not in this push filter: its PR into dev runs the jobs.
+        for head in ("ci/ticket-92.4-parallel-template-integrity", "feat/sprint-92-fast-gates",
+                     "docs/sprint-92-changelog", "hotfix/0.35.1-fix", "proto/demo"):
+            with self.subTest(head=head):
+                self.assertTrue(settings_runs(TEMPLATE_SKIP_CONDITION, "pull_request", head))
+        for head in ("main", "dev"):
+            with self.subTest(fork=head):
+                self.assertTrue(settings_runs(TEMPLATE_SKIP_CONDITION, "pull_request", head,
+                                              "fork/repo"))
+        self.assertTrue(settings_runs(TEMPLATE_SKIP_CONDITION, "push"))
+
+    def test_the_check_still_runs_and_knows_when_the_push_run_gates_the_commit(self):
+        job = workflow_jobs(self.text)["validate-template"]
+        self.assertNotIn("    if: >-\n", job)
+        self.assertIn("    if: always()\n", job)
+        step = job_step(job, "Require Every Job")
+        match = re.search(r"^          PUSH_RUN_GATES: >-\n((?:            .*\n)+)", step,
+                          re.MULTILINE)
+        self.assertIsNotNone(match, "no PUSH_RUN_GATES mapping in the check's step")
+        self.assertEqual(" ".join(match.group(1).split()),
+                         f"${{{{ !({TEMPLATE_SKIP_CONDITION}) }}}}")
 
 
 @unittest.skipUnless(TEMPLATE_CI.exists(), "project has no template-ci.yml")
@@ -1013,7 +1196,9 @@ class RunnerImageJobTest(unittest.TestCase):
         self.assertIn("To bump it", head)
         # The comment above the job says where arm64 is covered.
         above = TEMPLATE_CI.read_text().split("\n  runner-image:\n", 1)[0].rsplit("\n\n", 1)[1]
-        self.assertIn("arm64 is covered whenever CI_RUNS_ON points at an arm64 paddock", above)
+        self.assertIn("arm64 is covered whenever the job's runner points at an arm64 paddock",
+                      above)
+        self.assertIn("RUNNER_IMAGE_RUNS_ON, else CI_RUNS_ON", above)
         self.assertIn("runs both cases directly", above)
 
     def test_a_runner_without_a_docker_daemon_fails_with_a_message(self):
@@ -1159,10 +1344,208 @@ class RunnerImageJobTest(unittest.TestCase):
         self.assertTrue(script.startswith("/tmp/ci-tools."), script)
         self.assertTrue(script.endswith("/ci_tools.sh"), script)
 
+    def test_the_runner_is_its_own_variable_then_ci_runs_on_then_ubuntu_latest(self):
+        # #1329 scope 1, #1613 AC4: nothing changes until RUNNER_IMAGE_RUNS_ON is set.
+        line = next(line for line in self.job.splitlines() if line.startswith("    runs-on:"))
+        value = line.split(":", 1)[1]
+        cases = (({}, "ubuntu-latest"), ({"CI_RUNS_ON": '"self-hosted"'}, "self-hosted"),
+                 ({"RUNNER_IMAGE_RUNS_ON": "", "CI_RUNS_ON": '["a"]'}, ["a"]),
+                 ({"RUNNER_IMAGE_RUNS_ON": '["self-hosted", "linux"]', "CI_RUNS_ON": '["a"]'},
+                  ["self-hosted", "linux"]),
+                 ({"RUNNER_IMAGE_RUNS_ON": '"linux"'}, "linux"))
+        for variables, expected in cases:
+            with self.subTest(variables=variables):
+                self.assertEqual(resolve_runner(value, variables), expected)
+
+    DECIDE = "Decide Whether the Image Tools Run"
+    BASE_SHA = "1" * 40
+
+    def decide(self, base, fetch="exit 0", diff="", diff_status=0):
+        """Run the decide step with a fake git; return the run, its outputs, and its summary."""
+        log = tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False)
+        log.write(diff)
+        log.close()
+        self.addCleanup(os.unlink, log.name)
+        git = (f'case "$1" in\n  fetch) {fetch} ;;\n'
+               f'  diff) cat "{log.name}"; exit {diff_status} ;;\n  *) exit 3 ;;\nesac')
+        with tempfile.NamedTemporaryFile("r", suffix=".md", delete=False) as summary:
+            self.addCleanup(os.unlink, summary.name)
+        run, output = self.run_step(self.DECIDE, {"git": git},
+                                    env={"BASE": base, "GITHUB_STEP_SUMMARY": summary.name})
+        return run, output, Path(summary.name).read_text()
+
+    def test_the_job_checks_out_then_decides_before_any_other_step(self):
+        names = [name for name, _ in job_steps(self.job)]
+        self.assertEqual(names[:2], ["Checkout Repository", self.DECIDE])
+        step = job_step(self.job, self.DECIDE)
+        self.assertIn("      id: changed\n", step)
+        self.assertNotIn("if:", step)
+        # The PR's base, else the push's before-commit (#1613 AC4).
+        self.assertIn(
+            "BASE: ${{ github.event.pull_request.base.sha || github.event.before }}", step)
+        for name, text in job_steps(self.job)[2:]:
+            with self.subTest(step=name):
+                self.assertRegex(text, r"(?m)^        if: .*steps\.changed\.outputs\.run == 'true'")
+
+    def test_a_change_to_the_script_or_the_workflow_runs_the_job(self):
+        for changed in ("scripts/ci_tools.sh", ".github/workflows/template-ci.yml"):
+            with self.subTest(changed=changed):
+                run, output, summary = self.decide(self.BASE_SHA,
+                                                   diff=f"README.md\n{changed}\ntests/x.py\n")
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertEqual(output, "run=true\n")
+                self.assertEqual(summary, "")
+
+    def test_any_other_change_skips_the_job_with_a_summary_row(self):
+        run, output, summary = self.decide(
+            self.BASE_SHA, diff="README.md\nscripts/ci_tools.sh.bak\n.github/workflows/ci.yml\n")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(output, "run=false\n")
+        self.assertRegex(summary, r"(?m)^\| Runner Image Tools \| not run: .+\|$")
+        self.assertIn(self.BASE_SHA, summary)
+
+    def test_a_diff_it_cannot_compute_runs_the_job(self):
+        # Fail closed: no base (a new branch's push), a base it cannot fetch, a failed diff.
+        cases = {"no base": ("", "exit 0", 0), "a new branch": ("0" * 40, "exit 0", 0),
+                 "fetch fails": (self.BASE_SHA, "exit 128", 0),
+                 "diff fails": (self.BASE_SHA, "exit 0", 128)}
+        for name, (base, fetch, diff_status) in cases.items():
+            with self.subTest(case=name):
+                run, output, summary = self.decide(base, fetch=fetch, diff="README.md\n",
+                                                   diff_status=diff_status)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertEqual(output, "run=true\n")
+                self.assertIn("::notice::", run.stdout)
+                self.assertEqual(summary, "")
+
     def test_the_self_hosted_install_case_installs_and_runs_the_tool(self):
         step = job_step(self.job, "Install the Tool on This Runner")
         self.assertIn('RUNNER_ENVIRONMENT=self-hosted scripts/ci_tools.sh "$TOOL"', step)
         self.assertIn('"$TOOL" --version', step)
+
+
+INSTALL_DECIDE = "Decide Whether the Install Tests Run"
+INSTALL_STEPS = ("Validate Installer Lifecycle (Fresh Install → Update)", "Installed Policy Suite")
+
+
+@unittest.skipUnless(TEMPLATE_CI.exists(), "project has no template-ci.yml")
+@unittest.skipIf(shutil.which("bash") is None or shutil.which("git") is None,
+                 "bash and git are required to run the CI step")
+class InstallTestsSkipTest(unittest.TestCase):
+    """#1619 AC4: the static job skips its install tests on a pull request that changes no path
+    the installer or its tests read, and runs them on every other or doubtful run; the job,
+    and so Template Validation & Integrity, still reports."""
+
+    def setUp(self):
+        self.job = workflow_jobs(TEMPLATE_CI.read_text())["static"]
+        self.step = job_step(self.job, INSTALL_DECIDE)
+
+    def paths(self):
+        lines = [line.strip() for line in self.step.splitlines()
+                 if line.strip().startswith("INSTALL_PATHS:")]
+        self.assertEqual(len(lines), 1, self.step)
+        return lines[0].split(":", 1)[1].strip()
+
+    def decide(self, changed=(), event="pull_request", ref="refs/pull/1/merge", base="base",
+               renamed=None, paths=None):
+        """Run the step on a scratch repository whose head changes `changed`; (its outputs,
+        its summary, its log)."""
+        script = textwrap.dedent(self.step.split("run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = clean_environment()
+
+            def git(*args):
+                return subprocess.run(["git", *args], cwd=root, env=env, check=True,
+                                      capture_output=True, text=True).stdout.strip()
+
+            def write(path, text):
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text)
+
+            write("README.md", "base\n")
+            write("scripts/install.sh", "base\n")
+            git("init", "-q")
+            git("add", "--all")
+            git("commit", "-q", "-m", "base")
+            base_sha = git("rev-parse", "HEAD")
+            for path in changed:
+                write(path, "changed\n")
+            if renamed:
+                (root / renamed[1]).parent.mkdir(parents=True, exist_ok=True)
+                git("mv", *renamed)
+            git("add", "--all")
+            git("commit", "-q", "--allow-empty", "-m", "head")
+            output, summary = root / "github_output", root / "summary.md"
+            output.write_text("")
+            summary.write_text("")
+            env.update(EVENT_NAME=event, EVENT_REF=ref, GITHUB_OUTPUT=str(output),
+                       GITHUB_STEP_SUMMARY=str(summary),
+                       INSTALL_PATHS=self.paths() if paths is None else paths,
+                       BASE={"base": base_sha, "none": "", "zero": "0" * 40,
+                             "unknown": "1" * 40}[base])
+            run = subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=root, env=env,
+                                 capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            return output.read_text(), summary.read_text(), run.stdout + run.stderr
+
+    def test_the_step_decides_before_the_install_tests_which_follow_it(self):
+        names = [name for name, _ in job_steps(self.job)]
+        self.assertIn("      id: install\n", self.step)
+        self.assertNotIn("if:", self.step)
+        for line in ("EVENT_NAME: ${{ github.event_name }}", "EVENT_REF: ${{ github.ref }}",
+                     "BASE: ${{ github.event.pull_request.base.sha || github.event.before }}"):
+            self.assertIn(line, self.step)
+        for name in INSTALL_STEPS:
+            with self.subTest(step=name):
+                self.assertLess(names.index(INSTALL_DECIDE), names.index(name))
+                self.assertIn("        if: steps.install.outputs.run == 'true'\n",
+                              job_step(self.job, name))
+
+    def test_the_list_names_every_path_the_installer_or_its_tests_read(self):
+        self.assertEqual(self.paths().split(),
+                         [".agents/", ".claude/", ".github/", ".grok/", ".neo/", "components/",
+                          "scripts/", "tests/", "AGENTS.md", "CLAUDE.md", "GEMINI.md",
+                          "VERSION"])
+        self.assertIn('"${paths[@]}"', self.step)
+
+    def test_a_change_the_installer_reads_runs_the_install_tests(self):
+        for path in (".agents/policy/policy.py", ".claude/settings.json", ".github/x.yml",
+                     ".grok/rules/x.md", ".neo/config.toml", "components/x/y.md",
+                     "scripts/install.sh", "tests/test_x.py", "AGENTS.md", "CLAUDE.md",
+                     "GEMINI.md", "VERSION"):
+            with self.subTest(path=path):
+                output, summary, log = self.decide(["README.md", path])
+                self.assertEqual(output, "run=true\n", log)
+                self.assertEqual(summary, "")
+        output, _, log = self.decide(renamed=("scripts/install.sh", "docs/install.sh"))
+        self.assertEqual(output, "run=true\n", log)
+
+    def test_a_change_it_does_not_read_skips_them_with_a_summary_row(self):
+        output, summary, log = self.decide(["README.md", "CHANGELOG.md", "LICENSE",
+                                            "docs/AGENTS.md", "docs/scripts/x.md"])
+        self.assertEqual(output, "run=false\n", log)
+        self.assertRegex(summary, r"(?m)^\| Install Tests \| not run: .+#1619.* \|$")
+        self.assertIn("::notice::", log)
+
+    def test_a_change_it_cannot_list_or_a_push_to_dev_or_main_runs_them(self):
+        cases = (("pull_request", "refs/pull/1/merge", "none"),
+                 ("pull_request", "refs/pull/1/merge", "zero"),
+                 ("pull_request", "refs/pull/1/merge", "unknown"),
+                 ("push", "refs/heads/dev", "base"), ("push", "refs/heads/main", "base"),
+                 ("workflow_dispatch", "refs/heads/dev", "base"))
+        for event, ref, base in cases:
+            with self.subTest(event=event, ref=ref, base=base):
+                output, summary, log = self.decide(["README.md"], event=event, ref=ref,
+                                                   base=base)
+                self.assertEqual(output, "run=true\n", log)
+                self.assertEqual(summary, "")
+
+    def test_without_the_path_list_every_change_runs_them(self):
+        for paths in ("", " "):
+            with self.subTest(paths=paths):
+                output, _, log = self.decide(["README.md"], paths=paths)
+                self.assertEqual(output, "run=true\n", log)
 
 
 @unittest.skipUnless(WORKFLOW.exists(), "project has no .github/workflows/ci.yml")
@@ -1181,10 +1564,9 @@ class SprintTipTest(unittest.TestCase):
 
     def test_a_newer_push_cancels_the_superseded_run_of_its_sprint_branch(self):
         text = WORKFLOW.read_text()
-        # One group per PR, or per branch for a push, so only runs of the same branch compete.
-        self.assertIn(
-            "  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}",
-            text)
+        # One group per PR, or per branch for a push, so only runs of the same branch compete;
+        # a merge check of a PR has a group of its own (#1621, MergeCheckDispatchTest).
+        self.assertIn(MERGE_GROUP, text)
         # PR runs cancel as before; sprint-branch pushes cancel too; main and dev never do.
         self.assertIn(
             "  cancel-in-progress: ${{ github.event_name == 'pull_request' || "
@@ -1449,7 +1831,75 @@ class CoverageThresholdCheckTest(unittest.TestCase):
         self.assertIn("::warning::", self.run_gate("make coverage"))
 
 
+GATE_3 = "Gate 3 — Unit & Integration Tests"
+
+
+@unittest.skipUnless(WORKFLOW.exists(), "project has no .github/workflows/ci.yml")
+@unittest.skipIf(shutil.which("bash") is None, "bash is required to run the CI step")
+class TestsRunOnceTest(unittest.TestCase):
+    """Gate 3 leaves the project's tests to Gate 4 when coverage_command runs them too, unless
+    coverage_runs_tests is false (#1612)."""
+
+    def run_gate(self, config):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".agents").mkdir()
+            (root / ".agents" / "config.json").write_text(json.dumps(config))
+            summary = root / "summary.md"
+            summary.write_text("")
+            env = {**os.environ, "GITHUB_STEP_SUMMARY": str(summary)}
+            result = subprocess.run(["bash", "-eo", "pipefail", "-c", step_script(GATE_3)],
+                                    cwd=root, env=env, capture_output=True, text=True,
+                                    check=False)
+            output = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 0, output)
+            row = next(line for line in summary.read_text().splitlines()
+                       if line.startswith("| Automated Tests |"))
+            return (root / "tests-ran").exists(), row, output
+
+    def test_gate_4_runs_the_tests_when_both_commands_are_set(self):
+        # AC2: absent (or null) means true; the summary row names Gate 4 as the test run.
+        both = {"test_command": "touch tests-ran", "coverage_command": "pytest --cov"}
+        for config in (both, {**both, "coverage_runs_tests": True},
+                       {**both, "coverage_runs_tests": None}):
+            with self.subTest(config=config):
+                ran, row, output = self.run_gate(config)
+                self.assertFalse(ran, output)
+                self.assertIn("| Skipped |", row)
+                self.assertIn("Gate 4", row)
+                self.assertIn("coverage_runs_tests", row)
+
+    def test_false_runs_both_as_before(self):
+        ran, row, output = self.run_gate({"test_command": "touch tests-ran",
+                                          "coverage_command": "pytest --cov",
+                                          "coverage_runs_tests": False})
+        self.assertTrue(ran, output)
+        self.assertIn("| Automated Tests | Passed |", row)
+
+    def test_without_a_coverage_command_gate_3_runs_the_tests(self):
+        for coverage in (None, "", "{{COVERAGE_COMMAND}}"):
+            with self.subTest(coverage=coverage):
+                config = {"test_command": "touch tests-ran"}
+                if coverage is not None:
+                    config["coverage_command"] = coverage
+                ran, row, output = self.run_gate(config)
+                self.assertTrue(ran, output)
+                self.assertIn("| Automated Tests | Passed |", row)
+
+    def test_a_value_that_is_not_true_or_false_runs_both_with_a_warning(self):
+        # A doubtful switch never drops a test run.
+        for value in ("false", 0, "yes"):
+            with self.subTest(value=value):
+                ran, row, output = self.run_gate({"test_command": "touch tests-ran",
+                                                  "coverage_command": "pytest --cov",
+                                                  "coverage_runs_tests": value})
+                self.assertTrue(ran, output)
+                self.assertIn("::warning::coverage_runs_tests", output)
+
+
 GATE_1B = "Gate 1b — Agent Policy & Skill Mirror"
+# The parallel test runner the gate and the starter `make test` call (#1612).
+RUN_TESTS = ROOT / "scripts" / "run_tests.py"
 # A test module that leaves a file behind, so a test sees which discovery ran.
 PROBE_TEST = ("import unittest\n\n\n"
               "class ProbeTest(unittest.TestCase):\n"
@@ -1473,12 +1923,18 @@ def clean_environment():
 @unittest.skipIf(shutil.which("bash") is None or shutil.which("git") is None,
                  "bash and git are required to run the CI step")
 class PolicySuiteSkipTest(unittest.TestCase):
-    """Gate 1b skips the policy suite only for a pull request whose every changed path matches
-    a product glob the project declares and none is an input of the suite; every other or
-    doubtful run runs it, and a run tells later steps through GITHUB_ENV (#987)."""
+    """Gate 1b skips the policy suite for a pull request whose every changed path matches a
+    product glob the project declares and none is an input of the suite (#987), and, when the
+    project declares no `policy_skip_paths`, for a change whose every path is outside the
+    governance paths (#1619); every other or doubtful run runs it, and a run tells later steps
+    through GITHUB_ENV."""
 
     def run_gate(self, changed, config, event="pull_request", base="base", renamed=None,
-                 succeeds=True):
+                 succeeds=True, ref="refs/heads/feat/sprint-1-x", template=False):
+        """Run Gate 1b on a scratch repository whose head changes `changed`. `base` names the
+        event's base: the base commit, none, all zeros (a new branch's push), or a commit the
+        history lacks and no remote serves (a shallow history that misses it). `template` adds
+        template-ci.yml, which marks the template repository."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             env = clean_environment()
@@ -1495,9 +1951,12 @@ class PolicySuiteSkipTest(unittest.TestCase):
             write(".github/scripts/tests/test_probe.py", PROBE_TEST.format(marker="component-ran"))
             write("scripts/sync-claude-skills.sh", "#!/bin/sh\necho mirror checked\n")
             (root / "scripts" / "sync-claude-skills.sh").chmod(0o755)
+            write("scripts/run_tests.py", RUN_TESTS.read_text())
             write(".agents/config.json",
                   config if isinstance(config, str) else json.dumps(config))
             write("src/app.py", "base\n")
+            if template:
+                write(".github/workflows/template-ci.yml", "name: Template Integrity\n")
             if renamed:
                 write(renamed[0], "moved\n")
             git("init", "-q")
@@ -1514,9 +1973,10 @@ class PolicySuiteSkipTest(unittest.TestCase):
             summary, github_env = root / "summary.md", root / "github_env"
             summary.write_text("")
             github_env.write_text("")
-            env.update(EVENT_NAME=event, GITHUB_STEP_SUMMARY=str(summary),
+            env.update(EVENT_NAME=event, EVENT_REF=ref, GITHUB_STEP_SUMMARY=str(summary),
                        GITHUB_ENV=str(github_env),
-                       BASE_SHA={"base": base_sha, "none": "", "unknown": "1" * 40}[base])
+                       BASE={"base": base_sha, "none": "", "zero": "0" * 40,
+                             "unknown": "1" * 40}[base])
             result = subprocess.run(["bash", "-eo", "pipefail", "-c", step_script(GATE_1B)],
                                     cwd=root, env=env, capture_output=True, text=True,
                                     check=False)
@@ -1541,6 +2001,19 @@ class PolicySuiteSkipTest(unittest.TestCase):
         self.assertIn("policy_skip_paths", row)
         self.assertIn("#987", row)
         self.assertNotIn("AGENT_POLICY_TESTS_RAN", gate["env"])
+
+    def test_both_suites_run_through_the_parallel_runner(self):
+        # #1612 AC1: one process per module, as many at once as the runner's CPUs (the
+        # runner's default, so no -j is pinned here).
+        script = step_script(GATE_1B)
+        self.assertIn("python3 scripts/run_tests.py -s .agents/policy/tests\n", script)
+        self.assertIn("python3 scripts/run_tests.py -s .github/scripts/tests\n", script)
+        self.assertNotIn("unittest discover", script)
+        self.assertNotRegex(script, r"run_tests\.py[^\n]* (-j|--jobs)")
+        gate = self.run_gate(["README.md"], {"policy_skip_paths": ["src/*"]})
+        self.assertTrue(gate["policy"] and gate["component"], gate["output"])
+        self.assertEqual(len(re.findall(r"(?m)^total: 1 modules", gate["output"])), 2,
+                         gate["output"])
 
     def test_a_change_to_any_suite_input_runs_it(self):
         # AC2: the suite reads these whatever a project's product globs say, so even `*`
@@ -1571,14 +2044,15 @@ class PolicySuiteSkipTest(unittest.TestCase):
 
     def test_every_other_or_doubtful_run_runs_it(self):
         # AC3: a push (to main, dev or a sprint branch), a schedule or dispatch, an unknown
-        # base, no product globs, an unreadable key, or no changed path: the suite runs.
+        # base, an empty list of product globs, an unreadable key, or no changed path: the
+        # suite runs. (No key at all is the default rule of #1619, below.)
         skip = {"policy_skip_paths": ["src/*"]}
         cases = ((["src/app.py"], skip, "push", "base"),
                  (["src/app.py"], skip, "schedule", "base"),
                  (["src/app.py"], skip, "workflow_dispatch", "base"),
                  (["src/app.py"], skip, "pull_request", "none"),
                  (["src/app.py"], skip, "pull_request", "unknown"),
-                 (["src/app.py"], {}, "pull_request", "base"),
+                 (["src/app.py"], {"policy_skip_paths": []}, "pull_request", "base"),
                  (["src/app.py"], {"policy_skip_paths": "src/*"}, "pull_request", "base"),
                  (["src/app.py"], {**skip, "policy_test_paths": [3]}, "pull_request", "base"),
                  ([], skip, "pull_request", "base"))
@@ -1618,16 +2092,109 @@ class PolicySuiteSkipTest(unittest.TestCase):
         self.assertEqual(gate["env"], "")
 
     def test_the_base_comes_from_the_event_and_reaches_the_script_as_data(self):
-        # The step compares the tested tree with the pull request's base commit; neither
-        # expression is interpolated into the script, and no PR code runs with a write token.
+        # The step compares the tested tree with the pull request's base commit, else the
+        # push's before-commit, as Choose the Test Tier does (#1619); no expression is
+        # interpolated into the script, and no PR code runs with a write token.
         block = "\n".join(job_block(WORKFLOW, "quality-gate"))
         step = block[block.index(f"- name: {GATE_1B}"):]
         step = step[:step.index("\n      - name:")]
         self.assertIn("          EVENT_NAME: ${{ github.event_name }}\n", step)
-        self.assertIn("          BASE_SHA: ${{ github.event.pull_request.base.sha }}\n", step)
+        self.assertIn("          EVENT_REF: ${{ github.ref }}\n", step)
+        self.assertIn("          BASE: ${{ github.event.pull_request.base.sha || "
+                      "github.event.before }}\n", step)
         self.assertNotIn("${{", step_script(GATE_1B))
         self.assertIn("--no-renames", step_script(GATE_1B))
         self.assertNotIn("pull_request_target", WORKFLOW.read_text())
+
+    # The default rule (#1619): without a policy_skip_paths key, a change whose every path is
+    # outside these skips the suite. A folder covers what is under it; a file only the root's.
+    GOVERNANCE = (".agents/skills/x/SKILL.md", ".agents/policy/tests/x.py",
+                  ".claude/settings.json", ".grok/rules/x.md", ".neo/config.toml",
+                  ".github/workflows/ci.yml", "scripts/x.py", "AGENTS.md", "CLAUDE.md",
+                  "GEMINI.md", "Makefile")
+    PRODUCT = ["src/app.py", "web/index.html", "docs/guide.md", "tests/test_x.py", "README.md",
+               "CHANGELOG.md", "components/x/y.md", "docs/AGENTS.md", "src/scripts/x.py"]
+
+    def assertSkippedByDefault(self, gate):
+        self.assertFalse(gate["policy"], gate["output"])
+        self.assertTrue(gate["component"], gate["output"])
+        self.assertIn("| Claude Skill Mirror | Passed |", gate["summary"])
+        row = next(line for line in gate["summary"].splitlines()
+                   if line.startswith("| Agent Policy Tests |"))
+        self.assertIn("| Skipped |", row)
+        self.assertIn("governance", row)
+        self.assertIn("policy_skip_paths", row)
+        self.assertIn("#1619", row)
+        self.assertEqual(gate["env"], "AGENT_POLICY_TESTS_SKIPPED=1\n")
+
+    def assertRan(self, gate):
+        self.assertTrue(gate["policy"], gate["output"])
+        self.assertIn("| Agent Policy Tests | Passed |", gate["summary"])
+        self.assertEqual(gate["env"], "AGENT_POLICY_TESTS_RAN=1\n")
+
+    def test_without_the_key_a_product_only_change_skips_the_suite_naming_the_rule(self):
+        # #1619 AC1: a pull request, or a push to a branch other than dev or main, whose every
+        # path is outside the governance list; the gate still reports with a summary row.
+        self.assertSkippedByDefault(self.run_gate(self.PRODUCT, {}))
+        self.assertSkippedByDefault(self.run_gate(["src/app.py"], {}, event="push"))
+        self.assertSkippedByDefault(self.run_gate(["src/app.py"], {"policy_skip_paths": None}))
+
+    def test_without_the_key_a_governance_change_runs_the_suite(self):
+        # #1619 AC1, AC5: a scripts/ change, or any other governance path, runs it, where the
+        # product change alone skips it.
+        self.assertSkippedByDefault(self.run_gate(["src/app.py"], {}))
+        for path in self.GOVERNANCE:
+            with self.subTest(path=path):
+                self.assertRan(self.run_gate(["src/app.py", path], {}))
+        self.assertRan(self.run_gate(["scripts/x.py"], {}, event="push"))
+
+    def test_without_the_key_a_path_the_project_names_as_an_input_runs_the_suite(self):
+        # #1619 AC1: policy_test_paths adds to the governance list.
+        self.assertRan(self.run_gate(["src/policy_rules.py"],
+                                     {"policy_test_paths": ["src/policy_*"]}))
+        # The old path of a renamed file counts as changed.
+        self.assertRan(self.run_gate([], {}, renamed=("scripts/notes.md", "src/notes.md")))
+
+    def test_without_the_key_a_change_it_cannot_list_runs_the_suite(self):
+        # #1619 AC2, AC5: no base, a new branch's all-zero base, a base the shallow history
+        # lacks and cannot fetch, no changed path, an unreadable policy_test_paths, a push to
+        # dev or main, and any other event: the suite runs (fail closed), where the same
+        # change, listed, skips it.
+        self.assertSkippedByDefault(self.run_gate(["src/app.py"], {}))
+        cases = (("pull_request", "none", "refs/pull/1/merge", ["src/app.py"], {}),
+                 ("pull_request", "zero", "refs/pull/1/merge", ["src/app.py"], {}),
+                 ("pull_request", "unknown", "refs/pull/1/merge", ["src/app.py"], {}),
+                 ("push", "zero", "refs/heads/feat/x", ["src/app.py"], {}),
+                 ("push", "unknown", "refs/heads/feat/x", ["src/app.py"], {}),
+                 ("pull_request", "base", "refs/pull/1/merge", [], {}),
+                 ("pull_request", "base", "refs/pull/1/merge", ["src/app.py"],
+                  {"policy_test_paths": [3]}),
+                 ("push", "base", "refs/heads/dev", ["src/app.py"], {}),
+                 ("push", "base", "refs/heads/main", ["src/app.py"], {}),
+                 ("schedule", "base", "refs/heads/main", ["src/app.py"], {}),
+                 ("workflow_dispatch", "base", "refs/heads/feat/x", ["src/app.py"], {}),
+                 ("merge_group", "base", "refs/heads/feat/x", ["src/app.py"], {}))
+        for event, base, ref, changed, config in cases:
+            with self.subTest(event=event, base=base, ref=ref, changed=changed, config=config):
+                self.assertRan(self.run_gate(changed, config, event=event, base=base, ref=ref))
+
+    def test_an_empty_list_always_runs_the_suite(self):
+        # #1619 AC3: `[]` opts out of the default, which skips the same change without the key;
+        # a set list keeps its pull-request-only rule.
+        for event in ("pull_request", "push"):
+            with self.subTest(event=event, key="none"):
+                self.assertSkippedByDefault(self.run_gate(["src/app.py"], {}, event=event))
+            with self.subTest(event=event):
+                self.assertRan(self.run_gate(["src/app.py"], {"policy_skip_paths": []},
+                                             event=event))
+        self.assertRan(self.run_gate(["src/app.py"], {"policy_skip_paths": ["src/*"]},
+                                     event="push"))
+
+    def test_the_template_repository_takes_no_default(self):
+        # Its policy suite reads README.md, CHANGELOG.md, components/ and tests/, so the
+        # default rule applies downstream only: template-ci.yml marks the template.
+        self.assertRan(self.run_gate(["README.md"], {}, template=True))
+        self.assertRan(self.run_gate(["src/app.py"], {}, template=True))
 
 
 STARTER_MAKEFILE = ROOT / "components" / "starter-makefile" / "Makefile"
@@ -1639,22 +2206,40 @@ class StarterMakefilePolicySkipTest(unittest.TestCase):
     """The starter's `make test` skips its policy run when Gate 1b already ran it (#987) or
     judged it unaffected (#1462)."""
 
-    def make_test(self, marker, skipped=None):
+    def make_test(self, marker, skipped=None, args=(), other=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             shutil.copy(STARTER_MAKEFILE, root / "Makefile")
+            (root / "scripts").mkdir()
+            shutil.copy(RUN_TESTS, root / "scripts" / "run_tests.py")
             tests = root / ".agents" / "policy" / "tests"
             tests.mkdir(parents=True)
             (tests / "test_probe.py").write_text(PROBE_TEST.format(marker="policy-ran"))
+            (tests / "test_other.py").write_text(PROBE_TEST.format(marker="other-ran"))
             env = clean_environment()
             if marker is not None:
                 env["AGENT_POLICY_TESTS_RAN"] = marker
             if skipped is not None:
                 env["AGENT_POLICY_TESTS_SKIPPED"] = skipped
-            result = subprocess.run(["make", "test"], cwd=root, env=env, capture_output=True,
-                                    text=True, check=False)
+            result = subprocess.run(["make", "test", *args], cwd=root, env=env,
+                                    capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            if other is not None:
+                other.append((root / "other-ran").exists())
             return (root / "policy-ran").exists(), result.stdout
+
+    def test_make_test_runs_the_policy_suite_through_the_parallel_runner(self):
+        # #1612 AC3: the runner's summary line shows it ran every module; POLICY_TESTS still
+        # limits the run to the matching modules.
+        other = []
+        ran, output = self.make_test(None, other=other)
+        self.assertTrue(ran and other[-1], output)
+        self.assertIn("python3 scripts/run_tests.py -s .agents/policy/tests", output)
+        self.assertRegex(output, r"(?m)^total: 2 modules")
+        ran, output = self.make_test(None, args=("POLICY_TESTS=test_probe.py",), other=other)
+        self.assertTrue(ran, output)
+        self.assertFalse(other[-1], output)
+        self.assertRegex(output, r"(?m)^total: 1 modules")
 
     def test_make_test_skips_the_policy_run_only_when_the_gate_ran_it(self):
         for marker, runs in ((None, True), ("", True), ("0", True), ("1", False)):
@@ -1781,8 +2366,9 @@ CLEANUP = WORKFLOWS / "sprint-cleanup.yml"
                      "project has no .github/workflows/sprint-cleanup.yml")
 class SprintCleanupWorkflowTest(unittest.TestCase):
     """The sprint cleanup workflow (#1494 AC7) runs the default branch's script on
-    `pull_request_target` and checks out no PR code, holds only `contents: write` and
-    `issues: write`, pins each action by SHA, takes its runner from a repository variable, and
+    `pull_request_target` and checks out no PR code, holds only `contents: write`,
+    `issues: write`, and `pull-requests: read`, which cover each call of the `--ci` path
+    (#1643), pins each action by SHA, takes its runner from a repository variable, and
     keeps two cleanups of the same target apart with a concurrency group that no other run
     shares, so no unrelated event can replace a pending cleanup (#1560)."""
 
@@ -1843,13 +2429,42 @@ class SprintCleanupWorkflowTest(unittest.TestCase):
         block = job[job.index("concurrency:") + 1:]
         self.assertEqual(block[:2], [self.GROUP, "cancel-in-progress: false"])
 
-    def test_the_token_holds_only_contents_and_issues_write(self):
+    # Each call of the `--ci` path of scripts/agents_clean.py, as its source writes it, and the
+    # scope and level the workflow token needs for it (#1643).
+    CI_CALLS = (
+        ('["gh", "pr", "list"', "pull-requests", "read"),
+        ('["git", "ls-remote", "--heads"', "contents", "read"),
+        ('f"--force-with-lease=refs/heads/{branch}:{tip}"', "contents", "write"),
+        ('self._gh("issue", "view"', "issues", "read"),
+        ('f"repos/{{owner}}/{{repo}}/issues/{number}/comments"', "issues", "read"),
+        ('"--method", "POST", f"repos/{{owner}}/{{repo}}/issues/{number}/comments"',
+         "issues", "write"),
+        ('f"repos/{{owner}}/{{repo}}/issues/comments/{comment_id}"', "issues", "write"),
+    )
+    LEVELS = {"none": 0, "read": 1, "write": 2}
+
+    def permissions(self):
         start = self.lines.index("permissions:") + 1
         end = next(i for i in range(start, len(self.lines))
                    if not re.match(r"^[a-z-]+: \S+$", self.lines[i]))
-        self.assertEqual(sorted(self.lines[start:end]), ["contents: write", "issues: write"])
+        return dict(line.split(": ", 1) for line in self.lines[start:end])
+
+    def test_the_token_holds_only_contents_and_issues_write_and_pull_request_reads(self):
+        self.assertEqual(self.permissions(), {"contents": "write", "issues": "write",
+                                              "pull-requests": "read"})
         # No job widens it.
         self.assertEqual(self.lines.count("permissions:"), 1)
+
+    def test_the_token_covers_each_call_of_the_ci_path(self):
+        # With a permissions block, a scope it omits is none: a call it does not cover fails
+        # on the first real run (#1643: `gh pr list` without pull-requests: read).
+        source = (WORKFLOWS.parents[1] / "scripts" / "agents_clean.py").read_text()
+        granted = self.permissions()
+        for call, scope, level in self.CI_CALLS:
+            with self.subTest(call=call):
+                self.assertIn(call, source)
+                self.assertGreaterEqual(self.LEVELS[granted.get(scope, "none")],
+                                        self.LEVELS[level], f"{scope}: {level}")
 
     def test_no_pr_code_is_checked_out(self):
         checkouts = [inputs for _, _, inputs, keys in workflow_steps(self.text)
@@ -1938,8 +2553,10 @@ class ToolStepOrderTest(unittest.TestCase):
 
     def test_the_gate_checks_its_tools_before_and_the_programs_after_project_setup(self):
         names = step_names(workflow_jobs(WORKFLOW.read_text())["quality-gate"])
-        self.assertEqual(names[:6], ["Checkout Code", "Set up Python", GATE_TOOLS, "Project setup",
-                                     GATE_PROGRAMS, "Gate 1 — Repository & Agent Hygiene"])
+        # The merge check's record step runs before any checked-out code (#1244).
+        self.assertEqual(names[:7], ["Checkout Code", MERGE_STEP, "Set up Python", GATE_TOOLS,
+                                     "Project setup", GATE_PROGRAMS,
+                                     "Gate 1 — Repository & Agent Hygiene"])
 
     def test_the_hygiene_and_release_jobs_check_their_tools_first(self):
         cases = ((PR_CHECKS, "hygiene", "python3 git", "python3 scripts/pr_checks.py"),
@@ -2099,6 +2716,180 @@ class ToolStepScriptTest(unittest.TestCase):
                 result, calls, _ = self.run_step("Check the release tools", config, path=RELEASE)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(calls, expected)
+
+
+MERGE_STEP = "Record the merge under test"
+MERGE_REF = "ref: ${{ inputs.pr && format('refs/pull/{0}/merge', inputs.pr) || '' }}"
+# Quoted: unquoted, YAML takes ` #` for the start of a comment and GitHub rejects the file.
+MERGE_RUN_NAME = ("run-name: \"${{ inputs.pr && format('Merge check of PR #{0} at {1}', "
+                  "inputs.pr, inputs.merge_sha) || '' }}\"")
+MERGE_GROUP = ("  group: ${{ github.workflow }}-${{ github.event.pull_request.number || "
+               "(inputs.pr && format('merge-{0}', inputs.pr)) || github.ref }}")
+
+
+@unittest.skipUnless(WORKFLOW.exists(), "project has no .github/workflows/ci.yml")
+@unittest.skipIf(shutil.which("bash") is None or shutil.which("git") is None,
+                 "bash and git are required to run the CI step")
+class MergeCheckDispatchTest(unittest.TestCase):
+    """#1621: dispatched with `pr` (scripts/verify_merge.py), the gate checks out the PR's merge
+    ref, fails when it is not the merge the script expected, and records the head and base it
+    tested in the run's summary. A dispatch has no base to diff, so the tier and skip rules fail
+    closed: the slow tier and the whole policy suite run."""
+
+    def gate(self):
+        return workflow_jobs(WORKFLOW.read_text())["quality-gate"]
+
+    def test_a_dispatch_takes_the_pr_and_the_expected_merge(self):
+        text = WORKFLOW.read_text()
+        triggers = text[text.index("\non:\n"):text.index("\nconcurrency:\n")]
+        self.assertIn("\n  workflow_dispatch:\n    inputs:\n", triggers)
+        dispatch = triggers[triggers.index("  workflow_dispatch:"):]
+        for name in ("pr", "merge_sha"):
+            with self.subTest(input=name):
+                block = re.search(rf"^      {name}:\n((?:        .*\n)+)", dispatch, re.MULTILINE)
+                self.assertIsNotNone(block, f"no `{name}` input")
+                self.assertIn("        required: false\n", block.group(1))
+                self.assertIn("        type: string\n", block.group(1))
+        # The push filter keeps `branches` as its only key (OneGatePerCommitTest).
+        self.assertEqual(push_keys(text), ["branches"])
+
+    def test_only_a_dispatch_with_pr_checks_out_the_merge_ref(self):
+        checkout = job_step(self.gate(), "Checkout Code")
+        self.assertIn(MERGE_REF, checkout)
+        self.assertIn("fetch-depth: 0", checkout)
+
+    def test_the_record_step_runs_before_any_checked_out_code(self):
+        # Checked-out code can write $GITHUB_PATH or $GITHUB_ENV, and so the shell or the
+        # variables of every later step (#1244): only the checkout and pinned third-party
+        # actions, none of which runs the checkout's files, come before the record.
+        steps = job_steps(self.gate())
+        names = [name for name, _ in steps]
+        self.assertIn(MERGE_STEP, names)
+        for name, text in steps[:names.index(MERGE_STEP)]:
+            with self.subTest(step=name):
+                self.assertNotRegex(text, r"(?m)^        run:")
+                self.assertRegex(text, r"(?m)^        uses: [\w.-]+/[\w.-]+@[0-9a-f]{40}\b")
+        self.assertEqual(names[0], "Checkout Code")
+        step = job_step(self.gate(), MERGE_STEP)
+        self.assertIn("if: github.event_name == 'workflow_dispatch' && inputs.pr != ''", step)
+        # The inputs reach the script as data, never interpolated into it.
+        self.assertIn("PR: ${{ inputs.pr }}", step)
+        self.assertIn("MERGE_SHA: ${{ inputs.merge_sha }}", step)
+        self.assertNotIn("${{", step_script(MERGE_STEP))
+
+    def test_a_dispatch_with_pr_is_named_from_its_inputs_and_every_other_run_by_default(self):
+        # GitHub sets the run name from the inputs at dispatch, before any job runs, so no
+        # checked-out code can change it; scripts/agent_merge.py takes a run's record only for
+        # the PR and merge its name gives (#1244; test_agent_merge.py keeps its format equal).
+        # An empty name keeps GitHub's default: the commit message of a push, the title of a
+        # pull request.
+        text = WORKFLOW.read_text()
+        self.assertIn(f"\n{MERGE_RUN_NAME}\n", text)
+        self.assertLess(text.index(f"\n{MERGE_RUN_NAME}\n"), text.index("\non:\n"))
+        self.assertEqual(text.count("\nrun-name:"), 1)
+
+    @unittest.skipIf(importlib.util.find_spec("yaml") is None, "PyYAML is not installed")
+    def test_the_run_name_reaches_github_whole(self):
+        import yaml
+        expression = MERGE_RUN_NAME.split(": ", 1)[1].strip('"')
+        self.assertEqual(yaml.safe_load(WORKFLOW.read_text())["run-name"], expression)
+
+    def test_dispatches_of_one_pr_share_a_group_apart_from_pushes_and_prs(self):
+        # A dispatch runs on the default branch: in the group of its pushes, a queued dispatch
+        # would cancel a queued push run of main, or the reverse.
+        text = WORKFLOW.read_text()
+        self.assertIn(MERGE_GROUP, text)
+        self.assertIn("  cancel-in-progress: ${{ github.event_name == 'pull_request' || "
+                      "startsWith(github.ref, 'refs/heads/feat/sprint-') }}", text)
+
+    def record(self, pr="12", expected="merge", merge=True):
+        """Run the record step on a scratch repository whose HEAD is the merge of a head
+        commit into a base that moved on (or a plain commit when not `merge`); `expected` is
+        `merge`, `none` (no merge_sha given) or `other`. (exit code, output, summary, shas)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = clean_environment()
+
+            def git(*args):
+                return subprocess.run(["git", *args], cwd=root, env=env, check=True,
+                                      capture_output=True, text=True).stdout.strip()
+
+            git("init", "-q", "-b", "base")
+            git("commit", "-q", "--allow-empty", "-m", "fork point")
+            git("switch", "-q", "-c", "head")
+            git("commit", "-q", "--allow-empty", "-m", "head")
+            head = git("rev-parse", "HEAD")
+            git("switch", "-q", "base")
+            git("commit", "-q", "--allow-empty", "-m", "base tip")
+            base = git("rev-parse", "HEAD")
+            if merge:
+                git("merge", "-q", "--no-ff", "-m", "merge", "head")
+            tested = git("rev-parse", "HEAD")
+            summary = root / "summary.md"
+            summary.write_text("")
+            env.update(PR=pr, GITHUB_STEP_SUMMARY=str(summary),
+                       MERGE_SHA={"merge": tested, "none": "", "other": "d" * 40}[expected])
+            result = subprocess.run(["bash", "-eo", "pipefail", "-c", step_script(MERGE_STEP)],
+                                    cwd=root, env=env, capture_output=True, text=True,
+                                    timeout=60, check=False)
+            return (result.returncode, result.stdout + result.stderr, summary.read_text(),
+                    {"head": head, "base": base, "merge": tested})
+
+    def test_the_summary_records_the_merge_head_and_base_it_tested(self):
+        for expected in ("merge", "none"):
+            with self.subTest(expected=expected):
+                code, output, summary, shas = self.record(expected=expected)
+                self.assertEqual(code, 0, output)
+                self.assertIn("PR #12", summary)
+                for sha in shas.values():
+                    self.assertIn(sha, summary)
+                self.assertIn(f"head {shas['head']}", output)
+                self.assertIn(f"base {shas['base']}", output)
+
+    def test_another_merge_than_the_expected_one_fails_naming_both(self):
+        code, output, summary, shas = self.record(expected="other")
+        self.assertEqual(code, 1, output)
+        self.assertIn("::error::", output)
+        self.assertIn(shas["merge"], output)
+        self.assertIn("d" * 40, output)
+        self.assertEqual(summary, "")
+
+    def test_a_ref_that_is_no_merge_commit_fails(self):
+        code, output, _, _ = self.record(merge=False, expected="none")
+        self.assertEqual(code, 1, output)
+        self.assertIn("not a merge commit", output)
+
+    def test_a_pr_that_is_not_a_number_fails(self):
+        for pr in ("", "12a", "1/head", "-1"):
+            with self.subTest(pr=pr):
+                code, output, _, _ = self.record(pr=pr)
+                self.assertEqual(code, 1, output)
+                self.assertIn("pull request number", output)
+
+    def test_a_dispatch_runs_the_slow_tier_and_the_whole_policy_suite(self):
+        # A dispatch's event carries neither a pull_request base nor a push's before-commit,
+        # so BASE is empty, and its ref is the default branch: both rules fail closed.
+        with tempfile.TemporaryDirectory() as tmp:
+            github_env = Path(tmp) / "github_env"
+            github_env.write_text("")
+            env = clean_environment()
+            env.update(EVENT_NAME="workflow_dispatch", EVENT_REF="refs/heads/main", BASE="",
+                       GITHUB_ENV=str(github_env),
+                       SLOW_TIER_PATHS=".agents/policy/ .github/workflows/")
+            result = subprocess.run(["bash", "-eo", "pipefail", "-c",
+                                     step_script("Choose the Test Tier")],
+                                    cwd=tmp, env=env, capture_output=True, text=True,
+                                    timeout=60, check=False)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(github_env.read_text(), "TEST_TIER=slow\n")
+            self.assertIn("Test tier: slow, for a workflow_dispatch run", result.stdout)
+        runner = PolicySuiteSkipTest("run_gate")
+        for config in ({}, {"policy_skip_paths": ["src/*"]}):
+            with self.subTest(config=config):
+                gate = runner.run_gate(["src/app.py"], config, event="workflow_dispatch",
+                                       base="none", ref="refs/heads/main")
+                self.assertTrue(gate["policy"], gate["output"])
+                self.assertIn("AGENT_POLICY_TESTS_RAN=1\n", gate["env"])
 
 
 if __name__ == "__main__":

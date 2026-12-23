@@ -58,7 +58,16 @@ Merges one pull request only if every gate holds, then records the gates on the 
                 merged into the base since that merge base (template ADR 0022): each merge
                 commit on the base's first-parent line is one PR, each other commit on it
                 counts once per PR merged into the base that GitHub links to it (squash and
-                rebase merges), and a commit linked to no such PR counts as one
+                rebase merges), and a commit linked to no such PR counts as one. Over that
+                count, a passed merge check (#1244) stands for the rebase: the newest
+                completed dispatched run of ci.yml among the last MERGE_CHECK_WINDOW, named
+                at dispatch for the PR and a merge, whose gate job's notice (#1621) names the
+                PR and its current head, which must have succeeded, record exactly one merge
+                check notice, name the merge of the run's name, a merge commit whose
+                parents are the tested base and the head, run a ci.yml commit with the tested
+                base's .github tree and GATE_KEYS, and have tested a base on the base branch at
+                most max_behind_commits merged PRs behind its tip. A PR that changes .github/
+                or .agents/config.json takes no merge check
   6b. tip       only for a PR merged while behind (gate 6): the newest conclusive push-triggered
                 Quality Gate (ci.yml) on the sprint base passed, and at most
                 max_unverified_merges (default 3) merges landed on the base since that run's
@@ -110,8 +119,10 @@ A PR merged while behind still needs a verdict for its current head (gate 7): no
 skipped, only the rebase.
 
 A dry run that refuses ends with one `next:` line naming the next action (#700): `next: rebase`
-for gate `current`, `next: wait for the sprint tip` for gate `tip`, `next: review <sha>` for gate
-`review`, `next: fix CI` for gate `checks`; NEXT_ACTIONS maps the other gates.
+for gate `current`, or `next: python3 scripts/verify_merge.py <pr>` when only the count refused
+and no passed merge check covers the head and a base within the cap, `next: wait for the
+sprint tip` for gate `tip`, `next: review <sha>` for gate `review`, `next: fix CI` for gate
+`checks`; NEXT_ACTIONS maps the other gates.
 
 The verdict record defaults to `agents/verdicts.jsonl` under the git common directory, which the
 policy hook writes and every worktree shares. Every run appends its decision (merged, queued,
@@ -163,6 +174,9 @@ from lib.acceptance import parse as criteria_of  # noqa: E402
 # The one reader of the tickets a PR closes and of its exemption, shared with
 # scripts/pr_checks.py (#1337).
 from lib import closing  # noqa: E402
+# Every `gh` call runs through the shared helper (#1620); without a deadline, a rate limit
+# refuses at once.
+from lib import commands  # noqa: E402
 from lib.patch_identity import GIT_OPTIONS, GitError, identical_patch, run_git  # noqa: E402
 # The one reader of verdict lines and the criterion table, shared with scripts/flow_metrics.py
 # (#1158); scripts/model_route.py reads REVIEWED_HEAD from this module.
@@ -278,6 +292,25 @@ GATE_JOB = "Universal Quality Gate"  # a test keeps it equal to the job name in 
 PUSH_RUN_WINDOW = 30
 # A workflow run with one of these conclusions was superseded or did not run: it proves nothing.
 INCONCLUSIVE = {"cancelled", "skipped", "stale"}
+# A merge check (#1244): scripts/verify_merge.py dispatches ci.yml, whose gate job writes one
+# notice naming the PR, the merge, the head and the base it tested (#1621). Gate `current` reads
+# the newest MERGE_CHECK_WINDOW dispatched runs.
+MERGE_CHECK_WINDOW = 20
+MERGE_CHECK_PREFIX = "Merge check of PR #"
+MERGE_CHECK = re.compile(r"^Merge check of PR #(\d+): merge ([0-9a-f]{40}) of head "
+                         r"([0-9a-f]{40}) into base ([0-9a-f]{40})\.$")
+# The run name ci.yml's `run-name` sets from the `pr` and `merge_sha` inputs at dispatch (a test
+# keeps them equal): GitHub sets it before any job runs, so no checked-out code can forge it,
+# and only a run named for the PR is read (#1244).
+MERGE_CHECK_NAME = "Merge check of PR #{0} at {1}"
+MERGE_CHECK_NAMED = re.compile(r"^Merge check of PR #(\d+) at ([0-9a-f]{40})$")
+WORKFLOW_PATH = f".github/workflows/{CI_WORKFLOW}"
+# The keys of .agents/config.json the Quality Gate reads, as in scripts/verify_merge.py (a test
+# keeps them equal).
+GATE_KEYS = ("lint_command", "test_command", "coverage_command", "coverage_threshold",
+             "coverage_runs_tests", "ci_timeout_minutes", "ci_setup_timeout_minutes",
+             "policy_skip_paths", "policy_test_paths")
+SESSION = commands.Gh(etags=False)
 # Gate `state` reads an UNKNOWN merge state again at most this often, this many seconds apart: 150
 # seconds of waiting in all, well under a 10-minute command limit.
 STATE_READS = 6
@@ -373,10 +406,10 @@ def next_action(refusal, head):
 
 
 def gh(*args):
-    result = subprocess.run(["gh", *args], capture_output=True, text=True, check=False)
-    if result.returncode != 0:
-        raise Refused("github", f"`gh {' '.join(args[:2])}` failed: {result.stderr.strip()}")
-    return result.stdout
+    try:
+        return SESSION(*args, timeout=None)
+    except commands.GhError as error:
+        raise Refused("github", str(error))
 
 
 def gh_json(*args):
@@ -1150,10 +1183,141 @@ def check_current(pr, sha, config):
     if overlap:
         raise Refused("current", f"{behind} base commits missing and {overlap}; rebase first")
     labels = merged_prs(history, base)
+    detail = (f"{behind} base commit(s), disjoint: {len(mine)} PR path(s), {len(theirs)} base "
+              "path(s), no shared file")
     if len(labels) > limit:
-        raise Refused("current", f"{prs_behind(labels, limit)}; rebase first")
-    return (f"{prs_behind(labels, limit)}; {behind} base commit(s), disjoint: {len(mine)} PR "
-            f"path(s), {len(theirs)} base path(s), no shared file"), behind
+        accepted = verified_merge(pr, sha, limit, prs_behind(labels, limit))
+        return f"{accepted}; {detail}", behind
+    return f"{prs_behind(labels, limit)}; {detail}", behind
+
+
+def verified_merge(pr, sha, limit, counted):
+    """Gate `current`'s text when a passed merge check stands for the rebase (#1244), else the
+    count refusal. The run's own record decides, never verify_merge.py's word: its gate job's
+    one notice names this PR, its current head, and a base on the base branch at most `limit`
+    merged PRs behind the tip; the merge commit has those parents; and the run's commit has
+    the tested base's .github tree and GATE_KEYS."""
+    number, base = pr["number"], pr["baseRefName"]
+    untestable = sorted(path for path in touched_paths(pr["files"])
+                        if path.startswith(".github/") or path == CONFIG_FILE)
+    if untestable:
+        raise Refused("current", f"{counted}; rebase first ({untestable[0]} cannot be tested "
+                                 "by a merge check)")
+    found = newest_merge_check(number, sha)
+    verify = f"python3 scripts/verify_merge.py {number}"
+    if found is None:
+        raise Refused("current", f"{counted}; rebase first, or run the merge check: no merge "
+                                 f"check of {sha[:12]} among the last {MERGE_CHECK_WINDOW} "
+                                 f"dispatched runs of {CI_WORKFLOW}", verify)
+    run, merge, tested = found
+    run_id = run["id"]
+    if run["conclusion"] != "success":
+        # A run cut short after its record never finished: a new check may pass.
+        cut_short = run["conclusion"] in INCONCLUSIVE | {"timed_out"}
+        raise Refused("current", f"{counted}, and the newest merge check of {sha[:12]}, run "
+                                 f"{run_id}, concluded {run['conclusion']}; rebase first",
+                      verify if cut_short else None)
+    parents = [field(parent, "sha", "merge commit parent") for parent in field(
+        gh_json("api", f"repos/{{owner}}/{{repo}}/git/commits/{merge}"), "parents",
+        "merge commit payload")]
+    if parents != [tested, sha]:
+        raise Refused("current", f"{counted}; the merge {merge[:12]} that run {run_id} records "
+                                 f"is not {sha[:12]} merged into {tested[:12]}; rebase first")
+    differs = gate_differences(run["head_sha"], tested)
+    if differs:
+        raise Refused("current", f"{counted}; run {run_id} ran the gate of "
+                                 f"{run['head_sha'][:12]}, which {differs}; rebase first")
+    compare = gh_json("api", f"repos/{{owner}}/{{repo}}/compare/{tested}...{base}")
+    status = field(compare, "status", "tested base compare payload")
+    if status not in ("ahead", "identical"):
+        raise Refused("current", f"{counted}; the base {tested[:12]} that run {run_id} tested "
+                                 f"is not on {base} ({status}); rebase first")
+    since = merged_prs(compare, base) if status == "ahead" else []
+    if len(since) > limit:
+        raise Refused("current", f"{counted}, and merge check run {run_id} tested a base "
+                                 f"{prs_behind(since, limit)}; rebase first, or run the merge "
+                                 "check again", verify)
+    return (f"{counted}, but merge check run {run_id} passed on {sha[:12]} merged with "
+            f"{tested[:12]}, {len(since)} merged PR{'' if len(since) == 1 else 's'} behind "
+            f"{base} (cap {limit})")
+
+
+def newest_merge_check(number, sha):
+    """(run, merge, tested base) of the newest completed dispatched run of ci.yml, named for PR
+    `number`, whose record names that PR at head `sha`; None when there is none. A run cut short
+    after its record counts: an older pass does not decide over it. A record of another merge
+    than the run's name refuses."""
+    payload = gh_json("api", f"repos/{{owner}}/{{repo}}/actions/workflows/{CI_WORKFLOW}/runs"
+                             f"?event=workflow_dispatch&per_page={MERGE_CHECK_WINDOW}")
+    runs = field(payload, "workflow_runs", "dispatched runs payload")
+    if not isinstance(runs, list):
+        raise Refused("github", "dispatched runs is not a list")
+    for run in runs:
+        for key in ("id", "event", "path", "head_sha", "status", "conclusion", "created_at",
+                    "display_title"):
+            field(run, key, "dispatched run entry")
+    for run in sorted(runs, key=lambda run: run["created_at"] or "", reverse=True):
+        named = MERGE_CHECK_NAMED.match(str(run["display_title"]))
+        if (run["event"] != "workflow_dispatch" or run["status"] != "completed"
+                or str(run["path"]).split("@")[0] != WORKFLOW_PATH
+                or named is None or named.group(1) != str(number)):
+            continue
+        record = merge_record(run["id"], number)
+        if record and record[1] == sha:
+            if record[0] != named.group(2):
+                raise Refused("current", f"run {run['id']} records the merge {record[0][:12]}, "
+                                         f"but its name, set at dispatch, names "
+                                         f"{named.group(2)}; rebase first")
+            return run, record[0], record[2]
+    return None
+
+
+def merge_record(run_id, number):
+    """(merge, head, base) that run `run_id`'s gate job records for PR `number`; None when it
+    records no merge check of that PR. More than one such notice, or one that does not parse,
+    refuses: the PR's own tests run in that job and could write one."""
+    jobs = field(gh_json("api", f"repos/{{owner}}/{{repo}}/actions/runs/{run_id}/jobs"
+                                "?per_page=100"), "jobs", "run jobs payload")
+    if not isinstance(jobs, list):
+        raise Refused("github", f"the jobs of run {run_id} is not a list")
+    gates = [job for job in jobs if isinstance(job, dict) and job.get("name") == GATE_JOB]
+    if len(gates) != 1:
+        return None
+    check = field(gates[0], "id", "run job entry")
+    notes = [note for page in json_pages(
+                 gh("api", "--paginate", f"repos/{{owner}}/{{repo}}/check-runs/{check}/"
+                                         "annotations?per_page=100"), "the annotations")
+             for note in (page if isinstance(page, list) else [page])]
+    notes = [note for note in notes if isinstance(note, dict)
+             and str(note.get("message") or "").startswith(MERGE_CHECK_PREFIX)]
+    if not any(note["message"].startswith(f"{MERGE_CHECK_PREFIX}{number}:") for note in notes):
+        return None
+    match = (MERGE_CHECK.match(notes[0]["message"])
+             if len(notes) == 1 and notes[0].get("annotation_level") == "notice" else None)
+    if match is None or match.group(1) != str(number):
+        raise Refused("current", f"run {run_id} does not record one merge check of PR "
+                                 f"#{number} ({len(notes)} merge check notice(s)); rebase first")
+    return match.group(2), match.group(3), match.group(4)
+
+
+def gate_differences(workflow, tested):
+    """None when commit `workflow`, whose ci.yml a dispatched run ran, has the .github tree and
+    the GATE_KEYS of the tested base; else what differs."""
+    if workflow == tested:
+        return None
+    try:
+        differs = ([".github/"] if tree_entry(workflow, ".github", "tree", ("040000",))
+                   != tree_entry(tested, ".github", "tree", ("040000",)) else [])
+        before = config_at(tested, "the tested base")
+        after = config_at(workflow, "the run's commit")
+    except Refused as error:
+        if error.gate == "github":
+            raise
+        return f"could not be compared with the tested base ({error.reason})"
+    differs += [key for key in GATE_KEYS
+                if canonical(before.get(key)) != canonical(after.get(key))
+                or (key in before) != (key in after)]
+    return f"differs from the tested base in {', '.join(differs)}" if differs else None
 
 
 def check_tip(pr, config, behind):

@@ -15,6 +15,12 @@
 #
 # Third-party actions are pinned by commit; README "Action Pinning" says how to refresh them.
 name: Quality Gate & CI/CD Pipeline
+# A merge check's name carries its inputs (#1244): GitHub sets it at dispatch, before any job
+# runs, so no checked-out code can change it, and gate `current` of scripts/agent_merge.py takes
+# a run's record only for the PR and merge its name gives. Any other run gets an empty name,
+# which keeps GitHub's default: the commit message of a push, the title of a pull request.
+# Quoted: unquoted, YAML would take ` #` for the start of a comment.
+run-name: "${{ inputs.pr && format('Merge check of PR #{0} at {1}', inputs.pr, inputs.merge_sha) || '' }}"
 
 on:
   # Hierarchical-sprint model: ticket → sprint → dev → main. A PR is gated whatever its base
@@ -29,11 +35,28 @@ on:
   push:
     branches: [main, dev, 'feat/sprint-**']
   pull_request:
+  # The merge check (#1621): scripts/verify_merge.py dispatches the gate with `pr` to test the
+  # PR's merge ref, refs/pull/<pr>/merge, once GitHub has recomputed it for the base's current
+  # tip, and with `merge_sha`, the merge commit it read there. A dispatch runs this file as it is
+  # on the default branch, so the script refuses a PR that changes .github/. Such a run has no
+  # base to diff: the tier and the policy-suite skip rules fail closed and run everything.
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request whose merge with its base the gate tests
+        required: false
+        type: string
+      merge_sha:
+        description: The merge commit expected at refs/pull/<pr>/merge; the gate fails on another
+        required: false
+        type: string
 
-# One group per PR, or per branch for a push. A newer run cancels the older one for PRs and
-# sprint branches, where only the latest head or tip matters; runs on main and dev all finish.
+# One group per PR, per merge check of a PR, or per branch for a push. A newer run cancels the
+# older one for PRs and sprint branches, where only the latest head or tip matters; runs on main
+# and dev all finish. A merge check runs on the default branch, so it takes a group of its own:
+# in the group of that branch's pushes, a queued check and a queued push would cancel each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (inputs.pr && format('merge-{0}', inputs.pr)) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/feat/sprint-') }}
 
 jobs:
@@ -99,10 +122,47 @@ jobs:
       pull-requests: read
 
     steps:
+      # A merge check (workflow_dispatch with `pr`) tests the PR's merge ref; every other run,
+      # the event's own commit.
       - name: Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.pr && format('refs/pull/{0}/merge', inputs.pr) || '' }}
           fetch-depth: 0
+
+      # The merge check (#1621): the checked-out ref must be a merge commit, of the base tip
+      # (first parent) and the PR's head (second parent), and the one verify_merge.py read
+      # (merge_sha, when given): GitHub recomputes the ref when the base or the head moves, so
+      # another commit is not the merge the script reports. The summary records what was tested.
+      # It runs before any step that runs checked-out code, which could write $GITHUB_PATH or
+      # $GITHUB_ENV and so forge the record (#1244); it needs only bash and git, as the checkout.
+      - name: Record the merge under test
+        if: github.event_name == 'workflow_dispatch' && inputs.pr != ''
+        env:
+          PR: ${{ inputs.pr }}
+          MERGE_SHA: ${{ inputs.merge_sha }}
+        run: |
+          case "$PR" in
+            '' | *[!0-9]*)
+              echo "::error::The pr input must be a pull request number, not '$PR'."
+              exit 1 ;;
+          esac
+          tested=$(git rev-parse HEAD)
+          if ! base=$(git rev-parse --verify --quiet 'HEAD^1') || ! head=$(git rev-parse --verify --quiet 'HEAD^2'); then
+            echo "::error::refs/pull/$PR/merge at $tested is not a merge commit."
+            exit 1
+          fi
+          if [ -n "$MERGE_SHA" ] && [ "$MERGE_SHA" != "$tested" ]; then
+            echo "::error::refs/pull/$PR/merge is $tested, not $MERGE_SHA, the merge verify_merge.py read: the base or the head moved since. Run it again."
+            exit 1
+          fi
+          {
+            echo "### Merge check of PR #$PR"
+            echo "| Merge | Head | Base |"
+            echo "|---|---|---|"
+            echo "| $tested | $head | $base |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::Merge check of PR #$PR: merge $tested of head $head into base $base."
 
       # Hosted runners get Python 3.11 here; a self-hosted runner's python3 is checked next.
       - name: Set up Python
@@ -298,30 +358,79 @@ jobs:
             python3 scripts/pr_checks.py
           fi
 
-      # The policy suite runs on every run but one (#987): a pull request whose every changed
-      # path matches a glob in the optional policy_skip_paths of .agents/config.json, and none
-      # is an input of the suite (a file at the root, a governance or template folder, or a
-      # glob in the optional policy_test_paths). A push, a schedule, a dispatch, an unknown base
-      # or an unreadable key runs it. The diff compares the base commit of the event with the
-      # tested tree; it runs no code from the pull request beyond what this job already runs,
-      # with the job's read-only token. A run exports AGENT_POLICY_TESTS_RAN=1 to later steps,
-      # and a skip by that rule AGENT_POLICY_TESTS_SKIPPED=1 (#1462), so a test_command that
-      # also runs the suite can skip it (README, Continuous Integration). A failed step exports
-      # neither marker; every other run the rule does not skip runs the suite and exports only
-      # AGENT_POLICY_TESTS_RAN=1.
+      # The slow test tier (#1617): the policy suite's meta-tests (nested suite runs, launched
+      # roles, cost scaling) skip unless TEST_TIER=slow (.agents/policy/tests/tiers.py). This
+      # step exports TEST_TIER=slow to the later steps for a push to dev or main, a change since
+      # the PR's base or the push's before-commit that touches a path of SLOW_TIER_PATHS, and
+      # any other event; an empty or all-zero base, a base it cannot fetch, or a failed diff
+      # choose it too (fail closed). SLOW_TIER_PATHS is the policy, the workflows, the test
+      # runner, and each script a slow test runs end to end; test_tiers.py maps every slow test
+      # to the paths it covers and fails when this list misses one. Every other run is the fast
+      # tier and exports nothing. template-ci.yml runs the same step, and template-nightly.yml
+      # runs the slow tier every night.
+      - name: Choose the Test Tier
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_REF: ${{ github.ref }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          SLOW_TIER_PATHS: .agents/policy/ .github/workflows/ scripts/agent_launch.py scripts/agents_clean.py scripts/rebase_ticket.py scripts/review_base.py scripts/run_tests.py
+        run: |
+          read -r -a paths <<< "$SLOW_TIER_PATHS"
+          tier=slow
+          if [ "$EVENT_NAME" = push ] && { [ "$EVENT_REF" = refs/heads/dev ] || [ "$EVENT_REF" = refs/heads/main ]; }; then
+            reason="a push to ${EVENT_REF#refs/heads/}"
+          elif [ "$EVENT_NAME" != pull_request ] && [ "$EVENT_NAME" != push ]; then
+            reason="a $EVENT_NAME run"
+          elif [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ]; then
+            reason="no base commit to compare with"
+          elif ! git cat-file -e "$BASE^{commit}" 2> /dev/null && ! git fetch --no-tags --depth=1 origin "$BASE"; then
+            reason="the base commit $BASE could not be fetched"
+          elif ! changed=$(git diff --name-only --no-renames "$BASE" HEAD -- "${paths[@]}"); then
+            reason="the diff against $BASE failed"
+          elif [ -n "$changed" ]; then
+            reason="the change since $BASE touches a slow-tier path (${changed%%$'\n'*})"
+          else
+            tier=fast
+            reason="the change since $BASE touches none of $SLOW_TIER_PATHS"
+          fi
+          if [ "$tier" = slow ]; then
+            echo "TEST_TIER=slow" >> "$GITHUB_ENV"
+          fi
+          echo "::notice::Test tier: $tier, for $reason."
+
+      # The policy suite runs on every run but two. (1) A project that sets policy_skip_paths in
+      # .agents/config.json (#987): a pull request whose every changed path matches one of its
+      # globs and none is an input of the suite (a file at the root, a governance or template
+      # folder, or a glob in the optional policy_test_paths); `[]` always runs the suite.
+      # (2) A project without the key, by default (#1619): a pull request, or a push to a
+      # branch other than dev or main, whose every changed path is outside GOVERNANCE below and
+      # the policy_test_paths globs. The template repository itself (template-ci.yml present)
+      # takes no default: its suite also reads README.md, CHANGELOG.md, components/ and tests/.
+      # As Choose the Test Tier does, the base is the PR's base commit, else the push's
+      # before-commit, and the suite runs when the changed paths cannot be listed: no base, an
+      # all-zero base, a base it cannot fetch, a failed diff, or no changed path (fail closed);
+      # a schedule, a dispatch or an unreadable key runs it too. The diff runs no code from the
+      # pull request beyond what this job already runs, with the job's read-only token. A run
+      # exports AGENT_POLICY_TESTS_RAN=1 to later steps, and a skip by either rule
+      # AGENT_POLICY_TESTS_SKIPPED=1 (#1462), so a test_command that also runs the suite can
+      # skip it (README, Continuous Integration). A failed step exports neither marker.
       - name: Gate 1b — Agent Policy & Skill Mirror
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT_REF: ${{ github.ref }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           if [ -d ".agents/policy/tests" ]; then
             # Prints the rule that skips the suite, or nothing when it must run.
             SKIP_RULE=$(python3 - << 'PY'
           import fnmatch, json, os, subprocess, sys
           # What the policy suite reads besides product code: every file at the root (README.md,
-          # CHANGELOG.md, AGENTS.md, a Makefile, ...) and these folders.
+          # CHANGELOG.md, AGENTS.md, a Makefile, ...) and these folders (the policy_skip_paths rule).
           INPUT_FOLDERS = (".agents/", ".claude/", ".github/", ".grok/", ".neo/", "components/",
                            "docs/", "scripts/", "tests/")
+          # The governance paths of the default rule: these folders and these root files.
+          GOVERNANCE = (".agents/", ".claude/", ".grok/", ".neo/", ".github/", "scripts/")
+          GOVERNANCE_FILES = ("AGENTS.md", "CLAUDE.md", "GEMINI.md", "Makefile")
 
           def globs(config, key):
               value = config.get(key)
@@ -333,31 +442,64 @@ jobs:
                   return None
               return value
 
-          def skip_rule():
-              if os.environ.get("EVENT_NAME") != "pull_request":
+          def git(*args):
+              return subprocess.run(["git", *args], capture_output=True, text=True, check=False)
+
+          def changed_paths(base):
+              """The paths changed since `base`, a renamed file by both its paths, or None when
+              they cannot be listed."""
+              if not base or base.strip("0") == "":
+                  print("::notice::No base commit to compare with; the policy suite runs.",
+                        file=sys.stderr)
                   return None
-              base = os.environ.get("BASE_SHA", "")
+              if (git("cat-file", "-e", f"{base}^{{commit}}").returncode != 0
+                      and git("fetch", "--no-tags", "--depth=1", "origin", base).returncode != 0):
+                  print(f"::warning::The base commit {base} could not be fetched; the policy "
+                        "suite runs.", file=sys.stderr)
+                  return None
+              diff = git("diff", "--name-only", "--no-renames", "-z", base, "HEAD")
+              if diff.returncode != 0:
+                  print(f"::warning::No diff from the base {base}; the policy suite runs.", file=sys.stderr)
+                  return None
+              return [path for path in diff.stdout.split("\0") if path]
+
+          def skip_rule():
+              event, ref = os.environ.get("EVENT_NAME"), os.environ.get("EVENT_REF", "")
+              base = os.environ.get("BASE", "")
               config = {}
               if os.path.exists(".agents/config.json"):
                   config = json.load(open(".agents/config.json", encoding="utf-8"))
               product, inputs = globs(config, "policy_skip_paths"), globs(config, "policy_test_paths")
-              if not base or not product or inputs is None:
+              if product is None or inputs is None:
                   return None
-              diff = subprocess.run(["git", "diff", "--name-only", "--no-renames", "-z", base, "HEAD"],
-                                    capture_output=True, text=True, check=False)
-              if diff.returncode != 0:
-                  print(f"::warning::No diff from the base {base}; the policy suite runs.", file=sys.stderr)
+              if config.get("policy_skip_paths") is not None:
+                  if event != "pull_request" or not product:
+                      return None
+                  paths = changed_paths(base)
+                  if not paths:
+                      return None
+                  for path in paths:
+                      if ("/" not in path or path.startswith(INPUT_FOLDERS)
+                              or any(fnmatch.fnmatchcase(path, glob) for glob in inputs)
+                              or not any(fnmatch.fnmatchcase(path, glob) for glob in product)):
+                          return None
+                  return (f"every one of the {len(paths)} changed paths matches policy_skip_paths "
+                          "and none is a policy suite input (#987)")
+              if os.path.exists(".github/workflows/template-ci.yml"):
                   return None
-              paths = [path for path in diff.stdout.split("\0") if path]
+              if event not in ("pull_request", "push") or (
+                      event == "push" and ref in ("refs/heads/dev", "refs/heads/main")):
+                  return None
+              paths = changed_paths(base)
               if not paths:
                   return None
               for path in paths:
-                  if ("/" not in path or path.startswith(INPUT_FOLDERS)
-                          or any(fnmatch.fnmatchcase(path, glob) for glob in inputs)
-                          or not any(fnmatch.fnmatchcase(path, glob) for glob in product)):
+                  if (path.startswith(GOVERNANCE) or path in GOVERNANCE_FILES
+                          or any(fnmatch.fnmatchcase(path, glob) for glob in inputs)):
                       return None
-              return (f"every one of the {len(paths)} changed paths matches policy_skip_paths "
-                      "and none is a policy suite input (#987)")
+              return (f"none of the {len(paths)} changed paths is a governance path or in "
+                      "policy_test_paths, the default without policy_skip_paths; set it to [] "
+                      "to always run the suite (#1619)")
 
           print(skip_rule() or "")
           PY
@@ -367,15 +509,16 @@ jobs:
               echo "| Agent Policy Tests | Skipped | $SKIP_RULE |" >> $GITHUB_STEP_SUMMARY
               echo "AGENT_POLICY_TESTS_SKIPPED=1" >> "$GITHUB_ENV"
             else
-              python3 -m unittest discover -s .agents/policy/tests
+              # One process per test module, as many at once as the runner has CPUs (#1612).
+              python3 scripts/run_tests.py -s .agents/policy/tests
               echo "AGENT_POLICY_TESTS_RAN=1" >> "$GITHUB_ENV"
-              echo "| Agent Policy Tests | Passed | .agents/policy/tests |" >> $GITHUB_STEP_SUMMARY
+              echo "| Agent Policy Tests | Passed | .agents/policy/tests, in parallel by scripts/run_tests.py |" >> $GITHUB_STEP_SUMMARY
             fi
           fi
           # Optional components installed under .github/scripts/ (template ADR 0006) ship their tests.
           if [ -d ".github/scripts/tests" ]; then
-            python3 -m unittest discover -s .github/scripts/tests
-            echo "| Component Tests | Passed | .github/scripts/tests |" >> $GITHUB_STEP_SUMMARY
+            python3 scripts/run_tests.py -s .github/scripts/tests
+            echo "| Component Tests | Passed | .github/scripts/tests, in parallel by scripts/run_tests.py |" >> $GITHUB_STEP_SUMMARY
           fi
           if [ -x "scripts/sync-claude-skills.sh" ]; then
             ./scripts/sync-claude-skills.sh --check
@@ -398,12 +541,24 @@ jobs:
             fi
           fi
 
+      # A coverage_command usually runs the whole suite again under coverage (#1612): with both
+      # commands set, Gate 3 leaves the tests to Gate 4 unless .agents/config.json sets
+      # coverage_runs_tests to false (absent or null means true). Any other value runs both.
       - name: Gate 3 — Unit & Integration Tests
         id: test
         run: |
           if [ -f ".agents/config.json" ]; then
             TEST_CMD=$(python3 -c "import json; c=json.load(open('.agents/config.json')); print(c.get('test_command') or '')")
-            if [ -n "$TEST_CMD" ] && [[ "$TEST_CMD" != \{\{*\}\} ]]; then
+            COV_CMD=$(python3 -c "import json; c=json.load(open('.agents/config.json')); print(c.get('coverage_command') or '')")
+            COV_RUNS_TESTS=$(python3 -c "import json; v=json.load(open('.agents/config.json')).get('coverage_runs_tests'); print('true' if v is None or v is True else 'false' if v is False else 'invalid')")
+            if [ "$COV_RUNS_TESTS" = invalid ]; then
+              echo "::warning::coverage_runs_tests in .agents/config.json is not true or false; Gate 3 runs test_command."
+            fi
+            if [ -n "$TEST_CMD" ] && [[ "$TEST_CMD" != \{\{*\}\} ]] && [ -n "$COV_CMD" ] \
+                && [[ "$COV_CMD" != \{\{*\}\} ]] && [ "$COV_RUNS_TESTS" = true ]; then
+              echo "Tests skipped: Gate 4 runs them through coverage_command '$COV_CMD' (coverage_runs_tests)."
+              echo "| Automated Tests | Skipped | Gate 4 runs the tests: '$COV_CMD' (coverage_runs_tests) |" >> $GITHUB_STEP_SUMMARY
+            elif [ -n "$TEST_CMD" ] && [[ "$TEST_CMD" != \{\{*\}\} ]]; then
               echo "Executing test command: $TEST_CMD"
               eval "$TEST_CMD"
               echo "| Automated Tests | Passed | Executed '$TEST_CMD' |" >> $GITHUB_STEP_SUMMARY

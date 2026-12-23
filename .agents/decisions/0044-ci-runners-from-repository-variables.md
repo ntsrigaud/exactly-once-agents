@@ -2,6 +2,7 @@
 
 **Date**: 2026-10-31
 **Status**: Accepted — Amends [0009](./0009-project-owned-extensions.md), [0012](./0012-light-job-runner-variables.md)
+**Amended**: 2026-12-22 (issues #1614, #1613, #1329): Template Integrity's jobs read three variables, `CI_RUNS_ON`, `CI_LIGHT_RUNS_ON` for the Template Validation & Integrity check, and `RUNNER_IMAGE_RUNS_ON` for `runner-image` (see the amendment of that date below).
 **Amended**: 2026-12-09 (issues #1113, #1138): `scripts/ci_tools.sh` takes a minimum version per tool, and the release jobs ask for `gh>=2.45`; a project that needs a newer gh passes its own minimum (see the gh minimum amendment below).
 **Amended**: 2026-11-10 (issue #676): jobs on self-hosted runners install the tools they lack through `scripts/ci_tools.sh`, `actions/setup-python` stays hosted-only, and the table of decision 2 lists `RELEASE_RUNS_ON` and the Release Dry Run (see the amendment below).
 
@@ -84,6 +85,22 @@ Seen on a project's self-hosted runners (#1113): Ubuntu 24.04 (noble) archives g
 3. **A project's newer subcommands carry their own minimum.** A project whose steps run `gh variable get` (gh 2.50.0) or another subcommand newer than 2.45 passes its own minimum, such as `'gh>=2.50'`, in its own `scripts/ci_tools.sh` call, in `.github/actions/project-setup` or `.github/actions/project-release` (template ADR 0009). An archive gh below that minimum then fails at setup, naming its version, instead of mid-job, which closes the failure #1113 reported.
 
 Validation: `tests/test_ci_tools.py` (a gh below the minimum fails naming the version found, the minimum, and where to get one; one at or above it passes and installs nothing; a missing gh is installed and then checked); `.agents/policy/tests/test_ci_workflow.py` (both release jobs that check gh name `'gh>=2.45'`).
+
+## Amendment: Template Integrity's Runners (2026-12-22, issues #1614, #1613, #1329)
+
+Decision 2 names `CI_RUNS_ON` for Template Validation & Integrity, when Template Integrity was one job. It now runs four (#658, #1613): `static`, `template-tests`, `runner-image`, and `validate-template`, whose check is Template Validation & Integrity and only reads the other three jobs' results. Sprint 92 (#1623, M31) moved that check to the light runner, and `runner-image` got its own variable for a Linux runner with `apt-get` and `sudo` when `CI_RUNS_ON` names one without them, such as a macOS runner (#1329). The rows of decision 2 for Template Integrity read:
+
+| Variable | Jobs (`template-ci.yml`, template repository only) |
+|---|---|
+| `CI_RUNS_ON` | `static` (Static Checks & Installer Lifecycle), `template-tests` (Template Tests), and `runner-image` while `RUNNER_IMAGE_RUNS_ON` is unset |
+| `CI_LIGHT_RUNS_ON` | `validate-template` (Template Validation & Integrity) |
+| `RUNNER_IMAGE_RUNS_ON` | `runner-image` (Runner Image Tools (ci_tools.sh)) |
+
+1. **Two variables for one job** (amends decision 3). `runner-image` reads `runs-on: ${{ fromJSON(vars.RUNNER_IMAGE_RUNS_ON || vars.CI_RUNS_ON || '"ubuntu-latest"') }}`: the first variable set, else `ubuntu-latest`. Every other job keeps the one-variable form.
+2. **The light-job rules apply to `validate-template`** (decision 6): it checks out no code and runs no PR code, so the runners of `CI_LIGHT_RUNS_ON` serve it. `RUNNER_IMAGE_RUNS_ON` names runners that run PR code with `sudo`, so the rules of `CI_RUNS_ON` apply to them.
+3. **The Context table is history.** Its row for Template Validation & Integrity describes the hard-coded runner this record replaced on 2026-10-31.
+
+Validation: `.agents/policy/tests/test_ci_workflow.py` (`TemplateIntegrityJobsTest`; each job's `runs-on` and its fallback); `README.md`, Runners, lists each variable with its jobs.
 
 ## References
 
