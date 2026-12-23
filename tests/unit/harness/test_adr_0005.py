@@ -97,23 +97,31 @@ def test_the_pins_hold_whatever_the_state_of_the_amendment() -> None:
 
 
 def unused_helpers(source: str) -> set[str]:
-    """The module-level helpers and constants of `source` that nothing in it uses."""
-    tree = ast.parse(source)
-    functions = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
-    constants = {
-        target.id
-        for node in tree.body
-        if isinstance(node, ast.Assign)
-        for target in node.targets
-        if isinstance(target, ast.Name)
-    }
-    used = {
-        node.id
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
-    }
-    helpers = {name for name in functions if not name.startswith("test_")} | constants
-    return helpers - used
+    """The module-level helpers and constants of `source` that no test of it reaches.
+
+    A helper is a function that is no test, or a constant. It is used when a statement that
+    defines no helper (a test, most of all) loads its name, or when a used helper does: a load
+    inside the helper's own definition, or inside another helper nothing reaches, is no use.
+    """
+    loads: dict[str, set[str]] = {}
+    reached: set[str] = set()
+    for node in ast.parse(source).body:
+        names = {
+            inner.id
+            for inner in ast.walk(node)
+            if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Load)
+        }
+        if isinstance(node, ast.FunctionDef) and not node.name.startswith("test_"):
+            loads[node.name] = names
+        elif isinstance(node, ast.Assign) and all(isinstance(t, ast.Name) for t in node.targets):
+            loads.update({t.id: names for t in node.targets if isinstance(t, ast.Name)})
+        else:
+            reached |= names
+    used: set[str] = set()
+    while found := (reached & loads.keys()) - used:
+        used |= found
+        reached = reached.union(*(loads[name] for name in found))
+    return loads.keys() - used
 
 
 DEAD_CODE = '''
