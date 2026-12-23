@@ -28,6 +28,8 @@ import importlib.util
 import io
 import json
 import os
+import re
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,11 +43,11 @@ if HAVE_DEPS:
     from eoa.checker.verdict import judge
     from eoa.harness import HarnessError, StackError
     from eoa.harness import __main__ as cli
-    from eoa.harness.matrix import Cell, Matrix, Shard
+    from eoa.harness.matrix import Cell, Expectation, Matrix, Shard
     from eoa.harness.matrix import read as read_matrix
     from eoa.harness.run import IMAGE_VERSIONS, STATE_KEYS, run_one, versions
     from eoa.harness.shard import aggregate_path, run_shard
-    from eoa.harness.stack import LiveStack, read_ledger, read_state
+    from eoa.harness.stack import Bounds, LiveStack, read_ledger, read_state
     from eoa.services import contract
     from eoa.services.contract import RunConfig, Verdict
 
@@ -53,9 +55,30 @@ DSN_ENV = "EOA_PG_DSN"
 RUNS = 2
 CLEAN = "sync/none/none"
 T4 = "sync/none/T4"
-# Asserted: what ADR 0002 and the Sprint 2 matrix establish. Recorded: printed, not asserted.
-ASSERTED = {CLEAN: 0, T4: 1, "exit/none/T5": 1, "async/none/T5": 0}
-RECORDED = ("async/none/T3",)
+# Per cell: the duplicate charges, the restarts and the belief mismatch of every run, as the
+# committed smoke matrix expects them. What ADR 0002 and the Sprint 2 matrix establish, and at
+# T3 the duplicate plan Section 4.3 predicts: the payments service commits and loses its reply
+# (step 2 of the run protocol sets that variant), W1 sends the call again in the same worker.
+# T3 is the one cell here in which step 2 has an effect: a harness that stopped setting
+# variants would show no duplicate there.
+ASSERTED = {
+    CLEAN: (0, 0, False),
+    T4: (1, 1, True),
+    "exit/none/T5": (1, 1, True),
+    "async/none/T5": (0, 1, False),
+    "async/none/T3": (1, 0, True),
+}
+# The placeholders of this test where the launcher set neither (`allinone it` in CI).
+NO_COMMIT = "0" * 40
+NO_IMAGE = "sha256:" + "0" * 64
+
+
+def expectation(charges: int, restarts: int, mismatch: bool) -> Expectation:
+    return Expectation(
+        duplicates={"payments.charge": charges, "email.send": 0},
+        restarts=restarts,
+        belief_mismatch=mismatch,
+    )
 
 
 @dataclass
@@ -94,7 +117,11 @@ def dsn() -> str:
 
 @pytest.fixture(scope="module")
 def env(dsn: str) -> dict[str, str]:
-    return {**os.environ, "EOA_GIT_SHA": os.environ.get("EOA_GIT_SHA") or "0" * 40}
+    return {
+        **os.environ,
+        "EOA_GIT_SHA": os.environ.get("EOA_GIT_SHA") or NO_COMMIT,
+        "EOA_IMAGE_ID": os.environ.get("EOA_IMAGE_ID") or NO_IMAGE,
+    }
 
 
 @pytest.fixture(scope="module")
@@ -103,8 +130,8 @@ def made(env: dict[str, str], tmp_path_factory: pytest.TempPathFactory) -> Made:
         name="it",
         runs=RUNS,
         shards=1,
-        cells=tuple(Cell.parse(label) for label in (*ASSERTED, *RECORDED)),
-        expect_duplicates={Cell.parse(label): count for label, count in ASSERTED.items()},
+        cells=tuple(Cell.parse(label) for label in ASSERTED),
+        expect={Cell.parse(label): expectation(*shown) for label, shown in ASSERTED.items()},
     )
     root = tmp_path_factory.mktemp("harness")
     prefix = f"it{uuid.uuid4().hex[:8]}"
@@ -129,7 +156,21 @@ def test_the_shard_ran_every_run_and_met_every_expectation(
     assert sorted(path.name for path in runs.iterdir() if path.is_dir()) == sorted(
         config.run_id for config in made.configs
     )
-    assert len(made.configs) == RUNS * (len(ASSERTED) + len(RECORDED))
+    assert len(made.configs) == RUNS * len(ASSERTED)
+    assert "FAILED" not in made.output
+    assert re.fullmatch(
+        rf"matrix it shard 1/1: {len(made.configs)} runs made in \d+\.\d s, 0 ended run_failed,"
+        r" 0 off their cell's expectation: every expectation met",
+        made.output.splitlines()[-1],
+    )
+
+
+def test_the_committed_smoke_matrix_expects_what_this_shard_showed(dsn: str) -> None:
+    # The matrix of this module is built in the test; its expectations are the image's own.
+    smoke = read_matrix(cli.matrix_file({})).matrices["smoke"]
+    assert {cell.label: expected for cell, expected in smoke.expect.items()} == {
+        label: expectation(*shown) for label, shown in ASSERTED.items()
+    }
 
 
 def test_ac1_every_run_directory_holds_its_six_files(made: Made) -> None:
@@ -147,7 +188,34 @@ def test_ac1_versions_tie_the_run_to_the_image_the_launcher_and_the_commit(made:
         assert found["python_packages"]["langgraph"]
         assert found["launcher"] == os.environ["EOA_LAUNCHER"]
         assert found["git_sha"] == made.env["EOA_GIT_SHA"]
+        assert found["image_id"] == made.env["EOA_IMAGE_ID"]
         assert found["host"] and found["arch"] and found["kernel"]
+
+
+def test_under_compose_the_launcher_gave_the_commit_and_the_image_id() -> None:
+    # `make it` starts the stack as `make matrix` does: the runner holds the commit of the
+    # checkout and the id of the image it runs, never this module's placeholders. The
+    # all-in-one launcher sets neither; its caller does (docker/allinone.sh).
+    if os.environ.get("EOA_LAUNCHER") != "compose":
+        pytest.skip("the launcher is not compose: the caller of allinone sets them")
+    assert re.fullmatch(r"[0-9a-f]{40}", os.environ.get("EOA_GIT_SHA", ""))
+    assert re.fullmatch(r"sha256:[0-9a-f]{64}", os.environ.get("EOA_IMAGE_ID", ""))
+    assert os.environ["EOA_IMAGE_ID"] != NO_IMAGE
+
+
+def test_ac6_t3_duplicates_the_charge_in_the_same_worker(made: Made) -> None:
+    # Plan Section 4.3: the lost reply is retried and the call re-executed. No worker crashes.
+    for config in made.of("async/none/T3"):
+        directory = made.directory(config)
+        verdict = judge(directory)
+        assert (verdict.duplicates, verdict.missing, verdict.restarts) == (1, 0, 0)
+        assert verdict.recovery_ms is None
+        tools = [
+            line.split(",")[1]
+            for line in (directory / "ledger.csv").read_text(encoding="utf-8").splitlines()[1:]
+        ]
+        assert sorted(tools) == ["email.send", "payments.charge", "payments.charge"]
+    assert len(made.of("async/none/T3")) == RUNS
 
 
 def test_ac1_the_events_are_the_agent_hosts(made: Made) -> None:
@@ -222,9 +290,10 @@ def test_ac4_the_shards_aggregate_lies_beside_its_run_directories(made: Made) ->
             f"{row['durability']}/{row['fix']}/{row['fault']}": row
             for row in csv.DictReader(source)
         }
-    assert set(rows) == {*ASSERTED, *RECORDED}
-    for label, duplicates in ASSERTED.items():
+    assert set(rows) == set(ASSERTED)
+    for label, (duplicates, _, mismatch) in ASSERTED.items():
         row = rows[label]
+        assert row["belief_mismatch_runs"] == str(RUNS if mismatch else 0)
         assert (row["runs"], row["failed_runs"], row["missing_runs"]) == (str(RUNS), "0", "0")
         assert row["duplicate_runs"] == str(RUNS if duplicates else 0)
         assert row["duplicates"] == str(RUNS * duplicates)
@@ -273,6 +342,79 @@ def test_a_run_id_is_run_once_on_a_stack(made: Made, tmp_path: Path) -> None:
     assert again.run_id in str(caught.value)
     assert "409" in str(caught.value)
     assert not (contract.run_dir(tmp_path, again.run_id) / "verdict.json").exists()
+
+
+# --- AC1: every wait bounded. A read of the ledgers that waits on a lock ------------------------
+
+
+def lock_payments_ledger(holder: Any) -> None:
+    """Take the lock no reader gets past, in the open transaction of `holder`."""
+    from psycopg import sql
+
+    table = sql.Identifier(contract.LEDGER_TABLES["payments"])
+    holder.execute(sql.SQL("LOCK TABLE {} IN ACCESS EXCLUSIVE MODE").format(table))
+
+
+def test_a_ledger_read_that_waits_on_a_lock_fails_within_its_bound(dsn: str) -> None:
+    # Without a statement timeout this read waits for as long as the lock is held: the ledgers
+    # were read over a connection that had a connect timeout only.
+    import psycopg
+
+    run_id = f"locked-{uuid.uuid4().hex[:8]}"
+    with psycopg.connect(dsn) as holder:
+        lock_payments_ledger(holder)
+        started = time.monotonic()
+        with pytest.raises(StackError, match=f"the ledgers of {run_id}") as caught:
+            read_ledger(dsn, run_id, statement_timeout_s=1)
+        waited = time.monotonic() - started
+        holder.rollback()
+    assert "statement timeout" in str(caught.value)
+    assert 0.9 <= waited < 10, waited
+    # The lock gone, the same read answers.
+    assert read_ledger(dsn, run_id, statement_timeout_s=1) == []
+
+
+def test_a_locked_ledger_stops_the_shard_as_any_run_that_cannot_be_made(
+    env: dict[str, str], dsn: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The run itself goes through; the lock is taken once its events are read, before step 4
+    # reads the ledgers. The harness records it as it records every run it cannot make: the
+    # shard stops with status 2, the reason names the run and the step, the run directory has
+    # no verdict and the shard no aggregate.
+    import psycopg
+
+    plain = {key: value for key, value in env.items() if key != "EOA_MATRIX_FILE"}
+    prefix = f"it{uuid.uuid4().hex[:8]}"
+    run_id = f"{prefix}-w1-sync-none-none-s000"
+    with psycopg.connect(dsn) as holder:
+
+        def connect(env: Any) -> Any:
+            stack = LiveStack.from_env(env, Bounds(statement_s=1))
+            events = stack.events
+
+            def events_then_lock(run_id: str) -> str:
+                text = events(run_id)
+                lock_payments_ledger(holder)
+                return text
+
+            stack.events = events_then_lock  # type: ignore[method-assign]
+            return stack
+
+        argv = ["matrix", "smoke", "--cell", CLEAN, "--prefix", prefix, "--root", str(tmp_path)]
+        started = time.monotonic()
+        status = cli.main(argv, env=plain, connect=connect)
+        waited = time.monotonic() - started
+        holder.rollback()
+    err = capsys.readouterr().err
+    assert status == 2, err
+    assert f"eoa.harness: run {run_id}: the ledgers of {run_id} could not be read" in err
+    assert "statement timeout" in err
+    assert waited < 60, waited
+    directory = contract.run_dir(tmp_path, run_id)
+    assert sorted(path.name for path in directory.iterdir()) == ["config.json", "versions.json"]
+    assert sorted(path.name for path in (tmp_path / contract.RUNS_ROOT).iterdir()) == [run_id]
+    # The run was made on the stack: once the lock is gone its rows can be read.
+    assert [effect.tool for effect in read_ledger(dsn, run_id)] == list(contract.TOOLS.values())
 
 
 def test_a_postgres_that_does_not_answer_is_a_stack_error_within_its_bound(dsn: str) -> None:
