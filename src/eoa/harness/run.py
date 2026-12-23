@@ -20,7 +20,8 @@ run that ended with `run_failed` is judged like any other (ADR 0008).
 (`EOA_LAUNCHER`), the host, its architecture and kernel, and the commit, `EOA_GIT_SHA`. The
 image holds no git checkout, so the Makefile and CI set `EOA_GIT_SHA`; without it no run starts,
 since a result that cannot be tied to a commit is no result. `EOA_IMAGE_ID`, when the launcher
-sets it, is recorded as `image_id`.
+sets it, is recorded as `image_id`. The command line adds `matrix_file` and `matrix_sha256`, the
+matrix file a shard's runs came from and the SHA-256 of its bytes (`eoa.harness.__main__`).
 
 This module imports no psycopg.
 """
