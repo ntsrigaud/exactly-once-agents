@@ -31,10 +31,17 @@ needs no YAML package at run time: `read_yaml_subset` reads block mappings, bloc
 scalars, plain scalars (a name, or a decimal integer) and comments, and refuses everything else,
 naming the line. `tests/unit/harness/test_matrix.py` checks that it reads the forms the file
 uses as PyYAML does. This module imports the standard library and `contract` only.
+
+**Which file.** The image holds the committed file at `/app/experiments/matrix.yaml`, the
+harness's default, so an image fixes the matrices its results come from; `--file` and
+`EOA_MATRIX_FILE` name another one. `read` gives a file's matrices with its absolute path and
+the SHA-256 of the bytes it parsed, which the harness records in each run's `versions.json`
+(`eoa.harness.__main__`): a result whose matrix is not its image's shows it.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -317,13 +324,36 @@ def parse(text: str, source: str) -> dict[str, Matrix]:
     return {name: _matrix(source, name, body) for name, body in matrices.items()}
 
 
-def load(path: Path) -> dict[str, Matrix]:
-    """The matrices of the matrix file `path`, which must be UTF-8."""
+@dataclass(frozen=True)
+class MatrixSource:
+    """A matrix file as it was read: its absolute path, its bytes' SHA-256, and its matrices."""
+
+    file: str
+    sha256: str
+    matrices: Mapping[str, Matrix]
+
+
+def read(path: Path) -> MatrixSource:
+    """The matrix file `path`, which must be UTF-8, with the digest of the bytes parsed.
+
+    The file is read once, so the digest is of exactly what was parsed, also for a stream such
+    as `/dev/stdin`.
+    """
+    data = path.read_bytes()
     try:
-        text = path.read_bytes().decode("utf-8")
+        text = data.decode("utf-8")
     except UnicodeDecodeError as error:
         raise ValueError(f"{path} is not UTF-8 text: {error}") from error
-    return parse(text, str(path))
+    return MatrixSource(
+        file=str(path.absolute()),
+        sha256=hashlib.sha256(data).hexdigest(),
+        matrices=parse(text, str(path)),
+    )
+
+
+def load(path: Path) -> dict[str, Matrix]:
+    """The matrices of the matrix file `path`, which must be UTF-8."""
+    return dict(read(path).matrices)
 
 
 def get(matrices: Mapping[str, Matrix], name: str) -> Matrix:
