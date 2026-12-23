@@ -1,8 +1,9 @@
 """The harness's command line, `python -m eoa.harness` (ticket 3.2, AC4 and AC5).
 
 The entrypoint's `matrix` role runs `python -m eoa.harness matrix <name>` under either launcher;
-`make cell` adds `--cell`. Exit status: 0; 1 when a run is off its cell's expectation; 2 when the
-shard could not be run, with the reason on stderr. The stack is `FakeStack`.
+`make cell` adds `--cell`. Exit status: 0; 1 when a run is off its cell's expectation or ended
+with `run_failed`, and for nothing else; 2 when the shard could not be run, with the reason on
+stderr; 70 for an error of the harness itself, with its traceback. The stack is `FakeStack`.
 """
 
 from __future__ import annotations
@@ -14,11 +15,12 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pytest
-from harness_fakes import GIT_SHA, FakeStack
+from harness_fakes import GIT_SHA, IMAGE_ID, IMAGE_VERSIONS, FakeStack
 
 from eoa.harness import StackError
 from eoa.harness import __main__ as cli
 from eoa.harness.matrix import MATRIX_FILE
+from eoa.harness.run import VERSION_FIELDS
 from eoa.services import contract
 
 MATRICES = """\
@@ -29,16 +31,30 @@ matrices:
     cells:
       - sync/none/none
       - sync/none/T4
-    expect_duplicates:
-      sync/none/none: 0
-      sync/none/T4: 1
+    expect:
+      sync/none/none:
+        duplicates:
+          payments.charge: 0
+          email.send: 0
+      sync/none/T4:
+        duplicates:
+          payments.charge: 1
+        restarts: 1
+        belief_mismatch: true
   wrong:
     runs: 1
     shards: 1
     cells:
       - sync/none/T4
-    expect_duplicates:
-      sync/none/T4: 0
+    expect:
+      sync/none/T4:
+        duplicates:
+          payments.charge: 0
+  plain:
+    runs: 1
+    shards: 1
+    cells:
+      - sync/none/none
 """
 
 DIGEST = hashlib.sha256(MATRICES.encode("utf-8")).hexdigest()
@@ -152,11 +168,81 @@ def test_the_versions_of_every_run_hold_the_commit_and_the_launcher(
         assert versions["python"] == "3.12.16"
 
 
+def test_the_versions_of_every_run_hold_the_image_digest_and_exactly_the_named_fields(
+    harness: Cli, tmp_path: Path
+) -> None:
+    # ADR 0005, Section 5: the image's own versions plus the fields of `VERSION_FIELDS`.
+    assert harness("matrix", "smoke", "--cell", "sync/none/T4") == 0
+    for run_id in run_ids(tmp_path / "root"):
+        path = contract.run_dir(tmp_path / "root", run_id) / "versions.json"
+        versions = json.loads(path.read_text(encoding="utf-8"))
+        assert versions["image_id"] == IMAGE_ID
+        assert set(versions) == set(IMAGE_VERSIONS) | set(VERSION_FIELDS)
+
+
+def test_without_the_image_digest_no_run_starts(
+    harness: Cli, env: dict[str, str], stack: FakeStack, capsys: pytest.CaptureFixture[str]
+) -> None:
+    del env["EOA_IMAGE_ID"]
+    assert harness("matrix", "smoke") == 2
+    assert "EOA_IMAGE_ID" in capsys.readouterr().err
+    assert stack.calls == []
+
+
 def test_a_run_off_its_expectation_is_status_1(
     harness: Cli, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert harness("matrix", "wrong") == 1
     assert "UNEXPECTED: p1-w1-sync-none-T4-s000" in capsys.readouterr().out
+
+
+def test_a_failed_run_is_status_1_in_a_matrix_without_expectations(
+    harness: Cli, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    failing = FakeStack(status="run_failed")
+    assert harness("matrix", "plain", connect=lambda env: failing) == 1
+    out = capsys.readouterr().out
+    assert "FAILED: p1-w1-sync-none-none-s000 (sync/none/none) ended run_failed" in out
+    assert harness("matrix", "plain", "--root", str(tmp_path / "second")) == 0
+
+
+# --- Status 70: an error of the harness itself, never status 1 ----------------------------------
+
+
+def test_an_internal_error_is_status_70_with_its_traceback(
+    harness: Cli, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Python ends with status 1 on an uncaught exception, the status of a run off its
+    # expectation: a defect of the harness must not read as a finding about the runtime.
+    def connect(env: Mapping[str, str]) -> FakeStack:
+        raise RuntimeError("a defect of the harness")
+
+    assert harness("matrix", "smoke", connect=connect) == cli.EXIT_INTERNAL == 70
+    err = capsys.readouterr().err
+    assert "Traceback (most recent call last)" in err
+    assert "RuntimeError: a defect of the harness" in err
+    assert err.splitlines()[-1].startswith("eoa.harness: internal error")
+
+
+def test_an_internal_error_midway_closes_the_stack(
+    harness: Cli, stack: FakeStack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def events(run_id: str) -> str:
+        raise ZeroDivisionError("a defect")
+
+    monkeypatch.setattr(stack, "events", events)
+    assert harness("matrix", "smoke") == 70
+    assert stack.closed
+
+
+def test_the_statuses_are_documented_with_the_command(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["--help"], env={})
+    out = " ".join(capsys.readouterr().out.split())
+    assert "Exit status: 0" in out
+    assert "70 on an error of the harness itself" in out
+    assert "`run_failed`" in out
+    assert (cli.EXIT_OFF, cli.EXIT_REFUSED, cli.EXIT_INTERNAL) == (1, 2, 70)
 
 
 @pytest.mark.parametrize(
@@ -253,7 +339,14 @@ def test_show_prints_the_matrix_as_one_json_line(
         "shards": 2,
         "cells": ["sync/none/none", "sync/none/T4"],
         "total_runs": 6,
-        "expect_duplicates": {"sync/none/none": 0, "sync/none/T4": 1},
+        "expect": {
+            "sync/none/none": {"duplicates": {"payments.charge": 0, "email.send": 0}},
+            "sync/none/T4": {
+                "duplicates": {"payments.charge": 1},
+                "restarts": 1,
+                "belief_mismatch": True,
+            },
+        },
     }
 
 
