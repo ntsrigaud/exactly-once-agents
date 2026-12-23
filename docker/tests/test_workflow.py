@@ -724,14 +724,24 @@ class MatrixWorkflow(unittest.TestCase):
 
     def test_runs_of_one_pull_request_or_branch_queue(self):
         # A second label run of the same pull request waits for the first: it is not
-        # cancelled, and a label other than `matrix` never takes the group of a matrix run.
+        # cancelled, and a label other than `matrix` never takes the group of a matrix run,
+        # so the run it starts and skips neither cancels a matrix run nor takes the place of
+        # a waiting one. A dispatch's group holds its matrix and its class: an `arm64` and an
+        # `amd64` dispatch of one matrix on one branch run on different runners and neither
+        # waits for the other, nor does a third replace the one that waits.
         block = self.workflow["concurrency"]
         self.assertIs(block["cancel-in-progress"], False)
         groups = [render(block["group"], github, inputs=inputs) for github, inputs in
-                  (labeled("matrix"), labeled("bug"), dispatched(), dispatched("amd64", "smoke"))]
+                  (labeled("matrix"), labeled("bug"), labeled("docs"), dispatched(),
+                   dispatched("amd64"), dispatched("arm64", "smoke"),
+                   dispatched("amd64", "smoke"))]
         self.assertEqual(len(set(groups)), len(groups), groups)
         self.assertEqual(groups[0], render(block["group"], *labeled("matrix")[:1],
                                            inputs=labeled("matrix")[1]))
+        # The shard count is no part of the group: two dispatches of one matrix on one class
+        # share the runners, and queue.
+        self.assertEqual(render(block["group"], dispatched("amd64", "smoke", "2")[0],
+                                inputs=dispatched("amd64", "smoke", "2")[1]), groups[-1])
 
 
 if __name__ == "__main__":
