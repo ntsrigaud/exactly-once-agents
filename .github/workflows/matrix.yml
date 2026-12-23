@@ -49,10 +49,11 @@ permissions:
   contents: read
 
 # The runs of one pull request, or of one branch, wait for each other: none is cancelled. The
-# label, or the dispatched matrix, is part of the group, so a run that another label starts
-# and skips never takes the place of a waiting matrix run.
+# label is part of the group, so a run that another label starts and skips neither waits for
+# a matrix run nor takes the place of a waiting one. So are a dispatch's matrix and class: an
+# `arm64` and an `amd64` dispatch of one matrix share no runner and do not wait for each other.
 concurrency:
-  group: matrix-${{ github.event.pull_request.number || github.ref }}-${{ github.event.label.name || inputs.matrix }}
+  group: matrix-${{ github.event.pull_request.number || github.ref }}-${{ github.event.label.name || format('{0}-{1}', inputs.matrix, inputs.class) }}
   cancel-in-progress: false
 
 # On a pull request, the commit is the PR's head, not the merge commit GITHUB_SHA names.
