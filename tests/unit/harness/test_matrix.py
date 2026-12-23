@@ -15,7 +15,7 @@ import pytest
 import yaml
 
 from eoa.harness import matrix
-from eoa.harness.matrix import Cell, Matrix, Shard
+from eoa.harness.matrix import Cell, Expectation, Matrix, Shard
 from eoa.services import contract
 from eoa.services.contract import RunConfig
 
@@ -39,9 +39,17 @@ matrices:
     shards: 1
     cells:
 {smoke}
-    expect_duplicates:
-      sync/none/none: 0
-      sync/none/T4: 1
+    expect:
+      sync/none/none:
+        duplicates:
+          payments.charge: 0
+          email.send: 0
+        restarts: 0
+        belief_mismatch: false
+      sync/none/T4:
+        duplicates:
+          payments.charge: 1
+        belief_mismatch: true
 """.format(
     baseline="\n".join(f"      - {cell}" for cell in BASELINE_CELLS),
     smoke="\n".join(f"      - {cell}" for cell in SMOKE_CELLS),
@@ -63,13 +71,41 @@ def test_a_matrix_holds_its_runs_shards_cells_and_expectations() -> None:
     assert (baseline.name, baseline.runs, baseline.shards) == ("baseline", 30, 8)
     assert [cell.label for cell in baseline.cells] == list(BASELINE_CELLS)
     assert len(baseline.cells) == 18
-    assert baseline.expect_duplicates == {}
+    assert baseline.expect == {}
     assert (smoke.runs, smoke.shards) == (3, 1)
     assert [cell.label for cell in smoke.cells] == list(SMOKE_CELLS)
-    assert smoke.expect_duplicates == {
-        Cell.parse("sync/none/none"): 0,
-        Cell.parse("sync/none/T4"): 1,
+    assert smoke.expect == {
+        Cell.parse("sync/none/none"): Expectation(
+            duplicates={"payments.charge": 0, "email.send": 0}, restarts=0, belief_mismatch=False
+        ),
+        Cell.parse("sync/none/T4"): Expectation(
+            duplicates={"payments.charge": 1}, belief_mismatch=True
+        ),
     }
+
+
+def test_an_expectation_names_the_duplicates_of_each_tool() -> None:
+    # A tool the expectation does not name is expected to show no duplicate; what it does not
+    # state of the restarts and the belief is not compared.
+    charge = Expectation(duplicates={"payments.charge": 1})
+    assert charge.of_each_tool() == {"payments.charge": 1, "email.send": 0}
+    assert (charge.restarts, charge.belief_mismatch) == (None, None)
+    assert charge.to_json() == {"duplicates": {"payments.charge": 1}}
+    whole = Expectation(duplicates={"email.send": 0}, restarts=1, belief_mismatch=False)
+    assert whole.of_each_tool() == {"payments.charge": 0, "email.send": 0}
+    assert whole.to_json() == {
+        "duplicates": {"email.send": 0},
+        "restarts": 1,
+        "belief_mismatch": False,
+    }
+    assert "payments.charge: 1" in charge.text() and "email.send: 0" in charge.text()
+    assert "restarts: 1" in whole.text() and "belief_mismatch: false" in whole.text()
+
+
+def test_true_and_false_are_read_as_the_value_of_a_key_only() -> None:
+    text = "matrices:\n  m:\n    a: true\n    b: false\n"
+    assert matrix.read_yaml_subset(text, "f") == {"matrices": {"m": {"a": True, "b": False}}}
+    assert matrix.read_yaml_subset(text, "f") == yaml.safe_load(text)
 
 
 def test_a_cell_is_durability_fix_fault_on_the_frozen_axes() -> None:
@@ -222,6 +258,9 @@ def one(body: str) -> str:
 
 
 VALID = "    runs: 2\n    shards: 1\n    cells:\n      - sync/none/T4\n"
+# The expectation of the cell `sync/none/<fault>`, with the given body.
+EXPECT = "    expect:\n      sync/none/{}:\n        {}\n"
+CHARGE = "duplicates:\n          payments.charge: 1"
 
 
 def test_a_minimal_matrix_is_read() -> None:
@@ -251,9 +290,18 @@ def test_a_minimal_matrix_is_read() -> None:
         (one(VALID + "      - sync/none/T4\n"), "twice"),
         (one(VALID + "      - sync/none/T9\n"), "T9"),
         (one(VALID + "    seeds: 3\n"), "seeds"),
-        (one(VALID + "    expect_duplicates:\n      sync/none/none: 0\n"), "sync/none/none"),
-        (one(VALID + "    expect_duplicates:\n      sync/none/T4: one\n"), "expect_duplicates"),
-        (one(VALID + "    expect_duplicates:\n      - sync/none/T4\n"), "expect_duplicates"),
+        (one(VALID + "    expect_duplicates:\n      sync/none/T4: 1\n"), "expect_duplicates"),
+        (one(VALID + EXPECT.format("none", "duplicates:\n          email.send: 0")), "none"),
+        (one(VALID + "    expect:\n      sync/none/T4: 1\n"), "expect"),
+        (one(VALID + "    expect:\n      - sync/none/T4\n"), "expect"),
+        (one(VALID + EXPECT.format("T4", "restarts: 1")), "duplicates"),
+        (one(VALID + EXPECT.format("T4", "duplicates: 1")), "duplicates"),
+        (one(VALID + EXPECT.format("T4", "duplicates:\n          payments.refund: 1")), "refund"),
+        (one(VALID + EXPECT.format("T4", "duplicates:\n          email.send: one")), "email.send"),
+        (one(VALID + EXPECT.format("T4", "duplicates:\n          email.send: true")), "email"),
+        (one(VALID + EXPECT.format("T4", CHARGE + "\n        restarts: true")), "restarts"),
+        (one(VALID + EXPECT.format("T4", CHARGE + "\n        belief_mismatch: 1")), "belief"),
+        (one(VALID + EXPECT.format("T4", CHARGE + "\n        missing: 0")), "missing"),
     ],
 )
 def test_a_matrix_that_is_not_one_is_refused_naming_the_file_and_the_fault(
