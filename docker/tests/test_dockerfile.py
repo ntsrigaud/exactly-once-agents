@@ -180,7 +180,8 @@ class GateStages(unittest.TestCase):
 
 
 class BuildContext(unittest.TestCase):
-    """docker/Dockerfile.dockerignore: an allowlist that still carries what the image's tests read."""
+    """docker/Dockerfile.dockerignore: an allowlist that still carries what the image's tests
+    read."""
 
     @classmethod
     def setUpClass(cls):
