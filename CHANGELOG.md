@@ -27,6 +27,9 @@ The first release measures the problem: an agent that crashes between a payment 
 - **Runtime**: an agent host that runs W1 runs side by side under both launchers, serves each run's events, and kills and reaps its in-flight workers when it stops (#10)
 - **Harness**: the W1 fault matrix, as charges/emails: none and T2 1/1; T3 and T4 2/1; T5 and T6 2/1 under `exit` and 1/1 under `async` and `sync`, under both launchers (#10)
 - **ADRs**: ADR 0005 (frozen harness interfaces, amended with the agent host's API) and ADR 0006 (the scripted model is the MVP's only model) are accepted (#8, #9, #10)
+- **Gates**: `make gate-lint`, `make gate-test` and `make coverage` run the template's checks, then the `check` and `unit` roles in a gate stage of the Dockerfile that leaves no image (ADR 0010) (#77)
+- **Gates**: the `check` role adds `ruff format --check` over `src` and `tests`; the `unit` role measures the line and branch coverage of `eoa` with pytest-cov and fails under 85% (#77)
+- **Docs**: `docs/testing.md` names the test tiers, their commands and where a test goes: no load-time `psycopg` import outside two `postgres.py` modules, Postgres tests in `tests/integration` (#80)
 - **Checker**: `python -m eoa.checker verdict <run_dir>` judges one run from its run directory and writes `verdict.json`: duplicates, missing effects, belief mismatch, restarts and times (#11)
 - **Checker**: `aggregate` writes one row per cell with Wilson 95% intervals; `compare` lists the cells two aggregates differ on, with status 1; input that cannot be read or judged ends with 2 (#11)
 - **Harness**: `python -m eoa.harness` makes each run through the run protocol of ADR 0005, with every wait bounded, and writes its run directory, `state.json` and `verdict.json` included (#11, #12)
@@ -43,6 +46,11 @@ The first release measures the problem: an agent that crashes between a payment 
 
 - **Harness**: the canonical reproduction runs W1 through the agent host and crash point T4, and still leaves two charges in 10 of 10 runs (#9, #10)
 - **All-in-one**: `allinone.sh` starts both tool services and the agent host before every role (#8, #10)
+- **Config**: `lint_command`, `test_command` and `coverage_command` are `make gate-lint`, `make gate-test` and `make coverage`; in GitHub Actions the project part names eoa CI's `native` job (#78)
+- **Config**: `review_commands` holds `make docker-test`, so the read-only Reviewer may run it (#51, #78)
+- **CI**: eoa CI also runs on every push to a `feat/sprint-*` branch, and a later push no longer cancels a push run; ADR 0011 keeps the Compose launcher (`make it`) a local run (#50, #54, #79)
+- **Make**: `make it PYTEST_ARGS="<args>"` passes the arguments to pytest in the runner (#52)
+- **ADRs**: ADR 0009 is amended: the developer override `deploy/compose.dev.yaml` is dropped, and every result comes from the built image (#80)
 - **Make**: the image and stack targets read the commit from the checkout and refuse an `EOA_GIT_SHA`, or an `EOA_TAG` of the environment, that names another commit (#12)
 - **Make**: `make it` and `make it-up` fail when a container of the stack does not run the image whose id the runner was given (#12)
 - **Runtime**: `agent_host.serve` takes the worker command, as `AgentHost` does, and the agent host's SIGTERM stop is tested end to end (#71, #76)
@@ -51,4 +59,5 @@ The first release measures the problem: an agent that crashes between a payment 
 
 - **Integration tier**: `make it` and `make it-down` fail on a failed stack or Docker command; the image's `it` role fails without `EOA_PG_DSN` or `tests/integration` instead of skipping (#41)
 - **Harness**: the reproduction waits for its start checkpoint before the T4 crash, so its resume never fails with `EmptyInputError` under `async`; W1 no longer imports `typing_extensions` (#45)
+- **Gates**: the `unit` role fails on a missing suite, naming it, unless declared not yet present; `make image-check` builds the image it checks; `langchain-core` is declared at 1.9.6 (#68, #69, #70)
 - **Runtime**: the LangGraph facts test imports `TypedDict` from `typing`, not the undeclared `typing_extensions`, and checks its own imports and `noqa` reasons (#49, #74, #76)
