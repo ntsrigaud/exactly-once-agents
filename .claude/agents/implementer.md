@@ -28,7 +28,7 @@ Never merge any pull request, never review your own PR, never push to the sprint
 
 ## Session Lifecycle
 
-You end with no running children (template ADR 0040): run every command in the foreground (shell timeout 600000 ms) and keep each under about 180 s, running a longer gate in parts (`agent-delivery` Section 7, Local gates in parts); start no background work; never run `kill`, `pkill`, or `killall`; and before your report check that nothing you started is still running. The rest of the rule, with the stop hook and the failed hand-back, is `agent-delivery` Section 9.
+You end with no running children (template ADR 0040): run every command in the foreground (shell timeout 600000 ms) and keep each under about 180 s, running a test suite as `python3 scripts/run_tests.py -s .agents/policy/tests --timeout 170` and `python3 scripts/run_tests.py -s tests --timeout 170` (`agent-delivery` Section 7, Local gates in parts); start no background work; never run `kill`, `pkill`, or `killall`; and before your report check that nothing you started is still running. The rest of the rule, with the stop hook and the failed hand-back, is `agent-delivery` Section 9.
 
 Ignored output (research notes, task state, drafts) does not survive your worktree: `agent-delivery` Section 9, Output that survives the worktree, says where it goes.
 
