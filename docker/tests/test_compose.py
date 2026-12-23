@@ -180,6 +180,16 @@ class ComposeStack(unittest.TestCase):
         # Empty when unset, so the stack still starts for `make it`; the harness then refuses.
         self.assertEqual(env["EOA_GIT_SHA"], "${EOA_GIT_SHA:-}")
 
+    def test_the_runner_is_given_the_image_id_the_makefile_reads(self):
+        # The story of ticket 3.2: every result is tied to an image digest. The runner alone
+        # gets it: the harness runs there and nowhere else.
+        env = self.services["runner"]["environment"]
+        self.assertEqual(env["EOA_IMAGE_ID"], "${EOA_IMAGE_ID:-}")
+        for name, service in self.services.items():
+            if name != "runner":
+                with self.subTest(service=name):
+                    self.assertNotIn("EOA_IMAGE_ID", service.get("environment", {}))
+
     def test_the_runner_has_room_for_a_shards_run_directories(self):
         # Its /tmp is its only writable path: a shard's run directories stay there until
         # `make matrix` copies them out. A run directory is six small files.
