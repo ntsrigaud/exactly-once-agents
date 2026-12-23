@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -303,6 +304,127 @@ def test_a_matrix_file_that_cannot_be_read_stays_status_2_without_a_traceback(
     assert stack.calls == []
 
 
+# --- Status 2: a root, a run directory or a file of one that cannot be written (#97) ------------
+
+
+def refused_before_the_stack(
+    harness: Cli, capsys: pytest.CaptureFixture[str], stack: FakeStack, root: Path, source: str
+) -> None:
+    """`matrix` under `root`, given by `source`, ends 2 with one line and never meets the stack."""
+    connected: list[bool] = []
+
+    def connect(env: Mapping[str, str]) -> FakeStack:
+        connected.append(True)
+        return stack
+
+    argv = ["matrix", "smoke", *(["--root", str(root)] if source == "--root" else [])]
+    assert harness(*argv, connect=connect) == cli.EXIT_REFUSED == 2
+    err = capsys.readouterr().err
+    assert err.startswith("eoa.harness: ")
+    assert len(err.splitlines()) == 1
+    assert str(root / contract.RUNS_ROOT) in err
+    assert "cannot be created or written" in err
+    assert "Traceback" not in err
+    assert (connected, stack.calls) == ([], [])
+
+
+@pytest.mark.parametrize("source", ["--root", "EOA_HARNESS_ROOT"])
+def test_a_root_that_cannot_be_created_is_status_2_before_the_stack_is_reached(
+    harness: Cli,
+    tmp_path: Path,
+    env: dict[str, str],
+    stack: FakeStack,
+    capsys: pytest.CaptureFixture[str],
+    source: str,
+) -> None:
+    # The root is an argument of the command, so a root nothing can be written under is the
+    # operator's to correct, not a defect: "the shard could not be run". Under a regular file
+    # no user, root included, makes a directory, so the case holds on the image tier too.
+    (tmp_path / "file").write_text("", encoding="utf-8")
+    root = tmp_path / "file" / "root"
+    env["EOA_HARNESS_ROOT"] = str(root)
+    refused_before_the_stack(harness, capsys, stack, root, source)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes under a directory without permission")
+@pytest.mark.parametrize("depth", [0, 1, 3])
+def test_a_root_without_permission_is_status_2_before_the_stack_is_reached(
+    harness: Cli,
+    tmp_path: Path,
+    stack: FakeStack,
+    capsys: pytest.CaptureFixture[str],
+    depth: int,
+) -> None:
+    # The root itself, or a directory still to be made 1 or 3 levels under a read-only one.
+    read_only = tmp_path / "read-only"
+    read_only.mkdir()
+    read_only.chmod(0o555)
+    root = read_only.joinpath(*["below"] * depth)
+    try:
+        refused_before_the_stack(harness, capsys, stack, root, "--root")
+    finally:
+        read_only.chmod(0o755)
+    assert list(read_only.iterdir()) == []
+
+
+def test_the_check_of_the_root_creates_nothing(
+    harness: Cli, tmp_path: Path, env: dict[str, str]
+) -> None:
+    # A shard refused after the check (no image id) leaves the file system as it found it.
+    del env["EOA_IMAGE_ID"]
+    root = tmp_path / "a" / "b"
+    assert harness("matrix", "smoke", "--root", str(root)) == 2
+    assert not (tmp_path / "a").exists()
+
+
+@pytest.mark.parametrize("name", [*contract.RUN_DIR_FILES, "-cells-1of1.csv"])
+def test_a_write_that_fails_midway_is_status_2_naming_the_file_and_closes_the_stack(
+    harness: Cli,
+    tmp_path: Path,
+    stack: FakeStack,
+    capsys: pytest.CaptureFixture[str],
+    disk_full: Callable[[str], None],
+    name: str,
+) -> None:
+    # A full disk met by any file of a run directory, or by the shard's aggregate: the same
+    # status for each, 2, since the same thing happened to each.
+    disk_full(name)
+    assert harness("matrix", "smoke") == 2
+    err = capsys.readouterr().err
+    assert err.startswith("eoa.harness: ")
+    assert "Traceback" not in err
+    assert "No space left on device" in err
+    written = re.search(r"\S*" + re.escape(name), err)
+    assert written is not None
+    assert written.group().lstrip("'").startswith(str(tmp_path / "root" / contract.RUNS_ROOT))
+    assert stack.closed
+
+
+@pytest.mark.parametrize(
+    "writer", ["eoa.harness.run.write_verdict", "eoa.harness.shard.write_cells"]
+)
+@pytest.mark.parametrize("error", [ValueError("a defect of the checker"), KeyError("a defect")])
+def test_a_defect_of_the_checker_met_in_a_shard_is_status_70_with_its_traceback(
+    harness: Cli,
+    stack: FakeStack,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    writer: str,
+    error: Exception,
+) -> None:
+    # Only the checker's `InputError` says "this input is wrong" (AC5); the harness passes any
+    # other error of the checker on, so the two commands give one defect one status (AC3).
+    def defective(*args: object) -> None:
+        raise error
+
+    monkeypatch.setattr(writer, defective)
+    assert harness("matrix", "smoke") == 70
+    err = capsys.readouterr().err
+    assert "Traceback (most recent call last)" in err
+    assert err.splitlines()[-1].startswith("eoa.harness: internal error")
+    assert stack.closed
+
+
 def test_the_statuses_are_documented_with_the_command(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
         cli.main(["--help"], env={})
@@ -310,6 +432,9 @@ def test_the_statuses_are_documented_with_the_command(capsys: pytest.CaptureFixt
     assert "Exit status: 0" in out
     assert "70 on an error of the harness itself" in out
     assert "`run_failed`" in out
+    # A root or a file that cannot be written is "could not be carried out", 2, never 70 (#97).
+    assert "a root, a run directory or a file of one that cannot be written" in out
+    assert "A run directory that cannot be written is one of them" not in out
     assert (cli.EXIT_OFF, cli.EXIT_REFUSED, cli.EXIT_INTERNAL) == (1, 2, 70)
 
 
