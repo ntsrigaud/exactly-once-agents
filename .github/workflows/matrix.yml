@@ -13,7 +13,8 @@ name: matrix
 # Two ways in. The label `matrix` added to a pull request runs the `baseline` matrix at that
 # PR's head on the GB10 class: GitHub dispatches a workflow only when its file is on the
 # default branch, which this one reaches with the release, so the Sprint 3 baseline runs from
-# the sprint PR. Any other label starts a run whose jobs are all skipped. `workflow_dispatch`
+# the sprint PR. Any other label starts a run whose jobs are all skipped, under names that are
+# not those of a matrix run's checks (see `jobs`). `workflow_dispatch`
 # runs the matrix, the class and the shard count it is given, at the tip of the branch it is
 # dispatched from.
 #
@@ -62,11 +63,16 @@ env:
   SHARDS_INPUT: ${{ inputs.shards }}
   IMAGE: localhost/eoa-app:${{ github.event.pull_request.head.sha || github.sha }}
 
-# No job's name holds an expression: a label other than `matrix` skips the jobs, and GitHub
-# lists a skipped job among the PR's checks under its name as written. A shard's job shows
-# its number all the same, which GitHub appends to the name of a matrix job.
+# A label other than `matrix` skips the jobs, and GitHub lists each skipped job among the
+# PR's checks, where the latest check of a name stands for that name: skipped as `build` or
+# `cells.csv`, a job would take the place of the result of an earlier matrix run. So the
+# name of `build` and of `cells` is an expression that gives the plain name only where the
+# condition of `build` holds. GitHub shows the name of a skipped job as written, expression
+# and all, and would show the other name if it evaluated it: neither is a run's check. A
+# shard's job has no name of its own: it is `shard (n)` when it runs, `shard` when skipped.
 jobs:
   build:
+    name: ${{ (github.event_name == 'workflow_dispatch' || github.event.label.name == 'matrix') && 'build' || 'build (no matrix label)' }}
     if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'matrix'
     runs-on: ${{ fromJSON(vars[inputs.class == 'amd64' && 'AMD64_RUNS_ON' || 'CI_RUNS_ON']) }}
     timeout-minutes: 30
@@ -277,7 +283,7 @@ jobs:
   # the cells.csv over them is what shows the failed run in its cell. The run stays red,
   # and after a shard that stopped midway the checks below publish nothing.
   cells:
-    name: cells.csv
+    name: ${{ (github.event_name == 'workflow_dispatch' || github.event.label.name == 'matrix') && 'cells.csv' || 'cells.csv (no matrix label)' }}
     needs: [build, shard]
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ${{ fromJSON(vars[inputs.class == 'amd64' && 'AMD64_RUNS_ON' || 'CI_RUNS_ON']) }}
