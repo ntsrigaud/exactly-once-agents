@@ -7,6 +7,7 @@ these checks pin what every service must declare, so a later service cannot join
 import re
 import unittest
 from pathlib import Path
+from typing import ClassVar
 
 import yaml
 
@@ -101,7 +102,7 @@ class ComposeStack(unittest.TestCase):
         self.assertEqual(env["PGHOST"], "postgres")
 
     # The tool services of ticket 2.1 and their ports (ADR 0005, eoa.services.contract).
-    TOOL_SERVICES = {"payments": 8001, "email": 8002}
+    TOOL_SERVICES: ClassVar[dict[str, int]] = {"payments": 8001, "email": 8002}
 
     def each_tool_service(self):
         for name, port in self.TOOL_SERVICES.items():
