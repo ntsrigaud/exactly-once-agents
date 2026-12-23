@@ -44,6 +44,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tiers import slow
+
 TESTS_DIR = Path(__file__).resolve().parent
 POLICY_DIR = TESTS_DIR.parent
 REPO_ROOT = POLICY_DIR.parents[1]
@@ -561,6 +563,8 @@ class UnisolatedEvaluationTest(unittest.TestCase):
         self.assertEqual(self.found(sources), [])
 
 
+# Each test runs policy tests again in a child process: the slow tier (#1617).
+@slow
 class PlantedProjectPolicyTest(unittest.TestCase):
     """AC1: the policy tests pass where the project's own rules deny more."""
 
@@ -735,6 +739,8 @@ class RealProcessAdapterTest(unittest.TestCase):
         self.assertEqual(real_process_tests(source, "m"),
                          ["m.T.test_helper", "m.T.test_flag", "m.T.test_shell"])
 
+    # It runs the real-process adapter tests in a child process: the slow tier (#1617).
+    @slow
     def test_the_real_process_tests_pass_under_an_exempting_project_file(self):
         tests = all_real_process_tests()
         with tempfile.TemporaryDirectory() as tmp:

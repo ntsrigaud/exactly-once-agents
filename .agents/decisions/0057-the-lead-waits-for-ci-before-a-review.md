@@ -2,6 +2,7 @@
 
 **Date**: 2026-11-07
 **Status**: Accepted — Amends [0050](./0050-reviewer-local-gates-switch.md)
+**Amended**: 2026-12-22 (issues #1614, #1456): a `unittest` suite's local gate is one `scripts/run_tests.py` command; the Reviewer keeps the parts until #1641 (see the amendment below).
 
 ## Context
 
@@ -48,3 +49,13 @@ Maintainer decision (triage of 2026-11-07, decision 3, recorded on #578): the Le
 ## References
 
 - Issue #578; template ADRs 0040 and 0050; `.agents/skills/agent-delivery/SKILL.md` Sections 3, 4, 7, and 9 (a pointer); `.claude/agents/reviewer.md`; `CLAUDE.md`; `scripts/pr_wait.py`; `scripts/agent_merge.py`.
+
+## Amendment: The Runner Is the Local Gate, and the Reviewer Keeps the Parts (2026-12-22, issues #1614, #1456)
+
+Decision 4 runs a gate past the foreground limit as the parts the project names. `scripts/run_tests.py` (#1610) now runs a whole `unittest` suite in one foreground command, each module in its own process, within the limit on the maintainer's host (template ADR 0040, third amendment). Sprint 92 (#1623, M31), whose scope the maintainer approved, decided:
+
+1. **The runner first** (amends decision 4). A `unittest` suite runs as `python3 scripts/run_tests.py -s <dir> --timeout 170`: in the template repository `python3 scripts/run_tests.py -s .agents/policy/tests --timeout 170` and `python3 scripts/run_tests.py -s tests --timeout 170`. Any other long gate still runs as the parts the project names. The runner passing on the head is that gate's local run, with the same limits on citing CI as before.
+2. **The Reviewer keeps the parts until #1641.** The read-only allowlist (template ADR 0016) runs a configured gate only as its whole line and does not run `scripts/run_tests.py`, so the Reviewer runs the `python3 -m unittest discover` parts that `agent-delivery` Section 7 lists, as decision 4 says.
+3. **Still stated once.** `agent-delivery` Section 7, Local gates in parts, stays the one statement; Section 9, the role definitions, and the runtime adapter point to it and name the runner commands.
+
+Validation: `.agents/policy/tests/test_suite_parts.py`, `tests/test_gate_parts.py`, and `.agents/policy/tests/test_agent_definitions.py` (`test_the_implementer_and_integrator_run_each_suite_through_the_runner`, `test_the_rule_for_local_gates_in_parts_is_stated_once`).

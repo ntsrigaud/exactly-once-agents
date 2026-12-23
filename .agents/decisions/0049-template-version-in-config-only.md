@@ -2,6 +2,7 @@
 
 **Date**: 2026-11-02
 **Status**: Accepted
+**Amended**: 2026-12-22 (issues #1614, #1456): the Validation's `UpdateReportTest` cases are in `tests/test_install_report.py` (see the amendment below).
 
 ## Context
 
@@ -46,3 +47,7 @@ Maintainer decision (M16 triage, 2026-11-02, recorded on #511): as proposed in t
 
 - `tests/test_install_update.py` (`UpdateReportTest`): a fresh install creates no `VERSION` and records `template_version`; the manifest lists no `VERSION`; an update removes an untouched copy and keeps a changed or empty one, saying which; the dry run reports both decisions and writes nothing. `UpdateSourceTest`: the installed copy reports the recorded template version over a project `VERSION` and stops an update as before.
 - `.github/workflows/template-ci.yml`, Validate Installer Lifecycle: a fresh install writes no root `VERSION`.
+
+## Amendment: The Validation Names the Test Files as They Are (2026-12-22, issues #1614, #1456)
+
+Sprint 80 split the installer tests by subject (#1354, PR #1450): `UpdateReportTest` moved from `tests/test_install_update.py` to `tests/test_install_report.py`, while `UpdateSourceTest` stayed. The first Validation item reads with that path: `tests/test_install_report.py` (`UpdateReportTest`) holds the fresh-install, manifest, update, and dry-run cases, and `tests/test_install_update.py` (`UpdateSourceTest`) the installed copy's version. The decision is unchanged.

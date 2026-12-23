@@ -70,6 +70,13 @@ Each `gh` call is bounded by GH_TIMEOUT seconds; a call that runs past it is a `
 (exit 3), like any other failed read, rather than a poll the next one retries, so a hung `gh`
 never stretches the wait past its bound unnoticed.
 
+Every `gh` call goes through `scripts/lib/commands.py` (#1620): a rate limit is waited out while
+the wait ends within --timeout, and otherwise ends the wait with exit 4 and the line
+`RATE LIMITED: retry after <n> s`; a repeated REST read sends its stored ETag. The wait between
+polls starts at --interval (default 20 s), grows by half after each poll whose summary line did
+not change, up to 120 s, returns to --interval on any change, and carries 20% of jitter either
+way, so agents waiting on one quota spread their reads.
+
 A PR whose merge state (`mergeStateStatus`, read in the same call) is DIRTY conflicts with its
 base: GitHub runs none of its pull_request checks, so a green rollup proves nothing and a
 required check missing from it never comes. The wait then stops at once with exit 1 and a
@@ -82,14 +89,19 @@ Exit codes:
   2  still pending when --timeout ran out (the pending checks are named), or the head moved
      during the wait (both heads are named: review the new head)
   3  usage error, or gh could not be read (the runs of the head included)
+  4  a rate limit outlasts --timeout (`RATE LIMITED: retry after <n> s`): run it again then
 """
 import argparse
 import json
+import random
 import re
-import subprocess
 import sys
 import time
 from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lib import commands  # noqa: E402
 
 DEFAULT_TIMEOUT = 170
 # The command policy denies a reviewer's wait outside MAX_TIMEOUT and MIN_INTERVAL from its own
@@ -117,8 +129,12 @@ class UsageError(Exception):
     """The arguments are outside the helper's bounds."""
 
 
-class GhError(Exception):
-    """GitHub could not be read."""
+GhError = commands.GhError  # GitHub could not be read
+RateLimited = commands.RateLimited  # a GhError: a rate limit outlasted the deadline
+# The one `gh` of this process: main() gives it the wait's deadline and ETags, as tip_status.py
+# does. A script that only imports this module (sprint_integrate.py) keeps plain calls that
+# never wait: adopting the helper there is #967's (#1620 covers the three CI watchers).
+SESSION = commands.Gh(etags=False)
 
 
 class Parser(argparse.ArgumentParser):
@@ -127,14 +143,7 @@ class Parser(argparse.ArgumentParser):
 
 
 def gh(*args):
-    try:
-        result = subprocess.run(["gh", *args], capture_output=True, text=True, check=False,
-                                timeout=GH_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        raise GhError(f"`gh {' '.join(args[:2])}` timed out after {GH_TIMEOUT} s") from None
-    if result.returncode != 0:
-        raise GhError(f"`gh {' '.join(args[:2])}` failed: {result.stderr.strip()}")
-    return result.stdout
+    return SESSION(*args, timeout=GH_TIMEOUT)
 
 
 def bounded(low, high):
@@ -362,15 +371,17 @@ def conflict_line(pr, head):
             "stops here.")
 
 
-def main(argv=None, sleep=time.sleep, clock=time.monotonic, now=time.time):
+def main(argv=None, sleep=time.sleep, clock=time.monotonic, now=time.time, rand=random.random):
+    global SESSION
     parser = Parser(description=__doc__.splitlines()[0])
     parser.add_argument("pr", type=number, help="pull request number")
     parser.add_argument("--timeout", type=bounded(1, MAX_TIMEOUT), default=DEFAULT_TIMEOUT,
                         help=f"seconds to wait at most (default {DEFAULT_TIMEOUT}, "
                              f"at most {MAX_TIMEOUT})")
     parser.add_argument("--interval", type=bounded(MIN_INTERVAL, None), default=DEFAULT_INTERVAL,
-                        help=f"seconds between polls (default {DEFAULT_INTERVAL}, "
-                             f"at least {MIN_INTERVAL})")
+                        help=f"seconds of the first wait between polls (default "
+                             f"{DEFAULT_INTERVAL}, at least {MIN_INTERVAL}); it grows by half "
+                             f"while nothing changes, up to {commands.POLL_MAX}")
     parser.add_argument("--after-rerun", type=number, metavar="RUN_ID",
                         help="wait for the rerun of this Actions run requested on the head: "
                              "the attempt it replaces neither passes nor fails the wait")
@@ -382,6 +393,8 @@ def main(argv=None, sleep=time.sleep, clock=time.monotonic, now=time.time):
         return 3
 
     deadline = clock() + args.timeout
+    SESSION = commands.Gh(deadline=deadline, clock=clock, sleep=sleep, now=now, rand=rand)
+    interval = commands.PollInterval(start=args.interval, rand=rand)
     first, runs = None, {}
     try:
         while True:
@@ -414,7 +427,8 @@ def main(argv=None, sleep=time.sleep, clock=time.monotonic, now=time.time):
             oldest = grace_start(checks) if no_gate else None
             if no_gate and not failed and oldest is not None and now() - oldest < GATE_GRACE:
                 pending.append(GATE_MISSING)
-            print(summary(head, passed, pending, failed), flush=True)
+            line = summary(head, passed, pending, failed)
+            print(line, flush=True)
             if failed:
                 print(f"FAILED: {', '.join(failed)} on {head}.")
                 return 1
@@ -430,7 +444,10 @@ def main(argv=None, sleep=time.sleep, clock=time.monotonic, now=time.time):
                 waiting = ", ".join(pending) or "no checks reported yet"
                 print(f"TIMEOUT: still pending on {head} after {args.timeout} s: {waiting}.")
                 return 2
-            sleep(min(args.interval, remaining))
+            sleep(min(interval.after(line), remaining))
+    except RateLimited as error:
+        print(error)
+        return 4
     except (GhError, ValueError, KeyError, TypeError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 3

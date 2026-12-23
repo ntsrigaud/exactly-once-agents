@@ -2,7 +2,7 @@
 
 **Date**: 2026-10-31
 **Status**: Accepted — Amends [0008](./0008-delivery-modes.md), [0013](./0013-read-only-agents-and-hidden-subcommands.md)
-**Amended**: 2026-11-27 (issue #945): the Lead runs `git worktree unlock <path>` for a stale lock once the agent is confirmed stopped; the stale-lock line names the evidence (see the amendment below). 2026-11-28 (issues #953, #1022): an ended agent's worktree with no unique work is removed, and `--check` fails closed (see the second amendment below).
+**Amended**: 2026-11-27 (issue #945): the Lead runs `git worktree unlock <path>` for a stale lock once the agent is confirmed stopped; the stale-lock line names the evidence (see the amendment below). 2026-11-28 (issues #953, #1022): an ended agent's worktree with no unique work is removed, and `--check` fails closed (see the second amendment below). 2026-12-22 (issues #1614, #1456): each suite runs as one `scripts/run_tests.py` command in place of the parts, which only the Reviewer keeps until #1641 (see the third amendment below).
 
 ## Context
 
@@ -69,3 +69,13 @@ After Sprint 60, the main checkout held 7 clean agent worktrees (2 from Sprint 5
 `agent-delivery` Section 9 (One cleanup path) and the `agents_clean.py` docstring state the rule and the check in one wording.
 
 Validation: `.agents/policy/tests/test_agents_clean.py`: a rebase onto a base that edited the same file, a detached Reviewer at a PR head (remote-tracking and `refs/pull/*`), a superseded head, and an idle unlocked worktree whose head is on origin are removed with their branches; an ended worktree with local-only commits, a whitespace-only replay, changes, and work too large to compare are kept and are `--check` leftovers; a worktree with a process inside, or changed within the hour, is no leftover; a lock whose process ended, a locked worktree, and a branch older than the current sprint branch are leftovers; merged changelog and release branches are deleted; `OwnerRuleWordingTest` checks the one wording.
+
+## Amendment: One Runner Command per Suite Replaces the Parts (2026-12-22, issues #1614, #1456)
+
+Decision 3 split each suite longer than the shell's limit into named parts with measured durations. By Sprint 80 the policy suite ran as eight parts and `tests/` as six (#1354), and every new module could break the split, its test, or a README duration. `scripts/run_tests.py` (#1610) runs each module of a directory in its own process, as many at once as its default `-j` allows (the smallest of the CPU affinity, the cgroup CPU quota, and the CPU count). Sprint 92 (#1623, M31), whose scope the maintainer approved, decided:
+
+1. **One runner command per suite** (amends decision 3). The local gate of a `unittest` suite is one foreground command: `python3 scripts/run_tests.py -s .agents/policy/tests --timeout 170`, and in the template repository `python3 scripts/run_tests.py -s tests --timeout 170`; `--timeout` kills a module that runs past it, under the shell's limit. A new module needs no edit. `README.md` lists each command's measured wall time instead of the parts' durations; on a host with few CPUs, where a run nears the limit, the agent splits it with the runner's `--pattern` and `--exclude`. `agent-delivery` Section 7 (Local gates in parts) states the rule.
+2. **The Reviewer keeps the parts until #1641.** Its read-only allowlist (template ADR 0016) does not run `scripts/run_tests.py`, so a Reviewer runs the `python3 -m unittest discover` parts that Section 7 lists, each under 150 s.
+3. **Decision 3's layout is history.** Its "three module patterns" and `tests/test_install.py` describe the tree of 2026-10-31; Section 7 names the current parts.
+
+Validation: `.agents/policy/tests/test_suite_parts.py` and `tests/test_gate_parts.py`: Section 7 and `README.md` name the runner command with a `--timeout` under the limit, `README.md` lists no part, and the Reviewer's parts Section 7 lists cover every module once. `.agents/policy/tests/test_agent_definitions.py` (`test_the_implementer_and_integrator_run_each_suite_through_the_runner`): the Implementer's and Integrator's Session Lifecycle and `CLAUDE.md` name both runner commands.

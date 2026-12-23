@@ -1,12 +1,15 @@
-"""The policy suite runs as named parts, each a foreground gate well under the shell's limit.
+"""The policy suite runs as one foreground command through the runner, well under the limit.
 
 A shell call of an agent runtime moves a command that runs longer than about 180 s to the
 background, whatever timeout it asks for, and an agent then hands back while its gate still
 runs (#444, template ADR 0040). `python3 -m unittest discover -s .agents/policy/tests` runs
-about 3,470 tests in about 460 s (#947, #1354), so agents run it as the parts below, each its
-own command, which together run every test module of the suite exactly once. The parts are
-plain `-p` patterns, so a workflow can loop over them, and a new module joins the part its
-name matches. `tests/test_gate_parts.py` does the same for the template's `tests/`.
+about 4,050 tests in about 460 s, so agents ran it as eight hand-split parts. Since #1614 the
+local gate is one command, `python3 scripts/run_tests.py -s .agents/policy/tests --timeout
+170`, which runs each module in its own process and needs no edit when a module is added.
+
+The Reviewer's read-only allowlist does not run the runner yet (#1641), so a Reviewer still
+runs the parts below, which `agent-delivery` Section 7 lists and which together run every
+module exactly once. `tests/test_gate_parts.py` does the same for the template's `tests/`.
 
 Run: python3 -m unittest discover -s .agents/policy/tests -p 'test_s*.py'
 """
@@ -19,12 +22,19 @@ TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parents[2]
 README = ROOT / "README.md"
 TEMPLATE_CI = ROOT / ".github/workflows/template-ci.yml"
-SECTION_7 = ROOT / ".agents/skills/agent-delivery/references/7-running-tickets-in-parallel.md"
+SKILL = ROOT / ".agents/skills/agent-delivery/references"
+SECTION_7 = SKILL / "7-running-tickets-in-parallel.md"
+SECTION_9 = SKILL / "9-session-lifecycle.md"
 
-# Each part's module pattern, as `python3 -m unittest discover -s .agents/policy/tests -p
-# '<pattern>'` runs it. `test_policy.py` alone takes about 64 s, the `test_po*` part. Each
-# part stays under LIMIT on the maintainer's host (#1354): split a part that nears it, and
-# update `README.md` and agent-delivery Section 7.
+# The local gate of the policy suite: one runner command, every module in its own process.
+RUNNER = "python3 scripts/run_tests.py -s .agents/policy/tests"
+# The shell's foreground limit, about 180 s: the runner's `--timeout` stays under it, so a
+# stuck module is killed in the foreground instead of moving the call to the background.
+FOREGROUND_LIMIT = 180
+# The Reviewer's parts (#1641 lets it run the runner instead): each module pattern, as
+# `python3 -m unittest discover -s .agents/policy/tests -p '<pattern>'` runs it. Together they
+# run every module once, and every `test_<lowercase letter>` name has a part, so a new module
+# needs no edit here.
 PARTS = (
     "test_a[!g]*.py",
     "test_ag*.py",
@@ -35,24 +45,65 @@ PARTS = (
     "test_s*.py",
     "test_[t-z]*.py",
 )
-# The most a part may take, in the seconds README.md states for it: well under the shell's
-# limit of about 180 s, so a slower host still finishes a part in the foreground (#1354).
-LIMIT = 150
 # The pattern `discover` uses without -p: every module it would run.
 DISCOVERED = "test*.py"
-
-
-def command(pattern):
-    return f"python3 -m unittest discover -s .agents/policy/tests -p '{pattern}'"
 
 
 def parts_of(module, parts=PARTS):
     return [pattern for pattern in parts if fnmatch.fnmatchcase(module, pattern)]
 
 
-class SuitePartsTest(unittest.TestCase):
+def runner_timeouts(text, command=RUNNER):
+    """The `--timeout` of each mention of `command` in a code span of `text`."""
+    return [int(value) for value in
+            re.findall(rf"`{re.escape(command)} --timeout (\d+)`", text)]
+
+
+def reviewer_parts(text, directory):
+    """The patterns Section 7 lists for the Reviewer's parts of `directory`."""
+    match = re.search(rf"for `{re.escape(directory)}`, each of ((?:`[^`]+`(?:,? and |, )?)+)",
+                      text)
+    return tuple(re.findall(r"`([^`]+)`", match.group(1))) if match else ()
+
+
+class RunnerGateTest(unittest.TestCase):
+    def test_section_7_names_the_runner_with_a_timeout_under_the_limit(self):
+        timeouts = runner_timeouts(SECTION_7.read_text())
+        self.assertTrue(timeouts, f"Section 7 names no `{RUNNER} --timeout <s>`")
+        for value in timeouts:
+            with self.subTest(timeout=value):
+                self.assertLess(value, FOREGROUND_LIMIT)
+
+    def test_section_9_names_the_runner_command(self):
+        self.assertIn(f"`{RUNNER}", SECTION_9.read_text())
+
+    def test_section_7_no_longer_runs_the_suite_as_unittest_parts_for_every_role(self):
+        # The parts are the Reviewer's only, named by pattern; the old eight full commands are
+        # gone from the rule.
+        section = SECTION_7.read_text()
+        self.assertNotIn("python3 -m unittest discover -s .agents/policy/tests -p", section)
+        self.assertIn("#1641", section)
+
+    @unittest.skipUnless(TEMPLATE_CI.exists() and README.exists(), "not the template repository")
+    def test_the_readme_lists_the_runner_command_with_its_wall_time(self):
+        rows = re.findall(rf"^\| `{re.escape(RUNNER)} --timeout (\d+)` \| about \d+ s \|",
+                          README.read_text(), re.MULTILINE)
+        self.assertEqual(len(rows), 1, f"README.md lists `{RUNNER}` in no table row or in two")
+        self.assertLess(int(rows[0]), FOREGROUND_LIMIT)
+
+    @unittest.skipUnless(TEMPLATE_CI.exists() and README.exists(), "not the template repository")
+    def test_the_readme_drops_the_parts_and_their_durations(self):
+        readme = README.read_text()
+        self.assertNotIn("| `python3 -m unittest discover -s .agents/policy/tests -p", readme)
+        self.assertNotIn("discover -s .agents/policy/tests` (about", readme)
+
+
+class ReviewerPartsTest(unittest.TestCase):
     def modules(self):
         return sorted(p.name for p in TESTS.glob(DISCOVERED) if p.is_file())
+
+    def test_section_7_lists_the_reviewer_parts(self):
+        self.assertEqual(reviewer_parts(SECTION_7.read_text(), ".agents/policy/tests"), PARTS)
 
     def test_every_module_is_in_exactly_one_part(self):
         modules = self.modules()
@@ -71,8 +122,6 @@ class SuitePartsTest(unittest.TestCase):
                          ["test_po*.py", "test_p*.py"])
 
     def test_a_module_of_any_lowercase_name_has_a_part(self):
-        # A new module needs no edit here: every `test_<lowercase letter><more>` name is in a
-        # part (#1354), whatever its second letter.
         for letter in "abcdefghijklmnopqrstuvwxyz":
             for name in (f"test_{letter}x.py", f"test_{letter}g_x.py", f"test_{letter}o_x.py",
                          f"test_{letter}_x.py"):
@@ -84,53 +133,6 @@ class SuitePartsTest(unittest.TestCase):
         for pattern in PARTS:
             with self.subTest(part=pattern):
                 self.assertTrue(fnmatch.filter(modules, pattern), f"{pattern} runs nothing")
-
-    def test_a_module_that_names_a_part_names_its_own(self):
-        pattern_line = (r"^Run: (python3 -m unittest discover -s \.agents/policy/tests "
-                        r"-p '(?:" + "|".join(re.escape(p) for p in PARTS) + r")')$")
-        for module in self.modules():
-            with self.subTest(module=module):
-                named = re.findall(pattern_line, (TESTS / module).read_text(), re.MULTILINE)
-                self.assertIn(named, ([], [command(pattern) for pattern in parts_of(module)]))
-
-    @unittest.skipUnless(TEMPLATE_CI.exists() and README.exists(), "not the template repository")
-    def test_the_readme_lists_each_part_with_its_duration(self):
-        readme = README.read_text()
-        listed = re.findall(r"^\| `(python3 -m unittest discover -s \.agents/policy/tests "
-                            r"-p '[^']+')` \| about \d+ s \|", readme, re.MULTILINE)
-        self.assertEqual(listed, [command(pattern) for pattern in PARTS])
-
-    @unittest.skipUnless(TEMPLATE_CI.exists() and README.exists(), "not the template repository")
-    def test_each_part_the_readme_lists_takes_under_the_limit(self):
-        seconds = re.findall(r"^\| `python3 -m unittest discover -s \.agents/policy/tests "
-                             r"-p '[^']+'` \| about (\d+) s \|", README.read_text(), re.MULTILINE)
-        self.assertTrue(seconds)
-        for value in seconds:
-            with self.subTest(seconds=value):
-                self.assertLess(int(value), LIMIT)
-
-    @unittest.skipUnless(TEMPLATE_CI.exists() and README.exists(), "not the template repository")
-    def test_the_policy_part_time_here_is_the_readme_one(self):
-        # The time this module states for the `test_po*` part is the one README.md lists for
-        # it, so the two never drift apart (#1475).
-        stated = re.findall(r"`test_policy\.py` alone takes about (\d+) s", Path(__file__)
-                            .read_text())
-        listed = re.findall(r"^\| `python3 -m unittest discover -s \.agents/policy/tests "
-                            r"-p 'test_po\*\.py'` \| about (\d+) s \|", README.read_text(),
-                            re.MULTILINE)
-        self.assertEqual(len(stated), 1)
-        self.assertEqual(stated, listed)
-
-    @unittest.skipUnless(TEMPLATE_CI.exists() and README.exists(), "not the template repository")
-    def test_the_readme_drops_the_single_run_figure(self):
-        readme = README.read_text()
-        self.assertNotIn("discover -s .agents/policy/tests` (about", readme)
-
-    def test_agent_delivery_section_7_lists_each_part(self):
-        section = SECTION_7.read_text()
-        listed = re.findall(r"`(python3 -m unittest discover -s \.agents/policy/tests "
-                            r"-p '[^']+')`", section)
-        self.assertEqual(listed, [command(pattern) for pattern in PARTS])
 
 
 if __name__ == "__main__":

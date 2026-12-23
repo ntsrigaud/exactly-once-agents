@@ -20,7 +20,9 @@ AGENTS_DIR = REPO_ROOT / ".claude" / "agents"
 TABLE = (REPO_ROOT / ".agents" / "skills" / "agent-delivery" / "references"
          / "10-rules-and-their-enforcers.md")
 HOME = re.compile(r"`(AGENTS\.md|CLAUDE\.md|[a-z-]+)`(?: Section (\d+)|, \w+)|this section"
-                  r"|the runtime adapter|`\.claude/agents/[a-z]+\.md`")
+                  r"|the runtime adapter|`\.claude/agents/[a-z]+\.md`"
+                  # A rule stated only in the command policy (the launch-start rule, #1456).
+                  r"|`\.agents/policy/[a-z_]+\.py`")
 ENFORCERS = ("Policy", "CI", "hook", "Merge helper", "merge helper", "Reviewer", "None",
              "Board sync", "Template Integrity")
 GATES = ("Merge only what the mode delegates", "No tags", "No deletion of a remote ref",

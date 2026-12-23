@@ -29,17 +29,22 @@ BEFORE, AFTER, LATER = "2026-09-29T09:00:00Z", "2026-09-29T11:00:00Z", "2026-09-
 
 FAKE_GH = textwrap.dedent('''\
     import json, os, sys
-    args = sys.argv[1:]
+    raw = sys.argv[1:]
+    # The gh helper adds --include to a REST read; this fake prints no header block.
+    args = [arg for arg in raw if arg != "--include"]
     scenario = json.load(open(os.environ["FAKE_GH_SCENARIO"]))
     log = os.environ["FAKE_GH_LOG"]
     with open(log, "a") as f:
-        f.write(json.dumps(args) + "\\n")
+        f.write(json.dumps(raw) + "\\n")
     if args[:2] == ["api", "user"]:
         print(scenario["user"])
     elif args[:2] == ["pr", "view"]:
         polls = [json.loads(line) for line in open(log)].count(args)
         responses = scenario["prs"][args[2]]
-        print(json.dumps(responses[min(polls, len(responses)) - 1]))
+        response = responses[min(polls, len(responses)) - 1]
+        if response == "rate limited":
+            sys.exit("GraphQL: API rate limit exceeded for user ID 1.")
+        print(json.dumps(response))
     else:
         sys.exit("fake gh: unexpected call " + " ".join(args))
 ''')
@@ -85,7 +90,9 @@ class AgentWatchTest(unittest.TestCase):
         else:
             result = subprocess.run([sys.executable, str(WATCHER), *argv], env=env,
                                     capture_output=True, text=True, timeout=60, check=False)
-        events = [json.loads(line) for line in result.stdout.splitlines()]
+        self.log = log
+        events = [json.loads(line) for line in result.stdout.splitlines()
+                  if not line.startswith("RATE LIMITED")]
         polls = sum(1 for line in log.read_text().splitlines() if json.loads(line)[:2] == ["pr", "view"])
         return result, events, polls
 
@@ -175,12 +182,13 @@ class AgentWatchTest(unittest.TestCase):
                 code = watcher.main(["12", "--since", SINCE])
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out.getvalue())["event"], "timeout")
-        self.assertEqual(sum(sleeps), 170)
+        self.assertAlmostEqual(sum(sleeps), 170, places=6)  # jittered sleeps are floats
 
     def test_each_gh_call_has_a_timeout_and_a_timeout_exits_1_naming_the_call(self):
         watcher = load_watcher()
         timed_out = subprocess.TimeoutExpired(["gh"], watcher.GH_TIMEOUT)
-        with mock.patch.object(watcher.subprocess, "run", side_effect=timed_out) as called:
+        with mock.patch.object(watcher.commands.subprocess, "run",
+                               side_effect=timed_out) as called:
             err = io.StringIO()
             with redirect_stdout(io.StringIO()), redirect_stderr(err):
                 code = watcher.main(["12", "--since", SINCE, "--interval", "0"])
@@ -188,6 +196,76 @@ class AgentWatchTest(unittest.TestCase):
         self.assertEqual(called.call_count, 1)
         self.assertEqual(called.call_args.kwargs["timeout"], 60)
         self.assertIn("`gh api user` timed out", err.getvalue())
+
+
+class AdaptivePollTest(unittest.TestCase):
+    """#1620 AC3: 20 s, half again per poll that changed nothing up to 120 s, +-20% jitter, and
+    20 s again on any change."""
+
+    def watch(self, *answers, rand=0.5, args=()):
+        """Run main() on scripted `gh pr view` answers (the last repeats) with a fake clock:
+        (exit code, sleeps)."""
+        watcher = load_watcher()
+        polls, clock, sleeps = [], [0.0], []
+
+        def gh(*call):
+            if call[:2] == ("api", "user"):
+                return "agent-bot\n"
+            polls.append(call)
+            return json.dumps(answers[min(len(polls), len(answers)) - 1])
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            clock[0] += seconds
+
+        with mock.patch.object(watcher, "gh", side_effect=gh), \
+                mock.patch.object(watcher.time, "sleep", side_effect=sleep), \
+                mock.patch.object(watcher.time, "monotonic", side_effect=lambda: clock[0]), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            code = watcher.main(["12", "--since", SINCE, *args], rand=lambda: rand)
+        return code, sleeps
+
+    def test_an_unchanged_poll_grows_the_wait_by_half(self):
+        code, sleeps = self.watch(pr())
+        self.assertEqual(code, 0)
+        self.assertEqual(sleeps, [20, 30, 45, 67.5, 7.5])  # the last one ends at 170 s
+
+    def test_a_change_without_an_event_returns_the_wait_to_20_s(self):
+        own = pr(comments=[comment("pushed the fix", login="agent-bot")])
+        code, sleeps = self.watch(pr(), pr(), own, own, pr(state="MERGED", merged_at=LATER))
+        self.assertEqual(code, 0)
+        self.assertEqual(sleeps, [20, 30, 20, 30])
+
+    def test_the_wait_carries_20_percent_of_jitter(self):
+        for rand, first in ((0.0, 16), (1.0, 24)):
+            with self.subTest(rand=rand):
+                _, sleeps = self.watch(pr(), pr(state="MERGED", merged_at=LATER), rand=rand)
+                self.assertEqual(sleeps, [first])
+
+    def test_an_interval_option_sets_the_first_wait(self):
+        _, sleeps = self.watch(pr(), args=("--interval", "100"))
+        self.assertEqual(sleeps, [100, 70])
+
+
+class HelperTest(unittest.TestCase):
+    """#1620 AC1 and AC4: every gh call goes through scripts/lib/commands.py, and a rate limit
+    past the watch's timeout exits 4 with the `RATE LIMITED` line."""
+
+    run_watcher = AgentWatchTest.run_watcher
+
+    def test_every_gh_call_goes_through_the_helper(self):
+        self.assertNotIn("subprocess", WATCHER.read_text())
+        result, _, _ = self.run_watcher({12: [pr(state="MERGED", merged_at=LATER)]})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.assertEqual(calls[0], ["api", "--include", "user", "--jq", ".login"])
+
+    def test_a_limit_past_the_timeout_exits_4_naming_the_wait(self):
+        result, events, _ = self.run_watcher({12: ["rate limited"]}, "--timeout", "30")
+        self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
+        self.assertRegex(result.stdout.splitlines()[-1], r"^RATE LIMITED: retry after \d+ s$")
+        self.assertEqual(events, [])
+        self.assertNotIn("Error", result.stderr)
 
 
 if __name__ == "__main__":

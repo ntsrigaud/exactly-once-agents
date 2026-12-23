@@ -22,6 +22,7 @@ from unittest import mock
 
 from python_fake import write_python_fake
 from script_harness import QUIET_GIT, bare_push_target, copy_of_fixture, run_script
+from tiers import slow
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 CLEANER = REPO_ROOT / "scripts" / "agents_clean.py"
@@ -3130,6 +3131,8 @@ def skip_reason(test):
     return None
 
 
+# It re-runs AgentsCleanTest and LauncherWorktreeTest in full: the slow tier (#1615).
+@slow
 class MacOSRunnerTest(unittest.TestCase):
     """The janitor's tests under both conditions of a macOS runner, faked on Linux (#1349): no
     /proc (the process guard's root at a missing directory, and the shared liveness reader on ps,

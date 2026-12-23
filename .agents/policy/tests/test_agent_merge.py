@@ -140,6 +140,23 @@ FAKE_GH = textwrap.dedent('''\
         total = scenario.get("head_runs_total", len(runs))
         print(raw["head_runs"] if "head_runs" in raw else "".join(
             json.dumps({"total_count": total, "workflow_runs": page}) for page in pages))
+    elif args[0] == "api" and "/actions/runs/" in args[-1] and "/jobs" in args[-1]:
+        # The jobs of a merge check (#1244): `run_jobs` maps a run id to its jobs, by default
+        # the gate job with the run's id; `null` answers with a server error.
+        run_id = args[-1].split("/actions/runs/", 1)[1].split("/", 1)[0]
+        jobs = scenario.get("run_jobs", {}).get(
+            run_id, [{"id": int(run_id), "name": "Universal Quality Gate"}])
+        if jobs is None:
+            sys.exit("gh: Server Error (HTTP 502)")
+        print(json.dumps({"total_count": len(jobs), "jobs": jobs}))
+    elif args[0] == "api" and "/check-runs/" in args[-1] and "/annotations" in args[-1]:
+        # `annotations` maps a check run id to its annotations, by default none; `null` answers
+        # with a server error.
+        check = args[-1].split("/check-runs/", 1)[1].split("/", 1)[0]
+        notes = scenario.get("annotations", {}).get(check, [])
+        if notes is None:
+            sys.exit("gh: Server Error (HTTP 502)")
+        print(json.dumps(notes))
     elif args[0] == "api" and "/check-runs" in args[-1]:
         # REST pages of 100, as one object each; `checks_total` overrides the count.
         checks = scenario["checks"]
@@ -197,6 +214,21 @@ FAKE_GH = textwrap.dedent('''\
             sys.exit("gh: Not Found (HTTP 404)")
         print(json.dumps({"encoding": "base64",
                           "content": base64.b64encode(text.encode()).decode()}))
+    elif args[0] == "api" and "/git/commits/" in args[1]:
+        # `merge_parents` maps a commit SHA to its parents; a missing SHA is a 404.
+        sha = args[1].split("/git/commits/", 1)[1]
+        parents = scenario.get("merge_parents", {}).get(sha)
+        if parents is None:
+            sys.exit("gh: Not Found (HTTP 404)")
+        print(json.dumps({"sha": sha, "parents": [{"sha": parent} for parent in parents]}))
+    elif (args[0] == "api" and "/actions/workflows/" in args[1]
+            and "event=workflow_dispatch" in args[1]):
+        # The merge checks of ci.yml (#1244): `dispatch_runs`, by default none; `null` answers
+        # with a server error.
+        runs = scenario.get("dispatch_runs", [])
+        if runs is None:
+            sys.exit("gh: Server Error (HTTP 502)")
+        print(json.dumps({"total_count": len(runs), "workflow_runs": runs}))
     elif args[0] == "api" and "/actions/workflows/" in args[1]:
         if "push_runs" not in scenario:
             sys.exit("gh: Not Found (HTTP 404)")
@@ -3812,6 +3844,241 @@ class NextActionTest(MergeWhileBehindCase):
         result, _ = self.run_helper(scenario(), CONFIG, "--dry-run")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("next: ", result.stdout)
+
+
+# ---- A passed merge check stands for the rebase (gate `current`), #1244 ---------------------
+
+TESTED = "d" * 40  # the base tip a merge check tested
+MERGED = "7" * 40  # the merge commit it tested
+WORKFLOW_COMMIT = "6" * 40  # the default branch commit whose ci.yml the run ran
+CHECK_RUN = 501
+THREE_PRS = [("merge", 40, 1), ("merge", 41, 2), ("merge", 42, 1)]
+OVER_CAP = {**RELAXED, "max_behind_commits": 2}
+VERIFY_NEXT = "next: python3 scripts/verify_merge.py 12"
+
+
+def merge_note(pr=12, merge=MERGED, head=HEAD, base=TESTED, level="notice"):
+    """The notice ci.yml's step "Record the merge under test" writes on the gate job (#1621)."""
+    return {"path": ".github", "annotation_level": level,
+            "message": f"Merge check of PR #{pr}: merge {merge} of head {head} into base {base}."}
+
+
+def dispatch_run(run_id=CHECK_RUN, conclusion="success", status="completed",
+                 when="2026-12-22T10:00:00Z", workflow=TESTED,
+                 title=f"Merge check of PR #12 at {MERGED}"):
+    """One workflow_dispatch run of ci.yml, as `actions/workflows/ci.yml/runs` lists it; its
+    `display_title` is the run name ci.yml sets from the inputs at dispatch."""
+    return {"id": run_id, "event": "workflow_dispatch", "path": ".github/workflows/ci.yml",
+            "head_branch": "main", "head_sha": workflow, "status": status,
+            "conclusion": conclusion, "created_at": when, "display_title": title}
+
+
+def since_tested(merges):
+    """`compare/<tested>...<base>`: the base gained `merges` merged PRs since the tested tip."""
+    if not merges:
+        return {"status": "identical", "ahead_by": 0, "behind_by": 0, "commits": []}
+    commits, _ = history(*[("merge", 60 + i, 1) for i in range(merges)])
+    return {"status": "ahead", "ahead_by": len(commits), "behind_by": 0, "commits": commits}
+
+
+def checked(pr_files=("src/a.py",), runs=None, notes=None, merges=0, **overrides):
+    """A ticket PR three merged PRs behind its base (over a cap of 2), in files disjoint from
+    the base's, with merge checks: by default one passed run whose gate job records the PR's
+    head merged with TESTED, `merges` merged PRs before the base's tip."""
+    data = behind(list(pr_files), ["src/b.py"], events=THREE_PRS, **overrides)
+    runs = [dispatch_run()] if runs is None else runs
+    data["dispatch_runs"] = runs
+    data["annotations"] = ({str(run["id"]): [merge_note()] for run in runs}
+                           if notes is None else notes)
+    data["merge_parents"] = {MERGED: [TESTED, HEAD]}
+    data["compares"][TESTED] = since_tested(merges)
+    return data
+
+
+def gate_trees(github="1" * 40, config=None):
+    """Trees and blobs of TESTED and WORKFLOW_COMMIT: the same .github tree and config unless
+    `github` or `config` (the workflow commit's config) differ."""
+    tested_config = {"test_command": "make test", "git_scopes": ["core"]}
+    trees, blobs = {}, {}
+    for commit, github_sha, value in ((TESTED, "1" * 40, tested_config),
+                                      (WORKFLOW_COMMIT, github, config or tested_config)):
+        agents, blob = f"a{commit[:39]}", f"b{commit[:39]}"
+        trees[commit] = [{"path": ".github", "type": "tree", "mode": "040000", "sha": github_sha},
+                         {"path": ".agents", "type": "tree", "mode": "040000", "sha": agents}]
+        trees[agents] = [{"path": "config.json", "type": "blob", "mode": "100644", "sha": blob}]
+        blobs[blob] = json.dumps(value)
+    return {"trees": trees, "blobs": blobs}
+
+
+class MergeCheckTest(MergeWhileBehindCase):
+    """Gate `current` accepts a passed merge check of scripts/verify_merge.py (#1244)."""
+    next_line = NextActionTest.next_line
+
+    # AC1: a PR refused only for the count names the merge check, not a rebase.
+    def test_a_pr_refused_only_for_the_count_names_the_merge_check(self):
+        data = checked(runs=[])
+        self.refused(data, "REFUSED current: 3 merged PRs behind (cap 2): #40, #41, #42; rebase "
+                           "first, or run the merge check", OVER_CAP)
+        self.assertEqual(self.next_line(data, OVER_CAP), VERIFY_NEXT)
+
+    def test_an_overlap_still_says_rebase(self):
+        data = behind(["src/a.py"], ["src/a.py"], events=THREE_PRS)
+        self.assertEqual(self.next_line(data, OVER_CAP), "next: rebase")
+
+    def test_a_pr_a_merge_check_cannot_test_says_rebase_and_reads_no_run(self):
+        # A dispatched run runs the default branch's ci.yml, and reads the gate commands from
+        # .agents/config.json: a PR changing either cannot be tested by it (#1621).
+        config = {**OVER_CAP, "protected_paths": [], "shared_paths": []}
+        for path in (".github/workflows/ci.yml", ".agents/config.json"):
+            with self.subTest(path=path):
+                data = checked(pr_files=("src/a.py", path))
+                result, calls = self.run_helper(data, config, "--dry-run")
+                self.assertIn(f"{path} cannot be tested by a merge check", result.stdout)
+                self.assertEqual(result.stdout.splitlines()[-1], "next: rebase")
+                self.assertFalse(any(c[0] == "api" and "workflow_dispatch" in c[-1]
+                                     for c in calls), calls)
+
+    # AC2: a passed run of the current head with the base tip, or a base within the cap.
+    def test_a_passed_check_of_the_head_with_the_base_tip_passes(self):
+        stdout, calls = self.merged(checked(), OVER_CAP)
+        self.assertIn(f"PASS    current: 3 merged PRs behind (cap 2): #40, #41, #42, but merge "
+                      f"check run {CHECK_RUN} passed on {HEAD[:12]} merged with {TESTED[:12]}, "
+                      f"0 merged PRs behind {SPRINT} (cap 2)", stdout)
+        self.assertIn(["api", "repos/{owner}/{repo}/actions/workflows/ci.yml/runs"
+                              "?event=workflow_dispatch&per_page=20"], calls)
+        self.assertIn(["api", f"repos/{{owner}}/{{repo}}/git/commits/{MERGED}"], calls)
+
+    def test_a_tested_base_within_the_cap_passes_and_one_beyond_it_refuses(self):
+        stdout, _ = self.merged(checked(merges=2), OVER_CAP)
+        self.assertIn(f"2 merged PRs behind {SPRINT} (cap 2)", stdout)
+        data = checked(merges=3)
+        self.refused(data, f"merge check run {CHECK_RUN} tested a base 3 merged PRs behind "
+                           f"(cap 2): #60, #61, #62", OVER_CAP)
+        self.assertEqual(self.next_line(data, OVER_CAP), VERIFY_NEXT)
+
+    def test_a_run_of_another_default_commit_with_the_same_gate_passes(self):
+        # The default branch is dispatched by name: the run's own commit is compared.
+        data = checked(runs=[dispatch_run(workflow=WORKFLOW_COMMIT)])
+        data.update(gate_trees(config={"test_command": "make test", "git_scopes": ["api"]}))
+        self.merged(data, OVER_CAP)
+
+    def test_the_newest_record_of_the_head_decides(self):
+        older = dispatch_run(run_id=500, when="2026-12-22T09:00:00Z")
+        pending = dispatch_run(run_id=502, status="in_progress", conclusion=None,
+                               when="2026-12-22T11:00:00Z")
+        # Cancelled while queued, before it recorded anything.
+        cancelled = dispatch_run(run_id=503, conclusion="cancelled", when="2026-12-22T12:00:00Z")
+        other = dispatch_run(run_id=504, conclusion="failure", when="2026-12-22T13:00:00Z",
+                             title=f"Merge check of PR #99 at {MERGED}")
+        data = checked(runs=[cancelled, older, other, pending],
+                       notes={"500": [merge_note()], "502": [merge_note()],
+                              "503": [], "504": [merge_note(pr=99)]})
+        stdout, _ = self.merged(data, OVER_CAP)
+        self.assertIn("merge check run 500 passed", stdout)
+
+    def test_a_newer_run_cut_short_after_its_record_refuses_over_an_older_pass(self):
+        # A run cancelled or timed out after it recorded the head's merge never finished its
+        # test: an older pass of that head does not decide over it; a new check may.
+        older = dispatch_run(run_id=500, when="2026-12-22T09:00:00Z")
+        for conclusion in ("cancelled", "timed_out"):
+            with self.subTest(conclusion=conclusion):
+                data = checked(runs=[older, dispatch_run(conclusion=conclusion)])
+                self.refused(data, f"the newest merge check of {HEAD[:12]}, run {CHECK_RUN}, "
+                                   f"concluded {conclusion}", OVER_CAP)
+                self.assertEqual(self.next_line(data, OVER_CAP), VERIFY_NEXT)
+
+    # The run name, set from the inputs at dispatch, binds a run to its PR and merge (#1244):
+    # checked-out code could write a record naming another PR, never the name.
+    def test_a_record_in_a_run_named_for_another_pr_is_not_read(self):
+        for title in (f"Merge check of PR #99 at {MERGED}", f"Merge check of PR #120 at {MERGED}",
+                      "Quality Gate & CI/CD Pipeline", "Merge check of PR #12 at ", None):
+            with self.subTest(title=title):
+                data = checked(runs=[dispatch_run(title=title)])
+                result, calls = self.run_helper(data, OVER_CAP, "--dry-run")
+                self.assertIn("rebase first, or run the merge check: no merge check of "
+                              f"{HEAD[:12]}", result.stdout)
+                self.assertFalse(any(f"/runs/{CHECK_RUN}/jobs" in c[-1] for c in calls), calls)
+
+    def test_a_record_of_another_merge_than_the_run_name_refuses(self):
+        data = checked(runs=[dispatch_run(title=f"Merge check of PR #12 at {'8' * 40}")])
+        self.refused(data, f"run {CHECK_RUN} records the merge {MERGED[:12]}, but its name, set "
+                           f"at dispatch, names {'8' * 40}; rebase first", OVER_CAP)
+
+    def test_the_run_name_is_the_one_ci_yml_sets(self):
+        workflow = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+        if not workflow.exists():
+            self.skipTest("project has no .github/workflows/ci.yml")
+        name = load_helper().MERGE_CHECK_NAME
+        self.assertIn(f"\nrun-name: \"${{{{ inputs.pr && format('{name}', inputs.pr, "
+                      "inputs.merge_sha) || '' }}\"\n", workflow.read_text())
+
+    # AC3: no run, a failed run, a stale base, a moved head, an untestable PR: refused.
+    def test_no_merge_check_refuses(self):
+        for notes in ({}, {str(CHECK_RUN): [merge_note(pr=99)]},
+                      {str(CHECK_RUN): [merge_note(head="0" * 40)]}):
+            with self.subTest(notes=notes):
+                self.refused(checked(notes=notes), "rebase first, or run the merge check",
+                             OVER_CAP)
+
+    def test_a_failed_check_refuses_even_after_an_older_pass(self):
+        older = dispatch_run(run_id=500, when="2026-12-22T09:00:00Z")
+        failed = dispatch_run(conclusion="failure")
+        data = checked(runs=[older, failed])
+        self.refused(data, f"the newest merge check of {HEAD[:12]}, run {CHECK_RUN}, concluded "
+                           "failure; rebase first", OVER_CAP)
+        self.assertEqual(self.next_line(data, OVER_CAP), "next: rebase")
+
+    def test_a_doubtful_record_refuses(self):
+        for notes in ([merge_note(), merge_note()], [merge_note(level="warning")],
+                      [merge_note(), {"annotation_level": "notice",
+                                      "message": "Merge check of PR #12: forged"}]):
+            with self.subTest(notes=notes):
+                self.refused(checked(notes={str(CHECK_RUN): notes}),
+                             f"run {CHECK_RUN} does not record one merge check of PR #12",
+                             OVER_CAP)
+
+    def test_a_merge_commit_with_other_parents_refuses(self):
+        data = checked()
+        data["merge_parents"] = {MERGED: [TESTED, "0" * 40]}
+        self.refused(data, f"the merge {MERGED[:12]} that run {CHECK_RUN} records is not "
+                           f"{HEAD[:12]} merged into {TESTED[:12]}", OVER_CAP)
+
+    def test_a_run_of_another_gate_refuses(self):
+        for trees, differs in ((gate_trees(github="2" * 40), ".github/"),
+                               (gate_trees(config={"test_command": "true"}), "test_command")):
+            with self.subTest(differs=differs):
+                data = checked(runs=[dispatch_run(workflow=WORKFLOW_COMMIT)])
+                data.update(trees)
+                self.refused(data, f"run {CHECK_RUN} ran the gate of {WORKFLOW_COMMIT[:12]}, "
+                                   f"which differs from the tested base in {differs}", OVER_CAP)
+        # A GitHub read that fails is gate `github`, as everywhere else.
+        data = checked(runs=[dispatch_run(workflow=WORKFLOW_COMMIT)])
+        self.refused(data, "REFUSED github:", OVER_CAP)
+
+    def test_a_tested_base_off_the_base_refuses(self):
+        data = checked()
+        data["compares"][TESTED] = {"status": "diverged", "ahead_by": 1, "behind_by": 1,
+                                    "commits": []}
+        self.refused(data, f"the base {TESTED[:12]} that run {CHECK_RUN} tested is not on "
+                           f"{SPRINT} (diverged)", OVER_CAP)
+
+    def test_an_unreadable_check_fails_closed(self):
+        for change in (lambda d: d.update(dispatch_runs=None),
+                       lambda d: d.update(run_jobs={str(CHECK_RUN): None}),
+                       lambda d: d.update(annotations={str(CHECK_RUN): None}),
+                       lambda d: d.update(merge_parents={})):
+            data = checked()
+            change(data)
+            self.refused(data, "REFUSED github:", OVER_CAP)
+
+    def test_gate_keys_match_verify_merge(self):
+        verify = load_module(REPO_ROOT / "scripts" / "verify_merge.py", "verify_merge_1244")
+        self.assertEqual(load_helper().GATE_KEYS, verify.GATE_KEYS)
+
+    def test_gh_runs_through_the_shared_helper(self):
+        helper = load_helper()
+        self.assertEqual(type(helper.SESSION).__name__, "Gh")
+        self.assertEqual(type(helper.SESSION).__module__, "lib.commands")
 
 
 class ShippedRelaxationDefaultsTest(unittest.TestCase):

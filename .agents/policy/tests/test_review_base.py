@@ -29,6 +29,7 @@ from unittest import mock
 
 from python_fake import write_python_fake
 from script_harness import QUIET_GIT, bare_push_target, copy_of_fixture, run_script
+from tiers import slow
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -517,6 +518,8 @@ class MergeTest(ReviewBaseFixture):
         self.assertIn("feat/sprint-9-gone", result.stderr)
 
 
+# Each test runs a nested test suite on the base: the slow tier (#1617).
+@slow
 class BaseRunTest(ReviewBaseFixture):
     def test_a_test_that_passes_on_the_base(self):
         result = self.run_helper("7", "--head", self.head, "--test", OK_TEST)

@@ -21,6 +21,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tiers import slow
+
 TESTS_DIR = Path(__file__).resolve().parent
 POLICY_DIR = TESTS_DIR.parent
 REPO_ROOT = POLICY_DIR.parents[1]
@@ -118,6 +120,8 @@ class RecordsIsolationTest(unittest.TestCase):
         self.assertIsNotNone(written)
         self.assertIn('"reason": "probe"', written)
 
+    # The slow tier (#1617): it re-runs every adapter test module in a child process.
+    @slow
     def test_no_adapter_test_module_writes_the_real_records_file(self):
         modules = adapter_modules()
         self.assertIn("test_adapter_fail_closed.py", modules)

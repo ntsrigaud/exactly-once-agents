@@ -103,6 +103,8 @@ PINNED = {
     # The update's removal of the Cursor files and its notices (#1391), and the tests that a
     # project listing cursor is refused and that an install ships no Cursor file (#1390).
     "scripts/install.sh": "the update's Cursor file removal and notices (#1391)",
+    "scripts/lib/install_steps.py": "the update's Cursor file removal, run for install.sh "
+                                    "(#1391, #1616)",
     "scripts/install_migrations.json": "the Cursor files an update removes (#1391)",
     "tests/test_install_update.py": "the Cursor files an update removes (#1391)",
     "tests/install_support.py": "protected_paths keeps .cursor/",
