@@ -45,8 +45,19 @@
 # Without a checkout (a source archive, a job without git) only the caller knows the commit:
 # EOA_GIT_SHA is then required, as 40 hexadecimal digits, and is the tag unless EOA_TAG is set.
 # The values are read with $(value), so make never expands what the environment holds.
+# A checkout is this directory only where it is the top of one: in a source tree unpacked
+# inside another checkout, git answers with the commit of the repository above, which is not
+# the tree's (#98). Such a tree is one without a checkout: the caller names the commit, and
+# the refusal names the checkout above (GIT_ABOVE), whose commit is never taken.
 COMMIT_TARGETS := image image-check unit check it-up it matrix cell
 GIT_HEAD := $(shell git rev-parse HEAD 2>/dev/null)
+GIT_ABOVE :=
+ifneq ($(GIT_HEAD),)
+ifneq ($(shell git rev-parse --show-cdup 2>/dev/null),)
+GIT_ABOVE := $(shell git rev-parse --show-toplevel 2>/dev/null)
+GIT_HEAD :=
+endif
+endif
 COMMIT_GIVEN := $(value EOA_GIT_SHA)
 TAG_GIVEN := $(value EOA_TAG)
 COMMIT_REFUSED :=
@@ -77,7 +88,11 @@ ifeq ($(COMMIT_LENGTH),40)
 override EOA_GIT_SHA := $(COMMIT_GIVEN)
 else
 override EOA_GIT_SHA :=
+ifeq ($(GIT_ABOVE),)
 COMMIT_REFUSED := there is no git checkout here to read the commit from: EOA_GIT_SHA must name it, as 40 hexadecimal digits
+else
+COMMIT_REFUSED := this directory is not itself a git checkout: it lies inside the checkout $(GIT_ABOVE), whose commit is not this tree's and is not taken: EOA_GIT_SHA must name the commit, as 40 hexadecimal digits
+endif
 endif
 EOA_TAG ?= $(EOA_GIT_SHA)
 endif
