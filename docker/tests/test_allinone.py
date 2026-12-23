@@ -61,6 +61,56 @@ class AllInOne(unittest.TestCase):
         self.assertLess(self.text.index("set -- hello"), agent_host.start())
         self.assertLess(agent_host.start(), launch.start())
 
+    # The harness of ticket 3.2: `allinone matrix <name>` runs a shard beside these processes.
+    # The launcher passes its environment on, so the caller sets what the harness records.
+    def test_the_header_names_the_matrix_role_and_what_the_caller_sets_for_it(self):
+        header = self.text.split("set -euo pipefail")[0]
+        self.assertRegex(header, r"allinone\.sh matrix <name>")
+        for name in ("EOA_GIT_SHA", "EOA_IMAGE_ID", "EOA_RUN_PREFIX", "EOA_HARNESS_ROOT",
+                     "EOA_MATRIX_FILE"):
+            with self.subTest(name=name):
+                self.assertIn(name, header)
+
+    def test_the_header_says_how_the_caller_gets_the_image_id(self):
+        # The story of ticket 3.2: every result is tied to an image digest, which only the
+        # caller can know. The Docker form is what `make matrix` runs; the buildah form binds
+        # ticket 3.3 (#75) and is stated as unverified.
+        header = self.text.split("set -euo pipefail")[0]
+        self.assertIn("docker image inspect --format '{{.Id}}' <image>", header)
+        self.assertIn("`sha256:` and 64 hexadecimal digits", header)
+        self.assertRegex(header, r"buildah inspect .*--type image --format '\{\{\.FromImageID\}\}'")
+        self.assertIn("to be verified by ticket 3.3 on the GB10 runner", header)
+        self.assertIn("refuses to run without either", header)
+        self.assertIn("image_id", header)
+
+    def test_the_header_names_the_harness_statuses(self):
+        header = self.text.split("set -euo pipefail")[0]
+        self.assertRegex(header, r"1 when a run is off its cell's expectation or ended run_failed")
+        self.assertIn("70 on an error of its own", header)
+
+    def test_the_header_says_which_run_directories_the_caller_collects(self):
+        # The rule binds the caller of `allinone matrix` (ticket 3.3, #75), which copies the
+        # runs out itself: a run directory without its verdict is no result, and a prefix is
+        # used once, as under `make matrix`.
+        header = re.sub(r"\s*\n#\s*", " ", self.text.split("set -euo pipefail")[0])
+        self.assertIn("collects only the run directories that hold a verdict.json", header)
+        self.assertIn("`python -m eoa.checker aggregate` refuses a directory that holds one",
+                      header)
+        self.assertIn("A prefix is used once", header)
+        self.assertIn("never over a run directory or an aggregate that is there already", header)
+
+    def test_the_header_names_the_images_matrix_file_as_the_default(self):
+        # `allinone matrix smoke` alone runs: the image carries the file, and nothing asks the
+        # caller for it on standard input.
+        header = self.text.split("set -euo pipefail")[0]
+        self.assertIn("/app/experiments/matrix.yaml", header)
+        self.assertNotIn("/dev/stdin", header)
+        self.assertIn("matrix_sha256", header)
+
+    def test_the_launcher_sets_none_of_the_harness_variables(self):
+        body = self.text.split("set -euo pipefail")[1]
+        self.assertNotRegex(body, r"EOA_(GIT_SHA|IMAGE_ID|RUN_PREFIX|HARNESS_ROOT|MATRIX_FILE)")
+
     def test_postgres_is_stopped_after_the_services(self):
         # No exec: the EXIT trap stops Postgres once the launcher has stopped the services.
         self.assertNotRegex(self.text, re.compile(r"^exec python -m eoa\.services\.launch", re.M))

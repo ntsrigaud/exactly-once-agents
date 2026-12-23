@@ -9,10 +9,43 @@
 # eoa.runtime.launch) run beside it as processes.
 #
 #   allinone.sh [role [args...]]
+#   allinone.sh matrix <name> [--shard i/n] [--cell <durability>/<fix>/<fault>]
+#
+# The second form runs a shard of a matrix with the harness (ticket 3.2, the entrypoint's
+# `matrix` role) on these processes, and writes its run directories and its aggregate under
+# EOA_HARNESS_ROOT.
 #
 # Environment: EOA_ALLINONE_DIR (default /tmp/eoa-allinone, must not exist yet),
 # EOA_ALLINONE_PGPORT (default 5432), EOA_PAYMENTS_PORT and EOA_EMAIL_PORT (default 8001 and
-# 8002, ADR 0005).
+# 8002, ADR 0005). The role gets this script's environment and its standard input. For `matrix`
+# the caller sets EOA_GIT_SHA, the commit of the image, and EOA_IMAGE_ID, the id of the image
+# this container runs: the harness records both in each run's versions.json (git_sha, image_id)
+# and refuses to run without either, since an image holds no git checkout and cannot know its
+# own digest. This script sets neither.
+#   EOA_IMAGE_ID is `sha256:` and 64 hexadecimal digits. With Docker it is what
+#     docker image inspect --format '{{.Id}}' <image>
+#   prints for the image the container is started from. With buildah (the Paddock jobs, ticket
+#   3.3, #75), it is `sha256:` before the 64 digits of the built image's id, which
+#     sudo buildah inspect --storage-driver vfs --type image --format '{{.FromImageID}}' <image>
+#   is expected to print: to be verified by ticket 3.3 on the GB10 runner, not established
+#   here. The harness refuses any other form, so a wrong one stops the run and is never recorded.
+# The caller may set EOA_RUN_PREFIX (the prefix of the run ids, one per execution, shared by
+# its shards) and EOA_HARNESS_ROOT (default /tmp/eoa-harness, a fresh directory per shard); it
+# copies the shard's run directories and aggregate out of EOA_HARNESS_ROOT/experiments/runs.
+# The caller collects only the run directories that hold a verdict.json: one without it is a
+# run the shard did not finish, no result, and `python -m eoa.checker aggregate` refuses a
+# directory that holds one. It keeps the runs of all shards of one execution in one directory
+# of that execution alone, over which the aggregate gives the matrix's cells.csv, and checks
+# the runs per cell against the matrix before it publishes one. A prefix is used once: the
+# caller copies never over a run directory or an aggregate that is there already, since a
+# second execution under the same prefix makes the same run ids (`make matrix` keeps both
+# rules for Compose: Makefile).
+# The harness ends with 0; 1 when a run is off its cell's expectation or ended run_failed; 2
+# when the shard could not be run; 70 on an error of its own.
+# The matrix file is the image's, /app/experiments/matrix.yaml,
+# so `allinone matrix smoke` needs no file. EOA_MATRIX_FILE or `--file` names another one, for
+# a matrix that is not committed; the harness records the file it read and its SHA-256 in each
+# run's versions.json (matrix_file, matrix_sha256), so such a result shows it.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

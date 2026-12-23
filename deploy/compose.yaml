@@ -1,11 +1,13 @@
 # The reference topology of eoa-app (ADR 0009, plan Section 5.3): every service runs the one
 # image, picked by its role, on one internal network with no published port.
 #
-# Run it only through the Makefile, which names the project `eoa-it-<id>` and this file, the
-# form the command policy exempts (ADR 0003):
+# Run it only through the Makefile, which names the project `eoa-it-<id>` (`eoa-mx-<id>-<shard>`
+# for a matrix) and this file, the form the command policy exempts (ADR 0003):
 #   make it-up      build eoa-app:<commit>, start the stack and wait until every service is healthy
 #   make it         it-up, the integration run in the runner, then it-down
 #   make it-down    remove the stack with its volumes, then fail on any leftover
+#   make matrix     a shard of a matrix in the runner of a stack of its own, then its removal
+#   make cell       one cell of the baseline matrix, the same way
 #
 # Hardening (maintainer decision of 2026-12-21: it lives here, not on a command line): every
 # service runs as UID 10001, read-only, with all capabilities dropped, no-new-privileges, an
@@ -150,6 +152,15 @@ services:
       # server, user and trust auth as the hello-world run.
       EOA_PG_DSN: postgresql://postgres@postgres:5432/postgres
       EOA_LAUNCHER: compose
+      # The commit of the checkout (the Makefile sets it): the harness records it in each
+      # run's versions.json and refuses to run without it (ticket 3.2). Empty when unset.
+      EOA_GIT_SHA: ${EOA_GIT_SHA:-}
+      # The id of the image this stack runs (the Makefile reads it from the built image when
+      # the stack starts): the harness records it as image_id in each run's versions.json and
+      # refuses to run without it, as without the commit. Empty when unset. Once the stack is
+      # up the Makefile compares it with the image of every container, and runs nothing on a
+      # stack that differs (IT_SAME_IMAGE).
+      EOA_IMAGE_ID: ${EOA_IMAGE_ID:-}
     tmpfs:
       - /tmp:size=128m,mode=1777
     depends_on:

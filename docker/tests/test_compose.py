@@ -4,6 +4,7 @@ The stack itself is brought up healthy and removed again by `make it-up` and `ma
 these checks pin what every service must declare, so a later service cannot join without it.
 """
 
+import re
 import unittest
 from pathlib import Path
 
@@ -171,6 +172,32 @@ class ComposeStack(unittest.TestCase):
         self.assertEqual(runner["depends_on"]["agent-host"]["condition"], "service_healthy")
         # eoa.runtime.client.agent_host_url: http://agent-host:8003 under Compose.
         self.assertEqual(runner["environment"]["EOA_LAUNCHER"], "compose")
+
+    # The harness of ticket 3.2 runs in the runner (`make matrix`, `make cell`): it records the
+    # commit of the image in each run's versions.json and refuses to run without it.
+    def test_the_runner_is_given_the_commit_the_makefile_sets(self):
+        env = self.services["runner"]["environment"]
+        # Empty when unset, so the stack still starts for `make it`; the harness then refuses.
+        self.assertEqual(env["EOA_GIT_SHA"], "${EOA_GIT_SHA:-}")
+
+    def test_the_runner_is_given_the_image_id_the_makefile_reads(self):
+        # The story of ticket 3.2: every result is tied to an image digest. The runner alone
+        # gets it: the harness runs there and nowhere else.
+        env = self.services["runner"]["environment"]
+        self.assertEqual(env["EOA_IMAGE_ID"], "${EOA_IMAGE_ID:-}")
+        for name, service in self.services.items():
+            if name != "runner":
+                with self.subTest(service=name):
+                    self.assertNotIn("EOA_IMAGE_ID", service.get("environment", {}))
+
+    def test_the_runner_has_room_for_a_shards_run_directories(self):
+        # Its /tmp is its only writable path: a shard's run directories stay there until
+        # `make matrix` copies them out. A run directory is six small files.
+        mounts = self.services["runner"]["tmpfs"]
+        self.assertEqual(len(mounts), 1)
+        size = re.search(r"size=(\d+)m", mounts[0])
+        self.assertIsNotNone(size, mounts[0])
+        self.assertGreaterEqual(int(size.group(1)), 128)
 
     def test_postgres_keeps_its_data_on_tmpfs_with_fsync_on(self):
         postgres = self.services["postgres"]
