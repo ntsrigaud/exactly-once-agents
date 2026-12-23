@@ -10,6 +10,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ALLINONE = ROOT / "docker" / "allinone.sh"
+WORKFLOWS = (
+    ROOT / ".github" / "workflows" / "eoa-ci.yml",
+    ROOT / ".github" / "workflows" / "matrix.yml",
+)
 
 
 class AllInOne(unittest.TestCase):
@@ -83,15 +87,35 @@ class AllInOne(unittest.TestCase):
 
     def test_the_header_says_how_the_caller_gets_the_image_id(self):
         # The story of ticket 3.2: every result is tied to an image digest, which only the
-        # caller can know. The Docker form is what `make matrix` runs; the buildah form binds
-        # ticket 3.3 (#75) and is stated as unverified.
+        # caller can know. The Docker form is what `make matrix` runs; the buildah form is the
+        # one ticket 3.3 (#75) verified on the GB10 runner (PR #95): 64 bare digits, to which
+        # both workflows add `sha256:`.
         header = self.text.split("set -euo pipefail")[0]
         self.assertIn("docker image inspect --format '{{.Id}}' <image>", header)
         self.assertIn("`sha256:` and 64 hexadecimal digits", header)
         self.assertRegex(header, r"buildah inspect .*--type image --format '\{\{\.FromImageID\}\}'")
-        self.assertIn("to be verified by ticket 3.3 on the GB10 runner", header)
         self.assertIn("refuses to run without either", header)
         self.assertIn("image_id", header)
+        joined = re.sub(r"\s*\n#\s*", " ", header)
+        self.assertNotIn("to be verified", joined)
+        self.assertNotIn("is expected to print", joined)
+        self.assertIn("prints as the 64 digits alone", joined)
+        self.assertIn("verified by ticket 3.3 on the GB10 runner, PR #95", joined)
+        self.assertIn("the workflows add `sha256:`", joined)
+
+    def test_both_workflows_read_the_image_id_as_the_header_says(self):
+        # What the header states is what the callers run: the inspect form, and the prefix
+        # added to a value of 64 hexadecimal digits and to no other.
+        for workflow in WORKFLOWS:
+            with self.subTest(workflow=workflow.name):
+                text = workflow.read_text(encoding="utf-8")
+                self.assertIn(
+                    "sudo buildah inspect --storage-driver vfs --type image "
+                    "--format '{{.FromImageID}}' \"${IMAGE}\"",
+                    text,
+                )
+                self.assertIn('if [[ "${printed}" =~ ^[0-9a-f]{64}$ ]]; then', text)
+                self.assertIn('image_id="sha256:${printed}"', text)
 
     def test_the_header_names_the_harness_statuses(self):
         header = self.text.split("set -euo pipefail")[0]
@@ -100,15 +124,33 @@ class AllInOne(unittest.TestCase):
 
     def test_the_header_says_which_run_directories_the_caller_collects(self):
         # The rule binds the caller of `allinone matrix` (ticket 3.3, #75), which copies the
-        # runs out itself: a run directory without its verdict is no result, and a prefix is
+        # runs out itself: since PR #104 it copies every run directory and tells the ones
+        # without a verdict apart afterwards. Such a directory is no result, and a prefix is
         # used once, as under `make matrix`.
         header = re.sub(r"\s*\n#\s*", " ", self.text.split("set -euo pipefail")[0])
-        self.assertIn("collects only the run directories that hold a verdict.json", header)
+        self.assertNotIn("collects only the run directories", header)
+        self.assertIn(
+            "copies every run directory of the shard, also one without a verdict.json", header
+        )
+        self.assertIn("tells them apart afterwards", header)
+        self.assertIn("since PR #104", header)
         self.assertIn(
             "`python -m eoa.checker aggregate` refuses a directory that holds one", header
         )
         self.assertIn("A prefix is used once", header)
         self.assertIn("never over a run directory or an aggregate that is there already", header)
+
+    def test_both_workflows_copy_every_run_directory_and_then_read_the_verdicts(self):
+        # What the header states is what the callers run: the archive holds the whole runs
+        # directory, and the verdicts are looked for in what arrived.
+        for workflow in WORKFLOWS:
+            with self.subTest(workflow=workflow.name):
+                text = workflow.read_text(encoding="utf-8")
+                archived = 'in_container tar -C "${RUNS_DIR}" -cf "${archive}" .'
+                self.assertIn(archived, text)
+                self.assertLess(
+                    text.index(archived), text.index('for verdict in "${DEST}"/*/verdict.json; do')
+                )
 
     def test_the_header_names_the_images_matrix_file_as_the_default(self):
         # `allinone matrix smoke` alone runs: the image carries the file, and nothing asks the
