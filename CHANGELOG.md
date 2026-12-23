@@ -61,3 +61,4 @@ The first release measures the problem: an agent that crashes between a payment 
 - **Harness**: the reproduction waits for its start checkpoint before the T4 crash, so its resume never fails with `EmptyInputError` under `async`; W1 no longer imports `typing_extensions` (#45)
 - **Gates**: the `unit` role fails on a missing suite, naming it, unless declared not yet present; `make image-check` builds the image it checks; `langchain-core` is declared at 1.9.6 (#68, #69, #70)
 - **Runtime**: the LangGraph facts test imports `TypedDict` from `typing`, not the undeclared `typing_extensions`, and checks its own imports and `noqa` reasons (#49, #74, #76)
+- **CI**: the smoke step and `matrix.yml` compare the SHA-256 of results copied out of the CI container before extracting or uploading them, and check the runs against the shard's run list (#102)
