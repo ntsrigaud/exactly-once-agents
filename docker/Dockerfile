@@ -26,7 +26,10 @@ COPY --from=uv /uv /uvx /bin/
 ENV UV_PYTHON_DOWNLOADS=never \
     UV_NO_CACHE=1
 WORKDIR /app
-COPY pyproject.toml uv.loc[k] ./
+# `uv.lock*`, a glob, so the stage also builds before the first lock exists. The ignore file
+# allows the same text: BuildKit compares the source as written, never its expansion, so a glob
+# that only expands to an allowed name is reported as CopyIgnoredFile (#88).
+COPY pyproject.toml uv.lock* ./
 RUN uv lock && uv --version
 
 # base: Python, Postgres 17 from PGDG and the eoa user (UID 10001).
@@ -89,8 +92,15 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-install-project
 # The context holds only what docker/Dockerfile.dockerignore lets in: the project's code,
-# tests and these docker files, never the git directory or local state.
-COPY . /app/
+# tests and these docker files, never the git directory or local state. Each allowed path is
+# copied by name, one COPY per line of the allowlist (docker/tests/test_dockerfile.py holds the
+# two lists equal): `COPY . /app/` names a path the allowlist's `*` excludes, which BuildKit
+# reports as CopyIgnoredFile on every build (#88).
+COPY docker/ /app/docker/
+COPY src/ /app/src/
+COPY tests/ /app/tests/
+COPY docs/adr/ /app/docs/adr/
+COPY experiments/matrix.yaml /app/experiments/matrix.yaml
 RUN set -eux; \
     chmod 0755 /app/docker/entrypoint.sh /app/docker/allinone.sh; \
     mkdir -p /etc/eoa; \
