@@ -21,19 +21,24 @@ class AllInOne(unittest.TestCase):
         # tests/integration/test_langgraph_facts.py skips without EOA_PG_DSN.
         self.assertRegex(
             self.text,
-            re.compile(r'^export EOA_PG_DSN="\$\{EOA_PG_DSN:-'
-                       r'postgresql://postgres@127\.0\.0\.1:\$\{port\}/postgres\}"$', re.M),
+            re.compile(
+                r'^export EOA_PG_DSN="\$\{EOA_PG_DSN:-'
+                r'postgresql://postgres@127\.0\.0\.1:\$\{port\}/postgres\}"$',
+                re.M,
+            ),
         )
 
     def test_the_dsn_is_exported_after_postgres_started(self):
-        self.assertLess(self.text.index("trap stop_postgres EXIT"),
-                        self.text.index("export EOA_PG_DSN="))
+        self.assertLess(
+            self.text.index("trap stop_postgres EXIT"), self.text.index("export EOA_PG_DSN=")
+        )
 
     # The tool services of ticket 2.1: eoa.services.launch starts payments and email beside
     # Postgres, waits for their health checks, exports EOA_PAYMENTS_URL and EOA_EMAIL_URL to
     # the role, and stops them when it ends (tests/unit/services/test_service_launch.py).
-    LAUNCH = re.compile(r'^python -m eoa\.services\.launch "\$\{here\}/entrypoint\.sh" "\$@"$',
-                        re.M)
+    LAUNCH = re.compile(
+        r'^python -m eoa\.services\.launch "\$\{here\}/entrypoint\.sh" "\$@"$', re.M
+    )
 
     def test_the_role_runs_beside_both_tool_services(self):
         self.assertRegex(self.text, self.LAUNCH)
@@ -66,8 +71,13 @@ class AllInOne(unittest.TestCase):
     def test_the_header_names_the_matrix_role_and_what_the_caller_sets_for_it(self):
         header = self.text.split("set -euo pipefail")[0]
         self.assertRegex(header, r"allinone\.sh matrix <name>")
-        for name in ("EOA_GIT_SHA", "EOA_IMAGE_ID", "EOA_RUN_PREFIX", "EOA_HARNESS_ROOT",
-                     "EOA_MATRIX_FILE"):
+        for name in (
+            "EOA_GIT_SHA",
+            "EOA_IMAGE_ID",
+            "EOA_RUN_PREFIX",
+            "EOA_HARNESS_ROOT",
+            "EOA_MATRIX_FILE",
+        ):
             with self.subTest(name=name):
                 self.assertIn(name, header)
 
@@ -94,8 +104,9 @@ class AllInOne(unittest.TestCase):
         # used once, as under `make matrix`.
         header = re.sub(r"\s*\n#\s*", " ", self.text.split("set -euo pipefail")[0])
         self.assertIn("collects only the run directories that hold a verdict.json", header)
-        self.assertIn("`python -m eoa.checker aggregate` refuses a directory that holds one",
-                      header)
+        self.assertIn(
+            "`python -m eoa.checker aggregate` refuses a directory that holds one", header
+        )
         self.assertIn("A prefix is used once", header)
         self.assertIn("never over a run directory or an aggregate that is there already", header)
 
