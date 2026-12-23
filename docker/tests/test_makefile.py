@@ -188,9 +188,9 @@ class ImageAndItTargets(StubDocker):
 
 
 # `make matrix` and `make cell` (ticket 3.2, AC4 and AC5). This stub also plays the runner: the
-# harness's call keeps what it is given on stdin, and the archive call prints a tar archive.
+# archive call prints a tar archive. The harness's call reads nothing: the matrix file is the
+# image's, never the checkout's on standard input.
 MATRIX_STUB = STUB.replace("exit 0\n", """case "$*" in
-  *"entrypoint.sh matrix "*) cat > "$STUB_STDIN" ;;
   *" tar -C "*) cat "$STUB_TAR" ;;
 esac
 exit 0
@@ -216,9 +216,8 @@ class MatrixTargets(StubDocker):
         self.archive = tmp / "runs.tar"
         with tarfile.open(self.archive, "w") as archive:
             archive.add(runs, arcname=".")
-        self.stdin = tmp / "stdin"
         self.out = tmp / "out" / "runs"
-        self.env.update(STUB_STDIN=str(self.stdin), STUB_TAR=str(self.archive))
+        self.env.update(STUB_TAR=str(self.archive))
 
     def matrix(self, target="matrix", fail="", *variables):
         return self.make(target, fail, f"RUNS_OUT={self.out}", *variables)
@@ -234,17 +233,25 @@ class MatrixTargets(StubDocker):
         compose = "compose -p eoa-mx-stub-3of8 -f deploy/compose.yaml"
         self.assertEqual(calls[1:5], [
             f"{compose} up --detach --wait --wait-timeout 180",
-            f"{compose}{HARNESS}smoke --file /dev/stdin --shard 3/8 --prefix p1",
+            f"{compose}{HARNESS}smoke --shard 3/8 --prefix p1",
             f"{compose}{ARCHIVE}",
             f"{compose}{DOWN}",
         ])
         self.assertIn(MX_CLEAN.replace("1of1", "3of8"), result.lines)
 
-    def test_matrix_gives_the_harness_the_matrix_file_of_the_checkout(self):
-        result, _ = self.matrix()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.stdin.read_text(encoding="utf-8"),
-                         (ROOT / "experiments" / "matrix.yaml").read_text(encoding="utf-8"))
+    def test_the_harness_is_given_no_matrix_file(self):
+        # The image's own experiments/matrix.yaml is the harness's default: no call names a
+        # file, and no variable of make puts one back.
+        for target, variables in (("matrix", ()), ("cell", ("CELL=sync/none/T4",)),
+                                  ("matrix", ("MATRIX_FILE=/elsewhere/matrix.yaml",))):
+            with self.subTest(target=target, variables=variables):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.matrix(target, "", *variables)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for call in calls:
+                    self.assertNotIn("--file", call)
+                    self.assertNotIn("matrix.yaml", call)
+                    self.assertNotIn("stdin", call)
 
     def test_matrix_copies_the_run_directories_and_the_aggregate_to_the_host(self):
         result, _ = self.matrix()
@@ -255,7 +262,7 @@ class MatrixTargets(StubDocker):
         _, calls = self.matrix()
         run = [call for call in calls if HARNESS in call]
         self.assertEqual(len(run), 1, calls)
-        self.assertTrue(run[0].endswith(f"{HARNESS}baseline --file /dev/stdin --shard 1/1"), run[0])
+        self.assertTrue(run[0].endswith(f"{HARNESS}baseline --shard 1/1"), run[0])
 
     def test_cell_runs_one_cell_of_the_baseline_matrix(self):
         result, calls = self.matrix("cell", "", "CELL=sync/none/T4")
@@ -263,7 +270,7 @@ class MatrixTargets(StubDocker):
         run = [call for call in calls if HARNESS in call]
         self.assertEqual(len(run), 1, calls)
         self.assertTrue(run[0].endswith(
-            f"{HARNESS}baseline --file /dev/stdin --shard 1/1 --cell sync/none/T4"), run[0])
+            f"{HARNESS}baseline --shard 1/1 --cell sync/none/T4"), run[0])
         self.assertIn(MX_CLEAN, result.lines)
         self.assertIn(RUN_ID, self.copied())
 
