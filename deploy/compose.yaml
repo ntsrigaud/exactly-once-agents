@@ -155,6 +155,10 @@ services:
       # The commit of the checkout (the Makefile sets it): the harness records it in each
       # run's versions.json and refuses to run without it (ticket 3.2). Empty when unset.
       EOA_GIT_SHA: ${EOA_GIT_SHA:-}
+      # The id of the image this stack runs (the Makefile reads it from the built image when
+      # the stack starts): the harness records it as image_id in each run's versions.json and
+      # refuses to run without it, as without the commit. Empty when unset.
+      EOA_IMAGE_ID: ${EOA_IMAGE_ID:-}
     tmpfs:
       - /tmp:size=128m,mode=1777
     depends_on:
