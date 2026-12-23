@@ -6,19 +6,30 @@
 #
 # A cell is <durability>/<fix>/<fault> of workload W1, on the frozen axes of ADR 0005. A matrix
 # runs each of its cells `runs` times, with the seeds 0 to runs - 1; `shards` is the number of
-# shards the matrix workflow runs it in. `expect_duplicates` states the duplicates every run of
-# a cell must show: a run that shows another number, or does not complete, fails the shard.
+# shards the matrix workflow runs it in.
+#
+# `expect` states what every run of a cell must show:
+#   expect:
+#     <durability>/<fix>/<fault>:
+#       duplicates:              required: the duplicate rows of each ledger tool it names
+#         payments.charge: 1     (payments.charge, email.send); a tool it does not name: 0
+#       restarts: 1              optional: the restarts of the run
+#       belief_mismatch: true    optional: the verdict's belief_mismatch, true or false
+# A run of such a cell must also end with run_complete and miss no effect. A run off its cell's
+# expectation fails the shard (status 1), and so does a run that ends with run_failed, in any
+# cell of any matrix, with or without an expectation.
 #
 # The image carries this file at /app/experiments/matrix.yaml, the harness's default under both
 # launchers, so a change here reaches a run only through a new image; each run's versions.json
 # names the file it read and its SHA-256 (matrix_file, matrix_sha256).
 #
 # The file's form is a small subset of YAML (src/eoa/harness/matrix.py): block mappings, block
-# lists of plain names, decimal integers and comments.
+# lists of plain names, decimal integers, true and false as the value of a key, and comments.
 
 matrices:
   # The baseline of Sprint 3: no fix, every durability mode, every fault. 18 cells, 540 runs.
-  # Nothing is expected here: the matrix is the measurement.
+  # No cell has an expectation here: the matrix is the measurement. A run that ends with
+  # run_failed still fails its shard, since no cell's fault makes a run fail (plan Section 4.3).
   baseline:
     runs: 30
     shards: 8
@@ -55,9 +66,38 @@ matrices:
     # What ADR 0002 and the Sprint 2 fault matrix establish (tests/integration/
     # test_w1_faults.py): no duplicate without a fault; one duplicate charge after a crash at T4;
     # at T5 one duplicate charge under exit, where nothing is persisted yet, and none under
-    # async. T3 is recorded, not expected.
-    expect_duplicates:
-      sync/none/none: 0
-      sync/none/T4: 1
-      exit/none/T5: 1
-      async/none/T5: 0
+    # async. At T3 the plan's Section 4.3 predicts a duplicate: the payments service commits the
+    # charge and resets the connection (lost_reply), and W1 sends the call again in the same
+    # worker, so the charge is duplicated without a crash and without a restart. A duplicate
+    # charge leaves two rows where the agent's state holds one id, hence belief_mismatch.
+    expect:
+      sync/none/none:
+        duplicates:
+          payments.charge: 0
+          email.send: 0
+        restarts: 0
+        belief_mismatch: false
+      sync/none/T4:
+        duplicates:
+          payments.charge: 1
+          email.send: 0
+        restarts: 1
+        belief_mismatch: true
+      exit/none/T5:
+        duplicates:
+          payments.charge: 1
+          email.send: 0
+        restarts: 1
+        belief_mismatch: true
+      async/none/T5:
+        duplicates:
+          payments.charge: 0
+          email.send: 0
+        restarts: 1
+        belief_mismatch: false
+      async/none/T3:
+        duplicates:
+          payments.charge: 1
+          email.send: 0
+        restarts: 0
+        belief_mismatch: true
