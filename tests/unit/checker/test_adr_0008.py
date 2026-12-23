@@ -24,14 +24,14 @@ def adr_0008() -> str:
     return found[0].read_text(encoding="utf-8")
 
 
-def test_adr_0008_is_proposed_and_indexed() -> None:
-    # Only the maintainer accepts an ADR; the index row follows the ADR's own status.
+def test_adr_0008_is_accepted_and_indexed() -> None:
+    # The maintainer accepted the ADR on 2026-12-23; the index row follows the ADR's own status.
     text = adr_0008()
     assert text.startswith("# 0008: ")
-    assert "\n**Status**: Proposed\n" in text
+    assert "\n**Status**: Accepted\n" in text
     index = (ADR_DIR / "README.md").read_text(encoding="utf-8")
     row = next(line for line in index.splitlines() if line.startswith("| 0008 | ["))
-    assert "| Proposed |" in row
+    assert "| Accepted |" in row
     assert f"(./{sorted(ADR_DIR.glob('0008-*.md'))[0].name})" in row
 
 
