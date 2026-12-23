@@ -8,8 +8,8 @@
 - `python -m eoa.harness`: the command line the entrypoint's `matrix` role runs under either
   launcher.
 
-No module of this package imports psycopg when it loads: `stack` imports it inside the two
-functions that read Postgres, so the unit tests run on the native tier, which has no libpq
+No module of this package imports psycopg when it loads: `stack` imports it inside the
+functions that reach Postgres, so the unit tests run on the native tier, which has no libpq
 (`tests/unit/harness/test_harness_no_libpq.py`). This module and `matrix` import the standard
 library and `eoa.services.contract` only.
 """
