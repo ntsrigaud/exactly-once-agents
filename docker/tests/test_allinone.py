@@ -66,9 +66,27 @@ class AllInOne(unittest.TestCase):
     def test_the_header_names_the_matrix_role_and_what_the_caller_sets_for_it(self):
         header = self.text.split("set -euo pipefail")[0]
         self.assertRegex(header, r"allinone\.sh matrix <name>")
-        for name in ("EOA_GIT_SHA", "EOA_RUN_PREFIX", "EOA_HARNESS_ROOT", "EOA_MATRIX_FILE"):
+        for name in ("EOA_GIT_SHA", "EOA_IMAGE_ID", "EOA_RUN_PREFIX", "EOA_HARNESS_ROOT",
+                     "EOA_MATRIX_FILE"):
             with self.subTest(name=name):
                 self.assertIn(name, header)
+
+    def test_the_header_says_how_the_caller_gets_the_image_id(self):
+        # The story of ticket 3.2: every result is tied to an image digest, which only the
+        # caller can know. The Docker form is what `make matrix` runs; the buildah form binds
+        # ticket 3.3 (#75) and is stated as unverified.
+        header = self.text.split("set -euo pipefail")[0]
+        self.assertIn("docker image inspect --format '{{.Id}}' <image>", header)
+        self.assertIn("`sha256:` and 64 hexadecimal digits", header)
+        self.assertRegex(header, r"buildah inspect .*--type image --format '\{\{\.FromImageID\}\}'")
+        self.assertIn("to be verified by ticket 3.3 on the GB10 runner", header)
+        self.assertIn("refuses to run without either", header)
+        self.assertIn("image_id", header)
+
+    def test_the_header_names_the_harness_statuses(self):
+        header = self.text.split("set -euo pipefail")[0]
+        self.assertRegex(header, r"1 when a run is off its cell's expectation or ended run_failed")
+        self.assertIn("70 on an error of its own", header)
 
     def test_the_header_names_the_images_matrix_file_as_the_default(self):
         # `allinone matrix smoke` alone runs: the image carries the file, and nothing asks the
@@ -80,7 +98,7 @@ class AllInOne(unittest.TestCase):
 
     def test_the_launcher_sets_none_of_the_harness_variables(self):
         body = self.text.split("set -euo pipefail")[1]
-        self.assertNotRegex(body, r"EOA_(GIT_SHA|RUN_PREFIX|HARNESS_ROOT|MATRIX_FILE)")
+        self.assertNotRegex(body, r"EOA_(GIT_SHA|IMAGE_ID|RUN_PREFIX|HARNESS_ROOT|MATRIX_FILE)")
 
     def test_postgres_is_stopped_after_the_services(self):
         # No exec: the EXIT trap stops Postgres once the launcher has stopped the services.
