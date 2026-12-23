@@ -15,6 +15,27 @@ Where each test goes, the command that runs it, and the rules each tier sets. Th
 
 The configured gates, `make lint` and `make test` (`lint_command` and `test_command` in `.agents/config.json`), still check the agent configuration and policy only; ADR 0010 (ticket 2b.1, #77) will set the configured gate commands for the project's own code.
 
+## The Gates a Reviewer Runs
+
+A Reviewer is a read-only agent: the command policy runs for it a configured gate only as its whole line, and an entry of `review_commands` in `.agents/config.json` only as the entry's words exactly (template ADR 0016; no entry here ends with `*`, so none takes an argument). On a PR where CI cannot be cited (one that changes `.github/` or a gate command), it runs the three configured gates with the lines below, each alone and in the foreground, and each stage once.
+
+| Line | Allowed as | What it runs | Wall time on the GB10 |
+|---|---|---|---|
+| `make gate-lint` | `lint_command`, whole | `lint`, then ruff and mypy in the `gate-check` stage | 4 s |
+| `python3 -m unittest discover -s .agents/policy/tests -p '<pattern>'`, once per pattern of `agent-delivery` Section 7 (Local gates in parts) | the allowlist's own `python3 -m unittest` | the `test` half of `make gate-test`: the policy suite | each part under 150 s by that section; not timed for this table |
+| `make gate-unit` | `review_commands` | the other half of `make gate-test`, and the second stage of `make coverage`: pytest on `tests/unit` and `tests/property` with coverage, which fails below `fail_under` | 29 s |
+| `make coverage-threshold` | `review_commands` | the first stage of `make coverage`: `fail_under` of `pyproject.toml` equals `coverage_threshold` | under 1 s |
+| `make docker-test` | `review_commands` | the static checks of the native tier (no configured gate runs them) | 13 s |
+
+The rules that follow:
+
+- `make gate-test` is `test` then `gate-unit`, and `test` alone runs for minutes: a Reviewer never runs `make gate-test` whole, though the policy would allow the line. Its parts are the policy suite's patterns and `make gate-unit`.
+- `make coverage` is `coverage-threshold` then `gate-unit`, and takes 30 s. After `make gate-unit` ran for the test gate, `make coverage-threshold` completes the coverage gate, and `make coverage` would run the unit stage a second time. `make coverage` whole is the line to run when the test gate is not run.
+- A line is run as it is written. The policy denies a listed line with anything added: an argument (`make gate-unit EOA_TAG=mine`), a pipe (`make gate-unit | tail -n 5`), a redirection, or a second target. Two forms are allowed: the bare `time` keyword before any of these lines, and one `| tail -n N` or `| head -n N` after a configured gate (`make gate-lint`, `make coverage`), never after a `review_commands` entry.
+- None of these lines leaves an image, a container or a stack. `gate-check` and `gate-unit` are stages of `docker/Dockerfile` built with `--output type=cacheonly` (ADR 0010): the run adds build cache and nothing else, which `docker system df` showed before and after the runs timed here (1658 images and 14 containers both times). The targets that build `eoa-app:<commit>` (`make image`, `make image-check`, `make check`, `make unit`, `make it-up`, `make it`, `make matrix`, `make cell`) and `make lock` are not a Reviewer's: no entry lists them. `make it` is `integration_test_command`, so the policy would run that one line; a Reviewer still does not run it, since it builds the image, and it stays the maintainer's step on the MacBook.
+- The times were taken on 2026-12-23, each line run once and alone, with the image's base and dependency layers already in the build cache. After a change to `docker/Dockerfile`, `pyproject.toml` or `uv.lock`, the first gate stage rebuilds those layers and takes longer; that case was not timed. A line that would pass the foreground limit is reported as a gate not run, never moved to the background (`agent-delivery` Section 7).
+- The policy hook reads `review_commands` from the main checkout, not from the PR's head: a PR that changes the list does not change what its own Reviewer may run. `.agents/policy/tests/test_project_review_commands.py` pins the list, that the policy allows each line, and that the lines cover `make gate-test` and `make coverage`.
+
 ## Native Tests Run Without libpq
 
 The native tier installs the locked dependencies on the runner, and no runner has libpq. `psycopg` is installed without its binary extra (ADR 0009) and loads the image's `libpq5`, so on a native runner `import psycopg` fails with `ImportError: no pq wrapper available`. PR #59 failed CI in Sprint 2 on exactly that, when a unit test imported it.

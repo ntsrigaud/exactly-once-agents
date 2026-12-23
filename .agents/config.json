@@ -88,7 +88,9 @@
     "reviewer"
   ],
   "review_commands": [
-    "make docker-test"
+    "make docker-test",
+    "make gate-unit",
+    "make coverage-threshold"
   ],
   "review_agents": [
     "reviewer"
