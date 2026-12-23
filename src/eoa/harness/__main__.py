@@ -37,6 +37,12 @@ a run off its expectation. A shard is checked whole before its first run: an unk
 cell, a shard that would be empty and a missing commit or image id end the command with 2
 before the stack is reached.
 
+**Which errors are status 2.** `HarnessError` only: what the harness expects of the stack and
+of a run, and `BadInputError`, which is what reading the command's input raised, a `ValueError`
+or an `OSError` of the arguments, the prefix or the matrix file. Past that reading, either of
+the two is an exception the harness does not expect, like any other: status 70, never "the
+input was wrong". A run directory that cannot be written is one of them.
+
 `list` and `show` need the standard library alone: the modules that reach the stack are
 imported by the `matrix` command only.
 """
@@ -114,21 +120,35 @@ def parser() -> argparse.ArgumentParser:
     return root
 
 
-def _source(args: argparse.Namespace, env: Mapping[str, str]) -> MatrixSource:
-    """The matrix file the command reads: `--file`, else `EOA_MATRIX_FILE`, else the image's."""
-    return read(args.file or matrix_file(env))
+class BadInputError(HarnessError):
+    """The command's input is wrong: an argument, the prefix or the matrix file.
+
+    Only the two functions that read that input raise it, `_named` and `_shard`, from the
+    `ValueError` or `OSError` the reading raised: nowhere else is either of the two "bad input".
+    """
+
+
+def _named(args: argparse.Namespace, env: Mapping[str, str]) -> tuple[MatrixSource, Matrix]:
+    """The matrix file read (`--file`, else `EOA_MATRIX_FILE`, else the image's), and its matrix."""
+    try:
+        source = read(args.file or matrix_file(env))
+        return source, get(source.matrices, args.name)
+    except (ValueError, OSError) as error:
+        raise BadInputError(str(error)) from error
 
 
 def _shard(
     args: argparse.Namespace, env: Mapping[str, str]
 ) -> tuple[MatrixSource, Matrix, Shard, Cell | None, str, list[RunConfig]]:
     """The file read, the matrix, shard, cell and prefix the arguments name, and the runs."""
-    source = _source(args, env)
-    matrix = get(source.matrices, args.name)
-    shard = Shard.parse(args.shard)
-    cell = Cell.parse(args.cell) if args.cell else None
-    prefix = args.prefix or run_prefix(env)
-    return source, matrix, shard, cell, prefix, shard.take(matrix.configs(prefix, cell))
+    source, matrix = _named(args, env)
+    try:
+        shard = Shard.parse(args.shard)
+        cell = Cell.parse(args.cell) if args.cell else None
+        prefix = args.prefix or run_prefix(env)
+        return source, matrix, shard, cell, prefix, shard.take(matrix.configs(prefix, cell))
+    except ValueError as error:
+        raise BadInputError(str(error)) from error
 
 
 def _matrix(args: argparse.Namespace, env: Mapping[str, str], connect: Connect | None) -> int:
@@ -165,8 +185,7 @@ def _matrix(args: argparse.Namespace, env: Mapping[str, str], connect: Connect |
 
 
 def _show(args: argparse.Namespace, env: Mapping[str, str]) -> int:
-    source = _source(args, env)
-    matrix = get(source.matrices, args.name)
+    source, matrix = _named(args, env)
     print(
         json.dumps(
             {
@@ -203,7 +222,8 @@ def main(
                 print(config.run_id)
             return 0
         return _show(args, env)
-    except (ValueError, OSError, HarnessError) as error:
+    except HarnessError as error:
+        # `BadInputError` included; a bare `ValueError` or `OSError` is a defect, below.
         print(f"eoa.harness: {error}", file=sys.stderr)
         return EXIT_REFUSED
     except Exception as error:
