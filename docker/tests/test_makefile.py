@@ -103,7 +103,7 @@ class StubDockerRuns(StubDocker):
                 self.assertTrue(any(call.startswith(command) for call in calls), calls)
 
     def test_it_fails_when_the_leftover_check_fails(self):
-        result, calls = self.make("it", fail="ps -a")
+        result, _calls = self.make("it", fail="ps -a")
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertNotIn(CLEAN, result.lines)
 
@@ -814,7 +814,7 @@ class MatrixTargets(MatrixStub):
     # Status 1 is the harness's alone (a run off its expectation, or failed): whatever the
     # recipe itself fails at ends with 3.
     def test_a_failing_copy_fails_the_target(self):
-        result, calls = self.matrix("matrix", "tar -C")
+        result, _calls = self.matrix("matrix", "tar -C")
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.recipe_status(result), [3])
         self.assertIn("matrix: the runs of this shard were not copied", result.stderr)
@@ -1125,7 +1125,7 @@ class GateTargetsOnAHost(StubDocker):
         self.assert_one_gate_build(calls, "unit")
 
     def test_coverage_fails_when_the_unit_stage_fails(self):
-        result, calls = self.make("coverage", "--target gate-unit")
+        result, _calls = self.make("coverage", "--target gate-unit")
         self.assertNotEqual(result.returncode, 0, result.stdout)
 
     def test_the_image_output_pattern_catches_every_image_output(self):
