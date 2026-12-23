@@ -62,9 +62,11 @@ env:
   SHARDS_INPUT: ${{ inputs.shards }}
   IMAGE: localhost/eoa-app:${{ github.event.pull_request.head.sha || github.sha }}
 
+# No job's name holds an expression: a label other than `matrix` skips the jobs, and GitHub
+# lists a skipped job among the PR's checks under its name as written. A shard's job shows
+# its number all the same, which GitHub appends to the name of a matrix job.
 jobs:
   build:
-    name: build ${{ inputs.class || 'arm64' }}
     if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'matrix'
     runs-on: ${{ fromJSON(vars[inputs.class == 'amd64' && 'AMD64_RUNS_ON' || 'CI_RUNS_ON']) }}
     timeout-minutes: 30
@@ -195,7 +197,6 @@ jobs:
           retention-days: 1
 
   shard:
-    name: shard ${{ matrix.shard }}/${{ needs.build.outputs.shards }}
     needs: build
     strategy:
       fail-fast: false
