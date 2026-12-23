@@ -142,7 +142,7 @@ def test_an_input_error_is_a_value_error_so_a_caller_of_the_readers_still_catche
     assert issubclass(files.InputError, ValueError)
     run = make_run()
     (run / "ledger.csv").write_text("", encoding="utf-8")
-    with pytest.raises(files.InputError, match="ledger.csv"):
+    with pytest.raises(files.InputError, match=r"ledger\.csv"):
         write_verdict(run)
 
 
