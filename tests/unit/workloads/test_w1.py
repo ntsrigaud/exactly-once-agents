@@ -130,7 +130,7 @@ def test_expected_effects_are_one_charge_and_one_email() -> None:
     # libpq, absent on a native runner; the integration test pins the two names together.
     assert dict(w1.EXPECTED_EFFECTS) == {"payments.charge": 1, "email.send": 1}
     with pytest.raises(TypeError):
-        w1.EXPECTED_EFFECTS["email.send"] = 2  # type: ignore[index]
+        w1.EXPECTED_EFFECTS["email.send"] = 2  # type: ignore[index]  # a Mapping refuses the write
     recorder = Recorder()
     run_w1(recorder)
     assert recorder.counts() == Counter(w1.EXPECTED_EFFECTS)
