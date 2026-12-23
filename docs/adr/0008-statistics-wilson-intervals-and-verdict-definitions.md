@@ -1,7 +1,7 @@
 # 0008: Statistics: 30 Runs per Cell, Wilson 95% Intervals, What Counts as a Duplicate, Cross-Architecture Comparison
 
 **Date**: 2026-12-22
-**Status**: Proposed
+**Status**: Accepted
 
 ## Context
 
