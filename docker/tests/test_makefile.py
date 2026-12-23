@@ -22,13 +22,22 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-STUB ="""#!/bin/sh
+# The stub also plays the image store and the engine's containers: `image inspect` prints the
+# id of the image that carries the tag, a stack has the two containers c1 and c2, and `inspect`
+# prints the id of the image each of them runs, the tag's unless STUB_RUNNING names others.
+STUB = """#!/bin/sh
 printf '%s\\n' "$*" >> "$STUB_LOG"
 if [ -n "${STUB_FAIL:-}" ]; then
   case "$*" in
     *"$STUB_FAIL"*) echo "stub docker: $* fails" >&2; exit 1 ;;
   esac
 fi
+id="${STUB_IMAGE_ID-sha256:stub}"
+case "$*" in
+  "image inspect "*) printf '%s\\n' "$id" ;;
+  *" ps --all --quiet") printf '%s\\n' ${STUB_CONTAINERS-c1 c2} ;;
+  "inspect --format {{.Image}} "*) printf '%s\\n' ${STUB_RUNNING-$id $id} ;;
+esac
 exit 0
 """
 
@@ -192,16 +201,18 @@ class ImageAndItTargets(StubDocker):
 # `make matrix` and `make cell` (ticket 3.2, AC4 and AC5). This stub also plays the runner: the
 # archive call prints a tar archive. The harness's call reads nothing: the matrix file is the
 # image's, never the checkout's on standard input.
-# It plays the image store too: `image inspect` prints the image's id, and the start of the
-# stack writes the EOA_IMAGE_ID it was given to STUB_UP_ENV, since the log holds arguments only.
+# The start of the stack writes the EOA_IMAGE_ID it was given to STUB_UP_ENV, since the log
+# holds arguments only.
 MATRIX_STUB = STUB.replace("exit 0\n", """case "$*" in
   *" tar -C "*) cat "$STUB_TAR" ;;
-  "image inspect "*) printf '%s\\n' "$STUB_IMAGE_ID" ;;
   *" up --detach "*) printf 'EOA_IMAGE_ID=%s\\n' "${EOA_IMAGE_ID-unset}" >> "$STUB_UP_ENV" ;;
 esac
 exit 0
 """)
 MX_CLEAN = "it-down: no container, network or volume of eoa-mx-stub-1of1 remains"
+# What the recipe asks the engine once the stack is up: its containers, then the image of each.
+CONTAINERS = " ps --all --quiet"
+RUNNING = "inspect --format {{.Image}} c1 c2"
 RUN_ID = "p1-w1-sync-none-T4-s000"
 # A run directory a shard that stopped midway leaves: no verdict.json.
 HALF_RUN_ID = "p1-w1-sync-none-T4-s001"
@@ -278,9 +289,11 @@ class MatrixTargets(StubDocker):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertRegex(calls[0], BUILD)
         compose = "compose -p eoa-mx-stub-3of8 -f deploy/compose.yaml"
-        self.assertEqual(calls[1:6], [
+        self.assertEqual(calls[1:8], [
             INSPECT,
             f"{compose} up --detach --wait --wait-timeout 180",
+            f"{compose}{CONTAINERS}",
+            RUNNING,
             f"{compose}{HARNESS}smoke --shard 3/8 --prefix p1",
             f"{compose}{ARCHIVE}",
             f"{compose}{DOWN}",
@@ -309,6 +322,64 @@ class MatrixTargets(StubDocker):
         self.assertFalse(any(" up --detach " in call or " exec " in call for call in calls), calls)
         self.assertFalse(self.up_env.exists())
         self.assertIn(MX_CLEAN, result.lines)
+
+    # The id is read from the tag before the stack starts, and the tag may name another image
+    # by the time Compose creates the containers (a second build of the same commit). So the
+    # recipe compares, once the stack is up, the image every container runs with the id the
+    # runner was given, and runs nothing on a stack that differs (review of 6382e1f).
+    def test_every_container_of_the_stack_runs_the_image_whose_id_the_runner_was_given(self):
+        for target in ("matrix", "cell", "it", "it-up"):
+            with self.subTest(target=target):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.matrix(target, "", "CELL=sync/none/T4", f"RUN_PREFIX={target}")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                up = next(index for index, call in enumerate(calls) if " up --detach " in call)
+                self.assertTrue(calls[up + 1].endswith(CONTAINERS), calls)
+                self.assertEqual(calls[up + 2], RUNNING)
+                project = "eoa-it-stub" if target.startswith("it") else "eoa-mx-stub-1of1"
+                self.assertIn(f"image: the 2 containers of {project} run {IMAGE_ID}, "
+                              "the id given to the runner", result.lines)
+
+    def test_a_stack_that_runs_another_image_runs_no_shard(self):
+        other = "sha256:" + "0123456789abcdef" * 4
+        for target in ("matrix", "cell"):
+            with self.subTest(target=target):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.matrix(target, "", "CELL=sync/none/T4", f"RUN_PREFIX={target}",
+                                            STUB_RUNNING=f"{IMAGE_ID} {other}")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                # Status 2: the shard could not be run. No run was made, nothing was copied.
+                self.assertEqual(self.recipe_status(result), [2])
+                self.assertIn(f"image: eoa-mx-stub-1of1 does not run the image whose id its "
+                              f"runner was given, {IMAGE_ID}: a container runs {other}",
+                              result.stderr)
+                self.assertFalse(any(" exec " in call for call in calls), calls)
+                self.assertEqual(self.copied(), [])
+                self.assertTrue(any(DOWN in call for call in calls), calls)
+                self.assertIn(MX_CLEAN, result.lines)
+
+    def test_the_integration_run_does_not_start_on_a_stack_of_another_image(self):
+        other = "sha256:" + "0123456789abcdef" * 4
+        for target in ("it", "it-up"):
+            with self.subTest(target=target):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.matrix(target, "", STUB_RUNNING=f"{other} {other}")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("does not run the image whose id its runner was given",
+                              result.stderr)
+                self.assertFalse(any(" exec " in call for call in calls), calls)
+        # `it` takes its stack down, as after any failure.
+        self.assertTrue(any(DOWN in call for call in calls), calls)
+
+    def test_a_stack_whose_images_cannot_be_read_runs_no_shard(self):
+        for fail, env in ((CONTAINERS.strip(), {}), ("inspect --format {{.Image}}", {}),
+                          ("", {"STUB_CONTAINERS": ""})):
+            with self.subTest(fail=fail, env=env):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.matrix("matrix", fail, f"RUN_PREFIX=p{len(fail)}", **env)
+                self.assertEqual(self.recipe_status(result), [2])
+                self.assertFalse(any(" exec " in call for call in calls), calls)
+                self.assertIn(MX_CLEAN, result.lines)
 
     def test_the_harness_is_given_no_matrix_file(self):
         # The image's own experiments/matrix.yaml is the harness's default: no call names a
