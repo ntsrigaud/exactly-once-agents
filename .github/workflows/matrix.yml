@@ -252,7 +252,7 @@ jobs:
     env:
       SHARD: ${{ matrix.shard }}
       SHARDS: ${{ needs.build.outputs.shards }}
-      EOA_IMAGE_ID: ${{ needs.build.outputs.image_id }}
+      EOA_IMAGE_ID: sha256:0000000000000000000000000000000000000000000000000000000000000000
       EOA_RUN_PREFIX: ${{ needs.build.outputs.prefix }}
     steps:
       # The image artifact is kept IMAGE_RETENTION_DAYS, and a re-run of a failed shard does
