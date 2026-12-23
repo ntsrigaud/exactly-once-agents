@@ -812,7 +812,8 @@ class InterruptedMatrix(MatrixStub):
         self.assertEqual(self.held(self.out / "p1"), ["p1-cells-1of1.csv"])
         self.assertTrue(any(DOWN in call for call in calls), calls)
         self.assertIn(MX_CLEAN, result.lines)
-        # The next copy under the prefix takes its turn at once.
+        # The next copy under the prefix, with the host's own `mv`, takes its turn at once.
+        (Path(self.tmp.name) / "bin" / "mv").unlink()
         self.log.unlink()
         other, _ = self.matrix("matrix", "", "SHARD=2/2", "COPY_TURN_WAIT=1",
                                STUB_TAR=self.runner_of("2of2", {
