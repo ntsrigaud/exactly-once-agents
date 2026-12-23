@@ -8,7 +8,8 @@ name: eoa CI
 #           `make check` and `make unit` run the same roles inside eoa-app (ticket 2.4)
 #   image   eoa-app built with buildah on the two Linux classes; in the GB10 job, the
 #           all-in-one hello-world run inside the built image with `buildah run` (the spike of
-#           ticket 1.1, AC5)
+#           ticket 1.1, AC5), then the integration tier and the harness's smoke matrix, whose
+#           run directories and aggregate are uploaded as an artifact (ticket 3.3, AC1)
 # Every job reads its runner from a repository variable (ADR 0004). There is no fallback to a
 # GitHub-hosted runner: an unset variable fails its job. A Linux job runs in a fresh rootless
 # Podman container with sudo and no Docker socket, so images build and run only with
@@ -168,3 +169,61 @@ jobs:
         run: |
           set -euo pipefail
           sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- /usr/bin/env EOA_LAUNCHER=allinone-buildah-run EOA_ALLINONE_DIR=/tmp/eoa-allinone-it /app/docker/entrypoint.sh allinone it -rs
+
+      # The id of the built image, which the harness records in each run's versions.json and
+      # requires as `sha256:` and 64 hexadecimal digits (docker/allinone.sh). buildah prints
+      # an image's id as the 64 digits alone, as the last line of `buildah build` shows, so
+      # the prefix is added here to a value of exactly that form and to no other. Any other
+      # output fails the step, naming it, before a run is made.
+      - name: Read the image id
+        if: matrix.arch == 'arm64'
+        run: |
+          set -euo pipefail
+          printed="$(sudo buildah inspect --storage-driver vfs --type image --format '{{.FromImageID}}' "${IMAGE}")"
+          echo "buildah inspect printed the image id as: ${printed}"
+          image_id="${printed}"
+          if [[ "${printed}" =~ ^[0-9a-f]{64}$ ]]; then
+            image_id="sha256:${printed}"
+          fi
+          if [[ ! "${image_id}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::buildah inspect gave no image id of the form sha256: and 64 hexadecimal digits"
+            exit 1
+          fi
+          echo "EOA_IMAGE_ID=${image_id}"
+          echo "EOA_IMAGE_ID=${image_id}" >> "${GITHUB_ENV}"
+
+      # The smoke matrix (ticket 3.3, AC1): `allinone matrix smoke`, the harness on the image's
+      # own experiments/matrix.yaml, five cells of three runs, each with an expectation. The
+      # harness ends with 1 on a run off its cell's expectation or ended run_failed, with 2
+      # when the shard could not be run and with 70 on an error of its own: each fails the
+      # step. The commit is the one this job checked out and built, GITHUB_SHA: on a pull
+      # request that is the merge commit of the PR's head and its base.
+      # A cluster directory and a harness root of its own, as the integration tier has.
+      - name: Smoke matrix in the all-in-one launcher with buildah run
+        id: smoke
+        if: matrix.arch == 'arm64'
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- /usr/bin/env EOA_LAUNCHER=allinone-buildah-run EOA_ALLINONE_DIR=/tmp/eoa-allinone-smoke EOA_HARNESS_ROOT=/tmp/eoa-harness-smoke EOA_GIT_SHA="${GITHUB_SHA}" EOA_IMAGE_ID="${EOA_IMAGE_ID}" /app/docker/entrypoint.sh allinone matrix smoke
+
+      # What the harness wrote leaves the working container as a tar stream on standard
+      # output, as `make matrix` takes it from the Compose runner: no bind mount. It is copied
+      # whatever the smoke step's outcome, since a failed run is the one to read; a run
+      # directory without a verdict.json is a run the shard did not finish, no result
+      # (docker/allinone.sh). When the smoke step did not start, there is nothing to copy.
+      - name: Copy the smoke runs and their aggregate out of the container
+        if: always() && matrix.arch == 'arm64' && steps.smoke.conclusion != 'skipped'
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/smoke"
+          sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- tar -C /tmp/eoa-harness-smoke/experiments/runs -cf - . | tar -C "${RUNNER_TEMP}/smoke" -xf -
+          ls "${RUNNER_TEMP}/smoke"
+
+      - name: Upload the smoke runs and their aggregate
+        if: always() && matrix.arch == 'arm64' && steps.smoke.conclusion != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-${{ github.sha }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/smoke
+          if-no-files-found: error
