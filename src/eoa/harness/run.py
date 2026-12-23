@@ -265,8 +265,7 @@ def run_one(config: RunConfig, root: Path, stack: Stack, versions: Mapping[str, 
         # The system's refusal, which names the path: a file of the run directory the checker
         # could not read, or `verdict.json`, which it could not write.
         raise HarnessError(
-            f"run {run_id}: the checker cannot read the run directory or write its verdict:"
-            f" {error}"
+            f"run {run_id}: the checker cannot read the run directory or write its verdict: {error}"
         ) from error
     # The checker judged the run, so it knows the workload; both counts are of the same rows.
     by_tool = duplicated(config.workload, effects)
