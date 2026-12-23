@@ -20,15 +20,25 @@ from eoa.services.ledger import Effect
 
 T0 = datetime(2026, 12, 23, 9, 0, 0, tzinfo=UTC)
 GIT_SHA = "2b36cbc0aa11bb22cc33dd44ee55ff6677889900"
+# As `docker image inspect --format '{{.Id}}'` prints the id of an image.
+IMAGE_ID = "sha256:" + "8da10a247c54" + "0" * 52
 IMAGE_VERSIONS = {"python": "3.12.16", "debian_packages": {"libpq5": "19.0-2.pgdg13+1"}}
 
 
 class FakeStack:
     """A stack whose runs charge once, or twice after a crash at T4, and email once."""
 
-    def __init__(self, status: str = "run_complete", fail_at: str | None = None) -> None:
+    def __init__(
+        self,
+        status: str = "run_complete",
+        fail_at: str | None = None,
+        duplicated: str = "payments",
+    ) -> None:
         self.status = status
         self.fail_at = fail_at
+        # The service whose effect a run that crashes at T4 shows twice: `payments`, as W1
+        # does, or `email`, a wrong result with the same number of duplicates.
+        self.duplicated = duplicated
         self.calls: list[tuple[Any, ...]] = []
         self.variants: dict[tuple[str, str], Variants] = {}
         self.ran: list[RunConfig] = []
@@ -65,12 +75,17 @@ class FakeStack:
         crashed = config.fault == "T4"
         charges = [self._effect("payments", run_id, 100)]
         events: list[tuple[float, str]] = [(0, "run_start"), (5, "worker_start")]
+        emails: list[Effect] = []
         if crashed:
-            charges.append(self._effect("payments", run_id, 400))
+            if self.duplicated == "payments":
+                charges.append(self._effect("payments", run_id, 400))
+            else:
+                emails.append(self._effect("email", run_id, 450))
             events += [(200, "crash"), (210, "restart"), (215, "worker_start")]
         email = self._effect("email", run_id, 500)
+        emails.append(email)
         events.append((900, self.status))
-        self._ledger[run_id] = [*charges, email]
+        self._ledger[run_id] = [*charges, *emails]
         self._events[run_id] = "".join(
             json.dumps(
                 {
