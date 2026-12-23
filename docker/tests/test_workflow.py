@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -543,6 +544,13 @@ class MatrixWorkflow(unittest.TestCase):
         # A shard's job has no name of its own: GitHub names it `shard (n)` when it runs and
         # `shard` when it is skipped, which is no check of a run either.
         self.assertNotIn("name", self.jobs["shard"])
+        # What a pull request shows for a skipped job is the expression as written, so its
+        # text is the check's name: it is kept short (#98), one comparison of the label and
+        # the two names. A dispatch has no label, and so takes the plain name.
+        for job in plain:
+            with self.subTest(job=job, shown="length"):
+                self.assertLessEqual(len(self.jobs[job]["name"]), 110, self.jobs[job]["name"])
+                self.assertNotIn("event_name", self.jobs[job]["name"])
 
     def test_a_label_run_takes_the_baseline_matrix_at_the_head_of_the_pull_request(self):
         # AC2: the image is the PR's head, not the merge commit GITHUB_SHA names on a pull
@@ -918,10 +926,136 @@ class MatrixWorkflow(unittest.TestCase):
         self.assertEqual(len(set(groups)), len(groups), groups)
         self.assertEqual(groups[0], render(block["group"], *labeled("matrix")[:1],
                                            inputs=labeled("matrix")[1]))
-        # The shard count is no part of the group: two dispatches of one matrix on one class
-        # share the runners, and queue.
-        self.assertEqual(render(block["group"], dispatched("amd64", "smoke", "2")[0],
-                                inputs=dispatched("amd64", "smoke", "2")[1]), groups[-1])
+
+    def test_a_group_holds_the_runs_of_one_matrix_class_and_shard_count(self):
+        # #98. A group holds one run that runs and one that waits: a third run that enters
+        # it takes the place of the one that waits, which GitHub cancels, also with
+        # `cancel-in-progress: false`. So a group must hold only runs of which the later
+        # stands for the earlier. Three dispatches of one matrix, class and shard count on
+        # one branch are that, and hold one group; so are three `matrix` label runs of one
+        # pull request.
+        group = self.workflow["concurrency"]["group"]
+
+        def of(event):
+            return render(group, event[0], inputs=event[1])
+
+        same = [of(dispatched("amd64", "smoke", "2")) for _ in range(3)]
+        self.assertEqual(len(set(same)), 1, same)
+        self.assertEqual(len({of(labeled("matrix")) for _ in range(3)}), 1)
+        # A dispatch with another shard count is another execution of the matrix, not a
+        # later form of the same one: the shard count is part of the group, so three
+        # dispatches that differ in it alone hold three groups, and none of them is
+        # cancelled while it waits. An empty count, the matrix file's, is one more.
+        counts = [of(dispatched("amd64", "smoke", shards)) for shards in ("", "2", "4", "15")]
+        self.assertEqual(len(set(counts)), len(counts), counts)
+        for shards, name in zip(("", "2", "4", "15"), counts, strict=True):
+            with self.subTest(shards=shards):
+                self.assertTrue(name.endswith(f"-smoke-amd64-{shards}"), name)
+        # The count sets no group apart from a label run's, which names no input.
+        self.assertNotIn(of(labeled("matrix")), counts)
+        self.assertEqual(of(labeled("matrix")), "matrix-93-matrix")
+
+    IMAGE_AGE = r"\$\{IMAGE_MADE\}"
+    DAY = 86400
+
+    def image_age(self, job, age, **env):
+        """Run the step of `job` that checks the age of the image artifact, `age` seconds
+        after the build job noted the time it made it. Gives the step's result, its
+        `::error::` lines and that time as the build job wrote it."""
+        script = self.step(job, self.IMAGE_AGE)["run"]
+        made = int(time.time()) - age
+        made_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(made))
+        result = subprocess.run(
+            ["bash", "-c", script], capture_output=True, text=True, check=False,
+            env={"PATH": os.environ["PATH"], "IMAGE_MADE": str(made), "IMAGE_MADE_AT": made_at,
+                 "IMAGE_RETENTION_DAYS": "1", **env})
+        errors = [line for line in result.stdout.splitlines() if line.startswith("::error::")]
+        return result, errors, made_at
+
+    def test_a_job_that_starts_after_the_image_artifact_expired_fails_naming_the_expiry(self):
+        # #98, AC3. The image artifact is kept IMAGE_RETENTION_DAYS; a shard re-run later
+        # than that found no artifact, and failed at the download with no hint of the cause.
+        # Each job that downloads the image first compares its age with the retention, from
+        # the time the build job noted before it uploaded it, and fails with the expiry:
+        # when the image was made, how long it is kept, and what to re-run.
+        for job in ("shard", "cells"):
+            for age in (self.DAY, self.DAY + 5, 3 * self.DAY):
+                with self.subTest(job=job, age=age):
+                    result, errors, made_at = self.image_age(job, age)
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+                    for part in ("the image artifact", "has expired", f"at {made_at}",
+                                 "kept 1 day", f"{age // 3600} hours", "re-run all jobs"):
+                        self.assertIn(part, errors[0])
+            for age, days in ((0, "1"), (self.DAY - 600, "1"), (2 * self.DAY, "3")):
+                with self.subTest(job=job, age=age, days=days):
+                    result, errors, made_at = self.image_age(job, age, IMAGE_RETENTION_DAYS=days)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(errors, [])
+                    self.assertIn(made_at, result.stdout)
+
+    def test_a_time_or_a_retention_that_is_none_fails_the_job_and_is_not_printed(self):
+        # The job cannot tell whether the artifact is still there: it stops, and prints no
+        # value it refuses.
+        for name, value in (("IMAGE_MADE", ""), ("IMAGE_MADE", "soon"), ("IMAGE_MADE", "0123"),
+                            ("IMAGE_MADE_AT", "$(id)"), ("IMAGE_MADE_AT", ""),
+                            ("IMAGE_RETENTION_DAYS", "0"), ("IMAGE_RETENTION_DAYS", "a day")):
+            with self.subTest(name=name, value=value):
+                result, errors, _ = self.image_age("shard", 60, **{name: value})
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+                if value:
+                    self.assertNotIn(value, result.stdout + result.stderr)
+
+    def test_the_image_artifact_is_checked_for_its_age_before_it_is_downloaded(self):
+        # One number says how long the artifact is kept: the upload and the check read it.
+        days = self.workflow["env"]["IMAGE_RETENTION_DAYS"]
+        self.assertIsInstance(days, int)
+        self.assertTrue(1 <= days <= 90, days)
+        upload = self.step("build", r"^actions/upload-artifact@")
+        self.assertEqual(upload["with"]["retention-days"], "${{ env.IMAGE_RETENTION_DAYS }}")
+        self.assertEqual(self.render(upload["with"]["retention-days"], labeled("matrix")),
+                         str(days))
+        # The build job notes the time before the upload, so the age a later job computes
+        # is never less than the artifact's: no job passes the check on an artifact that
+        # has gone.
+        build = self.jobs["build"]["steps"]
+        note = self.step("build", r"image_made=")
+        self.assertLess(build.index(note), build.index(upload))
+        for name in ("image_made", "image_made_at"):
+            with self.subTest(output=name):
+                self.assertEqual(self.jobs["build"]["outputs"][name],
+                                 f"${{{{ steps.{note['id']}.outputs.{name} }}}}")
+        with tempfile.TemporaryDirectory() as temp:
+            written = Path(temp, "output")
+            before = int(time.time())
+            result = subprocess.run(
+                ["bash", "-c", note["run"]], capture_output=True, text=True, check=False,
+                env={"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(written)})
+            after = int(time.time())
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            outputs = dict(line.split("=", 1)
+                           for line in written.read_text(encoding="utf-8").splitlines())
+        self.assertEqual(set(outputs), {"image_made", "image_made_at"})
+        self.assertTrue(before <= int(outputs["image_made"]) <= after, outputs)
+        self.assertEqual(outputs["image_made_at"], time.strftime(
+            "%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(outputs["image_made"]))))
+        # Each job that downloads the image checks its age first, with one script.
+        image = "eoa-app-${{ env.COMMIT }}-${{ env.ARCH }}"
+        checks = {}
+        for name in ("shard", "cells"):
+            with self.subTest(job=name):
+                steps = self.jobs[name]["steps"]
+                check = self.step(name, self.IMAGE_AGE)
+                download = next(step for step in steps
+                                if step.get("with", {}).get("name") == image)
+                self.assertLess(steps.index(check), steps.index(download))
+                self.assertNotIn("if", check)
+                self.assertEqual(check["env"], {
+                    "IMAGE_MADE": "${{ needs.build.outputs.image_made }}",
+                    "IMAGE_MADE_AT": "${{ needs.build.outputs.image_made_at }}"})
+                checks[name] = check["run"]
+        self.assertEqual(checks["shard"], checks["cells"])
 
 
 # A stand-in for `sudo`, which a step calls as `sudo buildah run <options> <container> --

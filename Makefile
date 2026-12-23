@@ -45,8 +45,19 @@
 # Without a checkout (a source archive, a job without git) only the caller knows the commit:
 # EOA_GIT_SHA is then required, as 40 hexadecimal digits, and is the tag unless EOA_TAG is set.
 # The values are read with $(value), so make never expands what the environment holds.
+# A checkout is this directory only where it is the top of one: in a source tree unpacked
+# inside another checkout, git answers with the commit of the repository above, which is not
+# the tree's (#98). Such a tree is one without a checkout: the caller names the commit, and
+# the refusal names the checkout above (GIT_ABOVE), whose commit is never taken.
 COMMIT_TARGETS := image image-check unit check it-up it matrix cell
 GIT_HEAD := $(shell git rev-parse HEAD 2>/dev/null)
+GIT_ABOVE :=
+ifneq ($(GIT_HEAD),)
+ifneq ($(shell git rev-parse --show-cdup 2>/dev/null),)
+GIT_ABOVE := $(shell git rev-parse --show-toplevel 2>/dev/null)
+GIT_HEAD :=
+endif
+endif
 COMMIT_GIVEN := $(value EOA_GIT_SHA)
 TAG_GIVEN := $(value EOA_TAG)
 COMMIT_REFUSED :=
@@ -77,7 +88,11 @@ ifeq ($(COMMIT_LENGTH),40)
 override EOA_GIT_SHA := $(COMMIT_GIVEN)
 else
 override EOA_GIT_SHA :=
+ifeq ($(GIT_ABOVE),)
 COMMIT_REFUSED := there is no git checkout here to read the commit from: EOA_GIT_SHA must name it, as 40 hexadecimal digits
+else
+COMMIT_REFUSED := this directory is not itself a git checkout: it lies inside the checkout $(GIT_ABOVE), whose commit is not this tree's and is not taken: EOA_GIT_SHA must name the commit, as 40 hexadecimal digits
+endif
 endif
 EOA_TAG ?= $(EOA_GIT_SHA)
 endif
@@ -231,14 +246,25 @@ it: image
 # the earlier where it was and this shard's in its .unplaced directory, each named on stderr.
 # The look and the moves are one turn, held as the directory RUNS_OUT/<prefix>.lock for the
 # milliseconds they take, so two copies under one prefix cannot both find a name free. A turn
-# not free within COPY_TURN_WAIT seconds (a stopped recipe left the directory: remove it by
-# hand) fails the copy the same way.
+# not free within COPY_TURN_WAIT seconds (another copy holds it, or a killed recipe left the
+# directory) fails the copy the same way, and names the `rmdir` that removes it.
+# A stopped recipe (#98). SIGHUP, SIGINT and SIGTERM run `stopped`: it releases the turn when
+# this recipe holds it (`held`, set once the turn is taken and emptied before it is given
+# back, so the turn of another copy is never removed), removes the archive, names the shard's
+# own directory when it still holds runs, takes the stack down and ends with 128 plus the
+# signal's number. What it could not remove it names, with the command that does. A recipe
+# that no signal reaches (SIGKILL, a host that stops) leaves its stack and perhaps the turn:
+# so, before a stack starts, the project's containers are listed, and a project that has some
+# (a run of this shard that is still going, or one that was killed) is refused with the
+# `make it-down` that removes them, and nothing is started on it or taken down.
 # Status of the recipe (make itself then ends with 2, and names this one): the harness's (1: a
 # run off its cell's expectation or ended run_failed, and nothing else; 2: the shard could not
 # be run; 70: an error of the harness itself), 2 for a prefix whose aggregate of this shard is
-# there already or a stack that does not run the image whose id its runner was given, or 3: the stack did not start, the runs could not be copied, something of the
-# stack remains, or a name of this shard is under the prefix already, which ends with 3
-# whatever the harness's own status was.
+# there already or a stack that does not run the image whose id its runner was given, 3 (the
+# project has containers already, the stack did not start, the runs could not be copied,
+# something of the stack remains, or a name of this shard is under the prefix already, which
+# ends with 3 whatever the harness's own status was), or 129, 130 or 143 after SIGHUP, SIGINT
+# or SIGTERM.
 MATRIX ?= baseline
 SHARD ?= 1/1
 RUNS_OUT ?= experiments/runs
@@ -269,10 +295,11 @@ MATRIX_PLACE = place() { \
 	until mkdir "$$turn"; do \
 	waited=$$((waited + 1)); \
 	if [ $$waited -ge $(COPY_TURN_WAIT) ]; then \
-	echo "matrix: $$turn was not free within $(COPY_TURN_WAIT) s: another copy under this prefix holds it, or a stopped one left it and it is to be removed by hand" >&2; \
+	echo "matrix: $$turn was not free within $(COPY_TURN_WAIT) s: another copy under this prefix holds it, or a stopped one left it. If no make matrix or make cell runs under this prefix, remove it with: rmdir $$turn" >&2; \
 	return 1; fi; \
 	sleep 1; \
 	done; \
+	held="$$turn"; \
 	taken=0; \
 	for item in "$$stage"/*; do \
 	[ -e "$$item" ] || continue; \
@@ -284,7 +311,7 @@ MATRIX_PLACE = place() { \
 	done; \
 	if [ $$taken -ne 0 ]; then \
 	echo "matrix: a prefix is used once: nothing of shard $(SHARD) was moved under $$out, its copy is kept whole in $$stage; take another RUN_PREFIX" >&2; \
-	rmdir "$$turn"; return 4; fi; \
+	held=""; rmdir "$$turn"; return 4; fi; \
 	moved=0; \
 	for item in "$$stage"/*; do \
 	[ -e "$$item" ] || continue; \
@@ -296,9 +323,21 @@ MATRIX_PLACE = place() { \
 	fi; \
 	mv "$$item" "$$dest/$$name" || moved=1; \
 	done; \
-	rmdir "$$turn" || moved=1; \
+	held=""; rmdir "$$turn" || moved=1; \
 	[ $$moved -eq 0 ] && rmdir "$$stage"; \
 	}; place
+# What a signal runs, `stopped <status> <signal>`, and the three signals that run it. The stack
+# is taken down in a subshell: a leftover ends that one, and the recipe goes on to its status.
+MATRIX_STOPPED = stopped() { trap '' HUP INT TERM; \
+	echo "matrix: stopped by SIG$$2: shard $(SHARD) releases what it holds and takes $(IT_PROJECT) down" >&2; \
+	if [ -n "$$held" ]; then \
+	rmdir "$$held" || echo "matrix: $$held was not released: remove it with: rmdir $$held" >&2; fi; \
+	[ -z "$$archive" ] || rm -f "$$archive"; \
+	if [ -n "$$stage" ] && [ -d "$$stage" ]; then \
+	echo "matrix: what shard $(SHARD) had unpacked and not yet moved under $$out is kept in $$stage" >&2; fi; \
+	( $(IT_DOWN) ) || echo "matrix: $(IT_PROJECT) was not taken down whole: take it down with: make it-down IT_PROJECT=$(IT_PROJECT)" >&2; \
+	exit $$1; }; \
+	trap 'stopped 129 HUP' HUP; trap 'stopped 130 INT' INT; trap 'stopped 143 TERM' TERM
 # No recursive $(MAKE), as in `it`. The archive is a temporary file, removed in every case.
 MATRIX_RECIPE = status=0; prefix="$(RUN_PREFIX)"; \
 	[ -n "$$prefix" ] || prefix="$$(date -u +%Y%m%dT%H%M%SZ)"; \
@@ -306,7 +345,13 @@ MATRIX_RECIPE = status=0; prefix="$(RUN_PREFIX)"; \
 	if [ -e "$$out/$$prefix-cells-$(SHARD_LABEL).csv" ]; then \
 	echo "matrix: $$out holds the aggregate of shard $(SHARD) already; a prefix names one execution: take another RUN_PREFIX" >&2; \
 	exit 2; fi; \
-	archive="$$(mktemp "$${TMPDIR:-/tmp}/eoa-runs.XXXXXX")" || exit 3; stage=""; \
+	there="$$(docker ps -a $(LEFTOVER_FILTER))" || { \
+	echo "matrix: the containers of $(IT_PROJECT) could not be listed: no stack is started" >&2; exit 3; }; \
+	if [ -n "$$there" ]; then \
+	echo "matrix: $(IT_PROJECT) has containers already: a run of shard $(SHARD) is still going, or a stopped one left them; nothing is started on them. If none runs, take it down with: make it-down IT_PROJECT=$(IT_PROJECT)" >&2; \
+	exit 3; fi; \
+	archive=""; stage=""; held=""; $(MATRIX_STOPPED); \
+	archive="$$(mktemp "$${TMPDIR:-/tmp}/eoa-runs.XXXXXX")" || exit 3; \
 	{ $(IT_UP); } || status=3; \
 	if [ $$status -eq 0 ]; then { $(IT_SAME_IMAGE); } || status=2; fi; \
 	if [ $$status -eq 0 ]; then \
