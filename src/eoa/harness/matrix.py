@@ -8,13 +8,19 @@
         shards: <how many shards the matrix workflow runs it in>
         cells:
           - <durability>/<fix>/<fault>
-        expect_duplicates:              # optional
-          <durability>/<fix>/<fault>: <duplicates in every run of the cell>
+        expect:                         # optional
+          <durability>/<fix>/<fault>:
+            duplicates:                 # required: the duplicate rows per ledger tool
+              payments.charge: 1        # a tool of `contract.TOOLS` it does not name: 0
+            restarts: 1                 # optional
+            belief_mismatch: true       # optional
 
 A cell is `<durability>/<fix>/<fault>` on the frozen axes (`contract.DURABILITIES`, `FIXES` and
 `FAULTS`, ADR 0005), of workload W1. A matrix runs each of its cells `runs` times, with the seeds
-0 to `runs` - 1. `expect_duplicates` states what a cell's runs must show: the harness ends with
-status 1 when a run's verdict has another number of duplicates (`eoa.harness.shard`).
+0 to `runs` - 1. `expect` states what every run of a cell must show (`Expectation`): the
+duplicates of each tool, so that a duplicate of another tool never meets it, and the restarts
+and the verdict's `belief_mismatch` where it states them. The harness ends with status 1 when a
+run shows something else (`eoa.harness.shard`).
 
 **Run ids.** A run's id is `<prefix>-<workload>-<durability>-<fix>-<fault>-s<seed>`: derived
 from its cell and seed, under a prefix that names one execution. A re-run of a cell under a new
@@ -28,9 +34,10 @@ aggregate`, which refuses a directory without a run, always has a run to aggrega
 
 **The file's form.** The file is YAML, read here with the standard library alone, so the harness
 needs no YAML package at run time: `read_yaml_subset` reads block mappings, block sequences of
-scalars, plain scalars (a name, or a decimal integer) and comments, and refuses everything else,
-naming the line. `tests/unit/harness/test_matrix.py` checks that it reads the forms the file
-uses as PyYAML does. This module imports the standard library and `contract` only.
+scalars, plain scalars (a name, or a decimal integer; `true` and `false` as the value of a key)
+and comments, and refuses everything else, naming the line. `tests/unit/harness/test_matrix.py`
+checks that it reads the forms the file uses as PyYAML does. This module imports the standard
+library and `contract` only.
 
 **Which file.** The image holds the committed file at `/app/experiments/matrix.yaml`, the
 harness's default, so an image fixes the matrices its results come from; `--file` and
@@ -49,13 +56,16 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Self
 
-from eoa.services.contract import DURABILITIES, FAULTS, FIXES, WORKLOADS, RunConfig
+from eoa.services.contract import DURABILITIES, FAULTS, FIXES, TOOLS, WORKLOADS, RunConfig
 
 # The matrix file, from the directory above `src/` (`/app` in the image, the checkout elsewhere).
 MATRIX_FILE = "experiments/matrix.yaml"
 WORKLOAD = WORKLOADS[0]
+# The ledger tools an expectation counts duplicates of, in the order of the services.
+LEDGER_TOOLS = tuple(TOOLS.values())
 
-_MATRIX_KEYS = ("runs", "shards", "cells", "expect_duplicates")
+_MATRIX_KEYS = ("runs", "shards", "cells", "expect")
+_EXPECT_KEYS = ("duplicates", "restarts", "belief_mismatch")
 _NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
 # A prefix leaves room for the longest suffix in the 64 characters of a run id.
 _PREFIX = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}")
@@ -96,6 +106,45 @@ def run_id(prefix: str, cell: Cell, seed: int) -> str:
     return f"{prefix}-{cell.workload}-{cell.durability}-{cell.fix}-{cell.fault}-s{seed:03d}"
 
 
+def _flag(value: bool) -> str:
+    return "true" if value else "false"
+
+
+@dataclass(frozen=True)
+class Expectation:
+    """What every run of a cell must show, beside ending with `run_complete` and missing nothing.
+
+    `duplicates` maps a ledger tool to its duplicate rows in a run; a tool it does not name must
+    show none. `restarts` and `belief_mismatch` are compared only when stated (not `None`).
+    """
+
+    duplicates: Mapping[str, int]
+    restarts: int | None = None
+    belief_mismatch: bool | None = None
+
+    def of_each_tool(self) -> dict[str, int]:
+        """The duplicates expected of every ledger tool, those not named included."""
+        return {tool: self.duplicates.get(tool, 0) for tool in LEDGER_TOOLS}
+
+    def to_json(self) -> dict[str, Any]:
+        """The expectation as the matrix file states it."""
+        data: dict[str, Any] = {"duplicates": dict(self.duplicates)}
+        if self.restarts is not None:
+            data["restarts"] = self.restarts
+        if self.belief_mismatch is not None:
+            data["belief_mismatch"] = self.belief_mismatch
+        return data
+
+    def text(self) -> str:
+        """One line: the duplicates of every tool, then what else is stated."""
+        parts = [f"{tool}: {count}" for tool, count in self.of_each_tool().items()]
+        if self.restarts is not None:
+            parts.append(f"restarts: {self.restarts}")
+        if self.belief_mismatch is not None:
+            parts.append(f"belief_mismatch: {_flag(self.belief_mismatch)}")
+        return "duplicates " + ", ".join(parts)
+
+
 @dataclass(frozen=True)
 class Matrix:
     """One matrix of the file: its cells, each run `runs` times."""
@@ -104,7 +153,7 @@ class Matrix:
     runs: int
     shards: int
     cells: tuple[Cell, ...]
-    expect_duplicates: Mapping[Cell, int] = field(default_factory=dict)
+    expect: Mapping[Cell, Expectation] = field(default_factory=dict)
 
     def configs(self, prefix: str, cell: Cell | None = None) -> list[RunConfig]:
         """The runs of the matrix, or of its one cell `cell`: cell by cell, seed by seed."""
@@ -190,14 +239,16 @@ def _lines(text: str, source: str) -> list[_Line]:
     return lines
 
 
-def _scalar(text: str, source: str, number: int) -> int | str:
+def _scalar(text: str, source: str, number: int, *, of_key: bool = False) -> int | str | bool:
     if _INTEGER.fullmatch(text):
         return int(text)
+    if of_key and text in ("true", "false"):
+        return text == "true"
     if _WORD.fullmatch(text) and text.lower() not in _NOT_STRINGS:
         return text
     raise ValueError(
         f"{source} line {number}: {text!r} is not a plain name or a decimal integer, the only"
-        " values this file takes"
+        " values this file takes beside true and false as the value of a key"
     )
 
 
@@ -206,7 +257,7 @@ def _block(lines: Sequence[_Line], start: int, source: str) -> tuple[Any, int]:
     number, indent, first = lines[start]
     index = start
     if _ITEM.fullmatch(first):
-        items: list[int | str] = []
+        items: list[int | str | bool] = []
         while index < len(lines) and lines[index][1] == indent:
             number, _, content = lines[index]
             item = _ITEM.fullmatch(content)
@@ -227,7 +278,7 @@ def _block(lines: Sequence[_Line], start: int, source: str) -> tuple[Any, int]:
                 raise ValueError(f"{source} line {number} names the key {key!r} a second time")
             index += 1
             if text is not None:
-                mapping[key] = _scalar(text, source, number)
+                mapping[key] = _scalar(text, source, number, of_key=True)
             elif index < len(lines) and lines[index][1] > indent:
                 mapping[key], index = _block(lines, index, source)
             else:
@@ -287,28 +338,60 @@ def _matrix(source: str, name: str, data: object) -> Matrix:
         cells.append(cell)
     if shards > runs * len(cells):
         raise ValueError(f"{where} has {shards} shards for {runs * len(cells)} runs")
-    expected = data.get("expect_duplicates", {})
+    expected = data.get("expect", {})
     if not isinstance(expected, dict):
-        raise ValueError(f"{where}: expect_duplicates must map a cell to its duplicates per run")
-    expect: dict[Cell, int] = {}
-    for label, count in expected.items():
+        raise ValueError(f"{where}: expect must map a cell to what its runs must show")
+    expect: dict[Cell, Expectation] = {}
+    for label, stated in expected.items():
         try:
             cell = Cell.parse(label)
         except ValueError as error:
-            raise ValueError(f"{where}: expect_duplicates: {error}") from error
+            raise ValueError(f"{where}: expect: {error}") from error
         if cell not in cells:
-            raise ValueError(f"{where}: expect_duplicates names {cell.label}, not one of its cells")
-        if isinstance(count, bool) or not isinstance(count, int):
-            raise ValueError(
-                f"{where}: expect_duplicates of {cell.label} must be an integer, not {count!r}"
-            )
-        expect[cell] = count
+            raise ValueError(f"{where}: expect names {cell.label}, not one of its cells")
+        expect[cell] = _expectation(f"{where}: expect of {cell.label}", stated)
     return Matrix(
         name=name,
         runs=runs,
         shards=shards,
         cells=tuple(cells),
-        expect_duplicates=MappingProxyType(expect),
+        expect=MappingProxyType(expect),
+    )
+
+
+def _whole(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _expectation(where: str, stated: object) -> Expectation:
+    if not isinstance(stated, dict):
+        raise ValueError(f"{where} must hold duplicates, a mapping of each tool to its count")
+    unknown = sorted(set(stated) - set(_EXPECT_KEYS))
+    if unknown:
+        raise ValueError(
+            f"{where} has the unknown key {', '.join(unknown)}; it takes {', '.join(_EXPECT_KEYS)}"
+        )
+    duplicates = stated.get("duplicates")
+    if not isinstance(duplicates, dict) or not duplicates:
+        raise ValueError(
+            f"{where} needs duplicates, a mapping of a ledger tool ({', '.join(LEDGER_TOOLS)}) to"
+            " its duplicate rows in every run"
+        )
+    for tool, count in duplicates.items():
+        if tool not in LEDGER_TOOLS:
+            raise ValueError(
+                f"{where}: duplicates names {tool!r}, not one of {', '.join(LEDGER_TOOLS)}"
+            )
+        if not _whole(count):
+            raise ValueError(f"{where}: duplicates of {tool} must be an integer, not {count!r}")
+    restarts = stated.get("restarts")
+    if restarts is not None and not _whole(restarts):
+        raise ValueError(f"{where}: restarts must be an integer, not {restarts!r}")
+    belief = stated.get("belief_mismatch")
+    if belief is not None and not isinstance(belief, bool):
+        raise ValueError(f"{where}: belief_mismatch must be true or false, not {belief!r}")
+    return Expectation(
+        duplicates=MappingProxyType(dict(duplicates)), restarts=restarts, belief_mismatch=belief
     )
 
 
