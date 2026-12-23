@@ -17,11 +17,12 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-STUB = """#!/bin/sh
+STUB ="""#!/bin/sh
 printf '%s\\n' "$*" >> "$STUB_LOG"
 if [ -n "${STUB_FAIL:-}" ]; then
   case "$*" in
@@ -204,6 +205,9 @@ MX_CLEAN = "it-down: no container, network or volume of eoa-mx-stub-1of1 remains
 RUN_ID = "p1-w1-sync-none-T4-s000"
 # A run directory a shard that stopped midway leaves: no verdict.json.
 HALF_RUN_ID = "p1-w1-sync-none-T4-s001"
+# Runs of another shard of the same execution.
+OTHER_RUN_ID = "p1-w1-sync-none-none-s000"
+THIRD_RUN_ID = "p1-w1-sync-none-none-s001"
 IMAGE_ID = "sha256:" + "5b5fe805d367f8f5" * 4
 INSPECT = "image inspect --format {{.Id}} eoa-app:stub"
 HARNESS = " exec -T runner /app/docker/entrypoint.sh matrix "
@@ -233,15 +237,36 @@ class MatrixTargets(StubDocker):
         with tarfile.open(self.archive, "w") as archive:
             archive.add(self.runs, arcname=".")
 
-    def matrix(self, target="matrix", fail="", *variables):
+    def runner_of(self, label, files):
+        """The archive of another runner: `files` maps each path under its runs to its text."""
+        runs = Path(self.tmp.name) / f"in-the-runner-{label}"
+        for name, text in files.items():
+            (runs / name).parent.mkdir(parents=True, exist_ok=True)
+            (runs / name).write_text(text, encoding="utf-8")
+        packed = Path(self.tmp.name) / f"runs-{label}.tar"
+        with tarfile.open(packed, "w") as archive:
+            archive.add(runs, arcname=".")
+        return str(packed)
+
+    def matrix(self, target="matrix", fail="", *variables, **env):
         # One execution, under the prefix p1, unless the test names another or none.
         prefix = () if any(each.startswith("RUN_PREFIX=") for each in variables) \
             else ("RUN_PREFIX=p1",)
-        return self.make(target, fail, f"RUNS_OUT={self.out}", *prefix, *variables)
+        return self.make(target, fail, f"RUNS_OUT={self.out}", *prefix, *variables, **env)
 
     def copied(self):
         return sorted(str(path.relative_to(self.out)) for path in self.out.rglob("*")) \
             if self.out.exists() else []
+
+    def text(self, name):
+        return (self.out / name).read_text(encoding="utf-8")
+
+    def unplaced(self, label="1of1"):
+        """The directories that keep a shard's copy the recipe refused to move, whole."""
+        return sorted(self.out.glob(f"p1.unplaced-{label}.*"))
+
+    def held(self, directory):
+        return sorted(str(path.relative_to(directory)) for path in directory.rglob("*"))
 
     def recipe_status(self, result):
         """The status the recipe ended with, which make names: `Error <n>`."""
@@ -334,9 +359,173 @@ class MatrixTargets(StubDocker):
         self.assertEqual(self.recipe_status(again), [2])
         self.assertIn("a prefix names one execution", again.stderr)
         self.assertFalse([call for call in calls if call.startswith("compose ")], calls)
-        # Another shard of the same execution shares the directory.
-        other, _ = self.matrix("matrix", "", "SHARD=2/2")
+        # Another shard of the same execution shares the directory, with runs of its own.
+        other, _ = self.matrix("matrix", "", "SHARD=2/2", STUB_TAR=self.runner_of("2of2", {
+            f"{OTHER_RUN_ID}/verdict.json": '{"duplicates": 0}\n',
+            "p1-cells-2of2.csv": "workload,durability\n"}))
         self.assertEqual(other.returncode, 0, other.stderr)
+        self.assertEqual(self.copied(), [
+            "p1", "p1/p1-cells-1of1.csv", "p1/p1-cells-2of2.csv",
+            f"p1/{RUN_ID}", f"p1/{RUN_ID}/verdict.json",
+            f"p1/{OTHER_RUN_ID}", f"p1/{OTHER_RUN_ID}/verdict.json"])
+
+    # A shard's runs are unpacked into a directory of its own and moved from there, one whole
+    # run directory at a time: the recipe looks at nothing another shard put under the prefix,
+    # and never writes over a name that is there (PR #93, review of 6382e1f, finding 1).
+    def test_a_shard_never_touches_what_another_shard_of_the_execution_left(self):
+        # What another shard of the same execution has under the prefix while this one copies:
+        # a run directory still without its verdict, and one that has it.
+        (self.out / "p1" / OTHER_RUN_ID).mkdir(parents=True)
+        (self.out / "p1" / OTHER_RUN_ID / "config.json").write_text("theirs\n", encoding="utf-8")
+        (self.out / "p1" / THIRD_RUN_ID).mkdir()
+        (self.out / "p1" / THIRD_RUN_ID / "verdict.json").write_text("theirs\n", encoding="utf-8")
+        result, _ = self.matrix()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(OTHER_RUN_ID, result.stderr)
+        self.assertEqual(self.copied(), [
+            "p1", "p1/p1-cells-1of1.csv",
+            f"p1/{RUN_ID}", f"p1/{RUN_ID}/verdict.json",
+            f"p1/{OTHER_RUN_ID}", f"p1/{OTHER_RUN_ID}/config.json",
+            f"p1/{THIRD_RUN_ID}", f"p1/{THIRD_RUN_ID}/verdict.json"])
+        self.assertEqual(self.text(f"p1/{OTHER_RUN_ID}/config.json"), "theirs\n")
+        self.assertEqual(self.text(f"p1/{THIRD_RUN_ID}/verdict.json"), "theirs\n")
+
+    def test_two_shards_of_one_execution_copy_side_by_side(self):
+        # Both recipes run at once under one prefix, each with its runner's archive: a finished
+        # run and its aggregate, and in shard 2 also a run that has no verdict.
+        archives = {
+            "1/2": self.runner_of("1of2", {
+                f"{RUN_ID}/config.json": "one\n", f"{RUN_ID}/verdict.json": "one\n",
+                "p1-cells-1of2.csv": "one\n"}),
+            "2/2": self.runner_of("2of2", {
+                f"{OTHER_RUN_ID}/config.json": "two\n", f"{OTHER_RUN_ID}/verdict.json": "two\n",
+                f"{HALF_RUN_ID}/config.json": "two\n", "p1-cells-2of2.csv": "two\n"}),
+        }
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            made = [pool.submit(self.matrix, "matrix", "", f"SHARD={shard}", STUB_TAR=archive)
+                    for shard, archive in archives.items()]
+            results = [each.result()[0] for each in made]
+        for result in results:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.copied(), [
+            "p1", "p1.incomplete", f"p1.incomplete/{HALF_RUN_ID}",
+            f"p1.incomplete/{HALF_RUN_ID}/config.json",
+            "p1/p1-cells-1of2.csv", "p1/p1-cells-2of2.csv",
+            f"p1/{RUN_ID}", f"p1/{RUN_ID}/config.json", f"p1/{RUN_ID}/verdict.json",
+            f"p1/{OTHER_RUN_ID}", f"p1/{OTHER_RUN_ID}/config.json",
+            f"p1/{OTHER_RUN_ID}/verdict.json"])
+        for name, text in ((f"p1/{RUN_ID}/config.json", "one\n"),
+                           (f"p1/{RUN_ID}/verdict.json", "one\n"),
+                           (f"p1/{OTHER_RUN_ID}/config.json", "two\n"),
+                           (f"p1/{OTHER_RUN_ID}/verdict.json", "two\n"),
+                           (f"p1.incomplete/{HALF_RUN_ID}/config.json", "two\n")):
+            self.assertEqual(self.text(name), text, name)
+
+    def test_a_prefix_used_again_after_a_shard_stopped_midway_is_refused(self):
+        # The first attempt stopped midway: one judged run, one without a verdict, no aggregate,
+        # so nothing refuses the second attempt before its stack starts.
+        first = self.runner_of("first", {
+            f"{RUN_ID}/config.json": "first\n", f"{RUN_ID}/verdict.json": "first\n",
+            f"{HALF_RUN_ID}/config.json": "first\n"})
+        result, _ = self.matrix("matrix", "entrypoint.sh matrix", STUB_TAR=first)
+        self.assertEqual(self.recipe_status(result), [1])
+        before = [
+            "p1", "p1.incomplete", f"p1.incomplete/{HALF_RUN_ID}",
+            f"p1.incomplete/{HALF_RUN_ID}/config.json",
+            f"p1/{RUN_ID}", f"p1/{RUN_ID}/config.json", f"p1/{RUN_ID}/verdict.json"]
+        self.assertEqual(self.copied(), before)
+        # The second attempt makes the same run ids, whole this time.
+        second = self.runner_of("second", {
+            f"{RUN_ID}/config.json": "second\n", f"{RUN_ID}/verdict.json": "second\n",
+            f"{HALF_RUN_ID}/config.json": "second\n", f"{HALF_RUN_ID}/verdict.json": "second\n",
+            "p1-cells-1of1.csv": "second\n"})
+        again, calls = self.matrix("matrix", "", STUB_TAR=second)
+        self.assertNotEqual(again.returncode, 0, again.stdout)
+        self.assertEqual(self.recipe_status(again), [3])
+        self.assertIn(f"matrix: {self.out}/p1/{RUN_ID} is there already", again.stderr)
+        self.assertIn(f"matrix: {self.out}/p1.incomplete/{HALF_RUN_ID} is there already",
+                      again.stderr)
+        self.assertIn("a prefix is used once", again.stderr)
+        # Both copies are whole: the first where it was, the second in a directory of its own,
+        # which the recipe names.
+        kept = self.unplaced()
+        self.assertEqual(len(kept), 1, self.copied())
+        self.assertIn(str(kept[0]), again.stderr)
+        self.assertEqual(self.held(kept[0]), [
+            "p1-cells-1of1.csv", RUN_ID, f"{RUN_ID}/config.json", f"{RUN_ID}/verdict.json",
+            HALF_RUN_ID, f"{HALF_RUN_ID}/config.json", f"{HALF_RUN_ID}/verdict.json"])
+        self.assertEqual((kept[0] / RUN_ID / "verdict.json").read_text(encoding="utf-8"),
+                         "second\n")
+        self.assertEqual([name for name in self.copied() if not name.startswith(kept[0].name)],
+                         before)
+        for name in (f"p1/{RUN_ID}/config.json", f"p1/{RUN_ID}/verdict.json",
+                     f"p1.incomplete/{HALF_RUN_ID}/config.json"):
+            self.assertEqual(self.text(name), "first\n", name)
+        self.assertTrue(any(DOWN in call for call in calls), calls)
+        self.assertIn(MX_CLEAN, again.lines)
+
+    def test_two_matrices_under_one_prefix_never_overwrite_a_shared_cells_run(self):
+        # `sync/none/T4` is a cell of smoke and of baseline: under one prefix both give its
+        # runs the same ids. Another shard label passes the refusal before the stack starts.
+        result, _ = self.matrix("matrix", "", "MATRIX=smoke")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        placed = self.copied()
+        other = self.runner_of("baseline", {
+            f"{RUN_ID}/verdict.json": '{"duplicates": 2}\n',
+            f"{OTHER_RUN_ID}/verdict.json": '{"duplicates": 0}\n',
+            "p1-cells-1of2.csv": "baseline\n"})
+        again, _ = self.matrix("matrix", "", "MATRIX=baseline", "SHARD=1/2", STUB_TAR=other)
+        self.assertEqual(self.recipe_status(again), [3])
+        self.assertIn(f"matrix: {self.out}/p1/{RUN_ID} is there already", again.stderr)
+        self.assertEqual(self.text(f"p1/{RUN_ID}/verdict.json"), '{"duplicates": 1}\n')
+        # Nothing of the refused shard is among the results, not even the run that is new.
+        kept = self.unplaced("1of2")
+        self.assertEqual(len(kept), 1, self.copied())
+        self.assertEqual([name for name in self.copied() if not name.startswith(kept[0].name)],
+                         placed)
+        self.assertEqual((kept[0] / RUN_ID / "verdict.json").read_text(encoding="utf-8"),
+                         '{"duplicates": 2}\n')
+        self.assertTrue((kept[0] / OTHER_RUN_ID / "verdict.json").is_file())
+        self.assertTrue((kept[0] / "p1-cells-1of2.csv").is_file())
+
+    def test_an_aggregate_that_is_there_already_is_never_overwritten(self):
+        result, _ = self.matrix()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # A runner that holds an aggregate of that name, under a shard label of its own.
+        other = self.runner_of("same-aggregate", {
+            f"{OTHER_RUN_ID}/verdict.json": '{"duplicates": 0}\n',
+            "p1-cells-1of1.csv": "another\n"})
+        again, _ = self.matrix("matrix", "", "SHARD=2/2", STUB_TAR=other)
+        self.assertEqual(self.recipe_status(again), [3])
+        self.assertIn(f"matrix: {self.out}/p1/p1-cells-1of1.csv is there already", again.stderr)
+        self.assertEqual(self.text("p1/p1-cells-1of1.csv"), "workload,durability\n")
+        self.assertFalse((self.out / "p1" / OTHER_RUN_ID).exists())
+        kept = self.unplaced("2of2")
+        self.assertEqual(len(kept), 1, self.copied())
+        self.assertEqual((kept[0] / "p1-cells-1of1.csv").read_text(encoding="utf-8"),
+                         "another\n")
+
+    def test_a_copy_that_cannot_take_its_turn_moves_nothing(self):
+        # Two copies under one prefix move their runs one after the other: <prefix>.lock is
+        # the turn. One that a stopped recipe left fails the copy, which keeps its runs whole.
+        (self.out / "p1.lock").mkdir(parents=True)
+        result, _ = self.matrix("matrix", "", "COPY_TURN_WAIT=1")
+        self.assertEqual(self.recipe_status(result), [3])
+        self.assertIn(f"matrix: {self.out}/p1.lock", result.stderr)
+        self.assertTrue((self.out / "p1.lock").is_dir())
+        self.assertFalse((self.out / "p1" / RUN_ID).exists())
+        kept = self.unplaced()
+        self.assertEqual(len(kept), 1, self.copied())
+        self.assertIn(str(kept[0]), result.stderr)
+        self.assertEqual(self.held(kept[0]), ["p1-cells-1of1.csv", RUN_ID,
+                                              f"{RUN_ID}/verdict.json"])
+        self.assertIn(MX_CLEAN, result.lines)
+
+    def test_a_copy_leaves_neither_its_own_directory_nor_its_turn_behind(self):
+        for fail in ("", "entrypoint.sh matrix"):
+            with self.subTest(fail=fail):
+                self.matrix("matrix", fail, f"RUN_PREFIX=p{len(fail)}")
+        self.assertEqual(sorted(path.name for path in self.out.iterdir()), ["p0", "p20"])
 
     def test_a_run_directory_without_a_verdict_is_kept_apart_from_the_results(self):
         # A shard that stopped midway leaves a half-written run directory in the runner. It is
@@ -429,6 +618,12 @@ class MatrixTargets(StubDocker):
         result, _ = self.make("help")
         self.assertRegex(result.stdout, r"\n  matrix +\S")
         self.assertRegex(result.stdout, r"\n  cell +\S")
+
+    def test_help_says_that_a_prefix_is_used_once(self):
+        result, _ = self.make("help")
+        matrix = next(line for line in result.lines if line.startswith("  matrix "))
+        self.assertIn("a prefix is used once", matrix)
+        self.assertIn("never overwritten", matrix)
 
 
 # The configured gates (ticket 2b.1, ADR 0010; ticket 2b.2 points .agents/config.json at them).
