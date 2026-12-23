@@ -26,18 +26,10 @@ ROOT = Path(__file__).resolve().parents[3]
 IMAGE_FIELDS = ("base_image", "debian", "python", "uv", "debian_packages", "python_packages")
 
 
-PENDING = "pending the maintainer's approval"
-
-
 def adr() -> str:
     found = sorted((ROOT / "docs" / "adr").glob("0005-*.md"))
     assert len(found) == 1, found
     return found[0].read_text(encoding="utf-8")
-
-
-def accepted(text: str) -> str:
-    """`text` as it reads once the maintainer accepted the amendment: no pending mark."""
-    return re.sub(rf"[;,]? ?{re.escape(PENDING)}", "", text)
 
 
 def versions_fields(text: str) -> list[str]:
@@ -93,13 +85,9 @@ def test_the_adr_says_what_a_copy_leaves_on_the_host() -> None:
 
 def test_the_pins_hold_whatever_the_state_of_the_amendment() -> None:
     # The fields and the layout are pinned, not the words of the `**Amended**:` line or its
-    # state: the maintainer's acceptance edits that line, and must not turn this tier red.
-    text = accepted(adr())
-    assert PENDING not in text
-    assert versions_fields(text) == [*IMAGE_FIELDS, *VERSION_FIELDS]
-    assert names_the_sources_and_the_layout(text)
-    assert names_what_a_copy_leaves_on_the_host(text)
-    # Nor do they depend on the header lines at all.
+    # state: an edit of that line must not turn this tier red. The pins do not depend on the
+    # header lines at all.
+    text = adr()
     headers = ("**Date**:", "**Status**:", "**Amended**:", "**Amended by**:")
     without_headers = "\n".join(line for line in text.splitlines() if not line.startswith(headers))
     assert without_headers != text
