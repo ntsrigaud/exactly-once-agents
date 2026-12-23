@@ -5,6 +5,10 @@ code writes: the image's own (`docker/versions.py`) and the harness's (`run.VERS
 A field added to one and not to the other fails here. `tests/unit/services/test_contract.py`
 pins the rest of the ADR.
 
+Section 5 also says what a copy of `make matrix` leaves on a host. Its statements are pinned
+here; the recipe itself is pinned by `docker/tests/test_make.py` and `test_makefile.py`, since
+the image this tier runs in holds no Makefile.
+
 Only the fields and the layout are pinned. The `**Amended**:` line and its state (pending, then
 accepted by the maintainer) are the ADR's own business: no test here reads them.
 """
@@ -52,6 +56,19 @@ def names_the_sources_and_the_layout(text: str) -> bool:
     return all(each in text for each in wanted)
 
 
+def names_what_a_copy_leaves_on_the_host(text: str) -> bool:
+    """What `make matrix` and `make cell` leave under `experiments/runs` (the Makefile's copy)."""
+    wanted = (
+        "a prefix is used once",
+        "the run directories that hold a `verdict.json` are results",
+        "`experiments/runs/<prefix>.unplaced-<i>of<n>.*`",
+        "`experiments/runs/<prefix>.lock`",
+        "ends with status 3",
+        "both copies stay whole",
+    )
+    return all(each in text for each in wanted)
+
+
 def test_the_versions_row_names_exactly_the_fields_the_code_writes() -> None:
     assert versions_fields(adr()) == [*IMAGE_FIELDS, *VERSION_FIELDS]
 
@@ -65,6 +82,14 @@ def test_the_adr_says_where_the_values_come_from_and_where_a_host_keeps_the_runs
     assert names_the_sources_and_the_layout(adr())
 
 
+def test_the_adr_says_what_a_copy_leaves_on_the_host() -> None:
+    # A prefix is used once, only a run directory with its verdict is a result, the two sibling
+    # names of a copy, and a name met under the prefix: status 3, both copies kept.
+    text = adr()
+    section = text.split("### 5. The run directory")[1].split("### 6. The verdict")[0]
+    assert names_what_a_copy_leaves_on_the_host(section)
+
+
 def test_the_pins_hold_whatever_the_state_of_the_amendment() -> None:
     # The fields and the layout are pinned, not the words of the `**Amended**:` line or its
     # state: the maintainer's acceptance edits that line, and must not turn this tier red.
@@ -72,9 +97,11 @@ def test_the_pins_hold_whatever_the_state_of_the_amendment() -> None:
     assert PENDING not in text
     assert versions_fields(text) == [*IMAGE_FIELDS, *VERSION_FIELDS]
     assert names_the_sources_and_the_layout(text)
+    assert names_what_a_copy_leaves_on_the_host(text)
     # Nor do they depend on the header lines at all.
     headers = ("**Date**:", "**Status**:", "**Amended**:", "**Amended by**:")
     without_headers = "\n".join(line for line in text.splitlines() if not line.startswith(headers))
     assert without_headers != text
     assert versions_fields(without_headers) == [*IMAGE_FIELDS, *VERSION_FIELDS]
     assert names_the_sources_and_the_layout(without_headers)
+    assert names_what_a_copy_leaves_on_the_host(without_headers)
