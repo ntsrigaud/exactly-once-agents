@@ -10,8 +10,9 @@ from pathlib import Path
 
 import pytest
 
+from eoa.checker.__main__ import EXIT_DIFFERENT, EXIT_INTERNAL, EXIT_REFUSED
 from eoa.checker.aggregate import COLUMNS
-from eoa.checker.compare import COUNT_COLUMNS
+from eoa.checker.compare import AXES, COUNT_COLUMNS
 from eoa.checker.stats import Z, wilson
 from eoa.checker.verdict import WORKLOADS
 
@@ -74,6 +75,36 @@ def test_adr_0008_is_accepted_and_indexed() -> None:
 )
 def test_adr_0008_states_each_rule(rule: str) -> None:
     assert rule in adr_0008()
+
+
+def test_adr_0008_carries_the_amendment_of_ticket_97_in_its_header() -> None:
+    # As ADR 0005's amendments: one `**Amended**:` header line under the status, which stays
+    # as it is, and a dated paragraph that names the ticket.
+    lines = adr_0008().splitlines()
+    status = lines.index("**Status**: Accepted")
+    assert lines[status + 1].startswith("**Amended**: 2026-12-23 (ticket 4a.3, #97): ")
+    assert "(amended 2026-12-23, ticket 4a.3, #97)" in adr_0008()
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        # The third status, with its number read from the code, and the two it leaves alone.
+        f"exit status {EXIT_INTERNAL} and the traceback on stderr for an error of the checker",
+        f"Status {EXIT_REFUSED} is unchanged, for input that cannot be read or judged",
+        f"so is status {EXIT_DIFFERENT}, `compare`'s",
+        # The values newly refused (AC1, AC2 and AC6 of #97); the cell's columns from the code.
+        "an effect id under 1",
+        f"a cell whose {', '.join(list(AXES)[:-1])} or {list(AXES)[-1]} is not a value of the",
+        "nested too deeply to read",
+    ],
+)
+def test_adr_0008_states_the_amendment_of_ticket_97(statement: str) -> None:
+    text = adr_0008()
+    amendment = next(
+        line for line in text.splitlines() if "(amended 2026-12-23, ticket 4a.3, #97)" in line
+    )
+    assert statement in amendment
 
 
 def test_adr_0008_names_every_column_of_the_aggregate() -> None:
