@@ -25,6 +25,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from typing import ClassVar
 
 import yaml
 
@@ -1011,7 +1012,7 @@ class MatrixWorkflow(unittest.TestCase):
             )
         self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
 
-    SHOWN = {
+    SHOWN: ClassVar[dict[str, object]] = {
         "file": "/app/experiments/matrix.yaml",
         "sha256": "b" * 64,
         "name": "baseline",
@@ -1518,12 +1519,12 @@ class CopyOutOfTheContainer:
     test runs the workflow's own script against a stand-in for `sudo buildah run` (AC3).
     """
 
-    RUNS = {
+    RUNS: ClassVar[dict[str, bool]] = {
         f"{PREFIX}-w1-sync-none-none-s000": True,
         f"{PREFIX}-w1-sync-none-T4-s000": True,
         f"{PREFIX}-w1-exit-none-T5-s000": True,
     }
-    COPIED = {
+    COPIED: ClassVar[dict[str, list[str] | None]] = {
         **{run: ["config.json", "verdict.json"] for run in RUNS},
         f"{PREFIX}-cells-1of1.csv": None,
     }
@@ -1745,12 +1746,12 @@ class EoaCopyOut(CopyOutOfTheContainer, unittest.TestCase):
             (step["env"]["MATRIX"], str(step["env"]["SHARD"]), str(step["env"]["SHARDS"])),
             ("smoke", "1", "1"),
         )
-        smoke = [
+        smoke = next(
             other
             for job in self.workflow["jobs"].values()
             for other in job["steps"]
             if other.get("id") == "smoke"
-        ][0]["run"]
+        )["run"]
         named = smoke.index('echo "EOA_RUN_PREFIX=${EOA_RUN_PREFIX}" >> "${GITHUB_ENV}"')
         self.assertRegex(smoke[:named], r'EOA_RUN_PREFIX="\$\(date -u \+%Y%m%dT%H%M%SZ\)"')
         self.assertLess(named, smoke.index("sudo buildah run"))
