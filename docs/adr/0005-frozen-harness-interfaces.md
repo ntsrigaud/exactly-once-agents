@@ -4,6 +4,7 @@
 **Status**: Accepted
 **Amended**: 2026-12-22 (ticket 2.3, #10): the agent host's events endpoint
 **Amended**: 2026-12-22 (ticket 3.1, #11): the run directory gains `state.json`, the agent's final state (Section 5); pending the maintainer's approval
+**Amended**: 2026-12-23 (ticket 3.2, #12): `versions.json` names its fields, with the image digest and the matrix file, and a host keeps each execution's run directories under its prefix (Section 5); pending the maintainer's approval
 
 ## Context
 
@@ -120,12 +121,12 @@ The agent host writes `events.jsonl` in its own run directory, under its state d
 
 ### 5. The run directory
 
-Each run has the directory `<run_id>/` under `experiments/runs` (`contract.run_dir`), holding:
+Each run has the directory `<run_id>/` under `experiments/runs` (`contract.run_dir`), where the harness writes it, under the root of its shard. A host that keeps the runs of several executions (`make matrix`, `make cell`) copies each execution's run directories and aggregates to `experiments/runs/<prefix>/`, the run directory being `experiments/runs/<prefix>/<run_id>/`, and a run directory without its `verdict.json` to `experiments/runs/<prefix>.incomplete/<run_id>/`; `python -m eoa.checker aggregate` is run over one `experiments/runs/<prefix>/` (amended 2026-12-23, below). The run directory holds:
 
 | File | Written by | Content |
 |---|---|---|
 | `config.json` | harness | The `RunConfig` |
-| `versions.json` | harness | The image's `/etc/eoa/versions.json` plus the launcher, host and git SHA (plan Section 4.5) |
+| `versions.json` | harness | The image's `/etc/eoa/versions.json` (`base_image`, `debian`, `python`, `uv`, `debian_packages`, `python_packages`) plus `launcher`, `host`, `arch`, `kernel`, `git_sha`, `image_id`, `matrix_file` and `matrix_sha256` (plan Section 4.5; amended 2026-12-23, below) |
 | `events.jsonl` | agent host | One JSON object per line with at least `ts`, `run_id` and `event` |
 | `ledger.csv` | harness | The run's rows of both ledgers, a header line of the ledger columns above |
 | `state.json` | harness | The agent's final state: the JSON values of the final checkpoint of thread `run_id`, W1's `State` without `messages` |
@@ -134,6 +135,8 @@ Each run has the directory `<run_id>/` under `experiments/runs` (`contract.run_d
 `ts` is an ISO 8601 UTC timestamp; `event` is one of `run_start`, `worker_start`, `crash`, `restart`, `run_complete`, `run_failed`.
 
 **The final state** (amended 2026-12-22, ticket 3.1, #11). The verdict's `belief_mismatch` compares what the agent believes with the ledgers, and the run directory held no file with the agent's state. In step 4 of the run protocol, beside `ledger.csv` and before it hands the run to the checker, the harness (ticket 3.2, #12) reads the latest checkpoint of the thread `run_id` and writes its channel values as one JSON object to `state.json`, without `messages`: for W1 the keys `run_id`, `amount_cents`, `email`, `charge_id`, `email_id` and `done`, each present only when the state holds it. A thread with no checkpoint, such as a run that failed before its first super-step, gives `{}`. The checker reads `done` and the effect ids (`charge_id`, `email_id`) and nothing else; ADR 0008 defines `belief_mismatch` from them. `state.json` is the only addition: the other files, the events and the verdict fields are unchanged.
+
+**The versions and the host's layout** (amended 2026-12-23, ticket 3.2, #12; pending the maintainer's approval). `versions.json` ties a result to what produced it, and the row above named only part of what plan Section 4.5 lists. Its fields beyond the image's own are: `launcher` (`EOA_LAUNCHER`); `host`, `arch` and `kernel`, the host name, CPU architecture and kernel release where the harness ran; `git_sha`, the commit (`EOA_GIT_SHA`, 7 to 40 hexadecimal digits); `image_id`, the image's digest (`EOA_IMAGE_ID`, `sha256:` and 64 hexadecimal digits, as `docker image inspect --format '{{.Id}}'` prints it); and `matrix_file` and `matrix_sha256`, the absolute path of the matrix file the run's shard read and the SHA-256 of its bytes. The image holds no git checkout and cannot know its own digest, so the caller of the harness sets `EOA_GIT_SHA` and `EOA_IMAGE_ID`, and the harness starts no run without both: a result without a commit or an image digest cannot be made. `image_id` is what covers a build from a working tree with uncommitted changes, which `git_sha` alone would misname. On a host, the run directories of one execution lie under its prefix, `experiments/runs/<prefix>/<run_id>/`, so the runs of two executions are never aggregated as one, and a run directory a stopped shard left without a `verdict.json` is kept apart, under `experiments/runs/<prefix>.incomplete/`, never among the results. Inside a shard's root the layout is unchanged, `experiments/runs/<run_id>/`, and so are the other files, the events and the verdict fields.
 
 ### 6. The verdict
 
