@@ -27,6 +27,7 @@ database (for example `postgresql://postgres:<pw>@127.0.0.1:55432/postgres`).
 from __future__ import annotations
 
 import ast
+import importlib.metadata
 import importlib.util
 import json
 import os
@@ -472,22 +473,45 @@ def _declared() -> set[str]:
 
 
 def _imported_modules(source: str) -> set[str]:
-    """The modules `source` imports."""
+    """The modules `source` imports, each by its full dotted path (`from a.b import c`: `a.b`)."""
     imported: set[str] = set()
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
-            imported.update(alias.name.split(".")[0] for alias in node.names)
+            imported.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
-            imported.add((node.module or "").split(".")[0])
+            imported.add(node.module or "")
     return imported
 
 
+def _providers() -> dict[str, str]:
+    """Each installed module, by its full dotted path, with the distribution whose file it is.
+
+    Read from the files each installed distribution records, so two distributions that share a
+    namespace (`langgraph`, `langgraph-checkpoint`) each answer for their own modules.
+    """
+    found: dict[str, str] = {}
+    for installed in importlib.metadata.distributions():
+        for file in installed.files or ():
+            if file.suffix != ".py":
+                continue
+            parts = file.with_suffix("").parts
+            module = ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+            found[module] = _distribution(installed.metadata["Name"])
+    return found
+
+
 def _undeclared(source: str, declared: set[str]) -> dict[str, str]:
-    """Each module `source` imports from a distribution not in `declared`, with that one."""
+    """Each module `source` imports from a distribution not in `declared`, with that one.
+
+    A module of the standard library is left out; one no installed distribution holds comes
+    with an empty name, since nothing shows it declared.
+    """
+    providers = _providers()
     return {
-        name: _distribution(name)
-        for name in _imported_modules(source)
-        if name not in sys.stdlib_module_names and _distribution(name) not in declared
+        module: providers.get(module, "")
+        for module in _imported_modules(source)
+        if module.split(".")[0] not in sys.stdlib_module_names
+        and providers.get(module, "") not in declared
     }
 
 
