@@ -27,7 +27,7 @@ The first release measures the problem: an agent that crashes between a payment 
 - **Runtime**: an agent host that runs W1 runs side by side under both launchers, serves each run's events, and kills and reaps its in-flight workers when it stops (#10)
 - **Harness**: the W1 fault matrix, as charges/emails: none and T2 1/1; T3 and T4 2/1; T5 and T6 2/1 under `exit` and 1/1 under `async` and `sync`, under both launchers (#10)
 - **ADRs**: ADR 0005 (frozen harness interfaces, amended with the agent host's API) and ADR 0006 (the scripted model is the MVP's only model) are accepted (#8, #9, #10)
-- **Gates**: `make gate-lint`, `make gate-test` and `make coverage` run the template's checks, then the `check` and `unit` roles in a gate stage of the Dockerfile that leaves no image (ADR 0010) (#77)
+- **Gates**: `make gate-lint` and `make gate-test` run the template's checks, then the `check` or `unit` role in a Dockerfile stage leaving no image; `make coverage` runs `unit` there (ADR 0010) (#77)
 - **Gates**: the `check` role adds `ruff format --check` over `src` and `tests`; the `unit` role measures the line and branch coverage of `eoa` with pytest-cov and fails under 85% (#77)
 - **Docs**: `docs/testing.md` names the test tiers, their commands and where a test goes: no load-time `psycopg` import outside two `postgres.py` modules, Postgres tests in `tests/integration` (#80)
 - **Checker**: `python -m eoa.checker verdict <run_dir>` judges one run from its run directory and writes `verdict.json`: duplicates, missing effects, belief mismatch, restarts and times (#11)
