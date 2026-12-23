@@ -396,10 +396,21 @@ endif
 GATE_BUILD = docker buildx build -f docker/Dockerfile --progress=plain --output type=cacheonly \
 	--no-cache-filter gate-$(1) --target gate-$(1) .
 
+# A gate stage needs BuildKit, which `docker buildx` drives: the cache-only output and
+# `RUN --network=none` are unknown to the legacy builder, whose own failure does not say so.
+# So each gate first asks for the plugin, and without it fails here, naming what is missing
+# (#88; docs/testing.md gives the versions the gates were run with). Docker's own error stays
+# on stderr above the message.
+GATE_BUILDKIT = docker buildx version > /dev/null || { \
+	echo "gate-$(1): the host gates need BuildKit with the buildx plugin, and \`docker buildx version\` failed: install or enable docker buildx (docs/testing.md, The Tiers)" >&2; \
+	exit 1; }
+
 gate-check:
+	@$(call GATE_BUILDKIT,check)
 	$(call GATE_BUILD,check)
 
 gate-unit:
+	@$(call GATE_BUILDKIT,unit)
 	$(call GATE_BUILD,unit)
 
 gate-lint: lint $(GATE_CHECK)
