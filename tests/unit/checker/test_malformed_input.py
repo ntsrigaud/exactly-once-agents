@@ -161,6 +161,19 @@ def test_a_state_effect_id_of_the_wrong_type_is_refused_even_when_not_done(
     no_verdict(capsys, run, str(run / "state.json"), "charge_id")
 
 
+@pytest.mark.parametrize("done", [True, False])
+@pytest.mark.parametrize("key", ["charge_id", "email_id"])
+@pytest.mark.parametrize("effect_id", [0, -1, -7])
+def test_a_state_effect_id_the_ledger_never_issues_stops_the_verdict(
+    make_run: MakeRun, capsys: pytest.CaptureFixture[str], effect_id: int, key: str, done: bool
+) -> None:
+    # A service numbers its rows from 1 (a serial), so no reply ever carried 0 or less: the
+    # ledger side refuses those spellings, and so does the state side (#97, AC1).
+    run = make_run(state={"charge_id": 1, "email_id": 1, "done": done, key: effect_id})
+    error = no_verdict(capsys, run, str(run / "state.json"), key)
+    assert f" {effect_id} " in error
+
+
 # --- verdict: ledger.csv ----------------------------------------------------------------------
 
 
@@ -209,7 +222,8 @@ def test_a_malformed_ledger_stops_the_verdict_naming_the_file(
         # Digits that are not ASCII, which `int` reads as 7.
         "\uff17",
         "\u0667",
-        # More digits than a BIGSERIAL holds.
+        # More than the 18 digits the checker reads. A BIGSERIAL holds this one (its largest
+        # id, 2**63 - 1, has 19 digits), but no ledger reaches it: 10**18 rows first.
         "1" * 19,
     ],
 )
@@ -528,6 +542,39 @@ def test_a_count_the_aggregate_never_writes_stops_the_comparison(
     no_comparison(capsys, cells, damaged(cells, row))
 
 
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        # Columns 0 to 3 are `workload`, `durability`, `fix` and `fault`.
+        (0, "w2"),
+        (0, ""),
+        (1, "fsync"),
+        (1, "SYNC"),
+        (1, ""),
+        (2, "idempotent"),
+        (2, " none"),
+        (2, ""),
+        (3, "T9"),
+        (3, "t4"),
+        (3, "T4 "),
+        (3, ""),
+        # A value of another axis.
+        (1, "T4"),
+        (3, "sync"),
+    ],
+)
+def test_a_cell_value_off_the_axes_of_the_contract_stops_the_comparison(
+    cells: Path, capsys: pytest.CaptureFixture[str], column: int, value: str
+) -> None:
+    # `aggregate` writes the values of a `RunConfig` only, so a cell off `contract.WORKLOADS`,
+    # `DURABILITIES`, `FIXES` or `FAULTS` is a damaged file: two files that hold the same
+    # unknown cell must not agree (#97, AC2).
+    def row(values: list[str]) -> list[str]:
+        return [*values[:column], value, *values[column + 1 :]]
+
+    no_comparison(capsys, cells, damaged(cells, row), "line 2", repr(value))
+
+
 @pytest.mark.parametrize("content", [b"", NOT_UTF8, b"\n", b'"workload,durability\n'])
 def test_a_file_that_is_not_csv_text_stops_the_comparison(
     cells: Path, capsys: pytest.CaptureFixture[str], content: bytes
@@ -559,3 +606,91 @@ def test_an_aggregate_that_is_a_directory_stops_the_comparison(
     cells: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     no_comparison(capsys, cells, cells.parent)
+
+
+# --- JSON nested about as deep as the decoder reads (#97, AC6) --------------------------------
+#
+# `TOO_DEEP` is far past the decoder's limit, so the decoder refuses it. A value just under the
+# limit parses, and whatever touches it afterwards recurses again: its `repr` in an error
+# message, most of all. The limit depends on the interpreter and on the depth of the stack, so
+# the tests measure it, then take every depth from well under it to just over it.
+
+
+def nested(depth: int) -> str:
+    return "[" * depth + "]" * depth
+
+
+def reads(depth: int) -> bool:
+    try:
+        json.loads(nested(depth))
+    except RecursionError:
+        return False
+    return True
+
+
+def depths_around_the_decoder_limit() -> list[int]:
+    """About 900 levels, and each depth from 80 under the deepest `json.loads` reads to 3 over."""
+    low, high = 1, 2
+    while reads(high):
+        low, high = high, high * 2
+        assert high <= 2**22, "json.loads has no depth limit here: this sweep needs one"
+    while high - low > 1:
+        middle = (low + high) // 2
+        low, high = (middle, high) if reads(middle) else (low, middle)
+    return sorted({900, *range(max(low - 80, 1), low + 4)})
+
+
+def read_or_refused(capsys: pytest.CaptureFixture[str], argv: list[str], named: str) -> None:
+    """The command reads its input (0) or refuses it naming `named` (2): never a traceback."""
+    status = main(argv)
+    captured = capsys.readouterr()
+    assert status in (0, 2)
+    if status == 2:
+        assert captured.err.startswith("eoa.checker: ")
+        assert named in captured.err
+        assert "Traceback" not in captured.err
+
+
+@pytest.mark.parametrize(
+    ("name", "template"),
+    [
+        ("config.json", '{"run_id": "r-1", "durability": DEEP, "fault": "none"}'),
+        ("config.json", '{"run_id": DEEP, "durability": "sync", "fault": "none"}'),
+        ("config.json", '{"run_id": "r-1", "durability": "sync", "fault": "none", "seed": DEEP}'),
+        ("config.json", '{"run_id": "r-1", "durability": "sync", "fault": "none", "x": DEEP}'),
+        ("state.json", "DEEP"),
+        ("state.json", '{"charge_id": DEEP, "email_id": 1, "done": true}'),
+        ("state.json", '{"charge_id": 1, "email_id": 1, "done": DEEP}'),
+        # A key the checker does not read.
+        ("state.json", '{"charge_id": 1, "email_id": 1, "done": true, "note": DEEP}'),
+        ("events.jsonl", f'{START}\n{{"ts": "{TS}", "run_id": "r-1", "event": DEEP}}\n{END}\n'),
+        ("events.jsonl", f'{START}\n{{"ts": DEEP, "run_id": "r-1", "event": "crash"}}\n{END}\n'),
+        ("events.jsonl", f'{START}\n{{"ts": "{TS}", "run_id": DEEP, "event": "crash"}}\n{END}\n'),
+        ("events.jsonl", f"{START}\nDEEP\n{END}\n"),
+        # A field of an event the checker does not read.
+        (
+            "events.jsonl",
+            f'{START}\n{{"ts": "{TS}", "run_id": "r-1", "event": "crash", "x": DEEP}}\n{END}\n',
+        ),
+    ],
+)
+def test_a_run_file_nested_about_as_deep_as_the_decoder_reads_is_read_or_refused(
+    make_run: MakeRun, capsys: pytest.CaptureFixture[str], name: str, template: str
+) -> None:
+    run = make_run()
+    for depth in depths_around_the_decoder_limit():
+        (run / name).write_text(template.replace("DEEP", nested(depth)), encoding="utf-8")
+        read_or_refused(capsys, ["verdict", str(run)], str(run / name))
+
+
+@pytest.mark.parametrize(
+    "field", ["duplicates", "missing", "belief_mismatch", "restarts", "recovery_ms", "run_ms", "x"]
+)
+def test_a_verdict_nested_about_as_deep_as_the_decoder_reads_is_read_or_refused(
+    runs: Path, capsys: pytest.CaptureFixture[str], field: str
+) -> None:
+    path = runs / "none-2" / "verdict.json"
+    template = json.dumps({**VERDICT, field: "DEEP"}).replace('"DEEP"', "DEEP")
+    for depth in depths_around_the_decoder_limit():
+        path.write_text(template.replace("DEEP", nested(depth)), encoding="utf-8")
+        read_or_refused(capsys, ["aggregate", str(runs), str(runs.parent / "cells.csv")], str(path))
