@@ -2,6 +2,7 @@
 
 **Date**: 2026-12-22
 **Status**: Accepted
+**Amended**: 2026-12-23 (ticket 4a.4, #87): the `check` role also covers the Python under `docker/`, and mypy leaves the tests out for a measured reason (Decision)
 
 ## Context
 
@@ -35,6 +36,8 @@ We will keep one definition of each project check, the roles of `docker/entrypoi
 
 - **A gate that cannot run in one place is enforced in another, and says so.** In the Quality Gate, the project's lint, tests and coverage are not run (no Docker, no locked environment); each configured command prints a notice naming the job that runs them, and only that part exits 0. The `native` job runs the same roles on all three runner classes for every pull request and for every push to `dev` and `main`; its result is a check of the pull request beside the Quality Gate's. eoa CI on sprint-branch pushes is ticket 2b.3's (#79).
 - **Smaller follow-ups of the same targets.** `make image-check` builds the image it checks (#70), and `make it PYTEST_ARGS="<args>"` passes the arguments to pytest in the runner, while `make it` alone runs as before (#52). `langchain-core`, which the code imports, is declared at the version `uv.lock` already resolved, 1.9.6 (#69).
+
+**What the `check` role covers** (amended 2026-12-23, ticket 4a.4, #87). The decision above ran ruff over `src` and `tests` and mypy on `src/eoa`, so the Python under `docker/` passed every gate unchecked: the launcher helpers `docker/hello.py` and `docker/versions.py`, and the suites of `docker/tests/`. `ruff check` and `ruff format --check` now run over `src`, `tests` and `docker`; the files of `docker/tests/` were formatted with the locked ruff (0.17.8) and the nine findings of `ruff check` fixed in the same change, with no per-file ignore, so both pass on the tree they start on. mypy, still strict, now checks `src/eoa`, `docker/hello.py` and `docker/versions.py`, the `files` of `pyproject.toml`, and `docker/tests/test_entrypoint.py` fails when a Python file directly under `docker/` is missing from that list. The tests stay outside mypy, both `tests/` and `docker/tests/`, for what the locked mypy (2.5.0) measured on this change's tree. On `docker/tests/` it reports 1223 errors in 9 files: these unittest suites carry no annotations (531 `no-untyped-call`, 395 `no-untyped-def`, and 278 `attr-defined` on attributes that `setUp` and `setUpClass` set), so passing means annotating every test and helper of the nine files. On `tests/` it stops at its first error, `Duplicate module named "conftest"`, since three directories without an `__init__.py` each hold a `conftest.py`; with `--explicit-package-bases` it gets through and reports 51 errors in 16 of 39 files, among them 20 `arg-type` and 6 `dict-item`, in files this ticket does not own. Type-checking `tests/` therefore needs that option and those 51 fixes, a ticket of its own; `docker/tests/` stays untyped until its annotations are judged worth their cost. ruff checks both trees meanwhile.
 
 ## Alternatives Considered
 

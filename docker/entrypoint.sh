@@ -33,8 +33,10 @@
 #                       it is a run the shard did not finish; and a prefix is used once,
 #                       nothing copied over what an earlier execution left (allinone.sh)
 #   versions            print /etc/eoa/versions.json
-#   check               ruff on src and tests, its format check on them (a file ruff would
-#                       reformat fails, ticket 2b.1), then mypy on src/eoa (pyproject.toml
+#   check               ruff on src, tests and docker (the Python under docker/, its tests
+#                       included, ticket 4a.4), its format check on them (a file ruff would
+#                       reformat fails, ticket 2b.1), then mypy on src/eoa, docker/hello.py and
+#                       docker/versions.py, never on the tests (ADR 0010; pyproject.toml
 #                       configures both); fails when any of the three fails
 #   unit [pytest args]  pytest on tests/unit, then on tests/property, one run per suite, so a
 #                       suite that collects no test fails (pytest exits 5); then the line and
@@ -115,8 +117,8 @@ case "${role}" in
   check)
     cd "${app}"
     status=0
-    python -m ruff check --no-cache src tests || status=1
-    python -m ruff format --check --no-cache src tests || status=1
+    python -m ruff check --no-cache src tests docker || status=1
+    python -m ruff format --check --no-cache src tests docker || status=1
     python -m mypy --cache-dir=/dev/null || status=1
     exit "${status}"
     ;;

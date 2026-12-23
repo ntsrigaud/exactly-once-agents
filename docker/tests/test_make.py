@@ -23,7 +23,9 @@ ROOT = Path(__file__).resolve().parents[2]
 def recipe(target, *variables):
     result = subprocess.run(
         ["make", "--no-print-directory", "-n", "-C", str(ROOT), target, *variables],
-        capture_output=True, text=True, check=True,
+        capture_output=True,
+        text=True,
+        check=True,
     )
     return result.stdout
 
@@ -45,7 +47,8 @@ class MakeTargets(unittest.TestCase):
             for line in lines:
                 with self.subTest(target=target, line=line):
                     self.assertRegex(
-                        line, r"docker compose -p eoa-[a-z0-9][a-z0-9_-]* -f deploy/compose\.yaml ")
+                        line, r"docker compose -p eoa-[a-z0-9][a-z0-9_-]* -f deploy/compose\.yaml "
+                    )
 
     def test_project_name_follows_the_it_id(self):
         lines = compose_lines(recipe("it-up", "IT_ID=s42"))
@@ -65,7 +68,9 @@ class MakeTargets(unittest.TestCase):
         for kind in ("ps -a", "network ls", "volume ls"):
             with self.subTest(kind=kind):
                 self.assertRegex(
-                    text, rf"docker {kind} -q --filter label=com\.docker\.compose\.project=eoa-it-s42")
+                    text,
+                    rf"docker {kind} -q --filter label=com\.docker\.compose\.project=eoa-it-s42",
+                )
 
     def test_it_takes_the_stack_down_whatever_the_outcome(self):
         text = recipe("it")
@@ -81,10 +86,13 @@ class MakeTargets(unittest.TestCase):
         # and the lint gate the template's lint, wherever the project's checks run.
         for actions in ("GITHUB_ACTIONS=", "GITHUB_ACTIONS=true"):
             with self.subTest(variables=actions):
-                self.assertIn("python3 -m unittest discover -s .agents/policy/tests",
-                              recipe("gate-test", actions))
-                self.assertIn("./scripts/sync-claude-skills.sh --check",
-                              recipe("gate-lint", actions))
+                self.assertIn(
+                    "python3 -m unittest discover -s .agents/policy/tests",
+                    recipe("gate-test", actions),
+                )
+                self.assertIn(
+                    "./scripts/sync-claude-skills.sh --check", recipe("gate-lint", actions)
+                )
 
     def test_coverage_reads_coverage_threshold(self):
         # The Quality Gate warns when a `make` coverage_command's Makefile never names
@@ -110,7 +118,8 @@ class MatrixTargets(unittest.TestCase):
             for line in lines:
                 with self.subTest(target=target, line=line):
                     self.assertRegex(
-                        line, r"docker compose -p eoa-[a-z0-9][a-z0-9_-]* -f deploy/compose\.yaml ")
+                        line, r"docker compose -p eoa-[a-z0-9][a-z0-9_-]* -f deploy/compose\.yaml "
+                    )
 
     def test_the_stack_is_named_after_the_session_and_the_shard(self):
         # Shards of one matrix run side by side on a host, each in a stack of its own, apart
@@ -122,14 +131,19 @@ class MatrixTargets(unittest.TestCase):
         self.assertIn("-p eoa-it-s42 ", compose_lines(recipe("it", "IT_ID=s42"))[0])
 
     def test_the_default_is_the_whole_baseline_matrix(self):
-        self.assertIn(" exec -T runner /app/docker/entrypoint.sh matrix baseline "
-                      '--shard 1/1 --prefix "$prefix" || status=',
-                      recipe("matrix"))
+        self.assertIn(
+            " exec -T runner /app/docker/entrypoint.sh matrix baseline "
+            '--shard 1/1 --prefix "$prefix" || status=',
+            recipe("matrix"),
+        )
 
     def test_matrix_names_the_matrix_the_shard_and_the_prefix(self):
         text = recipe("matrix", "MATRIX=smoke", "SHARD=3/8", "RUN_PREFIX=p1")
-        self.assertIn(" exec -T runner /app/docker/entrypoint.sh matrix smoke "
-                      '--shard 3/8 --prefix "$prefix" || status=', text)
+        self.assertIn(
+            " exec -T runner /app/docker/entrypoint.sh matrix smoke "
+            '--shard 3/8 --prefix "$prefix" || status=',
+            text,
+        )
         self.assertIn('prefix="p1"; ', text)
 
     def test_the_recipe_names_the_prefix_when_none_is_given(self):
@@ -140,9 +154,11 @@ class MatrixTargets(unittest.TestCase):
         self.assertIn('[ -n "$prefix" ] || prefix="$(date -u +%Y%m%dT%H%M%SZ)"', text)
 
     def test_cell_runs_that_cell_of_the_baseline_matrix(self):
-        self.assertIn(" exec -T runner /app/docker/entrypoint.sh matrix baseline "
-                      '--shard 1/1 --prefix "$prefix" --cell sync/none/T4 || status=',
-                      recipe("cell", self.CELL))
+        self.assertIn(
+            " exec -T runner /app/docker/entrypoint.sh matrix baseline "
+            '--shard 1/1 --prefix "$prefix" --cell sync/none/T4 || status=',
+            recipe("cell", self.CELL),
+        )
 
     def test_the_stack_is_given_the_id_of_the_image_it_starts_from(self):
         # ticket 3.2, the story: every result is tied to an image digest. The id is read from
@@ -152,12 +168,17 @@ class MatrixTargets(unittest.TestCase):
         for target in ("matrix", "cell", "it", "it-up"):
             with self.subTest(target=target):
                 text = recipe(target, self.CELL, "EOA_TAG=abc123")
-                self.assertIn("image_id=\"$(docker image inspect --format '{{.Id}}' "
-                              'eoa-app:abc123)" && EOA_IMAGE_ID="$image_id" EOA_GIT_SHA=', text)
+                self.assertIn(
+                    "image_id=\"$(docker image inspect --format '{{.Id}}' "
+                    'eoa-app:abc123)" && EOA_IMAGE_ID="$image_id" EOA_GIT_SHA=',
+                    text,
+                )
                 self.assertEqual(text.count(" up --detach"), 1, text)
                 self.assertRegex(
-                    text, r'EOA_IMAGE_ID="\$image_id" EOA_GIT_SHA=[0-9a-f]{40} EOA_TAG=abc123 '
-                          r"docker compose -p eoa-[a-z0-9-]+ -f deploy/compose\.yaml up --detach ")
+                    text,
+                    r'EOA_IMAGE_ID="\$image_id" EOA_GIT_SHA=[0-9a-f]{40} EOA_TAG=abc123 '
+                    r"docker compose -p eoa-[a-z0-9-]+ -f deploy/compose\.yaml up --detach ",
+                )
                 self.assertLess(text.index("docker build "), text.index("docker image inspect"))
 
     def test_the_stack_must_run_the_image_whose_id_the_runner_was_given(self):
@@ -169,19 +190,25 @@ class MatrixTargets(unittest.TestCase):
             with self.subTest(target=target):
                 text = recipe(target, self.CELL, "EOA_TAG=abc123")
                 self.assertRegex(
-                    text, r'containers="\$\(EOA_GIT_SHA=[0-9a-f]{40} EOA_TAG=abc123 docker compose '
-                          r'-p eoa-[a-z0-9-]+ -f deploy/compose\.yaml ps --all --quiet\)" && ')
-                self.assertIn("running=\"$(docker inspect --format '{{.Image}}' $containers)\"",
-                              text)
+                    text,
+                    r'containers="\$\(EOA_GIT_SHA=[0-9a-f]{40} EOA_TAG=abc123 docker compose '
+                    r'-p eoa-[a-z0-9-]+ -f deploy/compose\.yaml ps --all --quiet\)" && ',
+                )
+                self.assertIn(
+                    "running=\"$(docker inspect --format '{{.Image}}' $containers)\"", text
+                )
                 self.assertIn('[ "$id" = "$image_id" ] || ', text)
                 self.assertLess(text.index(" up --detach"), text.index(" ps --all --quiet"))
                 if target != "it-up":
-                    self.assertLess(text.index('[ "$id" = "$image_id" ]'),
-                                    text.index(" exec -T runner "))
+                    self.assertLess(
+                        text.index('[ "$id" = "$image_id" ]'), text.index(" exec -T runner ")
+                    )
         for target in ("matrix", "cell"):
             with self.subTest(target=target):
-                self.assertRegex(recipe(target, self.CELL),
-                                 r"the id given to the runner\"; fi; \}; \} \|\| status=2; fi; ")
+                self.assertRegex(
+                    recipe(target, self.CELL),
+                    r"the id given to the runner\"; fi; \}; \} \|\| status=2; fi; ",
+                )
 
     def test_the_harness_reads_the_matrix_file_of_the_image(self):
         # The image carries experiments/matrix.yaml (docker/Dockerfile.dockerignore) and
@@ -225,8 +252,11 @@ class MatrixTargets(unittest.TestCase):
         # 6382e1f, finding 1): a fresh directory beside it, on the same file system, so each
         # run directory then moves whole, by one rename.
         text = recipe("matrix", "SHARD=3/8")
-        self.assertIn('stage="$(mktemp -d "experiments/runs/$prefix.unplaced-3of8.XXXXXX")" && '
-                      'tar -C "$stage" -xf "$archive"', text)
+        self.assertIn(
+            'stage="$(mktemp -d "experiments/runs/$prefix.unplaced-3of8.XXXXXX")" && '
+            'tar -C "$stage" -xf "$archive"',
+            text,
+        )
         self.assertNotIn('tar -C "$out"', text)
         self.assertEqual(text.count(" -xf "), 1, text)
 
@@ -235,9 +265,12 @@ class MatrixTargets(unittest.TestCase):
         # runs before anything moves; one that is there ends the copy with 4, which the
         # recipe turns into status 3 whatever the harness's own status was.
         text = recipe("matrix")
-        self.assertIn('for there in "$out/$name" "$out.incomplete/$name"; do '
-                      'if [ -e "$there" ]; then taken=1; ', text)
-        self.assertRegex(text, r'if \[ \$taken -ne 0 \]; then .*return 4; fi; moved=0; ')
+        self.assertIn(
+            'for there in "$out/$name" "$out.incomplete/$name"; do '
+            'if [ -e "$there" ]; then taken=1; ',
+            text,
+        )
+        self.assertRegex(text, r"if \[ \$taken -ne 0 \]; then .*return 4; fi; moved=0; ")
         self.assertIn("4) status=3 ;; ", text)
         self.assertLess(text.index("return 4; fi; "), text.index(' mv "$item" '))
         # The check and the moves of one shard are one turn: no other copy under the prefix
@@ -250,8 +283,10 @@ class MatrixTargets(unittest.TestCase):
 
     def test_a_run_directory_without_a_verdict_is_moved_out_of_the_results(self):
         text = recipe("matrix")
-        self.assertIn('if [ -d "$item" ] && [ ! -f "$item/verdict.json" ]; then '
-                      'dest="$out.incomplete"; ', text)
+        self.assertIn(
+            'if [ -d "$item" ] && [ ! -f "$item/verdict.json" ]; then dest="$out.incomplete"; ',
+            text,
+        )
         self.assertIn('mv "$item" "$dest/$name" || moved=1; ', text)
         # Only what this shard unpacked is ever classified.
         self.assertNotRegex(text, r'for \w+ in "\$out"')
@@ -268,8 +303,9 @@ class MatrixTargets(unittest.TestCase):
 
 
 def git_head():
-    result = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
-                            capture_output=True, text=True, check=False)
+    result = subprocess.run(
+        ["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, check=False
+    )
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
@@ -281,11 +317,17 @@ NAMED_BY_THE_COMMIT = ("image", "image-check", "unit", "check", "it-up", "it", "
 
 def attempt(target, *variables, root=ROOT, **env):
     """`make -n <target>` with neither variable in the environment unless `env` sets it."""
-    clean = {key: value for key, value in os.environ.items()
-             if key not in ("EOA_GIT_SHA", "EOA_TAG", "MAKEFLAGS", "MAKELEVEL")}
+    clean = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in ("EOA_GIT_SHA", "EOA_TAG", "MAKEFLAGS", "MAKELEVEL")
+    }
     return subprocess.run(
         ["make", "--no-print-directory", "-n", "-C", str(root), target, *variables],
-        capture_output=True, text=True, check=False, env=dict(clean, **env),
+        capture_output=True,
+        text=True,
+        check=False,
+        env=dict(clean, **env),
     )
 
 
@@ -302,14 +344,17 @@ class CommitOfTheCheckout(unittest.TestCase):
     CELL = "CELL=sync/none/T4"
 
     def test_the_commit_and_the_tag_are_read_from_the_checkout(self):
-        self.assertIn(f"EOA_GIT_SHA={HEAD} EOA_TAG={HEAD[:12]} docker compose ",
-                      attempt("matrix").stdout)
+        self.assertIn(
+            f"EOA_GIT_SHA={HEAD} EOA_TAG={HEAD[:12]} docker compose ", attempt("matrix").stdout
+        )
         self.assertIn(f" -t eoa-app:{HEAD[:12]} ", attempt("image").stdout)
 
     def test_a_commit_that_is_not_the_checkouts_is_refused(self):
         for target in NAMED_BY_THE_COMMIT:
-            for how, variables, env in (("environment", (), {"EOA_GIT_SHA": STALE}),
-                                        ("command line", (f"EOA_GIT_SHA={STALE}",), {})):
+            for how, variables, env in (
+                ("environment", (), {"EOA_GIT_SHA": STALE}),
+                ("command line", (f"EOA_GIT_SHA={STALE}",), {}),
+            ):
                 with self.subTest(target=target, how=how):
                     result = attempt(target, self.CELL, *variables, **env)
                     self.assertEqual(result.returncode, 2, result.stdout)
@@ -335,8 +380,10 @@ class CommitOfTheCheckout(unittest.TestCase):
     def test_values_that_agree_with_the_checkout_change_nothing(self):
         plain = attempt("matrix").stdout
         self.assertTrue(plain)
-        for variables, env in (((), {"EOA_GIT_SHA": HEAD, "EOA_TAG": HEAD[:12]}),
-                               ((f"EOA_GIT_SHA={HEAD}", f"EOA_TAG={HEAD[:12]}"), {})):
+        for variables, env in (
+            ((), {"EOA_GIT_SHA": HEAD, "EOA_TAG": HEAD[:12]}),
+            ((f"EOA_GIT_SHA={HEAD}", f"EOA_TAG={HEAD[:12]}"), {}),
+        ):
             with self.subTest(variables=variables, env=env):
                 result = attempt("matrix", *variables, **env)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -388,14 +435,15 @@ class CommitWithoutACheckout(unittest.TestCase):
         self.assertIn("EOA_GIT_SHA", result.stderr)
 
     def test_without_a_checkout_the_given_commit_is_used(self):
-        for how, variables, env in (("environment", (), {"EOA_GIT_SHA": STALE}),
-                                    ("command line", (f"EOA_GIT_SHA={STALE}",), {})):
+        for how, variables, env in (
+            ("environment", (), {"EOA_GIT_SHA": STALE}),
+            ("command line", (f"EOA_GIT_SHA={STALE}",), {}),
+        ):
             with self.subTest(how=how):
                 result = attempt("it-up", *variables, root=self.root, **self.git, **env)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f" -t eoa-app:{STALE} ", result.stdout)
-                self.assertIn(f"EOA_GIT_SHA={STALE} EOA_TAG={STALE} docker compose ",
-                              result.stdout)
+                self.assertIn(f"EOA_GIT_SHA={STALE} EOA_TAG={STALE} docker compose ", result.stdout)
 
     def test_without_a_checkout_a_value_that_is_no_commit_is_refused(self):
         for value in ("main", "abc123; echo x", "$(id)", "ABCDEF0", "0123456789abcdef"):
@@ -427,18 +475,33 @@ class CommitInsideAnotherCheckout(unittest.TestCase):
         shutil.copy2(ROOT / "Makefile", self.root / "Makefile")
         # A repository of this test alone: no configuration of the host signs or names its
         # commit, and no repository above the temporary directory is looked at.
-        self.git = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
-                    "GIT_CEILING_DIRECTORIES": str(Path(self.tmp.name).resolve()),
-                    "GIT_AUTHOR_NAME": "test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
-                    "GIT_COMMITTER_NAME": "test", "GIT_COMMITTER_EMAIL": "test@example.invalid"}
+        self.git = {
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_SYSTEM": os.devnull,
+            "GIT_CEILING_DIRECTORIES": str(Path(self.tmp.name).resolve()),
+            "GIT_AUTHOR_NAME": "test",
+            "GIT_AUTHOR_EMAIL": "test@example.invalid",
+            "GIT_COMMITTER_NAME": "test",
+            "GIT_COMMITTER_EMAIL": "test@example.invalid",
+        }
         clean = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-        for command in (("init", "--quiet"),
-                        ("commit", "--quiet", "--allow-empty", "-m", "the checkout above")):
-            subprocess.run(["git", "-C", str(self.above), *command], check=True,
-                           capture_output=True, env=dict(clean, **self.git))
+        for command in (
+            ("init", "--quiet"),
+            ("commit", "--quiet", "--allow-empty", "-m", "the checkout above"),
+        ):
+            subprocess.run(
+                ["git", "-C", str(self.above), *command],
+                check=True,
+                capture_output=True,
+                env=dict(clean, **self.git),
+            )
         self.enclosing = subprocess.run(
-            ["git", "-C", str(self.root), "rev-parse", "HEAD"], check=True,
-            capture_output=True, text=True, env=dict(clean, **self.git)).stdout.strip()
+            ["git", "-C", str(self.root), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=dict(clean, **self.git),
+        ).stdout.strip()
 
     def test_git_answers_in_the_tree_with_the_commit_of_the_checkout_above(self):
         # What the Makefile must not take: the tree has no commit of its own.
@@ -457,14 +520,15 @@ class CommitInsideAnotherCheckout(unittest.TestCase):
                 self.assertIn("40 hexadecimal digits", result.stderr)
 
     def test_the_commit_the_caller_names_is_used_and_never_the_enclosing_one(self):
-        for how, variables, env in (("environment", (), {"EOA_GIT_SHA": STALE}),
-                                    ("command line", (f"EOA_GIT_SHA={STALE}",), {})):
+        for how, variables, env in (
+            ("environment", (), {"EOA_GIT_SHA": STALE}),
+            ("command line", (f"EOA_GIT_SHA={STALE}",), {}),
+        ):
             with self.subTest(how=how):
                 result = attempt("it-up", *variables, root=self.root, **self.git, **env)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(f" -t eoa-app:{STALE} ", result.stdout)
-                self.assertIn(f"EOA_GIT_SHA={STALE} EOA_TAG={STALE} docker compose ",
-                              result.stdout)
+                self.assertIn(f"EOA_GIT_SHA={STALE} EOA_TAG={STALE} docker compose ", result.stdout)
                 self.assertNotIn(self.enclosing, result.stdout)
                 self.assertNotIn(self.enclosing[:12], result.stdout)
 
@@ -481,8 +545,10 @@ class CommitInsideAnotherCheckout(unittest.TestCase):
         shutil.copy2(ROOT / "Makefile", self.above / "Makefile")
         result = attempt("it-up", root=self.above, **self.git)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"EOA_GIT_SHA={self.enclosing} EOA_TAG={self.enclosing[:12]} "
-                      "docker compose ", result.stdout)
+        self.assertIn(
+            f"EOA_GIT_SHA={self.enclosing} EOA_TAG={self.enclosing[:12]} docker compose ",
+            result.stdout,
+        )
 
 
 class MatrixFile(unittest.TestCase):
@@ -504,7 +570,10 @@ class MatrixFile(unittest.TestCase):
     def harness(self, *args):
         result = subprocess.run(
             [sys.executable, "-m", "eoa.harness", *args, "--file", str(self.FILE)],
-            capture_output=True, text=True, check=False, cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+            cwd=ROOT,
             env=dict(os.environ, PYTHONPATH=str(ROOT / "src")),
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -515,9 +584,14 @@ class MatrixFile(unittest.TestCase):
 
     def test_baseline_is_every_durability_and_fault_without_a_fix_thirty_times(self):
         baseline = self.matrices["baseline"]
-        self.assertEqual(baseline["cells"], [f"{durability}/none/{fault}"
-                                             for durability in self.DURABILITIES
-                                             for fault in self.FAULTS])
+        self.assertEqual(
+            baseline["cells"],
+            [
+                f"{durability}/none/{fault}"
+                for durability in self.DURABILITIES
+                for fault in self.FAULTS
+            ],
+        )
         self.assertEqual(len(baseline["cells"]), 18)
         self.assertEqual(baseline["runs"], 30)
         self.assertNotIn("expect", baseline)
@@ -538,10 +612,19 @@ class MatrixFile(unittest.TestCase):
         # sent again in the same worker, so without a restart.
         expected = self.matrices["smoke"]["expect"]
         self.assertEqual(set(expected), set(self.matrices["smoke"]["cells"]))
-        charges = {cell: stated["duplicates"]["payments.charge"]
-                   for cell, stated in expected.items()}
-        self.assertEqual(charges, {"sync/none/none": 0, "sync/none/T4": 1, "exit/none/T5": 1,
-                                   "async/none/T5": 0, "async/none/T3": 1})
+        charges = {
+            cell: stated["duplicates"]["payments.charge"] for cell, stated in expected.items()
+        }
+        self.assertEqual(
+            charges,
+            {
+                "sync/none/none": 0,
+                "sync/none/T4": 1,
+                "exit/none/T5": 1,
+                "async/none/T5": 0,
+                "async/none/T3": 1,
+            },
+        )
         for cell, stated in expected.items():
             with self.subTest(cell=cell):
                 # The duplicate is named by its tool and is never an email; a duplicate charge
@@ -557,8 +640,9 @@ class MatrixFile(unittest.TestCase):
                 shown = json.loads(self.harness("show", name))
                 self.assertEqual(shown["name"], name)
                 self.assertEqual(shown["cells"], matrix["cells"])
-                self.assertEqual((shown["runs"], shown["shards"]),
-                                 (matrix["runs"], matrix["shards"]))
+                self.assertEqual(
+                    (shown["runs"], shown["shards"]), (matrix["runs"], matrix["shards"])
+                )
                 self.assertEqual(shown["total_runs"], matrix["runs"] * len(matrix["cells"]))
                 self.assertEqual(shown["expect"], matrix.get("expect", {}))
 
@@ -570,8 +654,12 @@ class MatrixFile(unittest.TestCase):
         for name, matrix in self.matrices.items():
             count = matrix["shards"]
             whole = self.harness("list", name, "--prefix", "p1").splitlines()
-            shards = [self.harness("list", name, "--prefix", "p1", "--shard", f"{index}/{count}")
-                      .splitlines() for index in range(1, count + 1)]
+            shards = [
+                self.harness(
+                    "list", name, "--prefix", "p1", "--shard", f"{index}/{count}"
+                ).splitlines()
+                for index in range(1, count + 1)
+            ]
             with self.subTest(matrix=name):
                 self.assertEqual(len(whole), matrix["runs"] * len(matrix["cells"]))
                 self.assertEqual(sorted(run for shard in shards for run in shard), sorted(whole))

@@ -44,10 +44,17 @@ exit 0
 
 DSN = "postgresql://postgres@postgres:5432/postgres"
 
-RUFF = "-m ruff check --no-cache src tests"
+ADR_0010 = ROOT / "docs" / "adr" / "0010-where-the-gates-run.md"
+
+# The trees ruff checks: the Python under docker/ too, since ticket 4a.4 (#87, AC1).
+LINTED = "src tests docker"
+RUFF = f"-m ruff check --no-cache {LINTED}"
 # The format check of the lint gate (ticket 2b.1, AC1): fails on a file ruff would reformat.
-FORMAT = "-m ruff format --check --no-cache src tests"
+FORMAT = f"-m ruff format --check --no-cache {LINTED}"
 MYPY = "-m mypy --cache-dir=/dev/null"
+# What mypy checks (pyproject.toml's `files`): eoa and the launcher helpers, never the tests
+# (ticket 4a.4, #87, AC2; ADR 0010's amendment gives the reason).
+TYPED = ["src/eoa", "docker/hello.py", "docker/versions.py"]
 
 # The unit role's coverage (ticket 2b.1, AC3): each suite's run adds to one data file, measured
 # as pyproject.toml's [tool.coverage.run] says; the report after the runs applies fail_under.
@@ -72,8 +79,11 @@ class AppTree(unittest.TestCase):
         self.entrypoint = self.app / "docker" / "entrypoint.sh"
         shutil.copy2(ENTRYPOINT, self.entrypoint)
         self.log = self.root / "python.log"
-        self.env = dict(os.environ, PATH=f"{self.bin_dir}{os.pathsep}{os.environ['PATH']}",
-                        STUB_LOG=str(self.log))
+        self.env = dict(
+            os.environ,
+            PATH=f"{self.bin_dir}{os.pathsep}{os.environ['PATH']}",
+            STUB_LOG=str(self.log),
+        )
 
     def declare_not_yet_present(self, suites):
         """Rewrites the copy's one declaration line, as a later ticket would edit the script."""
@@ -90,7 +100,10 @@ class AppTree(unittest.TestCase):
     def run_role(self, *args, **env):
         result = subprocess.run(
             ["bash", str(self.entrypoint), *args],
-            capture_output=True, text=True, env=dict(self.env, **env), check=False,
+            capture_output=True,
+            text=True,
+            env=dict(self.env, **env),
+            check=False,
             cwd=self.root,
         )
         calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
@@ -125,9 +138,18 @@ class CheckRole(AppTree):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertEqual(calls, self.expected())
 
+    def test_the_header_says_check_covers_the_python_under_docker(self):
+        header = ENTRYPOINT.read_text(encoding="utf-8").split("set -euo pipefail")[0]
+        role = header.split("#   check ")[1].split("#   unit ")[0]
+        role = re.sub(r"\s*\n#\s*", " ", role)
+        self.assertIn("ruff on src, tests and docker", role)
+        self.assertIn("mypy on src/eoa, docker/hello.py and docker/versions.py", role)
 
-@unittest.skipIf(importlib.util.find_spec("ruff") is None,
-                 "ruff is absent from this interpreter: the native CI jobs run these")
+
+@unittest.skipIf(
+    importlib.util.find_spec("ruff") is None,
+    "ruff is absent from this interpreter: the native CI jobs run these",
+)
 class RealRuff(AppTree):
     """The `check` role with the real ruff, under the project's pyproject.toml: a file that
     passes `ruff check` but that ruff would reformat fails the role (ticket 2b.1, AC1). mypy is
@@ -138,8 +160,10 @@ class RealRuff(AppTree):
 
     def setUp(self):
         super().setUp()
-        self.stub_python('#!/bin/sh\ncase "$*" in\n  "-m mypy"*) exit 0 ;;\nesac\n'
-                         f'exec "{sys.executable}" "$@"\n')
+        self.stub_python(
+            '#!/bin/sh\ncase "$*" in\n  "-m mypy"*) exit 0 ;;\nesac\n'
+            f'exec "{sys.executable}" "$@"\n'
+        )
         shutil.copy2(PYPROJECT, self.app / "pyproject.toml")
         self.write("src/eoa/__init__.py", self.FORMATTED)
 
@@ -159,6 +183,23 @@ class RealRuff(AppTree):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("All checks passed", result.stdout)
         self.assertIn("tests/unit/test_value.py", result.stdout + result.stderr)
+
+    def test_an_unformatted_file_under_docker_fails_naming_it(self):
+        # Ticket 4a.4 (#87), AC1: the Python under docker/ is checked as src and tests are.
+        self.write("tests/unit/test_value.py", self.FORMATTED)
+        self.write("docker/tests/test_value.py", self.UNFORMATTED)
+        result, _ = self.run_role("check")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("All checks passed", result.stdout)
+        self.assertIn("docker/tests/test_value.py", result.stdout + result.stderr)
+
+    def test_a_lint_finding_under_docker_fails_naming_it(self):
+        self.write("tests/unit/test_value.py", self.FORMATTED)
+        self.write("docker/helper.py", "import os\n")
+        result, _ = self.run_role("check")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("F401", result.stdout)
+        self.assertIn("docker/helper.py", result.stdout)
 
 
 class UnitRole(AppTree):
@@ -186,9 +227,14 @@ class UnitRole(AppTree):
         self.suite("property")
         result, calls = self.run_role("unit", "-x", "-q")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, [f"{self.app}|-m pytest tests/unit {COV} -x -q",
-                                 f"{self.app}|-m pytest tests/property {COV} -x -q",
-                                 f"{self.app}|{REPORT}"])
+        self.assertEqual(
+            calls,
+            [
+                f"{self.app}|-m pytest tests/unit {COV} -x -q",
+                f"{self.app}|-m pytest tests/property {COV} -x -q",
+                f"{self.app}|{REPORT}",
+            ],
+        )
 
     def test_unit_fails_when_a_suite_fails_and_still_runs_the_other_and_the_report(self):
         self.declare_not_yet_present("")
@@ -257,10 +303,10 @@ class UnitRole(AppTree):
         self.assertEqual(declared, ['    not_yet_present="tests/property"'])
 
 
-@unittest.skipIf(importlib.util.find_spec("pytest") is None
-                 or importlib.util.find_spec("pytest_cov") is None,
-                 "pytest or pytest-cov is absent from this interpreter: the native CI jobs run "
-                 "these")
+@unittest.skipIf(
+    importlib.util.find_spec("pytest") is None or importlib.util.find_spec("pytest_cov") is None,
+    "pytest or pytest-cov is absent from this interpreter: the native CI jobs run these",
+)
 class RealPytest(AppTree):
     """The `unit` role with the real pytest and pytest-cov, under the project's pyproject.toml:
     what pytest's exit codes and the coverage report make of each tree."""
@@ -287,8 +333,11 @@ class RealPytest(AppTree):
         path.write_text(text, encoding="utf-8")
 
     def write_test(self, relative, calls):
-        self.write(relative, "from eoa import covered\n\n\ndef test_ok():\n"
-                             + "".join(f"    covered({flag})\n" for flag in calls))
+        self.write(
+            relative,
+            "from eoa import covered\n\n\ndef test_ok():\n"
+            + "".join(f"    covered({flag})\n" for flag in calls),
+        )
 
     def test_a_passing_unit_suite_with_full_coverage_passes_without_a_property_suite(self):
         self.write_test("tests/unit/test_ok.py", [True, False])
@@ -358,13 +407,25 @@ class CheckConfiguration(unittest.TestCase):
         self.assertNotIn("ignore", ruff["lint"])
         self.assertNotIn("extend-ignore", ruff["lint"])
 
-    def test_mypy_is_strict_on_src_eoa_and_reports_missing_imports(self):
+    def test_mypy_is_strict_on_eoa_and_the_launcher_helpers_and_reports_missing_imports(self):
+        # Ticket 4a.4 (#87), AC2: `files` was src/eoa alone; the two helpers under docker/ join.
         mypy = self.tool["mypy"]
         self.assertEqual(mypy["python_version"], "3.12")
         self.assertIs(mypy["strict"], True)
-        self.assertEqual(mypy["files"], ["src/eoa"])
+        self.assertEqual(mypy["files"], TYPED)
         self.assertNotIn("ignore_missing_imports", mypy)
         self.assertIn("ignore-without-code", mypy["enable_error_code"])
+
+    def test_mypy_checks_every_python_file_directly_under_docker(self):
+        # A helper added beside hello.py and versions.py cannot stay outside the type check.
+        helpers = {path.relative_to(ROOT).as_posix() for path in ROOT.glob("docker/*.py")}
+        self.assertTrue(helpers)
+        self.assertLessEqual(helpers, set(self.tool["mypy"]["files"]))
+
+    def test_the_comment_above_ruff_names_the_trees_the_check_role_passes(self):
+        comment = re.sub(r"\n# ?", " ", self.comment_above(r"\[tool\.ruff\]$"))
+        self.assertIn(f"`ruff check {LINTED}`", comment)
+        self.assertIn(f"`ruff format --check {LINTED}`", comment)
 
     def comment_above(self, pattern):
         """The comment lines directly above the one line that matches `pattern`."""
@@ -398,6 +459,43 @@ class CheckConfiguration(unittest.TestCase):
                     self.assertIn(code, comment)
 
 
+class MypyScope(unittest.TestCase):
+    """ADR 0010 records what mypy checks and why the tests stay out (ticket 4a.4, #87, AC2)."""
+
+    AMENDED = r"\d{4}-\d{2}-\d{2}"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = ADR_0010.read_text(encoding="utf-8")
+        cls.files = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["tool"]["mypy"]["files"]
+
+    def amendment(self):
+        """The one paragraph of the amendment, which is one line of the file."""
+        found = re.findall(
+            rf"(?m)^\*\*[^*\n]+\*\* \(amended {self.AMENDED}, ticket 4a\.4, #87\)\. .+$", self.text
+        )
+        self.assertEqual(len(found), 1, found)
+        return found[0]
+
+    def test_the_header_dates_the_amendment_and_names_the_ticket(self):
+        dated = rf"(?m)^\*\*Amended\*\*: {self.AMENDED} \(ticket 4a\.4, #87\): \S"
+        self.assertRegex(self.text.split("## Context")[0], dated)
+
+    def test_the_amendment_names_every_path_mypy_checks(self):
+        amendment = self.amendment()
+        for path in self.files:
+            with self.subTest(path=path):
+                self.assertIn(f"`{path}`", amendment)
+
+    def test_the_amendment_names_the_test_trees_left_out_and_what_was_measured(self):
+        amendment = self.amendment()
+        for tree in ("tests/", "docker/tests/"):
+            with self.subTest(tree=tree):
+                self.assertIn(f"`{tree}`", amendment)
+                self.assertFalse([path for path in self.files if f"{path}/".startswith(tree)])
+        self.assertRegex(amendment, r"\d+ errors in \d+ files")
+
+
 class CoverageConfiguration(unittest.TestCase):
     """pyproject.toml configures the `unit` role's coverage (ticket 2b.1, AC3; ADR 0010)."""
 
@@ -424,8 +522,11 @@ class CoverageConfiguration(unittest.TestCase):
         for path in self.coverage["run"].get("omit", []):
             with self.subTest(path=path):
                 self.assertTrue((ROOT / path).is_file(), path)
-                found = [index for index, line in enumerate(lines)
-                         if line.strip().startswith(f'"{path}"')]
+                found = [
+                    index
+                    for index, line in enumerate(lines)
+                    if line.strip().startswith(f'"{path}"')
+                ]
                 self.assertEqual(len(found), 1, path)
                 self.assertRegex(lines[found[0] - 1].strip(), r"^# \S")
 
@@ -493,8 +594,7 @@ class RunnerRole(AppTree):
 
     def test_runner_runs_its_command_with_its_arguments(self):
         self.stub_python(STUB)
-        result, calls = self.run_role("runner", "python", "-m", "eoa.runtime.agent_host",
-                                      "health")
+        result, calls = self.run_role("runner", "python", "-m", "eoa.runtime.agent_host", "health")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, ["-m eoa.runtime.agent_host health"])
 
@@ -598,7 +698,10 @@ class ItRole(unittest.TestCase):
     def run_it(self, **env):
         result = subprocess.run(
             ["bash", str(self.entrypoint), "it"],
-            capture_output=True, text=True, env=dict(self.env, **env), check=False,
+            capture_output=True,
+            text=True,
+            env=dict(self.env, **env),
+            check=False,
         )
         calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
         return result, calls
@@ -628,8 +731,9 @@ class ItRole(unittest.TestCase):
         self.with_tests()
         result, calls = self.run_it(EOA_PG_DSN=DSN)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, [f"{self.app}/docker/hello.py",
-                                 f"-m pytest {self.app}/tests/integration"])
+        self.assertEqual(
+            calls, [f"{self.app}/docker/hello.py", f"-m pytest {self.app}/tests/integration"]
+        )
 
 
 if __name__ == "__main__":

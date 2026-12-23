@@ -25,7 +25,7 @@ PGDG_KEY_TARGET = "/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc"
 def primary_key_fingerprint(armored):
     """The v4 fingerprint of the first packet of an armored OpenPGP key (RFC 4880, 12.2)."""
     lines = armored.strip().splitlines()
-    body = lines[lines.index("") + 1:]
+    body = lines[lines.index("") + 1 :]
     data = base64.b64decode("".join(line for line in body if not line.startswith(("=", "-"))))
     tag = data[0]
     if tag & 0x40:
@@ -33,8 +33,8 @@ def primary_key_fingerprint(armored):
     if (tag >> 2) & 0x0F != 6:
         raise AssertionError("the first packet is not a public key")
     length_size = {0: 1, 1: 2, 2: 4}[tag & 0x03]
-    length = int.from_bytes(data[1:1 + length_size], "big")
-    packet = data[1 + length_size:1 + length_size + length]
+    length = int.from_bytes(data[1 : 1 + length_size], "big")
+    packet = data[1 + length_size : 1 + length_size + length]
     if packet[0] != 4:
         raise AssertionError(f"key version {packet[0]}, not 4")
     digest = hashlib.sha1(b"\x99" + length.to_bytes(2, "big") + packet, usedforsecurity=False)
@@ -160,15 +160,18 @@ class GateStages(unittest.TestCase):
         for role in ("check", "unit"):
             with self.subTest(role=role):
                 _, lines = self.stages[f"gate-{role}"]
-                self.assertEqual(lines, ["USER 10001:10001",
-                                         f"RUN --network=none /app/docker/entrypoint.sh {role}"])
+                self.assertEqual(
+                    lines,
+                    ["USER 10001:10001", f"RUN --network=none /app/docker/entrypoint.sh {role}"],
+                )
 
     def test_the_image_is_still_the_default_target(self):
         # `make image` and the buildah job of eoa CI build the last stage, never a gate.
         self.assertEqual(self.order[-1], "app")
         _, lines = self.stages["app"]
-        self.assertEqual(lines, ["USER 10001:10001", 'ENTRYPOINT ["/app/docker/entrypoint.sh"]',
-                                 'CMD ["hello"]'])
+        self.assertEqual(
+            lines, ["USER 10001:10001", 'ENTRYPOINT ["/app/docker/entrypoint.sh"]', 'CMD ["hello"]']
+        )
 
     def test_the_gate_stages_come_before_the_image(self):
         for role in ("check", "unit"):
@@ -177,13 +180,17 @@ class GateStages(unittest.TestCase):
 
 
 class BuildContext(unittest.TestCase):
-    """docker/Dockerfile.dockerignore: an allowlist that still carries what the image's tests read."""
+    """docker/Dockerfile.dockerignore: an allowlist that still carries what the image's tests
+    read."""
 
     @classmethod
     def setUpClass(cls):
         text = (ROOT / "docker" / "Dockerfile.dockerignore").read_text(encoding="utf-8")
-        cls.lines = [line.strip() for line in text.splitlines()
-                     if line.strip() and not line.lstrip().startswith("#")]
+        cls.lines = [
+            line.strip()
+            for line in text.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
 
     def test_context_is_an_allowlist(self):
         self.assertEqual(self.lines[0], "*")
@@ -205,9 +212,10 @@ class BuildContext(unittest.TestCase):
 
     def test_no_later_line_takes_the_matrix_file_out_again(self):
         # A later pattern wins: only the two bytecode patterns may follow the allowlist.
-        after = self.lines[self.lines.index("!experiments/matrix.yaml") + 1:]
-        self.assertEqual([line for line in after if not line.startswith("!")],
-                         ["**/__pycache__", "**/*.pyc"])
+        after = self.lines[self.lines.index("!experiments/matrix.yaml") + 1 :]
+        self.assertEqual(
+            [line for line in after if not line.startswith("!")], ["**/__pycache__", "**/*.pyc"]
+        )
 
     def test_the_project_stage_copies_the_whole_context_to_app(self):
         # The one COPY that brings the matrix file in, at the harness's default path.
