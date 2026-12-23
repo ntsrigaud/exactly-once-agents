@@ -1,5 +1,17 @@
 ## [Unreleased]
 
+### Highlights
+
+The first release measures the problem: an agent that crashes between a payment and its checkpoint charges twice, and every run is judged against the ledgers.
+
+- One pinned image, `eoa-app`, runs the whole stack under two launchers: Docker Compose (`make it`) and all-in-one, in a single container.
+- Workload W1 pays, then notifies, through `payments` and `email` services that record every call in a Postgres ledger.
+- A worker with crash points T2, T4, T5 and T6 and a supervisor that restarts it reproduce the duplicate charge: two charges after a crash at T4.
+- `python -m eoa.checker` judges each run from its run directory and summarises each cell of a matrix with Wilson 95% intervals.
+- `make matrix` and `make cell` run the `baseline` (18 cells of 30 runs) and `smoke` matrices; CI runs `smoke` on every PR and a matrix on the label `matrix`.
+
+**Not in this release**: the fix. Calls carry no idempotency key and the services' `dedup` variant is a stub; both are planned for v0.2.0.
+
 ### Added
 
 - **Image**: `eoa-app`, one pinned image (Python 3.12.16, Postgres 17.12, uv 0.14.0, `uv.lock`) that records its versions in `/etc/eoa/versions.json` (#5)
@@ -15,13 +27,28 @@
 - **Runtime**: an agent host that runs W1 runs side by side under both launchers, serves each run's events, and kills and reaps its in-flight workers when it stops (#10)
 - **Harness**: the W1 fault matrix, as charges/emails: none and T2 1/1; T3 and T4 2/1; T5 and T6 2/1 under `exit` and 1/1 under `async` and `sync`, under both launchers (#10)
 - **ADRs**: ADR 0005 (frozen harness interfaces, amended with the agent host's API) and ADR 0006 (the scripted model is the MVP's only model) are accepted (#8, #9, #10)
+- **Checker**: `python -m eoa.checker verdict <run_dir>` judges one run from its run directory and writes `verdict.json`: duplicates, missing effects, belief mismatch, restarts and times (#11)
+- **Checker**: `aggregate` writes one row per cell with Wilson 95% intervals; `compare` lists the cells two aggregates differ on, with status 1; input that cannot be read or judged ends with 2 (#11)
+- **Harness**: `python -m eoa.harness` makes each run through the run protocol of ADR 0005, with every wait bounded, and writes its run directory, `state.json` and `verdict.json` included (#11, #12)
+- **Experiments**: `experiments/matrix.yaml`, carried by the image, defines `baseline` (18 cells x 30 runs, 8 shards) and `smoke` (5 cells x 3 runs, each cell with its expected verdict) (#12)
+- **Make**: `make matrix MATRIX=<name> SHARD=i/n` and `make cell CELL=<durability>/<fix>/<fault>` run a shard or one cell on its own Compose stack, as the `matrix` role does under all-in-one (#12)
+- **Harness**: a shard writes its aggregate beside its runs and ends with status 1 on a run off its cell's expectation or ended `run_failed`, 2 when it could not be run, 70 on a harness error (#12)
+- **Harness**: every `versions.json` names the launcher, host, commit, image id and matrix file with its SHA-256; no run starts without `EOA_GIT_SHA` and `EOA_IMAGE_ID` (#12)
+- **Make**: an execution's runs and aggregates land in `experiments/runs/<prefix>/`; a prefix is used once, and a shard that meets one of its names there moves nothing and ends with status 3 (#12)
+- **CI**: eoa CI runs the `smoke` matrix in the `image arm64` job after the integration tier and uploads its runs and aggregate as `smoke-<sha>-arm64` (#75)
+- **CI**: `matrix.yml` runs a matrix in shards on the PR label `matrix` or a dispatch and uploads each shard's runs and one `cells.csv`, named by matrix, commit and architecture (#75)
+- **ADRs**: ADR 0008 (statistics), ADR 0010 (where the gates run) and ADR 0011 (Compose stays local) are accepted; ADR 0005 gains `state.json`, `versions.json` fields and the host layout (#11, #12)
 
 ### Changed
 
 - **Harness**: the canonical reproduction runs W1 through the agent host and crash point T4, and still leaves two charges in 10 of 10 runs (#9, #10)
 - **All-in-one**: `allinone.sh` starts both tool services and the agent host before every role (#8, #10)
+- **Make**: the image and stack targets read the commit from the checkout and refuse an `EOA_GIT_SHA`, or an `EOA_TAG` of the environment, that names another commit (#12)
+- **Make**: `make it` and `make it-up` fail when a container of the stack does not run the image whose id the runner was given (#12)
+- **Runtime**: `agent_host.serve` takes the worker command, as `AgentHost` does, and the agent host's SIGTERM stop is tested end to end (#71, #76)
 
 ### Fixed
 
 - **Integration tier**: `make it` and `make it-down` fail on a failed stack or Docker command; the image's `it` role fails without `EOA_PG_DSN` or `tests/integration` instead of skipping (#41)
 - **Harness**: the reproduction waits for its start checkpoint before the T4 crash, so its resume never fails with `EmptyInputError` under `async`; W1 no longer imports `typing_extensions` (#45)
+- **Runtime**: the LangGraph facts test imports `TypedDict` from `typing`, not the undeclared `typing_extensions`, and checks its own imports and `noqa` reasons (#49, #74, #76)
