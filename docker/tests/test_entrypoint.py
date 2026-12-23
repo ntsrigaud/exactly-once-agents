@@ -549,6 +549,13 @@ class MatrixRole(AppTree):
         header = ENTRYPOINT.read_text(encoding="utf-8").split("set -euo pipefail")[0]
         self.assertRegex(header, r"(?m)^#   matrix <name> ")
         self.assertIn("EOA_GIT_SHA", header)
+        # The role gives the harness no file: the image's own matrix file is its default.
+        self.assertIn("/app/experiments/matrix.yaml", header)
+
+    def test_matrix_names_no_matrix_file_of_its_own(self):
+        result, calls = self.run_role("matrix", "smoke")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["-m eoa.harness matrix smoke"])
 
 
 class ItRole(unittest.TestCase):
