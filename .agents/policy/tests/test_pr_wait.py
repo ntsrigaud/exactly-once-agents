@@ -36,12 +36,14 @@ EARLY, LATE, LATER = "2026-11-05T02:13:55Z", "2026-11-05T02:16:28Z", "2026-11-05
 
 FAKE_GH = textwrap.dedent('''\
     import json, os, sys
-    args = sys.argv[1:]
+    raw = sys.argv[1:]
+    # The gh helper adds --include to a REST read; this fake prints no header block.
+    args = [arg for arg in raw if arg != "--include"]
     responses = json.load(open(os.environ["FAKE_GH_SCENARIO"]))
     log = os.environ["FAKE_GH_LOG"]
     with open(log, "a") as f:
-        f.write(json.dumps(args) + "\\n")
-    calls = [json.loads(line) for line in open(log)]
+        f.write(json.dumps(raw) + "\\n")
+    calls = [[arg for arg in json.loads(line) if arg != "--include"] for line in open(log)]
     if args[0] == "api" and args[1] != "--paginate":
         # A read of one run (--after-rerun): one run object per read, the last one repeats.
         reads = json.load(open(os.environ["FAKE_GH_RERUN"]))
@@ -61,7 +63,10 @@ FAKE_GH = textwrap.dedent('''\
     if not responses:
         sys.exit("fake gh: GraphQL error")
     polls = sum(c[:2] == ["pr", "view"] for c in calls)
-    print(json.dumps(responses[min(polls, len(responses)) - 1]))
+    response = responses[min(polls, len(responses)) - 1]
+    if response == "rate limited":
+        sys.exit("GraphQL: API rate limit exceeded for user ID 1.")
+    print(json.dumps(response))
 ''')
 
 
@@ -158,21 +163,26 @@ class PrWaitCase(unittest.TestCase):
         (self.tmp / "runs.json").write_text(json.dumps(runs))
         (self.tmp / "rerun.json").write_text(json.dumps(rerun))
 
-    def wait(self, responses, *args, runs=((),), rerun=(), wall=None):
+    def wait(self, responses, *args, runs=((),), rerun=(), wall=None, rand=0.5):
         """Run main() in process with a fake clock: (exit code, stdout, stderr, FakeTime).
         `wall` (a timestamp) starts a fake wall clock; without it the real one runs, long after
-        every fixture's timestamps."""
+        every fixture's timestamps. `rand` feeds the jitter: 0.5 is none."""
         self.scenario(responses, runs, rerun)
         helper, fake = load_helper(), FakeTime(None if wall is None else epoch(wall))
         out, err = io.StringIO(), io.StringIO()
         extra = {} if wall is None else {"now": fake.wall}
         with mock.patch.dict(os.environ, self.env, clear=True), \
                 redirect_stdout(out), redirect_stderr(err):
-            code = helper.main(["12", *args], sleep=fake.sleep, clock=fake.clock, **extra)
+            code = helper.main(["12", *args], sleep=fake.sleep, clock=fake.clock,
+                               rand=lambda: rand, **extra)
         return code, out.getvalue(), err.getvalue(), fake
 
-    def calls(self):
+    def raw_calls(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def calls(self):
+        """The calls without the --include the gh helper adds to a REST read."""
+        return [[arg for arg in call if arg != "--include"] for call in self.raw_calls()]
 
 
 class PrWaitTest(PrWaitCase):
@@ -224,7 +234,7 @@ class PrWaitTest(PrWaitCase):
                                                                status("ci/x"))])
         self.assertEqual(code, 0, out)
         self.assertEqual(len(self.calls()), 3)
-        self.assertEqual(fake.sleeps, [20, 20])
+        self.assertEqual(fake.sleeps, [20, 30])  # nothing changed: the wait grew by half
         self.assertEqual(len(out.strip().splitlines()), 4, out)  # one line per poll, then result
         self.assertIn("Quality Gate", out.splitlines()[0])
 
@@ -245,8 +255,8 @@ class PrWaitTest(PrWaitCase):
         pending = view(run("Quality Gate", status="IN_PROGRESS"), run("lint"))
         code, out, _, fake = self.wait([pending], "--timeout", "60", "--interval", "25")
         self.assertEqual(code, 2, out)
-        self.assertEqual(fake.sleeps, [25, 25, 10])
-        self.assertEqual(len(self.calls()), 4)
+        self.assertEqual(fake.sleeps, [25, 35])  # 37.5, cut to the 35 s left
+        self.assertEqual(len(self.calls()), 3)
         last = out.splitlines()[-1]
         self.assertIn("pending", last)
         self.assertIn("Quality Gate", last)
@@ -392,7 +402,8 @@ class PrWaitTest(PrWaitCase):
     def test_each_gh_call_has_a_timeout_and_a_timeout_exits_3(self):
         helper = load_helper()
         timed_out = subprocess.TimeoutExpired(["gh"], helper.GH_TIMEOUT)
-        with mock.patch.object(helper.subprocess, "run", side_effect=timed_out) as called:
+        with mock.patch.object(helper.commands.subprocess, "run",
+                               side_effect=timed_out) as called:
             err = io.StringIO()
             with redirect_stdout(io.StringIO()), redirect_stderr(err):
                 code = helper.main(["12"], sleep=FakeTime().sleep, clock=FakeTime().clock)
@@ -408,6 +419,70 @@ class PrWaitTest(PrWaitCase):
         code, _, _, fake = self.wait([pending])
         self.assertEqual(code, 2)
         self.assertEqual(sum(fake.sleeps), 170)
+
+
+class AdaptivePollTest(PrWaitCase):
+    """#1620 AC3: 20 s, half again per poll that changed nothing up to 120 s, +-20% jitter."""
+
+    PENDING = view(run("Quality Gate", status="IN_PROGRESS"), run("lint", status="QUEUED"))
+
+    def test_an_unchanged_poll_grows_the_wait_by_half(self):
+        code, _, _, fake = self.wait([self.PENDING], "--timeout", "570")
+        self.assertEqual(code, 2)
+        self.assertEqual(fake.sleeps[:6], [20, 30, 45, 67.5, 101.25, 120])
+        self.assertEqual(sum(fake.sleeps), 570)
+
+    def test_a_change_returns_the_wait_to_20_s(self):
+        one_done = view(run("Quality Gate", status="IN_PROGRESS"), run("lint"))
+        code, _, _, fake = self.wait([self.PENDING, self.PENDING, one_done, one_done,
+                                      view(run("Quality Gate"), run("lint"))])
+        self.assertEqual(code, 0)
+        self.assertEqual(fake.sleeps, [20, 30, 20, 30])
+
+    def test_the_wait_carries_20_percent_of_jitter(self):
+        for rand, first in ((0.0, 16), (1.0, 24)):
+            with self.subTest(rand=rand):
+                self.log.write_text("")
+                _, _, _, fake = self.wait([self.PENDING, view(run("Quality Gate"))], rand=rand)
+                self.assertEqual(fake.sleeps, [first])
+
+
+class RateLimitTest(PrWaitCase):
+    """#1620 AC1 and AC4: every gh call goes through scripts/lib/commands.py, and a rate limit is
+    waited out within --timeout, else exit 4 with the `RATE LIMITED` line."""
+
+    def test_a_limit_within_the_timeout_is_waited_out(self):
+        code, out, _, fake = self.wait(["rate limited", view(run("Quality Gate"))])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(fake.sleeps, [66])  # 60 s and half the 20% jitter
+
+    def test_a_limit_past_the_timeout_exits_4_naming_the_wait(self):
+        code, out, err, fake = self.wait(["rate limited"])
+        self.assertEqual(code, 4, out + err)
+        self.assertEqual(out.splitlines()[-1], "RATE LIMITED: retry after 132 s")
+        self.assertEqual(fake.sleeps, [66])
+        self.assertNotIn("Error", err)
+
+    def test_a_limit_after_a_poll_keeps_the_wait_bounded(self):
+        pending = view(run("Quality Gate", status="IN_PROGRESS"))
+        code, out, _, fake = self.wait([pending, "rate limited"], "--timeout", "60")
+        self.assertEqual(code, 4, out)
+        self.assertEqual(out.splitlines()[-1], "RATE LIMITED: retry after 66 s")
+        self.assertEqual(fake.sleeps, [20])
+
+    def test_every_gh_call_goes_through_the_helper(self):
+        helper = load_helper()
+        self.assertNotIn("subprocess", HELPER.read_text())
+        self.assertIs(helper.GhError, helper.commands.GhError)
+        code, out, _, _ = self.wait([view(actions_run(PR_RUN))], "--after-rerun", str(PR_RUN),
+                                    runs=[[page(*GATE_RUNS)]],
+                                    rerun=[{"run_attempt": 2, "run_started_at": EARLY,
+                                            "head_sha": HEAD}])
+        self.assertEqual(code, 0, out)
+        reads = [call for call in self.raw_calls() if call[0] == "api"]
+        self.assertEqual(len(reads), 2)
+        for call in reads:  # a REST read runs with the helper's --include
+            self.assertEqual(call[:2], ["api", "--include"])
 
 
 class GateGraceTest(PrWaitCase):
