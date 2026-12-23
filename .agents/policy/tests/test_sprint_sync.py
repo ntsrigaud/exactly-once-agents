@@ -16,9 +16,11 @@ import unittest
 from pathlib import Path
 
 from python_fake import write_python_fake
-from script_harness import QUIET_GIT, bare_push_target, copy_of_fixture, run_script
+from script_harness import QUIET_GIT, bare_push_target, copy_of_fixture
+# Each script runs with its own helper modules, never a `sprint_issues` another test imported
+# from the project's scripts, whose CONFIG names the project's `github_repo` (#1618).
 from test_sprint_preflight import (
-    FAKE_GH, REPO, issue, sprint_body, ticket_body, tickets_table,
+    FAKE_GH, REPO, issue, run_own as run_script, sprint_body, ticket_body, tickets_table,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -672,6 +674,136 @@ class SprintSyncTest(unittest.TestCase):
         self.assertNotIn("--force", source)
         self.assertNotIn('"-f"', source)
         self.assertNotIn("+{", source.split("def push_ticket_branch", 1)[1])
+
+    # --- a patch sprint (#1606) ----------------------------------------------------------
+
+    PATCH_TICKET = "fix/patch-thing-2"
+
+    def patch_sprint_copy(self, sibling=None):
+        """Sprint #10 as a patch sprint, without a `**Sprint branch**:` line, whose ticket #2
+        names the `<type>/<slug>` branch PATCH_TICKET. `sibling`, an Owns path, makes #1 a
+        patch ticket on `fix/patch-thing-1` that owns it too, in an earlier wave than #2.
+        Returns the script and its environment."""
+        script, env = self.preflight_copy()
+        state = json.loads((self.tmp / "state.json").read_text())
+        table = tickets_table([(3, 1), (2, "2 (after 9.1)")]) if sibling else None
+        body = sprint_body(table).replace("**Sprint branch**: `feat/sprint-9-thing`\n", "")
+        state["issues"]["10"] = issue(10, body, labels=("sprint",))
+        for number in (1, 2) if sibling else (2,):
+            ticket = ticket_body(number, owns=sibling)
+            state["issues"][str(number)] = issue(number, ticket.replace(
+                f"feat/ticket-9.{number}-thing", f"fix/patch-thing-{number}"))
+        if sibling:
+            state["links"]["10"] = ["1", "2"]
+        (self.tmp / "state.json").write_text(json.dumps(state))
+        return script, env
+
+    def merged_into_dev(self):
+        """Another checkout moves dev on the remote, as a merged patch ticket does."""
+        self.git("switch", "--quiet", "dev", cwd=self.other)
+        tip = self.commit("patch.txt", "merged patch\n", cwd=self.other)
+        self.git("push", "origin", "dev", cwd=self.other)
+        self.git("switch", "--quiet", SPRINT, cwd=self.other)
+        return tip
+
+    def test_a_patch_sprint_dispatches_from_dev(self):
+        # #1606 AC1: the preflight, the fast-forward of dev, and the ticket branch at its tip.
+        sprint_tip = self.remote_tip()
+        tip = self.merged_into_dev()
+        self.git("switch", "--quiet", "dev")
+        script, env = self.patch_sprint_copy()
+        result = self.dispatch_two(script, env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Preflight of sprint #10 passed", result.stdout)
+        self.assertIn("Fast-forwarded dev", result.stdout)
+        self.assertIn(f"Pushed {self.PATCH_TICKET}", result.stdout)
+        self.assertEqual(self.head(), tip)
+        self.assertEqual(self.git("branch", "--show-current"), "dev")
+        self.assertEqual(self.remote_branch(self.PATCH_TICKET), tip)
+        self.assertEqual(self.remote_branch("dev"), tip)
+        self.assertEqual(self.remote_tip(), sprint_tip)
+        self.assertEqual(self.git("branch", "--list", self.PATCH_TICKET), "")
+
+    def test_a_patch_sprint_issue_alone_fast_forwards_dev(self):
+        tip = self.merged_into_dev()
+        self.git("switch", "--quiet", "dev")
+        heads = self.remote_heads()
+        script, env = self.patch_sprint_copy()
+        result = run_script(script, ["--issue", "10"], cwd=self.repo, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Fast-forwarded dev", result.stdout)
+        self.assertEqual(self.head(), tip)
+        self.assertEqual(self.remote_heads(), heads)
+
+    def test_a_patch_ticket_whose_branch_exists_pushes_nothing(self):
+        start = self.head()
+        self.git("push", "origin", f"{start}:refs/heads/{self.PATCH_TICKET}")
+        tip = self.merged_into_dev()
+        self.git("switch", "--quiet", "dev")
+        script, env = self.patch_sprint_copy()
+        result = run_script(script, ["--issue", "10", "--ticket", "2"], cwd=self.repo, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("already exists", result.stdout)
+        self.assertEqual(self.remote_branch(self.PATCH_TICKET), start)
+        self.assertEqual(self.head(), tip)
+
+    def test_a_patch_sibling_merged_into_dev_at_its_head_does_not_block_dispatch(self):
+        # As on a sprint branch (#937), but the PRs of a patch sprint go into dev.
+        start = self.head()
+        self.git("push", "origin", f"{start}:refs/heads/fix/patch-thing-1")
+        self.git("switch", "--quiet", "dev")
+        # The refusal runs first: the dispatch that passes pushes the ticket branch.
+        cases = {"merged into the sprint branch": (SPRINT, 1), "merged into dev": ("dev", 0)}
+        for name, (base, status) in cases.items():
+            with self.subTest(case=name):
+                shutil.rmtree(self.tmp / "tool", ignore_errors=True)
+                shutil.rmtree(self.tmp / "bin", ignore_errors=True)
+                script, env = self.patch_sprint_copy(sibling="scripts/collision.py")
+                state = json.loads((self.tmp / "state.json").read_text())
+                state["pulls"] = {"fix/patch-thing-1": [pull("fix/patch-thing-1", start,
+                                                             base=base)]}
+                (self.tmp / "state.json").write_text(json.dumps(state))
+                result = self.dispatch_two(script, env)
+                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                if status:
+                    self.assertIn("overlaps #1", result.stderr)
+                    self.assertIsNone(self.remote_branch(self.PATCH_TICKET))
+                else:
+                    self.assertEqual(self.remote_branch(self.PATCH_TICKET), start)
+
+    def test_a_patch_sprint_refuses_off_dev_and_names_it(self):
+        # #1606 AC2: refused before anything changes, the fetch of dev included.
+        self.merged_into_dev()
+        script, env = self.patch_sprint_copy()
+        for where in (SPRINT, "main", "a detached HEAD"):
+            with self.subTest(checkout=where):
+                if where == "a detached HEAD":
+                    self.git("switch", "--quiet", "--detach", SPRINT)
+                else:
+                    self.git("switch", "--quiet", where)
+                before, heads = self.head(), self.remote_heads()
+                tracked = self.git("rev-parse", "refs/remotes/origin/dev")
+                result = run_script(script, ["--issue", "10", "--ticket", "2"], cwd=self.repo,
+                                    env=env)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                for text in ("patch sprint", where, "switch to dev",
+                             "nothing was synced or pushed"):
+                    self.assertIn(text, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(self.head(), before)
+                self.assertEqual(self.remote_heads(), heads)
+                self.assertEqual(self.git("rev-parse", "refs/remotes/origin/dev"), tracked)
+
+    def test_a_sprint_with_a_branch_line_still_refuses_dev(self):
+        # #1606 AC3: only a sprint without the line is dispatched from dev.
+        self.git("switch", "--quiet", "dev")
+        before, heads = self.head(), self.remote_heads()
+        script, env = self.preflight_copy()
+        result = self.dispatch_two(script, env)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("dev is not a sprint branch", result.stderr)
+        self.assertEqual(self.head(), before)
+        self.assertEqual(self.remote_heads(), heads)
 
     def test_issue_must_be_an_issue_number(self):
         for value in ("x", "0"):
