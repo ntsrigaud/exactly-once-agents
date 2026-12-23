@@ -27,6 +27,7 @@ from unittest import mock
 
 from python_fake import write_python_fake
 from script_harness import QUIET_GIT, bare_push_target
+from tiers import slow
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 LAUNCHER = REPO_ROOT / "scripts" / "agent_launch.py"
@@ -946,6 +947,9 @@ class LauncherRefusalTest(LauncherHarness):
         self.assertEqual(self.agent_log(), [])
 
 
+# The launched-role tests start real supervisors and roles: the slow tier (#1617). The tier is
+# the outer decorator, so outside it the tier is the reason on every host.
+@slow
 @unittest.skipUnless(HAS_PROC, NO_PROC)
 class LauncherProcessTest(LauncherHarness):
     """start, wait, status, and stop as real processes in a scratch repository."""
@@ -1624,6 +1628,7 @@ class UnknownLivenessTest(unittest.TestCase):
         self.assertNotIn("Cannot tell", output)
 
 
+@slow
 @unittest.skipUnless(PS, NO_PS)
 class NoProcLauncherProcessTest(LauncherHarness):
     """start, wait, status, and stop as real processes that see no /proc, as on macOS (#1123):
@@ -1756,6 +1761,7 @@ class MacOSLauncherRefusalTest(NoProcChildren, SymlinkedRoot, LauncherRefusalTes
     reached through a symlink, and no /proc in the launcher it runs (#1349)."""
 
 
+@slow
 @unittest.skipUnless(HAS_PROC, NO_PROC)
 class AgyLauncherProcessTest(AgyRuntime, LauncherProcessTest):
     """The process tests under the agy runtime."""
@@ -1776,6 +1782,7 @@ class AgyLauncherProcessTest(AgyRuntime, LauncherProcessTest):
         self.assertEqual(self.status_file(launch_id)["result"], "REVIEW DONE")
 
 
+@slow
 @unittest.skipUnless(HAS_PROC, NO_PROC)
 class GrokLauncherProcessTest(LauncherHarness):
     """What only the Grok Build runtime does, as real processes (#1389)."""
@@ -2010,6 +2017,8 @@ class IdentityCheckEverywhereTest(unittest.TestCase):
                 self.assertIn("`agent_identity_env`", path.read_text(encoding="utf-8"))
 
 
+# It loads and runs a copy of this module: the slow tier (#1617).
+@slow
 class PortabilityTest(unittest.TestCase):
     """The shipped suite skips, never fails, where a precondition is missing: a project has no
     template-only files (#886), and macOS has no /proc (#889)."""
