@@ -221,19 +221,24 @@ jobs:
       #   2. its bytes still leave on the standard output of `buildah run ... cat`, into a
       #      file on the runner: what proves them is that this file's SHA-256 is the one
       #      computed in the container. A difference fails the step with both digests,
-      #      before anything is extracted; the step never tries a copy twice;
+      #      before anything is extracted; the step never tries a copy twice. The digest
+      #      leaves on standard output too: it must be 64 hexadecimal digits, which a cut
+      #      or empty line is not, before a byte is copied (`checked_out`, the one function
+      #      through which a file leaves a working container, here and in matrix.yml);
       #   3. the run directories that hold a verdict.json must be the runs the shard was to
       #      make, which `python -m eoa.harness list` prints in the image, and the shard's
-      #      aggregate must be there. A list or a digest that standard output cut short
-      #      fails the step too: a digest must be 64 hexadecimal digits, and a shorter list
-      #      leaves run directories unexpected.
+      #      aggregate must be there. The list is written to a file in the container and
+      #      leaves it as the archive does: cut at the end of a line it would be a shorter
+      #      list of whole run ids, which names fewer missing runs than there are.
       # It is copied whatever the smoke step's outcome, since a failed run is the one to
       # read; a run directory without a verdict.json is a run the shard did not finish, no
       # result (docker/allinone.sh), and is copied and uploaded as it is. After a smoke
       # step that failed, missing runs or a missing aggregate are what the shard left out,
-      # not the copy: the step passes with a warning that names them, so its own failure
-      # always means an incomplete copy or a run the shard was not to make. When the smoke
-      # step did not start, there is nothing to copy.
+      # not the copy: the step passes with a warning that names them. So the step fails on
+      # an incomplete copy, of the archive or of the list; on a run the shard was not to
+      # make; and, after a smoke step that succeeded, on a listed run without a
+      # verdict.json or on a missing aggregate, which are then no result of the shard.
+      # When the smoke step did not start, there is nothing to copy.
       # The script is the one of matrix.yml's shard job: `env:` alone tells them apart.
       - name: Copy the smoke runs and their aggregate out of the container
         if: always() && matrix.arch == 'arm64' && steps.smoke.conclusion != 'skipped'
@@ -251,32 +256,38 @@ jobs:
           in_container() {
             sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- "$@"
           }
+          checked_out() {
+            local inside outside size
+            inside="$(in_container sha256sum "$1")"
+            inside="${inside%% *}"
+            if [[ ! "${inside}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::incomplete copy: sha256sum in the container printed no SHA-256 of $1: no byte of it is copied"
+              exit 1
+            fi
+            in_container cat "$1" > "$2"
+            outside="$(sha256sum "$2")"
+            outside="${outside%% *}"
+            size="$(( $(wc -c < "$2") ))"
+            echo "$1 in the container: sha256 ${inside}"
+            echo "${2##*/} on the runner: sha256 ${outside}, ${size} bytes"
+            if [[ "${outside}" != "${inside}" ]]; then
+              echo "::error::incomplete copy: $1 is sha256 ${inside} in the container and sha256 ${outside} on the runner, where ${size} bytes arrived: it is not used"
+              exit 1
+            fi
+          }
           archive="${RUNS_DIR%/*}/runs.tar"
+          listed="${RUNS_DIR%/*}/runs.txt"
           work="${RUNNER_TEMP}/copy"
           mkdir -p "${work}" "${DEST}"
 
           in_container tar -C "${RUNS_DIR}" -cf "${archive}" .
-          inside="$(in_container sha256sum "${archive}")"
-          inside="${inside%% *}"
-          if [[ ! "${inside}" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "::error::incomplete copy: sha256sum in the container printed no SHA-256 of ${archive}: nothing is extracted"
-            exit 1
-          fi
-          in_container cat "${archive}" > "${work}/runs.tar"
-          outside="$(sha256sum "${work}/runs.tar")"
-          outside="${outside%% *}"
-          size="$(( $(wc -c < "${work}/runs.tar") ))"
-          echo "the archive in the container: sha256 ${inside}"
-          echo "the archive on the runner:    sha256 ${outside}, ${size} bytes"
-          if [[ "${outside}" != "${inside}" ]]; then
-            echo "::error::incomplete copy: the archive is sha256 ${inside} in the container and sha256 ${outside} on the runner, where ${size} bytes arrived: nothing is extracted"
-            exit 1
-          fi
+          checked_out "${archive}" "${work}/runs.tar"
           tar -C "${DEST}" -xf "${work}/runs.tar"
           ls "${DEST}"
 
           shard="shard ${SHARD}/${SHARDS} of the matrix ${MATRIX}"
-          in_container python -m eoa.harness list "${MATRIX}" --shard "${SHARD}/${SHARDS}" --prefix "${EOA_RUN_PREFIX}" > "${work}/listed.txt"
+          in_container sh -c 'file="$1"; shift; exec "$@" > "${file}"' to-file "${listed}" python -m eoa.harness list "${MATRIX}" --shard "${SHARD}/${SHARDS}" --prefix "${EOA_RUN_PREFIX}"
+          checked_out "${listed}" "${work}/listed.txt"
           sort "${work}/listed.txt" > "${work}/expected.txt"
           for verdict in "${DEST}"/*/verdict.json; do
             run="${verdict%/verdict.json}"
