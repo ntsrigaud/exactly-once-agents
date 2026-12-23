@@ -8,5 +8,9 @@
 !tests/
 # The ADRs only: tests/integration/test_langgraph_facts.py reads ADR 0002 inside the image.
 !docs/adr/
+# The matrix file only (ticket 3.2): the harness reads /app/experiments/matrix.yaml in the image,
+# so the image fixes the matrices its results come from. Never experiments/ itself: the run
+# directories of `make matrix` are under experiments/runs/.
+!experiments/matrix.yaml
 **/__pycache__
 **/*.pyc
