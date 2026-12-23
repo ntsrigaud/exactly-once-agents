@@ -121,18 +121,31 @@ class MatrixTargets(unittest.TestCase):
 
     def test_the_default_is_the_whole_baseline_matrix(self):
         self.assertIn(" exec -T runner /app/docker/entrypoint.sh matrix baseline "
-                      "--file /dev/stdin --shard 1/1 < experiments/matrix.yaml",
+                      "--shard 1/1 || status=",
                       recipe("matrix"))
 
     def test_matrix_names_the_matrix_the_shard_and_the_prefix(self):
         self.assertIn(" exec -T runner /app/docker/entrypoint.sh matrix smoke "
-                      "--file /dev/stdin --shard 3/8 --prefix p1 < experiments/matrix.yaml",
+                      "--shard 3/8 --prefix p1 || status=",
                       recipe("matrix", "MATRIX=smoke", "SHARD=3/8", "RUN_PREFIX=p1"))
 
     def test_cell_runs_that_cell_of_the_baseline_matrix(self):
         self.assertIn(" exec -T runner /app/docker/entrypoint.sh matrix baseline "
-                      "--file /dev/stdin --shard 1/1 --cell sync/none/T4 < experiments/matrix.yaml",
+                      "--shard 1/1 --cell sync/none/T4 || status=",
                       recipe("cell", self.CELL))
+
+    def test_the_harness_reads_the_matrix_file_of_the_image(self):
+        # The image carries experiments/matrix.yaml (docker/Dockerfile.dockerignore) and
+        # `make matrix` builds it from this tree, so the harness is given no file: neither
+        # `--file` nor the checkout's file on its standard input, which could differ from the
+        # image a run's versions.json names.
+        for target in ("matrix", "cell"):
+            with self.subTest(target=target):
+                text = recipe(target, self.CELL, "RUN_PREFIX=p1")
+                self.assertNotIn("--file", text)
+                self.assertNotIn("/dev/stdin", text)
+                self.assertNotIn("EOA_MATRIX_FILE", text)
+                self.assertNotRegex(text, r"<\s*\S*matrix\.yaml")
 
     def test_the_stack_is_given_the_commit_of_the_checkout(self):
         # deploy/compose.yaml hands EOA_GIT_SHA to the runner; the harness records it in each
@@ -161,10 +174,10 @@ class MatrixTargets(unittest.TestCase):
 class MatrixFile(unittest.TestCase):
     """experiments/matrix.yaml (ticket 3.2, AC2): the cells actually run.
 
-    Checked here, on the checkout: the image's build context is an allowlist that does not hold
-    experiments/ (docker/Dockerfile.dockerignore), so the unit tests in the image, which pin the
-    file's form and the reader (tests/unit/harness/test_matrix.py), cannot read the file. The
-    harness reads it here with the standard library alone, as it does at run time."""
+    Checked here, on the checkout, against PyYAML: the harness reads the file with the standard
+    library alone, as it does at run time. The image carries the same file
+    (docker/Dockerfile.dockerignore), where tests/unit/harness/test_matrix_file.py pins it at
+    the harness's default path."""
 
     FILE = ROOT / "experiments" / "matrix.yaml"
     DURABILITIES = ("exit", "async", "sync")
