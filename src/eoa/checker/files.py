@@ -2,13 +2,18 @@
 
 The checker's command line ends with status 2 and the reason for input it cannot read, and
 keeps status 1 for a difference `compare` printed, so a damaged file must never surface as
-anything but the `ValueError` or `OSError` its `main` reports. The readers of `eoa.checker` go
-through the functions below, which turn each error of another kind into a `ValueError` naming
-the file:
+anything but the `InputError` or `OSError` its `main` reports as such. `InputError` is the
+`ValueError` of a file that cannot be read or judged: every reader of `eoa.checker` raises it,
+and nothing else does, so `main` tells it from a `ValueError` of the checker's own logic, which
+is a defect and never a finding about a file (status 70). The readers go through the functions
+below, which turn each error of another kind into an `InputError` naming the file:
 
 - bytes that are not UTF-8 (`UnicodeDecodeError` carries no file name);
 - text that is not JSON, including JSON nested deeper than the decoder recurses
-  (`RecursionError`, which is not a `ValueError`);
+  (`RecursionError`, which is not a `ValueError`). A value nested just under that depth
+  parses, and its `repr` may then recurse deeper than the parse did: the readers that hand a
+  parsed value to `contract` catch that `RecursionError` too (`verdict.read_config`,
+  `aggregate.read_run`), and the others show a value no deeper in the stack than they parsed it;
 - text the csv module refuses, such as a field over its size limit (`csv.Error`, which is not
   a `ValueError`), and a row with a value too few or too many, which `csv.DictReader` would
   pass on as `None` values or under a `None` key.
@@ -30,9 +35,18 @@ from typing import Any
 # A row of a CSV file: the line it ends on, and its value under each column of the header.
 Row = tuple[int, dict[str, str]]
 
-# A decimal integer as `str(int)` writes one from 0 to 10**18 - 1, the range a BIGSERIAL id and
-# a count of runs both fit in: ASCII digits, no sign, no space, no underscore, no leading zero.
+# A decimal integer as `str(int)` writes one from 0 to 10**18 - 1: ASCII digits, at most 18 of
+# them, no sign, no space, no underscore, no leading zero. The bound is the checker's own (ADR
+# 0008), not the column's: a BIGSERIAL id goes up to 2**63 - 1, which has 19 digits, so the ids
+# from 10**18 on are refused. No run reaches them: a serial starts at 1 and counts by one.
 _DECIMAL = re.compile(r"0|[1-9][0-9]{0,17}")
+
+
+class InputError(ValueError):
+    """A file the checker cannot read or judge; its message names the file and what is wrong.
+
+    It is a `ValueError`, so a caller of the readers that catches `ValueError` still catches it.
+    """
 
 
 def read_text(path: Path) -> str:
@@ -40,7 +54,7 @@ def read_text(path: Path) -> str:
     try:
         return path.read_bytes().decode("utf-8")
     except UnicodeDecodeError as error:
-        raise ValueError(f"{path} is not UTF-8 text: {error}") from error
+        raise InputError(f"{path} is not UTF-8 text: {error}") from error
 
 
 def parse_json(path: Path, text: str, where: str = "") -> Any:
@@ -48,14 +62,14 @@ def parse_json(path: Path, text: str, where: str = "") -> Any:
     try:
         return json.loads(text)
     except (ValueError, RecursionError) as error:
-        raise ValueError(f"{path}{where} is not JSON: {error}") from error
+        raise InputError(f"{path}{where} is not JSON: {error}") from error
 
 
 def read_object(path: Path, what: str) -> dict[str, Any]:
     """The one JSON object the file `path` holds; `what` names it in the error."""
     data = parse_json(path, read_text(path))
     if not isinstance(data, dict):
-        raise ValueError(f"{path} must hold one JSON object, {what}")
+        raise InputError(f"{path} must hold one JSON object, {what}")
     return data
 
 
@@ -71,18 +85,18 @@ def read_table(path: Path) -> tuple[tuple[str, ...], list[Row]]:
         header = tuple(next(reader, ()))
         twice = sorted({name for name in header if header.count(name) > 1})
         if twice:
-            raise ValueError(f"{path} names the column {', '.join(twice)} twice in its header")
+            raise InputError(f"{path} names the column {', '.join(twice)} twice in its header")
         for values in reader:
             if not values:
                 continue
             if len(values) != len(header):
-                raise ValueError(
+                raise InputError(
                     f"{path} line {reader.line_num} ({','.join(values)}) holds {len(values)}"
                     f" values, not one for each of the {len(header)} columns"
                 )
             rows.append((reader.line_num, dict(zip(header, values, strict=True))))
     except csv.Error as error:
-        raise ValueError(f"{path} is not CSV: {error}") from error
+        raise InputError(f"{path} is not CSV: {error}") from error
     return header, rows
 
 
