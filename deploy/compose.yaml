@@ -157,7 +157,9 @@ services:
       EOA_GIT_SHA: ${EOA_GIT_SHA:-}
       # The id of the image this stack runs (the Makefile reads it from the built image when
       # the stack starts): the harness records it as image_id in each run's versions.json and
-      # refuses to run without it, as without the commit. Empty when unset.
+      # refuses to run without it, as without the commit. Empty when unset. Once the stack is
+      # up the Makefile compares it with the image of every container, and runs nothing on a
+      # stack that differs (IT_SAME_IMAGE).
       EOA_IMAGE_ID: ${EOA_IMAGE_ID:-}
     tmpfs:
       - /tmp:size=128m,mode=1777
