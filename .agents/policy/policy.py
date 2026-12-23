@@ -12,7 +12,10 @@ Decision actions:
 Projects extend it in .agents/policy/project_policy.py (template ADR 0009), which the
 installer never creates or overwrites: `RULES` adds deny or ask rules, and
 `exempt(rule_id, segment, config)` exempts a command from one of the EXEMPTABLE infrastructure
-rules. The human-in-the-loop gates and the repository rules cannot be exempted.
+rules. The human-in-the-loop gates and the repository rules cannot be exempted. The segment
+leaves out the program's global options (`docker -H x`, `git -C z`): a rule's `globals` field
+matches them, an `exempt` that declares a `globals` parameter receives them, and one that does
+not is not called for a command that carries any (#1626).
 
 An adapter that knows which agent runs the command passes it as `agent`. Agents listed in
 config["read_only_agents"] (default: the reviewer) may run only the command lines of the
@@ -39,6 +42,7 @@ import builtins
 import collections.abc
 import functools
 import importlib.util
+import inspect
 import itertools
 import json
 import operator
@@ -293,6 +297,14 @@ _GLOBAL_VALUE_OPTIONS = {
     "docker": {"-H", "--host", "-c", "--context", "--config", "-l", "--log-level",
                "--tlscacert", "--tlscert", "--tlskey"},
 }
+# docker's global short options (`docker --help`, docker CLI cli/flags/options.go): those that
+# take no value and those that take one. docker reads them with pflag (#1686), which clusters
+# short options (`-DH tcp://x`) and takes a value as the next word, attached (`-Htcp://x`,
+# `-DHtcp://x`), or after `=` (`-H=tcp://x`, `-D=true`); see _docker_option_words.
+_DOCKER_SHORT_FLAGS = frozenset("Dvh")
+_DOCKER_SHORT_VALUES = frozenset("Hcl")
+# docker's level of _GATED_SUBCOMMANDS, which _gated_unread_word knows by identity.
+_DOCKER_GLOBAL_VALUES = frozenset(_GLOBAL_VALUE_OPTIONS["docker"])
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _NAME_CHAR = re.compile(r"[A-Za-z0-9_]\Z")
 # Programs that set the variables named before their command: env and sudo take every word
@@ -339,7 +351,19 @@ class Rule:
     command the policy reads from a string (`sh -c`, `eval`, a heredoc or here-string fed to
     a shell) or runs as a runner's command (`xargs`, `find -exec`) also has the assignments of
     the command that runs it, before its own. Without it, a rule matches as before.
-    For example, in `.agents/policy/project_policy.py`:
+
+    `globals`, a regex or None, is also for a project's RULES (#1626): the rule then applies
+    only when the command carries global options of its program, the words the segment
+    leaves out between the program and its subcommand (`docker -H x`, `docker --context y`,
+    `docker --config d`, `git -C z`; see _global_words), and the regex finds a match
+    (re.search) in their text, quoted as the segment is (`-H tcp://10.0.0.5:2375`). Without
+    it, a rule matches as before. A deny rule for `\\Adocker(?=\\s|\\Z)` with
+    `globals=r"\\S"` keeps docker on the local daemon: it refuses every global option,
+    `--debug` included. A regex that lists the options misses forms docker also takes, an
+    attached value (`-Htcp://x`, `-cprod`) and a cluster (`-DH x`); refuse every option you
+    have not checked, as an `exempt` does (setup Section 8).
+
+    For example, a rule on assignments, in `.agents/policy/project_policy.py`:
 
         from policy import Rule
         # A listed name, or one not written out (`G${x}OFLAGS=`, `$(cmd)=`, xargs's `{}=`).
@@ -359,6 +383,7 @@ class Rule:
     reason: str
     id: str = ""
     assignments: object = None
+    globals: object = None
 
 
 def _assignment_end(word):
@@ -410,7 +435,8 @@ class _Command:
     """One simple command the policy judges.
 
     `words` are its program and arguments, global options kept (a tuple, or a _Words view);
-    `segment` the normalized text rules match, global options removed; `workdir` the directory
+    `segment` the normalized text rules match, global options removed (`globals` gives them,
+    #1626); `workdir` the directory
     named by `git -C`, if any; `prefix` the assignments and wrappers stripped before the
     program; `raw` the simple command as typed, quotes kept; `heredocs`, with `mark`, each
     heredoc body as the shell feeds it, or None; `hidden` the wrapper whose command the policy
@@ -440,6 +466,11 @@ class _Command:
     @property
     def raw(self):
         return str(self._raw)
+
+    @property
+    def globals(self):
+        """The global options `segment` leaves out, as written (see _global_words, #1626)."""
+        return _global_words(self.words)
 
     @property
     def requoted(self):
@@ -511,13 +542,14 @@ _RUN_OPTION = (r"(?:--(?:cap-add|cap-drop|entrypoint|env|env-from-file|label|nam
 _RUN_WITHOUT_DEPS = rf"run(?!(?:\s+{_RUN_OPTION})*\s+--no-deps(?:\s|$))"
 
 SHARED_RULES = (
-    # Global options (`-f x.yml`, `-p name`, `--profile gpu`, `--file=x.yml`) may precede the subcommand.
+    # Global options (`-f x.yml`, `-p name`, `--profile gpu`, `--file=x.yml`) may precede the subcommand,
+    # with a value attached as pflag takes it (`-fx.yml`, `-f/srv/x.yml`, `-pproj`, #1686).
     # Every verb that creates, starts, recreates, suspends, or removes a service (#611), and
     # the two that do it as a side effect (#625): `watch` (a rebuild action rebuilds and
     # recreates the service) and `run` without its own `--no-deps` option (it starts the stopped
     # services the one it runs depends on; a `--no-deps` after the service name is the command's
     # argument). `run --no-deps` and the read verbs stay allowed.
-    Rule("deny", r"^(docker-compose|docker compose)(\s+-{1,2}[\w-]+(=\S+|\s+[^-\s]\S*)?)*\s+(down|stop|restart|build|kill|rm|up|create|start|pause|unpause|scale|watch|" + _RUN_WITHOUT_DEPS + r")(\s|$)",
+    Rule("deny", r"^(docker-compose|docker compose)(\s+-\S+(\s+[^-\s]\S*)?)*\s+(down|stop|restart|build|kill|rm|up|create|start|pause|unpause|scale|watch|" + _RUN_WITHOUT_DEPS + r")(\s|$)",
          "Destructive docker compose operations must be run manually by the user (AGENTS.md: Shared Infrastructure).",
          "compose-lifecycle"),
     # `docker container <verb>` is `docker <verb>`; a start, pause, or restart policy change
@@ -1012,21 +1044,50 @@ def _project_rules(project):
     for rule in rules:
         if not isinstance(rule, Rule) or rule.action not in ("deny", "ask"):
             raise ValueError(f"project_policy RULES may only deny or ask: {rule!r}")
-        if rule.assignments is not None:
-            if not isinstance(rule.assignments, str):
-                raise ValueError(f"project_policy rule assignments must be a regex: {rule!r}")
+        for field in ("assignments", "globals"):
+            value = getattr(rule, field)
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                raise ValueError(f"project_policy rule {field} must be a regex: {rule!r}")
             try:
-                re.compile(rule.assignments)
+                re.compile(value)
             except re.error as exc:
-                raise ValueError(f"project_policy rule assignments: {exc}: {rule!r}") from exc
+                raise ValueError(f"project_policy rule {field}: {exc}: {rule!r}") from exc
     return rules
 
 
 def _assigns(rule, command):
     """True when `rule` has no `assignments` field, or it matches one of the leading
-    assignments of `command` (template ADR 0048)."""
+    assignments of `command` (template ADR 0048), and when it has no `globals` field, or the
+    command carries global options whose text it matches (#1626)."""
+    if rule.globals is not None:
+        found = command.globals
+        if not found or not re.search(rule.globals, _joined(found)):
+            return False
     return rule.assignments is None or any(
         re.search(rule.assignments, word) for word in command.assignments)
+
+
+def _declares_globals(exempt):
+    """True when the project's `exempt` takes a `globals` argument by keyword: a parameter of
+    that name, or `**kwargs` (#1626). A callable whose signature cannot be read takes none."""
+    try:
+        parameters = inspect.signature(exempt).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.kind is p.VAR_KEYWORD or (p.name == "globals" and p.kind in (
+        p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)) for p in parameters)
+
+
+def _exempts(exempt, declared, rule_id, command, config):
+    """Whether the project's `exempt` clears `command` from the rule `rule_id`. An `exempt`
+    that declares `globals` (_declares_globals) receives the command's global options; one
+    that does not is not asked about a command that carries any, which it cannot see, so the
+    rule's decision stands (#1626)."""
+    if declared:
+        return exempt(rule_id, command.segment, config, globals=command.globals)
+    return not command.globals and exempt(rule_id, command.segment, config)
 
 
 def load_config(path=CONFIG_FILE):
@@ -1563,6 +1624,7 @@ def _evaluate(command, config, extra_rules, is_directory, project, agent, read_f
     if project is _DEFAULT:
         project = load_project_policy()
     exempt = getattr(project, "exempt", None)
+    declared = exempt is not None and _declares_globals(exempt)
     commands = _line_commands(command)
     decision = Decision("allow")
 
@@ -1722,6 +1784,12 @@ def _evaluate(command, config, extra_rules, is_directory, project, agent, read_f
         decision = _stricter(decision, Decision("deny", (
             "The policy cannot expand the braces of this command (too many words, or nested "
             "too deep), so it cannot see what runs; write the words out (template ADR 0014).")))
+    # A docker short-option group the policy cannot read may hide the subcommand: every
+    # caller is denied, before the rules so the reason names the group (#1686).
+    group = _docker_unknown_option(commands)
+    if group is not None:
+        decision = _stricter(decision, Decision("deny", _DOCKER_UNKNOWN_OPTION_REASON.format(
+            group)))
 
     # Each segment is written out once for all the rules, and not kept: a chain's segments
     # share their words, not their text (#375). The matches are then judged rule by rule,
@@ -1742,20 +1810,20 @@ def _evaluate(command, config, extra_rules, is_directory, project, agent, read_f
                     and _assigns(rule, c)):
                 found.append(c)
     if ("$(" in command or "`" in command) and any(
-            rule.assignments is not None for rule in rules):
-        # A substitution reads as empty in an assignment (`env $(printf G)OFLAGS=x`); the
-        # marked parse keeps a `$` in its place, so a rule on names the shell builds sees it
-        # (template ADR 0048).
+            rule.assignments is not None or rule.globals is not None for rule in rules):
+        # A substitution reads as empty in an assignment (`env $(printf G)OFLAGS=x`) or a
+        # global option (`docker -H $(cat h) ps`); the marked parse keeps a `$` in its place,
+        # so a rule on names or values the shell builds sees it (template ADR 0048, #1626).
         for c in _line_commands(command, mark=True):
             seg = c.segment
             for found, rule in zip(matched, rules):
-                if (rule.assignments is not None and re.search(rule.pattern, seg)
-                        and _assigns(rule, c)):
+                if ((rule.assignments is not None or rule.globals is not None)
+                        and re.search(rule.pattern, seg) and _assigns(rule, c)):
                     found.append(c)
     for found, rule in zip(matched, rules):
         for c in found:
             if (rule.id in EXEMPTABLE and exempt is not None
-                    and exempt(rule.id, c.segment, config)):
+                    and _exempts(exempt, declared, rule.id, c, config)):
                 continue
             if rule in _TAG_LIST_RULES and _git_tag_list(c.words):
                 continue
@@ -1788,9 +1856,16 @@ def _evaluate(command, config, extra_rules, is_directory, project, agent, read_f
     marked = (_line_commands(command, mark=True) if agent is not None or any(
         c.words and (c.words[0] == "git" or c.words[0] in _GATED_SUBCOMMANDS) for c in commands)
         else ())
-    git_dir_write = _launch_git_dir_writes(command, marked) if agent is not None else None
+    coder = {}
+    git_dir_write = (_launch_git_dir_writes(command, marked, coder) if agent is not None
+                     else None)
     if git_dir_write:
-        decision = _stricter(decision, Decision("deny", _git_dir_write_reason(git_dir_write)))
+        reason = _git_dir_write_reason(git_dir_write, command, coder.get("program"))
+        # A code deny that names a stated form is left out of the second judgement, as the
+        # unread python write is, unless that write is on the line too: then the line has
+        # two objections and the note drops (#1629).
+        if posts or launch_start == "python" or not names_form(reason):
+            decision = _stricter(decision, Decision("deny", reason))
     if agent is not None and decision.action != "deny":
         protected_target = _agent_destination_shell_write(command, commands, cwd=cwd)
         if protected_target:
@@ -3406,19 +3481,76 @@ def _strip_globals(tokens):
     An option git's table (_GIT_GLOBAL_OPTIONS) does not know is dropped as a flag here, so a
     rule still judges the words after it; _evaluate also judges the reading where it takes the
     next word as its value (_git_value_reading), and asks the main session or denies a
-    subagent for it (_git_unknown_option, #990)."""
+    subagent for it (_git_unknown_option, #990). docker's options are read as pflag reads them,
+    clusters and attached values included (_docker_option_words, #1686)."""
     takes_value = _GLOBAL_VALUE_OPTIONS.get(tokens[0])
     if takes_value is None:
         return tokens, None
     workdir, i = None, 1
     while i < len(tokens) and tokens[i].startswith("-") and tokens[i] != "-":
-        if tokens[i] in takes_value:
+        if tokens[0] == "docker":
+            # A short group docker does not know counts as a flag here; _evaluate denies it
+            # (_docker_unknown_option).
+            i += _docker_option_words(tokens[i]) or 1
+        elif tokens[i] in takes_value:
             if tokens[0] == "git" and tokens[i] == "-C" and i + 1 < len(tokens):
                 workdir = os.path.join(workdir or "", tokens[i + 1])
             i += 2
         else:
             i += 1  # a flag, `--opt=value`, or `-Rowner/repo`
     return [tokens[0]] + tokens[i:], workdir
+
+
+def _global_words(words):
+    """The global options of the program `words` runs (global options kept), as the shell
+    makes the words: those _strip_globals drops between the program and its subcommand, a
+    tuple, empty when there are none. `gh` has none here: its segment keeps `-R` and `--repo`
+    (#1626)."""
+    words = list(words)
+    if not words or words[0] == "gh" or words[0] not in _GLOBAL_VALUE_OPTIONS:
+        return ()
+    return tuple(words[1:len(words) - len(_strip_globals(words)[0]) + 1])
+
+
+def _docker_option_words(word):
+    """How many words the docker global option `word` takes, as pflag reads it (#1686): 2 when
+    its value is the next word (`-H`, `--host`, `-DH`), 1 for a flag, a long option with `=`, or
+    a short group whose value is attached (`-Htcp://x`, `-DHtcp://x`, `-H=x`, `-D=true`). None
+    for a short group holding a letter that is none of docker's global short options
+    (_DOCKER_SHORT_FLAGS, _DOCKER_SHORT_VALUES): the policy cannot tell where its value ends."""
+    if word.startswith("--"):
+        return 2 if word in _GLOBAL_VALUE_OPTIONS["docker"] else 1
+    for k, letter in enumerate(word[1:], start=1):
+        if letter in _DOCKER_SHORT_VALUES:
+            return 1 if k + 1 < len(word) else 2
+        if letter not in _DOCKER_SHORT_FLAGS:
+            return None
+        if word[k + 1:k + 2] == "=":
+            return 1
+    return 1
+
+
+_DOCKER_UNKNOWN_OPTION_REASON = (
+    "The policy cannot read the docker global option group {} before the subcommand: it holds "
+    "a letter that is none of docker's global short options (-D, -v, -h, -H, -c, -l), so the "
+    "policy cannot tell where its value ends and which word is the subcommand; write docker's "
+    "options out (#1686).")
+
+
+def _docker_unknown_option(commands):
+    """The first short-option group before the subcommand of a docker command among
+    `commands` that _docker_option_words cannot read, or None (#1686)."""
+    for c in commands:
+        words = c.words
+        if not words or words[0] != "docker":
+            continue
+        i, n = 1, len(words)
+        while i < n and words[i].startswith("-") and words[i] != "-":
+            step = _docker_option_words(words[i])
+            if step is None:
+                return words[i]
+            i += step
+    return None
 
 
 _GIT_UNKNOWN_OPTION_REASON = (
@@ -5463,6 +5595,26 @@ _GIT_DIR_WRITE_KINDS = {
 _AGENT_GIT_DIR_WRITE_REASON = (
     "This line may write into the git directory through {}; change ordinary files with the "
     "Edit and Write tools, not the shell (template ADR 0063).")
+# A deny of kind "code" also names the word that made the line name the git directory
+# (`_launch_git_dir_code_word`, #1629): "(the word `.git/`)". Inline python that spells the
+# word out, on a line that does not change into the git directory, names a stated form: the
+# program rewritten as one the policy reads as a read (`_launch_python_read_literals`), which
+# the policy judges again when it runs, so the form opens no route a write could take. A
+# script file run by its path is no form: the policy does not read it, so it would hide a
+# real write. Other code names no form, and says why.
+_GIT_DIR_CODE_WORD = " (the word `{}`{})"
+_GIT_DIR_CODE_FORM = (
+    " The form to use instead: the same inline python rewritten so that it writes no file and "
+    "imports only {modules}, with every path a literal and the git directory named only in "
+    "a literal it reads (`open(path)` or `open(path, 'r')`, `Path(path).read_text()` or "
+    "`read_bytes()`, or a string an `in`, `==`, or `!=` test compares), run once. "
+    + STATED_FORM_NOTE)
+_GIT_DIR_CODE_BUILT = (
+    " No form exists for it: code that builds the git directory's name from pieces hides "
+    "the path it opens, so the policy cannot tell a read there from a write (#1203).")
+_GIT_DIR_CODE_UNREAD = (
+    " No form exists for it: the policy tells a read of the git directory from a write only "
+    "in inline python on a line that does not change into the git directory (#1629).")
 # The writes the launch rule denies because git may run what they write, which may start a
 # role (#942): they need not name the launcher either, so each is denied with what it writes
 # and the allowed route, and only a line that names, starts or copies the launcher keeps
@@ -5491,11 +5643,27 @@ _AGENT_PYTHON_UNREAD_WRITE_REASON = (
     f"template ADR 0068). {STATED_FORM_NOTE}")
 
 
-def _git_dir_write_reason(kind):
-    """The deny reason for a git-directory write of `kind`, from `_launch_git_dir_writes`."""
+def _git_dir_write_reason(kind, command=None, program=None):
+    """The deny reason for a git-directory write of `kind`, from `_launch_git_dir_writes`. For
+    kind "code" on the line `command`, it names the word that made the line name the git
+    directory, and the stated form or why none exists (#1629): only inline python
+    (`program`, the name `_launch_git_dir_writes` sets for it) that spells the word out
+    names the form."""
     if kind in _GIT_PROGRAM_WRITE_KINDS:
         return _AGENT_GIT_PROGRAM_WRITE_REASON.format(_GIT_PROGRAM_WRITE_KINDS[kind])
-    return _AGENT_GIT_DIR_WRITE_REASON.format(_GIT_DIR_WRITE_KINDS[kind])
+    what = _GIT_DIR_WRITE_KINDS[kind]
+    found = _launch_git_dir_code_word(command) if kind == "code" and command else None
+    if found is None:
+        return _AGENT_GIT_DIR_WRITE_REASON.format(what)
+    word, built = found
+    if built:
+        after = _GIT_DIR_CODE_BUILT
+    elif program and _LAUNCH_PYTHON.fullmatch(program):
+        after = _GIT_DIR_CODE_FORM.format(modules=", ".join(sorted(_LAUNCH_INERT_MODULES)))
+    else:
+        after = _GIT_DIR_CODE_UNREAD
+    return (_AGENT_GIT_DIR_WRITE_REASON.format(what + _GIT_DIR_CODE_WORD.format(word, built))
+            + after)
 
 
 def _launch_start_reason(kind):
@@ -7582,7 +7750,7 @@ _COMPOSE_LEVEL = (frozenset({
     "-f", "--file", "-p", "--project-name", "--profile", "--env-file", "--project-directory",
     "--ansi", "--parallel", "--progress"}), {})
 _GATED_SUBCOMMANDS = {
-    "docker": (frozenset(_GLOBAL_VALUE_OPTIONS["docker"]), {
+    "docker": (_DOCKER_GLOBAL_VALUES, {
         "compose": _COMPOSE_LEVEL, **{group: (frozenset(), {}) for group in (
             "builder", "buildx", "checkpoint", "config", "container", "context", "image",
             "manifest", "network", "node", "plugin", "secret", "service", "stack", "swarm",
@@ -7634,7 +7802,13 @@ def _gated_unread_word(c, level):
             if (option and _GIT_EXPANDED_SUBCOMMAND.search(word.partition("=")[0])
                     or _GIT_SPLIT_VALUE.search(shapes[operands.at[k]])):
                 return _shown_word(word)
-            takes_value = _make_value_option(word) if make else word in values
+            if make:
+                takes_value = _make_value_option(word)
+            elif values is _DOCKER_GLOBAL_VALUES:
+                # docker's own options, clusters and attached values included (#1686).
+                takes_value = _docker_option_words(word) == 2
+            else:
+                takes_value = word in values
             if takes_value and operands.has(k + 1):
                 if _GIT_SPLIT_VALUE.search(shapes[operands.at[k + 1]]):
                     return _shown_word(operands[k + 1])
@@ -7895,7 +8069,7 @@ class _LaunchLine:
         return kind is not None and self.mention
 
 
-def _launch_git_dir_writes(command, marked=None):
+def _launch_git_dir_writes(command, marked=None, coder=None):
     """Whether a line writes into the git directory, by any spelling the policy can see (#942,
     review of PR #986).
 
@@ -7914,7 +8088,9 @@ def _launch_git_dir_writes(command, marked=None):
     code that may write there (#1203).
 
     Returns the kind of write seen, a key of `_GIT_DIR_WRITE_KINDS` or "init" for a `git
-    init` (`_git_dir_write_reason`), or None for no write (#1286)."""
+    init` (`_git_dir_write_reason`), or None for no write (#1286). A dict given as `coder`
+    gets, for kind "code" from a program that spells the git directory, the program's name
+    under "program", which the reason reads to state its form (#1629)."""
     if marked is None:
         marked = _line_commands(command, mark=True)
     marked = _launch_coprocs(marked)
@@ -8021,6 +8197,8 @@ def _launch_git_dir_writes(command, marked=None):
                 and (_launch_inert_interpreter(c) or c.raw in inert_programs())):
             code = False
         if code and (_LAUNCH_GIT_DIR_CODE.search(command) or _launch_git_dir_glob(command)):
+            if coder is not None:
+                coder["program"] = None if in_git else name
             return "code"
     return None
 
@@ -8045,6 +8223,30 @@ def _launch_git_dir_glob(code):
     a glob character and matches `.git` (`_launch_glob_names`)."""
     return any(_LAUNCH_GLOB_CHARS.search(word) and _launch_glob_names(word, ".git")
                for word in re.findall(r"[^\s'\"/,();=+%]+", code))
+
+
+# The rest of the path word after the git directory's name, to the next quote, space,
+# separator, or bracket, for the word a code deny names (#1629).
+_LAUNCH_GIT_DIR_CODE_REST = re.compile(r"[^\s'\"`\\;,()\[\]{}<>|&$]*")
+
+
+def _launch_git_dir_code_word(command):
+    """The word that made a line of inline code name the git directory, as `_launch_git_dir_
+    writes` reads it for kind "code" (#1629), and how the code builds it, or None: `.git`
+    with ", joined from string literals" for literals that join into it (#1203), the
+    spelled word with the rest of its path (`.git/`, `--git-dir`) and "", or a glob word
+    that may match it with ", a glob that may match `.git`". The word is cut at 80
+    characters."""
+    if _launch_joined_git_dir(command):
+        return ".git", ", joined from string literals"
+    match = _LAUNCH_GIT_DIR_CODE.search(command)
+    if match:
+        word = match.group() + _LAUNCH_GIT_DIR_CODE_REST.match(command, match.end()).group()
+        return word[:80], ""
+    for word in re.findall(r"[^\s'\"/,();=+%]+", command):
+        if _LAUNCH_GLOB_CHARS.search(word) and _launch_glob_names(word, ".git"):
+            return word[:80], ", a glob that may match `.git`"
+    return None
 
 
 # A python program read from a quoted heredoc whose strings are data (#1036): it imports only
@@ -8104,8 +8306,9 @@ def _launch_inert_python(code):
     `_LAUNCH_INERT_ATTRIBUTES` (a name imported from a module counts as an attribute). It
     binds no builtin's name and no dunder, so a name read before its binding cannot reach
     the builtin (`f = open; open = 1`). No string of it is the launcher's path by itself (a
-    file it could copy, `open('scripts/agent_launch.py')`), names the git directory, a git or
-    gh configuration file, or the hooks key. A coding declaration (`# coding: utf-7`) keeps
+    file it could copy, `open('scripts/agent_launch.py')`), names a git or gh configuration
+    file or the hooks key, or names the git directory outside a literal it only reads
+    (`_launch_python_read_literals`, #1629). A coding declaration (`# coding: utf-7`) keeps
     it out: python would decode the program otherwise than the check reads it.
 
     Every path it opens is a literal those checks read (review of PR #1101): each name or
@@ -8121,7 +8324,7 @@ def _launch_inert_python(code):
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return False
     calls = {id(node.func): node for node in ast.walk(tree) if isinstance(node, ast.Call)}
-    reads = {id(node.args[0]) for node in calls.values() if _launch_python_read_open(node)}
+    reads = _launch_python_read_literals(tree, calls)
     bound, loads = set(), []
     for node in ast.walk(tree):
         if isinstance(node, ast.Div):
@@ -8155,8 +8358,9 @@ def _launch_inert_python(code):
             value = node.value
             if isinstance(value, bytes):
                 value = value.decode("latin-1")
-            # The git directory may be named only as the file a read-only `open` reads
-            # (#1204): reading `.git/agents/` writes nothing there.
+            # The git directory may be named only where a literal is read
+            # (`_launch_python_read_literals`, #1204, #1629): reading `.git/agents/` writes
+            # nothing there.
             if isinstance(value, str) and (
                     _LAUNCH_NAME.search(value) and not re.search(r"\s", value.strip())
                     or any(_LAUNCH_INERT_CONFIG.search(form)
@@ -8172,6 +8376,42 @@ def _launch_inert_python(code):
     if any(name in _LAUNCH_PYTHON_BUILTINS or name.startswith("__") for name in bound):
         return False
     return all(name in bound or name in _LAUNCH_INERT_BUILTINS for name in loads)
+
+
+# The pathlib methods that only read the file of a path (#1629), and the comparisons whose
+# operands only meet in a bool (`in`, `not in`, `==`, `!=`).
+_LAUNCH_PY_PATH_READS = frozenset({"read_text", "read_bytes"})
+_LAUNCH_PY_READ_COMPARES = (ast.In, ast.NotIn, ast.Eq, ast.NotEq)
+
+
+def _launch_python_read_literals(tree, calls):
+    """The ids of the literals a python program only reads (#1204, #1629), which may name
+    the git directory in an inert program (`_launch_inert_python`): the path a read-only
+    `open` reads (`_launch_python_read_open`), the one literal of a `Path` or `PurePath` call
+    (by name or as `pathlib.Path`) whose result is at once the receiver of a called
+    `read_text` or `read_bytes`, and an operand of a comparison that holds only `in`, `not
+    in`, `==`, or `!=`, whose value goes no further than the bool it yields. A literal in any
+    other place, a path kept in a name, and a path call with a keyword or a second argument
+    stay out, so every path an inert program may write is still a literal the check
+    reads."""
+    reads = {id(node.args[0]) for node in calls.values() if _launch_python_read_open(node)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare) and all(
+                isinstance(op, _LAUNCH_PY_READ_COMPARES) for op in node.ops):
+            reads.update(id(operand) for operand in [node.left, *node.comparators]
+                         if isinstance(operand, ast.Constant))
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in _LAUNCH_PY_PATH_READS
+                and isinstance(node.func.value, ast.Call)):
+            path = node.func.value
+            name = (path.func.id if isinstance(path.func, ast.Name)
+                    else path.func.attr if isinstance(path.func, ast.Attribute)
+                    and isinstance(path.func.value, ast.Name)
+                    and path.func.value.id == "pathlib" else None)
+            if (name in ("Path", "PurePath") and len(path.args) == 1 and not path.keywords
+                    and isinstance(path.args[0], ast.Constant)):
+                reads.add(id(path.args[0]))
+    return reads
 
 
 def _launch_python_read_open(call):
