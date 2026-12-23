@@ -19,7 +19,9 @@
 #                       stack and write its aggregate beside its run directories: the harness,
 #                       `python -m eoa.harness matrix` (ticket 3.2). Needs EOA_GIT_SHA, the
 #                       commit of the image, and the stack's addresses (`make matrix` in the
-#                       Compose runner, `allinone matrix` beside the stack's processes). Ends
+#                       Compose runner, `allinone matrix` beside the stack's processes). The
+#                       matrix file is the image's, /app/experiments/matrix.yaml, unless
+#                       --file or EOA_MATRIX_FILE names another; each run records which. Ends
 #                       with 1 when a run is off its cell's expectation, with 2 on an error
 #   versions            print /etc/eoa/versions.json
 #   check               ruff on src and tests, its format check on them (a file ruff would
