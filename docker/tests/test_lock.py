@@ -24,6 +24,55 @@ PINS = {
 RELEASED_HEADING = re.compile(r"^## \[(\d+\.\d+\.\d+)\] - \d{4}-\d{2}-\d{2}$", re.MULTILINE)
 
 
+def newest_release(changelog):
+    """The version of the newest released heading of `changelog`, the text of CHANGELOG.md."""
+    released = RELEASED_HEADING.search(changelog)
+    if released is None:
+        raise AssertionError("CHANGELOG.md has no released heading `## [X.Y.Z] - YYYY-MM-DD`")
+    return released.group(1)
+
+
+class NewestRelease(unittest.TestCase):
+    """What `newest_release` reads, on texts of its own: the committed file holds no such case."""
+
+    OLDER = "## [Unreleased]\n\n### Added\n\n- One line\n\n{heading}\n\n## [0.1.0] - 2026-12-23\n"
+
+    def test_the_first_released_heading_is_the_newest_release(self):
+        changelog = self.OLDER.format(heading="## [0.2.0] - 2026-12-30")
+        self.assertEqual(newest_release(changelog), "0.2.0")
+
+    def test_unreleased_alone_is_no_release(self):
+        with self.assertRaisesRegex(AssertionError, "no released heading"):
+            newest_release("## [Unreleased]\n\n### Added\n")
+
+    def test_a_version_heading_the_pattern_does_not_read_fails(self):
+        # A newer heading in another form was skipped in silence, and the older release was
+        # compared in its place (#96): no date, a pre-release, a trailing space, a `v`, no dash,
+        # an indent, a second `[Unreleased]` in another case.
+        unread = (
+            "## [0.2.0]",
+            "## [0.2.0-rc.1] - 2026-12-30",
+            "## [0.2.0] - 2026-12-30 ",
+            "## [v0.2.0] - 2026-12-30",
+            "## [0.2.0] 2026-12-30",
+            "## [0.2] - 2026-12-30",
+            "## [0.2.0] - 2026-12-3",
+            " ## [0.2.0] - 2026-12-30",
+            "##  [0.2.0] - 2026-12-30",
+            "## [unreleased]",
+        )
+        for heading in unread:
+            with self.subTest(heading=heading):
+                with self.assertRaises(AssertionError) as raised:
+                    newest_release(self.OLDER.format(heading=heading))
+                self.assertIn(repr(heading), str(raised.exception))
+
+    def test_a_heading_of_another_level_or_without_a_bracket_is_no_version_heading(self):
+        for heading in ("### [0.2.0]", "## Notes", "# [0.2.0]", "Text with ## [0.2.0] inside"):
+            with self.subTest(heading=heading):
+                self.assertEqual(newest_release(self.OLDER.format(heading=heading)), "0.1.0")
+
+
 class LockPins(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -72,15 +121,11 @@ class LockPins(unittest.TestCase):
         # uv.lock, and the newest released heading of CHANGELOG.md, which the Release Publishing
         # workflow tags (ticket 3c.2, AC1). `## [Unreleased]` is no released heading.
         changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-        released = RELEASED_HEADING.search(changelog)
-        self.assertIsNotNone(
-            released, "CHANGELOG.md has no released heading `## [X.Y.Z] - YYYY-MM-DD`"
-        )
         name = self.project["project"]["name"]
         versions = {
             "pyproject.toml": self.project["project"]["version"],
             "uv.lock": self.locked.get(name),
-            "CHANGELOG.md": released.group(1),
+            "CHANGELOG.md": newest_release(changelog),
         }
         expected = versions["pyproject.toml"]
         self.assertEqual(
