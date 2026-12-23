@@ -9,12 +9,14 @@ one, under either launcher.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 from harness_fakes import GIT_SHA, IMAGE_ID, IMAGE_VERSIONS, FakeStack
 
+from eoa.checker.files import InputError
 from eoa.checker.verdict import judge, read_ledger
 from eoa.harness import HarnessError, run
 from eoa.services import contract
@@ -220,6 +222,63 @@ def test_a_state_that_is_not_json_stops_the_run(
 ) -> None:
     monkeypatch.setattr(stack, "state", lambda run_id: {"done": object()})
     with pytest.raises(HarnessError, match=r"state\.json"):
+        run.run_one(config(), tmp_path, stack, VERSIONS)
+
+
+# --- A run directory that cannot be written: a run that could not be made (#97) -----------------
+
+
+@pytest.mark.parametrize("name", contract.RUN_DIR_FILES)
+def test_a_file_of_the_run_directory_that_cannot_be_written_stops_the_run_naming_it(
+    tmp_path: Path, stack: FakeStack, disk_full: Callable[[str], None], name: str
+) -> None:
+    # A full disk is no defect of the harness: the run could not be made, which the command
+    # line reports with status 2 and this one line, for each of the six files alike.
+    disk_full(name)
+    with pytest.raises(HarnessError) as caught:
+        run.run_one(config(), tmp_path, stack, VERSIONS)
+    assert str(contract.run_dir(tmp_path, config().run_id) / name) in str(caught.value)
+    assert "No space left on device" in str(caught.value)
+
+
+def test_a_run_directory_that_cannot_be_created_stops_the_run_naming_it(
+    tmp_path: Path, stack: FakeStack
+) -> None:
+    # A root under a regular file: no user, root included, makes a directory there.
+    (tmp_path / "file").write_text("", encoding="utf-8")
+    root = tmp_path / "file" / "root"
+    with pytest.raises(HarnessError, match="cannot be created") as caught:
+        run.run_one(config(), root, stack, VERSIONS)
+    assert str(contract.run_dir(root, config().run_id)) in str(caught.value)
+    assert stack.calls == []
+
+
+# --- Only bad input is bad input: a defect of the checker is no `HarnessError` (#97) ------------
+
+
+@pytest.mark.parametrize("defect", [ValueError("a defect"), KeyError("a defect")])
+def test_a_defect_of_the_checker_is_not_a_run_the_checker_cannot_judge(
+    tmp_path: Path, stack: FakeStack, monkeypatch: pytest.MonkeyPatch, defect: Exception
+) -> None:
+    # `InputError` is what the checker raises for a file; any other `ValueError` of its own
+    # logic reaches the command line's last handler, status 70, as it does in the checker.
+    def write_verdict(run_dir: Path) -> Verdict:
+        raise defect
+
+    monkeypatch.setattr(run, "write_verdict", write_verdict)
+    with pytest.raises(type(defect)) as caught:
+        run.run_one(config(), tmp_path, stack, VERSIONS)
+    assert caught.value is defect
+
+
+def test_input_the_checker_refuses_is_a_run_the_checker_cannot_judge(
+    tmp_path: Path, stack: FakeStack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def write_verdict(run_dir: Path) -> Verdict:
+        raise InputError(f"{run_dir / 'state.json'}: done 7 must be true or false")
+
+    monkeypatch.setattr(run, "write_verdict", write_verdict)
+    with pytest.raises(HarnessError, match=r"cannot judge it: .*state\.json"):
         run.run_one(config(), tmp_path, stack, VERSIONS)
 
 
