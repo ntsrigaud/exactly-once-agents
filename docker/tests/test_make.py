@@ -158,6 +158,29 @@ class MatrixTargets(unittest.TestCase):
                           r"docker compose -p eoa-[a-z0-9-]+ -f deploy/compose\.yaml up --detach ")
                 self.assertLess(text.index("docker build "), text.index("docker image inspect"))
 
+    def test_the_stack_must_run_the_image_whose_id_the_runner_was_given(self):
+        # The id is read from the tag before the start, and the tag may move before Compose
+        # creates the containers. Once the stack is up, the image of every container is
+        # compared with that id; the harness and the integration run come after, and only on
+        # a stack that agrees. For `matrix` and `cell` a stack that differs is status 2.
+        for target in ("matrix", "cell", "it", "it-up"):
+            with self.subTest(target=target):
+                text = recipe(target, self.CELL, "EOA_TAG=abc123")
+                self.assertRegex(
+                    text, r'containers="\$\(EOA_GIT_SHA=[0-9a-f]{40} EOA_TAG=abc123 docker compose '
+                          r'-p eoa-[a-z0-9-]+ -f deploy/compose\.yaml ps --all --quiet\)" && ')
+                self.assertIn("running=\"$(docker inspect --format '{{.Image}}' $containers)\"",
+                              text)
+                self.assertIn('[ "$id" = "$image_id" ] || ', text)
+                self.assertLess(text.index(" up --detach"), text.index(" ps --all --quiet"))
+                if target != "it-up":
+                    self.assertLess(text.index('[ "$id" = "$image_id" ]'),
+                                    text.index(" exec -T runner "))
+        for target in ("matrix", "cell"):
+            with self.subTest(target=target):
+                self.assertRegex(recipe(target, self.CELL),
+                                 r"the id given to the runner\"; fi; \}; \} \|\| status=2; fi; ")
+
     def test_the_harness_reads_the_matrix_file_of_the_image(self):
         # The image carries experiments/matrix.yaml (docker/Dockerfile.dockerignore) and
         # `make matrix` builds it from this tree, so the harness is given no file: neither
