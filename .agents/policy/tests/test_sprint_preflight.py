@@ -11,6 +11,7 @@ configuration nor its worktrees leak in.
 
 Run: python3 -m unittest discover -s .agents/policy/tests -v
 """
+import contextlib
 import json
 import os
 import re
@@ -93,6 +94,38 @@ FAKE_GH = textwrap.dedent('''\
         sys.exit(0)
     print(json.dumps(state["issues"][number]))
 ''')
+
+@contextlib.contextmanager
+def own_helpers(directory):
+    """Hide the modules named like the scripts in `directory` while one of them runs (#1618).
+
+    A `sprint_issues` (or `lib`) that another test of the process imported from the project's
+    own `scripts/` would serve the copy's imports: its CONFIG is the project's
+    `.agents/config.json`, so an installed project's `github_repo` would replace the test's. The
+    entries are hidden for the run; afterwards what the run imported under those names is
+    dropped and the hidden ones return.
+    """
+    directory = Path(directory)
+    names = {path.stem for path in directory.glob("*.py")}
+    names |= {path.name for path in directory.iterdir() if (path / "__init__.py").is_file()}
+
+    def shadowed():
+        return [name for name in sys.modules if name.partition(".")[0] in names]
+
+    saved = {name: sys.modules.pop(name) for name in shadowed()}
+    try:
+        yield
+    finally:
+        for name in shadowed():
+            del sys.modules[name]
+        sys.modules.update(saved)
+
+
+def run_own(script, args=(), **kwargs):
+    """`run_in_process` of `script` with its own helpers, never ones imported earlier."""
+    with own_helpers(Path(script).parent):
+        return run_in_process(script, args, **kwargs)
+
 
 STORY = "As a Lead,\nI want it,\nso that it works.\n"
 SECTIONS = ("## Context\nWhy.\n\n## User Story\n" + STORY + "\n"
@@ -219,7 +252,7 @@ class SprintPreflightTest(PreflightCase):
         script = self.tool / "scripts" / "sprint_preflight.py"
         cwd = cwd or self.checkout
         if in_process:
-            return run_in_process(script, args, env=self.env(), cwd=cwd)
+            return run_own(script, args, env=self.env(), cwd=cwd)
         return subprocess.run([sys.executable, str(script), *args], env=self.env(), cwd=cwd,
                               capture_output=True, text=True, timeout=60, check=False)
 
