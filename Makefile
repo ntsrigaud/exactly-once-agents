@@ -70,7 +70,7 @@ help:
 	@echo "  it-up        Build the image, start the stack eoa-it-<IT_ID> and wait until it is healthy"
 	@echo "  it           it-up, the integration run in the runner (PYTEST_ARGS=<args> to pytest), then it-down"
 	@echo "  it-down      Remove the stack with its volumes, then fail on any leftover"
-	@echo "  matrix       Run shard SHARD=i/n (default 1/1) of the matrix MATRIX=<name> (default baseline) of experiments/matrix.yaml on a stack of its own; its runs and aggregate land in experiments/runs/<prefix>/ (RUN_PREFIX, default the UTC time)"
+	@echo "  matrix       Run shard SHARD=i/n (default 1/1) of the matrix MATRIX=<name> (default baseline) of experiments/matrix.yaml on a stack of its own; its runs and aggregate land in experiments/runs/<prefix>/ (RUN_PREFIX, default the UTC time); a prefix is used once: what is under it already is never overwritten, and a shard that meets one of its names there ends with status 3 and keeps its copy in experiments/runs/<prefix>.unplaced-<i>of<n>.*"
 	@echo "  cell         Run one cell of the baseline matrix, CELL=<durability>/<fix>/<fault>, the same way, and print its aggregate row"
 
 lint:
@@ -140,10 +140,10 @@ it: image
 # `image` builds from this tree: it is given no file, so each run's versions.json names the
 # image's matrix (matrix_file, matrix_sha256) and the checkout cannot differ from it. The run
 # directories and the shard's aggregate, <prefix>-cells-<i>of<n>.csv, are in the runner's tmpfs,
-# which `docker cp` cannot read: tar writes them to a file of the host, unpacked under
+# which `docker cp` cannot read: tar writes them to a file of the host, and they end under
 # RUNS_OUT/<prefix>/ (ADR 0005, Section 5).
 # One directory per execution. RUN_PREFIX names one execution: the shards of one matrix share
-# it, and it is never used again; unset, the recipe takes the UTC time. Each execution's run
+# it, and a prefix is used once; unset, the recipe takes the UTC time. Each execution's run
 # directories and aggregates are in RUNS_OUT/<prefix>/, so the runs of two executions are never
 # aggregated as one: the matrix's cells.csv is `python -m eoa.checker aggregate` over that one
 # directory, which holds the run directories of all its shards, since a shard holds only part
@@ -151,13 +151,29 @@ it: image
 # A run directory without its verdict.json, which a shard that stopped midway leaves, is no
 # result: it is moved to RUNS_OUT/<prefix>.incomplete/, kept for the diagnosis and out of every
 # aggregate.
+# A shard touches nothing but its own runs, and nothing under a prefix is ever overwritten. The
+# archive is unpacked into a fresh directory of this shard, RUNS_OUT/<prefix>.unplaced-<i>of<n>.*,
+# beside the execution's and on its file system, and only what is in there is classified. Each
+# run directory and the aggregate then move whole, by one rename each, so the shards of an
+# execution copy side by side and none ever sees a half-unpacked run of another. Before
+# anything moves, every name is looked for under <prefix>/ and <prefix>.incomplete/: one that
+# is there already (a prefix used again after a shard stopped midway, or by another matrix
+# with a cell in common) ends the recipe with 3, moves nothing, and leaves both copies whole,
+# the earlier where it was and this shard's in its .unplaced directory, each named on stderr.
+# The look and the moves are one turn, held as the directory RUNS_OUT/<prefix>.lock for the
+# milliseconds they take, so two copies under one prefix cannot both find a name free. A turn
+# not free within COPY_TURN_WAIT seconds (a stopped recipe left the directory: remove it by
+# hand) fails the copy the same way.
 # Status of the recipe (make itself then ends with 2, and names this one): the harness's (1: a
 # run off its cell's expectation or ended run_failed, and nothing else; 2: the shard could not
-# be run; 70: an error of the harness itself), 2 for a prefix used already, or 3 when the stack
-# did not start, the runs could not be copied or something of the stack remains.
+# be run; 70: an error of the harness itself), 2 for a prefix whose aggregate of this shard is
+# there already, or 3: the stack did not start, the runs could not be copied, something of the
+# stack remains, or a name of this shard is under the prefix already, which ends with 3
+# whatever the harness's own status was.
 MATRIX ?= baseline
 SHARD ?= 1/1
 RUNS_OUT ?= experiments/runs
+COPY_TURN_WAIT ?= 30
 HARNESS_RUNS := /tmp/eoa-harness/experiments/runs
 SHARD_LABEL = $(subst /,of,$(SHARD))
 matrix cell: IT_PROJECT = eoa-mx-$(IT_ID)-$(SHARD_LABEL)
@@ -171,20 +187,49 @@ endif
 
 MATRIX_RUN = $(COMPOSE) exec -T runner /app/docker/entrypoint.sh matrix $(MATRIX) \
 	--shard $(SHARD) --prefix "$$prefix"$(if $(CELL), --cell $(CELL))
-# Unpack the runner's runs into the execution's directory, then move every run directory
-# without a verdict.json out of it; one that is there already from an earlier copy fails.
-MATRIX_COPY = $(COMPOSE) exec -T runner tar -C $(HARNESS_RUNS) -cf - . > "$$archive" && \
-	mkdir -p "$$out" && tar -C "$$out" -xf "$$archive" && \
-	kept=0 && \
-	for run in "$$out"/*/; do \
-	if [ -d "$$run" ] && [ ! -f "$$run/verdict.json" ]; then \
-	name="$$(basename "$$run")"; \
-	echo "matrix: $$name has no verdict.json: moved to $$out.incomplete, it is no result" >&2; \
-	{ mkdir -p "$$out.incomplete" && [ ! -e "$$out.incomplete/$$name" ] && \
-	mv "$$out/$$name" "$$out.incomplete/$$name"; } || kept=1; \
+# The runner's runs, unpacked into a fresh directory of this shard beside the execution's.
+MATRIX_STAGE = $(COMPOSE) exec -T runner tar -C $(HARNESS_RUNS) -cf - . > "$$archive" && \
+	mkdir -p "$(RUNS_OUT)" && \
+	stage="$$(mktemp -d "$(RUNS_OUT)/$$prefix.unplaced-$(SHARD_LABEL).XXXXXX")" && \
+	tar -C "$$stage" -xf "$$archive"
+# Move what the shard unpacked under the prefix, in one turn: 0 when all of it is in place and
+# the shard's directory is gone, 4 when a name was there already and nothing moved, 1 otherwise.
+MATRIX_PLACE = place() { \
+	turn="$$out.lock"; waited=0; \
+	mkdir -p "$$out" || return 1; \
+	until mkdir "$$turn"; do \
+	waited=$$((waited + 1)); \
+	if [ $$waited -ge $(COPY_TURN_WAIT) ]; then \
+	echo "matrix: $$turn was not free within $(COPY_TURN_WAIT) s: another copy under this prefix holds it, or a stopped one left it and it is to be removed by hand" >&2; \
+	return 1; fi; \
+	sleep 1; \
+	done; \
+	taken=0; \
+	for item in "$$stage"/*; do \
+	[ -e "$$item" ] || continue; \
+	name="$$(basename "$$item")"; \
+	for there in "$$out/$$name" "$$out.incomplete/$$name"; do \
+	if [ -e "$$there" ]; then taken=1; \
+	echo "matrix: $$there is there already: it is not overwritten" >&2; fi; \
+	done; \
+	done; \
+	if [ $$taken -ne 0 ]; then \
+	echo "matrix: a prefix is used once: nothing of shard $(SHARD) was moved under $$out, its copy is kept whole in $$stage; take another RUN_PREFIX" >&2; \
+	rmdir "$$turn"; return 4; fi; \
+	moved=0; \
+	for item in "$$stage"/*; do \
+	[ -e "$$item" ] || continue; \
+	name="$$(basename "$$item")"; dest="$$out"; \
+	if [ -d "$$item" ] && [ ! -f "$$item/verdict.json" ]; then \
+	dest="$$out.incomplete"; \
+	echo "matrix: $$name has no verdict.json: moved to $$dest, it is no result" >&2; \
+	mkdir -p "$$dest" || moved=1; \
 	fi; \
-	done && \
-	[ $$kept -eq 0 ]
+	mv "$$item" "$$dest/$$name" || moved=1; \
+	done; \
+	rmdir "$$turn" || moved=1; \
+	[ $$moved -eq 0 ] && rmdir "$$stage"; \
+	}; place
 # No recursive $(MAKE), as in `it`. The archive is a temporary file, removed in every case.
 MATRIX_RECIPE = status=0; prefix="$(RUN_PREFIX)"; \
 	[ -n "$$prefix" ] || prefix="$$(date -u +%Y%m%dT%H%M%SZ)"; \
@@ -192,13 +237,18 @@ MATRIX_RECIPE = status=0; prefix="$(RUN_PREFIX)"; \
 	if [ -e "$$out/$$prefix-cells-$(SHARD_LABEL).csv" ]; then \
 	echo "matrix: $$out holds the aggregate of shard $(SHARD) already; a prefix names one execution: take another RUN_PREFIX" >&2; \
 	exit 2; fi; \
-	archive="$$(mktemp "$${TMPDIR:-/tmp}/eoa-runs.XXXXXX")" || exit 3; \
+	archive="$$(mktemp "$${TMPDIR:-/tmp}/eoa-runs.XXXXXX")" || exit 3; stage=""; \
 	{ $(IT_UP); } || status=3; \
 	if [ $$status -eq 0 ]; then \
 	$(MATRIX_RUN) || status=$$?; \
-	{ $(MATRIX_COPY); } || { \
-	echo "matrix: the runs of this shard were not copied whole to $$out" >&2; \
-	[ $$status -ne 0 ] || status=3; }; \
+	placed=0; \
+	if { $(MATRIX_STAGE); }; then $(MATRIX_PLACE) || placed=$$?; else placed=1; fi; \
+	case $$placed in \
+	0) ;; \
+	4) status=3 ;; \
+	*) echo "matrix: the runs of this shard were not copied whole to $$out$${stage:+; what is not there is in $$stage}" >&2; \
+	[ $$status -ne 0 ] || status=3 ;; \
+	esac; \
 	fi; \
 	rm -f "$$archive"; \
 	$(IT_DOWN) || exit 3; exit $$status
