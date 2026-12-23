@@ -496,14 +496,40 @@ class MatrixWorkflow(unittest.TestCase):
                 self.assertIsInstance(job["timeout-minutes"], int)
                 self.assertTrue(0 < job["timeout-minutes"] <= 60, job["timeout-minutes"])
 
-    def test_no_job_name_holds_an_expression(self):
+    def test_a_skipped_job_never_takes_the_check_name_of_a_job_that_ran(self):
         # Every label added to a pull request starts a run, and for any label but `matrix`
-        # its jobs are skipped: GitHub shows a skipped job's name as written, expression and
-        # all, among the PR's checks. A shard's job still shows its number, which GitHub
-        # appends to the name of a matrix job.
-        for name, job in self.jobs.items():
-            with self.subTest(job=name):
-                self.assertNotIn("${{", job.get("name", name))
+        # its jobs are skipped. A PR's checks keep the latest check of each name, so a job
+        # skipped under the name of a job of an earlier matrix run would stand in for that
+        # job's result: a red cells.csv would read as skipped. GitHub shows a skipped job's
+        # name as written, without evaluating it (run 51248052120), so the name of `build`
+        # and of `cells` is an expression that gives the plain name only where the job's own
+        # condition holds: whether or not the name is evaluated, a skipped job has another.
+        matrix_runs = (labeled("matrix"), dispatched(), dispatched("amd64", "smoke", "2"))
+        plain = {"build": "build", "cells": "cells.csv"}
+        for job, name in plain.items():
+            template = self.jobs[job]["name"]
+            for event in matrix_runs:
+                with self.subTest(job=job, event=event[0]["event_name"]):
+                    self.assertEqual(self.render(template, event), name)
+        ran = set(plain.values()) | {"shard"} | {f"shard ({n})" for n in range(1, 9)}
+        for job in plain:
+            template = self.jobs[job]["name"]
+            for label in ("bug", "docs", "matrix-later"):
+                with self.subTest(job=job, label=label):
+                    self.assertNotIn(self.render(template, labeled(label)), ran)
+            with self.subTest(job=job, shown="as written"):
+                self.assertNotIn(template, ran)
+        # The name follows the condition that runs `build`, on which `cells` hangs: every
+        # event that runs the jobs gives the plain name, every other one does not.
+        condition = self.jobs["build"]["if"]
+        for job, name in plain.items():
+            for event in (*matrix_runs, labeled("bug"), labeled("matrix-later")):
+                runs = bool(_evaluate(condition, event[0], inputs=event[1]))
+                with self.subTest(job=job, label=str(event[0]["event"]["label"])):
+                    self.assertEqual(self.render(self.jobs[job]["name"], event) == name, runs)
+        # A shard's job has no name of its own: GitHub names it `shard (n)` when it runs and
+        # `shard` when it is skipped, which is no check of a run either.
+        self.assertNotIn("name", self.jobs["shard"])
 
     def test_a_label_run_takes_the_baseline_matrix_at_the_head_of_the_pull_request(self):
         # AC2: the image is the PR's head, not the merge commit GITHUB_SHA names on a pull
