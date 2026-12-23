@@ -496,6 +496,15 @@ class MatrixWorkflow(unittest.TestCase):
                 self.assertIsInstance(job["timeout-minutes"], int)
                 self.assertTrue(0 < job["timeout-minutes"] <= 60, job["timeout-minutes"])
 
+    def test_no_job_name_holds_an_expression(self):
+        # Every label added to a pull request starts a run, and for any label but `matrix`
+        # its jobs are skipped: GitHub shows a skipped job's name as written, expression and
+        # all, among the PR's checks. A shard's job still shows its number, which GitHub
+        # appends to the name of a matrix job.
+        for name, job in self.jobs.items():
+            with self.subTest(job=name):
+                self.assertNotIn("${{", job.get("name", name))
+
     def test_a_label_run_takes_the_baseline_matrix_at_the_head_of_the_pull_request(self):
         # AC2: the image is the PR's head, not the merge commit GITHUB_SHA names on a pull
         # request, and the harness records that commit.
