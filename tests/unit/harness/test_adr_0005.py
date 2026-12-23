@@ -96,11 +96,9 @@ def test_the_pins_hold_whatever_the_state_of_the_amendment() -> None:
     assert names_what_a_copy_leaves_on_the_host(without_headers)
 
 
-def test_this_module_keeps_no_dead_helper() -> None:
-    # The amendments are accepted (PR #94) and the ADR holds no pending mark, so a helper that
-    # strips one changes nothing: with it gone, "no test here reads them" (above) is what the
-    # code does. Every helper and constant that stays is used (#97, AC4).
-    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+def unused_helpers(source: str) -> set[str]:
+    """The module-level helpers and constants of `source` that nothing in it uses."""
+    tree = ast.parse(source)
     functions = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
     constants = {
         target.id
@@ -109,11 +107,56 @@ def test_this_module_keeps_no_dead_helper() -> None:
         for target in node.targets
         if isinstance(target, ast.Name)
     }
-    assert not {"PENDING", "accepted"} & (functions | constants)
     used = {
         node.id
         for node in ast.walk(tree)
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)
     }
     helpers = {name for name in functions if not name.startswith("test_")} | constants
-    assert helpers <= used
+    return helpers - used
+
+
+DEAD_CODE = '''
+USED = 1
+ONLY_THE_DEAD = 2
+
+def used():
+    return USED
+
+def alone():
+    return alone() + ONLY_THE_DEAD
+
+def ping():
+    return pong()
+
+def pong():
+    return ping()
+
+def never():
+    return 0
+
+def test_something():
+    assert used()
+'''
+
+
+def test_a_helper_no_test_reaches_is_dead() -> None:
+    # Used means reached from a test: a helper only itself calls, two that only call each
+    # other and a constant only a dead helper reads are dead, like one nothing names.
+    assert unused_helpers(DEAD_CODE) == {
+        "ONLY_THE_DEAD",
+        "alone",
+        "ping",
+        "pong",
+        "never",
+    }
+
+
+def test_this_module_keeps_no_dead_helper() -> None:
+    # The amendments are accepted (PR #94) and the ADR holds no pending mark, so a helper that
+    # strips one changes nothing: with it gone, "no test here reads them" (above) is what the
+    # code does. Every helper and constant that stays is used (#97, AC4).
+    source = Path(__file__).read_text(encoding="utf-8")
+    assert "\nPENDING = " not in source
+    assert "\ndef accepted(" not in source
+    assert unused_helpers(source) == set()
