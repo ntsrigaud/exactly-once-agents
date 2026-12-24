@@ -41,6 +41,13 @@ from eoa.services.contract import EVENTS, RunConfig, check_run_id
 
 MAX_RESTARTS = 3
 WORKER_TIMEOUT_S = 60.0
+# How long `Workers.stop` waits for the starts in flight before it gives the wait up (ticket
+# #132). From below: a start in flight is one `Popen`, a fork and an exec, which takes
+# milliseconds, so a start that has not ended after seconds is not going to. From above: what
+# stops the agent host sends SIGTERM, then SIGKILL 10 s later (`launch.STOP_TIMEOUT_S`, and
+# Compose's default grace period, which `deploy/compose.yaml` keeps); half of it is left for
+# the kill and the reap of the live workers, which must run before that SIGKILL.
+STOP_WAIT_S = 5.0
 
 WorkerArgv = Callable[[RunConfig, int], list[str]]
 
@@ -81,20 +88,39 @@ def worker_argv(config: RunConfig, attempt: int) -> list[str]:
 class Workers:
     """The live workers of an agent host: `stop` kills and reaps them, and starts no more.
 
-    Once `stop` has returned, no worker of this set is alive, and none starts. `start` runs
-    `Popen` outside the lock, so the starts of two runs do not wait for each other's fork and
-    exec (ticket #72). What the lock guards instead is the set of the starts between their
-    `stopped` check and the entry of their worker in the live set, `_starting`: a `stop` sets
-    `stopped`, then waits until that set is empty before it reads the live set. A start is
-    therefore either refused by `stopped`, or in `_starting` before the `stop` took the lock,
-    and then its worker is in the live set the `stop` reads.
+    Once `stop` has returned, none starts, and no worker of this set is alive, unless `stop`
+    gave up its wait (below). `start` runs `Popen` outside the lock, so the starts of two runs
+    do not wait for each other's fork and exec (ticket #72). What the lock guards instead is
+    the set of the starts between their `stopped` check and the entry of their worker in the
+    live set, `_starting`: a `stop` sets `stopped`, then waits until that set is empty before
+    it reads the live set. A start is therefore either refused by `stopped`, or in `_starting`
+    before the `stop` took the lock, and then its worker is in the live set the `stop` reads.
+
+    That wait is bounded by `stop_wait_s`, `STOP_WAIT_S` (5 s) unless given, so that a start
+    that never ends cannot hang the shutdown (ticket #132). When the bound is reached, `stop`
+    writes one line to standard error with the number of starts that had not ended, kills and
+    reaps the workers of the live set all the same, and returns. A start that ends after that
+    kills and reaps its own worker, which enters no set. A worker can then outlive a `stop`
+    that has returned, by no more than the time its start takes to end, and only while this
+    process lives to end that start.
+
+    One window stays open (the review of PR #130): an exception delivered to the starting
+    thread inside the `finally` of `start`, before it takes the lock or once it has released
+    it. Before the lock, the start stays in `_starting`, so a `stop` waits out its bound and
+    reports that start, and a worker `Popen` made is in no set: nothing kills it. After the
+    lock, a late start's worker is not killed either. Only an asynchronous exception lands
+    there, and Python delivers those to the main thread, where no `start` runs.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, stop_wait_s: float = STOP_WAIT_S) -> None:
+        self.stop_wait_s = stop_wait_s
         self._lock = threading.Lock()
         self._none_starting = threading.Condition(self._lock)
         self._live: set[subprocess.Popen[bytes]] = set()
         self._starting: set[object] = set()
+        # Set by the first `stop` in the lock hold in which it reads the live set: a worker
+        # that reaches the live set later would be read by no `stop`.
+        self._live_read = False
         self.stopped = False
 
     def start(
@@ -102,12 +128,17 @@ class Workers:
     ) -> subprocess.Popen[bytes] | None:
         """The started worker, or `None` once `stop` was called.
 
-        A worker whose `Popen` was in flight when `stop` was called is in the live set that
-        `stop` reads, so that `stop` kills and reaps it: the caller may get the worker back
-        before or after that.
+        A worker whose `Popen` was in flight when `stop` was called is returned, and is killed
+        and reaped in one of two ways. When its start ends within the bound of `stop`, it is
+        in the live set that `stop` reads, so that `stop` kills and reaps it: the caller may
+        get the worker back before or after that. When its start ends after `stop` gave up its
+        wait and read the live set, this start kills and reaps the worker itself before it
+        returns it, and the worker enters no set: the caller gets a dead worker, whose `wait`
+        returns its status and whose `reaped` takes nothing out.
         """
         this_start = object()
         worker: subprocess.Popen[bytes] | None = None
+        late = False
         try:
             with self._lock:
                 if self.stopped:
@@ -121,11 +152,17 @@ class Workers:
             # between entering `_starting` and the guarantee of leaving it; a refused start
             # discards nothing. The worker enters the live set in the lock hold that takes its
             # start out of `_starting`, so a `stop` never reads the live set between the two.
+            # Once a `stop` has read the live set, no `stop` would find the worker there: this
+            # start is then late, and kills and reaps its worker itself, outside the lock.
             with self._lock:
-                if worker is not None:
+                late = self._live_read
+                if worker is not None and not late:
                     self._live.add(worker)
                 self._starting.discard(this_start)
                 self._none_starting.notify_all()
+            if worker is not None and late:
+                worker.kill()
+                worker.wait()
         return worker
 
     def reaped(self, worker: subprocess.Popen[bytes]) -> None:
@@ -133,16 +170,41 @@ class Workers:
             self._live.discard(worker)
 
     def stop(self) -> None:
-        """Kill every live worker, from Python, and wait for each one."""
+        """Kill every live worker, from Python, and wait for each one.
+
+        Waits first, at most `stop_wait_s`, for the starts in flight, whose workers it then
+        finds in the live set. The first `stop` to find starts still in flight at the bound
+        says how many on standard error, in one line; each of them is then a late start (see
+        `start`). A `stop` after the first one that read the live set does not wait again.
+        """
+        unended = 0
         with self._lock:
             self.stopped = True
-            while self._starting:
-                self._none_starting.wait()
+            if not self._live_read:
+                # `wait_for` reads the predicate under the lock after every wake-up and keeps
+                # one deadline on the monotonic clock: a wake-up with a start still in flight
+                # neither ends the wait nor starts the bound again.
+                self._none_starting.wait_for(lambda: not self._starting, self.stop_wait_s)
+            if not self._live_read:
+                # Read in the lock hold that reads the live set: a start that ends at the
+                # deadline is either out of `_starting` here, with its worker in `live`, or
+                # counted here, and then finds `_live_read` set.
+                unended = len(self._starting)
+                self._live_read = True
             live = list(self._live)
-        for worker in live:
-            worker.kill()
-        for worker in live:
-            worker.wait()
+        try:
+            if unended:
+                print(
+                    f"workers: stop gave up its wait after {self.stop_wait_s:g} s for the "
+                    f"starts in flight; starts not ended: {unended}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+        finally:
+            for worker in live:
+                worker.kill()
+            for worker in live:
+                worker.wait()
 
 
 @dataclass(frozen=True)
