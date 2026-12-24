@@ -347,7 +347,8 @@ jobs:
       #      leaves it as the archive does: cut at the end of a line it would be a shorter
       #      list of whole run ids, which names fewer missing runs than there are.
       # It is copied and uploaded whatever the shard's outcome. A run directory without a
-      # verdict.json is a run the shard did not finish, no result: it is copied as it is,
+      # verdict.json, or with an empty one, is a run the shard did not finish, no result
+      # (it counts as a run without a verdict.json below): it is copied as it is,
       # and the `cells` job then publishes no cells.csv. After a shard that failed, missing
       # runs or a missing aggregate are what the shard left out, not the copy: the step
       # passes with a warning that names them. So the step fails on an incomplete copy, of
@@ -403,16 +404,20 @@ jobs:
           in_container sh -c 'file="$1"; shift; exec "$@" > "${file}"' to-file "${listed}" python -m eoa.harness list "${MATRIX}" --shard "${SHARD}/${SHARDS}" --prefix "${EOA_RUN_PREFIX}"
           checked_out "${listed}" "${work}/listed.txt"
           sort "${work}/listed.txt" > "${work}/expected.txt"
+          # A made run holds a verdict.json that is not empty (#98): a harness killed
+          # between creating the file and writing it leaves an empty one, no result.
           for verdict in "${DEST}"/*/verdict.json; do
-            run="${verdict%/verdict.json}"
-            echo "${run##*/}"
+            if [[ -s "${verdict}" ]]; then
+              run="${verdict%/verdict.json}"
+              echo "${run##*/}"
+            fi
           done | sort > "${work}/made.txt"
           missing="$(comm -23 "${work}/expected.txt" "${work}/made.txt" | paste -s -d ' ' -)"
           unexpected="$(comm -13 "${work}/expected.txt" "${work}/made.txt" | paste -s -d ' ' -)"
           aggregate="${EOA_RUN_PREFIX}-cells-${SHARD}of${SHARDS}.csv"
-          found="$(( $(wc -l < "${work}/made.txt") )) of $(( $(wc -l < "${work}/expected.txt") )) runs of ${shard} hold a verdict.json"
+          found="$(( $(wc -l < "${work}/made.txt") )) of $(( $(wc -l < "${work}/expected.txt") )) runs of ${shard} hold a verdict.json that is not empty"
           if [[ -n "${unexpected}" ]]; then
-            echo "::error::the run directories with a verdict.json are not the runs of ${shard}: missing: ${missing:-none}; unexpected: ${unexpected}"
+            echo "::error::the run directories with a verdict.json that is not empty are not the runs of ${shard}: missing: ${missing:-none}; unexpected: ${unexpected}"
             exit 1
           fi
           left_out="missing: ${missing:-none}; the aggregate ${aggregate}: "
