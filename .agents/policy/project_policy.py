@@ -16,7 +16,9 @@ and every form `RULES` denies, in every Docker command, the ones the template al
 host namespace, an added capability, a device, a security option), the Docker socket, a
 `-v` bind source (relative ones included), a `--mount` other than a named volume or a tmpfs,
 a volume created with a driver option or another driver, and a command pointed at another daemon
-(maintainer decisions of 2026-12-21). Pruning and the human gates are not exemptable
+(maintainer decisions of 2026-12-21); and, in every Compose command, `docker-compose`
+included, a file on standard input (`-f -`, `--file -`, `-f-`, `--file=-`) or any other bare
+`-` among the options before the verb (ticket #138, `_COMPOSE_FILE_ON_STDIN`). Pruning and the human gates are not exemptable
 (`policy.EXEMPTABLE`). The make targets this project runs (`it-up`, `it-down`, `it`,
 `matrix-local`) are not denied by the template, so they need no exemption.
 
@@ -86,7 +88,79 @@ _HOST_OPTION = r"\s'?--(?:privileged|cap-add|device|device-cgroup-rule|security-
 _DAEMON_VARIABLES = (r"\ADOCKER_(?:HOST|CONTEXT|CONFIG)(?:\[|\+?=|\Z)"
                      r"|\A(?![A-Za-z_][A-Za-z0-9_]*(?:\[|\+?=|\Z))")
 
+# A Compose file on standard input (ADR 0003, amended on 2026-12-24, ticket #138). The
+# template's `compose-lifecycle` rule reads the options before the verb as `-x` words, each
+# with at most one value that does not start with `-`, so a bare `-` there (`-f -`, `--file -`)
+# is neither to it: the rule matches nothing and the command is allowed for any project and
+# verb, without `exempt` being asked (ntsrigaud/skills#1796). This rule denies a Compose
+# command with a bare `-` word among its options before the verb, the value of `-f` or of any
+# other option, and the attached spellings `-f-`, `-f=-` and `--file=-`, whatever the verb.
+# Remove it when the installed template denies the forms of `LIFECYCLE_FORMS` in
+# `tests/test_project_policy.py` itself (`test_the_template_still_allows_the_lifecycle_forms`
+# fails); the forms of `OTHER_VERB_FORMS` there are then allowed again (ADR 0003).
+#
+# Where the rule stops reading. A word is read as the policy writes it: bare, or with the
+# quoted pieces of `shlex.quote`. After `docker compose` or `docker-compose`, the rule reads a
+# run of option words (a word starting with `-`, also inside quotes), each followed by at
+# most one word that is not one, which it reads as the option's value, and it stops at the
+# first word that is neither: a non-option word right after the program, after an option's
+# value, or after an option word that holds its own value (`_COMPOSE_NO_NEXT_WORD`). Nothing
+# from that word on is read, so a `-` there (`exec -T postgres psql -f -`,
+# `run --rm -T app -`, `logs -f`) is left alone.
+#
+# The rule must never stop before Compose's verb: when it cannot tell whether an option word
+# takes the next word, it reads that word as a value and reads on. Compose's verb is not
+# found by the parsing of the options (pflag) but by cobra's lookup of the command
+# (`Command.Traverse`, spf13/cobra v1.10.2), which skips the word after every `--` word
+# without `=` that is not a flag it knows at that moment, the bare `--` included, and after
+# every two-character `-x` word that is not one, `-1` included. So only a word that both
+# readings leave without a next word, whatever options the installed Compose declares, is in
+# `_COMPOSE_NO_NEXT_WORD`:
+# - a `--name=value`: it holds `=`, so cobra skips nothing after it and pflag takes the
+#   value inside the word;
+# - a `-f` or `-p` with its value attached, with or without `=` (`-fx.yml`, `-f=x.yml`,
+#   `-p=eoa-it-1`): it is longer than two characters or holds `=`, so cobra skips nothing
+#   after it, and pflag takes the rest of the word as the value of `-f` or `-p`;
+# - either of them written whole in quotes, as the policy writes a word whose value holds a
+#   space or a quote (`'--file=a b.yml'`, `'-pa b'`), with at least one character after
+#   `-f` or `-p`.
+# The word after one of these is where cobra looks for the command: the verb, or a word that
+# is no command of Compose, after which cobra looks no further. No flag is listed: a flag of
+# Compose's documentation (`--dry-run`, `--help`, `-v`) takes no next word only if the
+# installed Compose declares it and cobra knows it when it looks for the verb, which the
+# rule cannot check. `--` and a `-<digits>` word are not listed either (the second review of
+# PR #139: `-- y -f - up -d` was allowed).
+#
+# The rule over-denies in one shape, and never allows: the verb is read as a value when the
+# word before it is an option word outside `_COMPOSE_NO_NEXT_WORD` (an option without a
+# value, a flag of Compose or not; `--`; an option value that starts with `-`, as in
+# `--parallel -1` or `--profile -x`; a short-option cluster such as `-vf=x.yml`), and the
+# command is then denied when a bare `-` stands at an option position after the verb
+# (`--dry-run exec -T app -`). That errs towards a deny, the only direction a deny rule can
+# err in safely.
+_SEGMENT_WORD_REST = r"""(?:"'"|'[^']*'|[^\s'"])*"""
+_SEGMENT_WORD_END = r"(?=\s|$)"
+_COMPOSE_LONG_NAME = r"--[A-Za-z][A-Za-z0-9-]*="
+_COMPOSE_NO_NEXT_WORD = (rf"(?:{_COMPOSE_LONG_NAME}{_SEGMENT_WORD_REST}"
+                         rf"|-[fp][^\s'\"]{_SEGMENT_WORD_REST}"
+                         rf"|'{_COMPOSE_LONG_NAME}[^']*'{_SEGMENT_WORD_REST}"
+                         rf"""|'-[fp](?:[^']+'|'"'"){_SEGMENT_WORD_REST})"""
+                         rf"{_SEGMENT_WORD_END}")
+_COMPOSE_OPTION = (rf"(?:{_COMPOSE_NO_NEXT_WORD}"
+                   rf"|(?!{_COMPOSE_NO_NEXT_WORD})(?='?-){_SEGMENT_WORD_REST}"
+                   rf"(?:\s+(?!'?-)(?=\S){_SEGMENT_WORD_REST})?)"
+                   rf"{_SEGMENT_WORD_END}")
+_COMPOSE_STDIN = rf"(?:-|-[A-Za-z]*f=?-|--file=-){_SEGMENT_WORD_END}"
+_COMPOSE_FILE_ON_STDIN = (rf"^(?:docker-compose|docker\s+compose)(?:\s+{_COMPOSE_OPTION})*"
+                          rf"\s+{_COMPOSE_STDIN}")
+
 RULES = [
+    Rule("deny", _COMPOSE_FILE_ON_STDIN,
+         "A Compose command that takes its file from standard input (-f -, --file -, -f-, "
+         "--file=-), or gives a bare - to another option before the verb, is denied whatever "
+         "the verb and the project: a file on standard input is never deploy/compose.yaml. "
+         "Name deploy/compose.yaml with -f, or ask the maintainer (ADR 0003).",
+         "compose-file-on-stdin"),
     Rule("deny", rf"^docker\b.*(?:{_HOST_OPTION}|{_HOST_NAMESPACE})",
          "A privileged container, a host namespace, an added capability, a device or a "
          "security option gives a container the host; ask the maintainer (ADR 0003).",
