@@ -210,8 +210,35 @@ class UnitRole(AppTree):
     def suite(self, name):
         (self.app / "tests" / name).mkdir(parents=True)
 
+    def test_unit_runs_both_suites_then_the_coverage_report_as_the_role_is_committed(self):
+        # Ticket 4.1 (#13), AC6: tests/property holds a test, so the role declares no suite
+        # not yet present and runs both, with no line about a declaration.
+        self.suite("unit")
+        self.suite("property")
+        result, calls = self.run_role("unit")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            calls,
+            [
+                f"{self.app}|-m pytest tests/unit {COV}",
+                f"{self.app}|-m pytest tests/property {COV}",
+                f"{self.app}|{REPORT}",
+            ],
+        )
+        self.assertNotIn("not yet present", result.stderr)
+
+    def test_unit_fails_naming_the_property_suite_when_it_is_missing_as_committed(self):
+        # Nothing excuses tests/property any more: without it the role fails, naming it.
+        self.suite("unit")
+        result, calls = self.run_role("unit")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("tests/property is missing", result.stderr)
+        self.assertEqual(calls, [f"{self.app}|-m pytest tests/unit {COV}", f"{self.app}|{REPORT}"])
+
     def test_unit_runs_tests_unit_then_the_coverage_report_while_property_is_declared(self):
-        # tests/property is declared not yet present on dev: no run, a line naming it, a pass.
+        # The declaration still excuses a suite a later ticket adds: no run, a line naming it,
+        # a pass.
+        self.declare_not_yet_present("tests/property")
         self.suite("unit")
         result, calls = self.run_role("unit")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -255,6 +282,7 @@ class UnitRole(AppTree):
     def test_unit_fails_when_the_coverage_report_fails(self):
         # The report applies fail_under: coverage under the threshold fails the role (AC3).
         self.suite("unit")
+        self.suite("property")
         result, calls = self.run_role("unit", STUB_FAIL="coverage report")
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertEqual(calls[-1], f"{self.app}|{REPORT}")
@@ -278,6 +306,7 @@ class UnitRole(AppTree):
     def test_unit_fails_while_a_suite_declared_not_yet_present_exists(self):
         # The declaration cannot outlive the suite: once tests/property exists, it is run and
         # the role fails until its declaration is removed.
+        self.declare_not_yet_present("tests/property")
         self.suite("unit")
         self.suite("property")
         result, calls = self.run_role("unit")
@@ -289,6 +318,7 @@ class UnitRole(AppTree):
         # /app is read-only in the image: the data file goes to a directory of its own under
         # TMPDIR, which the role removes when it ends.
         self.suite("unit")
+        self.suite("property")
         self.stub_python('#!/bin/sh\nprintf \'%s\\n\' "$COVERAGE_FILE" >> "$STUB_LOG"\n')
         result, calls = self.run_role("unit")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -298,9 +328,13 @@ class UnitRole(AppTree):
         self.assertNotIn(self.app, data.parents)
         self.assertFalse(data.parent.exists(), data.parent)
 
-    def test_unit_declares_the_suites_not_yet_present_on_one_line(self):
+    def test_unit_declares_no_suite_not_yet_present_and_the_property_suite_holds_a_test(self):
+        # Ticket 4.1 (#13), AC6: the one declaration line stays, for a later suite, and names
+        # nothing; tests/property is in the tree with a test file.
         declared = DECLARATION.findall(ENTRYPOINT.read_text(encoding="utf-8"))
-        self.assertEqual(declared, ['    not_yet_present="tests/property"'])
+        self.assertEqual(declared, ['    not_yet_present=""'])
+        tests = sorted(path.name for path in (ROOT / "tests" / "property").glob("test_*.py"))
+        self.assertIn("test_key_property.py", tests)
 
 
 @unittest.skipIf(
@@ -340,6 +374,7 @@ class RealPytest(AppTree):
         )
 
     def test_a_passing_unit_suite_with_full_coverage_passes_without_a_property_suite(self):
+        self.declare_not_yet_present("tests/property")
         self.write_test("tests/unit/test_ok.py", [True, False])
         result, _ = self.run_role("unit")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -347,6 +382,7 @@ class RealPytest(AppTree):
         self.assertRegex(result.stdout, r"\nTOTAL +4 +0 +2 +0 +100\.00%")
 
     def test_a_failing_unit_test_fails(self):
+        self.declare_not_yet_present("tests/property")
         self.write_test("tests/unit/test_ok.py", [True, False])
         self.write("tests/unit/test_red.py", "def test_red():\n    assert False\n")
         result, _ = self.run_role("unit")
@@ -354,6 +390,7 @@ class RealPytest(AppTree):
         self.assertIn("1 failed", result.stdout)
 
     def test_a_collection_error_fails(self):
+        self.declare_not_yet_present("tests/property")
         self.write_test("tests/unit/test_ok.py", [True, False])
         self.write("tests/unit/test_broken.py", "import eoa_no_such_module\n")
         result, _ = self.run_role("unit")
@@ -372,6 +409,7 @@ class RealPytest(AppTree):
     def test_passing_tests_under_the_threshold_fail_on_branch_coverage(self):
         # Every line runs, one branch is never taken: 5/6 = 83% < 85, a failure only because
         # branches are measured (AC3).
+        self.declare_not_yet_present("tests/property")
         self.write_test("tests/unit/test_ok.py", [True])
         result, _ = self.run_role("unit")
         self.assertNotEqual(result.returncode, 0, result.stdout)
