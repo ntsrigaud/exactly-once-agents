@@ -1,6 +1,7 @@
 """Run a command beside the agent host: `python -m eoa.runtime.agent_host launch <command...>`.
 
-The all-in-one launcher (`docker/allinone.sh`, ADR 0009) runs every role through it, inside the
+The all-in-one launcher (`docker/allinone.sh`, ADR 0009) runs through it each role that needs the
+whole stack, every role but `versions`, `check`, `unit` and `hello` (ticket #73), inside the
 tool services' launcher (`eoa.services.launch`), so the agent host inherits their addresses. It
 starts the agent host as a child process on 127.0.0.1, at `EOA_AGENT_HOST_PORT` or
 `client.PORT`, waits until it passes its health check, which includes reaching both services
