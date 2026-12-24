@@ -97,9 +97,9 @@ def test_an_integer_of_too_many_digits_is_a_refusal_not_pythons_value_error() ->
 
 
 def test_a_file_nested_deeper_than_the_reader_recurses_is_a_refusal() -> None:
-    # Each level is one call of the reader: far more levels than Python's recursion limit raise
-    # `RecursionError`, which is no `ValueError` at all.
-    text = "".join(" " * level + "k:\n" for level in range(3000)) + " " * 3000 + "k: 1\n"
+    # Each level is one call of the reader: more levels than Python's recursion limit (1000)
+    # raise `RecursionError`, which is no `ValueError` at all.
+    text = "".join(" " * level + "k:\n" for level in range(1200)) + " " * 1200 + "k: 1\n"
     with pytest.raises(MatrixError, match=r"matrix\.yaml.*nested"):
         matrix.read_yaml_subset(text, "matrix.yaml")
 
