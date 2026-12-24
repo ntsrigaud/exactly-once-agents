@@ -18,7 +18,10 @@ host namespace, an added capability, a device, a security option), the Docker so
 a volume created with a driver option or another driver, and a command pointed at another daemon
 (maintainer decisions of 2026-12-21); and, in every Compose command, `docker-compose`
 included, a file on standard input (`-f -`, `--file -`, `-f-`, `--file=-`) or any other bare
-`-` among the options before the verb (ticket #138, `_COMPOSE_FILE_ON_STDIN`). Pruning and the human gates are not exemptable
+`-` among the options before the verb (ticket #138, `_COMPOSE_FILE_ON_STDIN`); and a Compose
+lifecycle command with, among those options, a quoted word that holds a space, an option's
+value or an option with its value, or an option word in quotes for any other reason
+(ticket #141, `_COMPOSE_QUOTED_OPTION_VALUE`). Pruning and the human gates are not exemptable
 (`policy.EXEMPTABLE`). The make targets this project runs (`it-up`, `it-down`, `it`,
 `matrix-local`) are not denied by the template, so they need no exemption.
 
@@ -34,7 +37,7 @@ A rule's `assignments` pattern sees the leading assignments. Docker's global opt
 import re
 import shlex
 
-from policy import Rule
+from policy import Rule, _RUN_WITHOUT_DEPS
 
 # `-v` sources: named volumes only (maintainer decisions of 2026-12-21, ADR 0003). A source
 # is allowed only when it is a named volume (Docker's volume-name syntax, no `/`). Every bind
@@ -154,6 +157,73 @@ _COMPOSE_STDIN = rf"(?:-|-[A-Za-z]*f=?-|--file=-){_SEGMENT_WORD_END}"
 _COMPOSE_FILE_ON_STDIN = (rf"^(?:docker-compose|docker\s+compose)(?:\s+{_COMPOSE_OPTION})*"
                           rf"\s+{_COMPOSE_STDIN}")
 
+# A Compose lifecycle command with a quoted option value (ADR 0003, amended on 2026-12-24,
+# ticket #141). The template's `compose-lifecycle` rule reads the segment's characters, not
+# the shell's words: before the verb, an option word is a run without whitespace that starts
+# with `-` (`-\S+`), and each may be followed by one value, a run without whitespace that
+# does not start with `-` (`[^-\s]\S*`). The segment writes a word in quotes when it holds a
+# character outside `A-Za-z0-9_@%+=:,./-` (`shlex.quote`), and a word in quotes starts with
+# `'`. So the template's rule does not reach the verb, and the command is allowed for any
+# project and verb without `exempt` being asked (ntsrigaud/skills#1803), after:
+# - a word with whitespace inside its quotes, which is no run without whitespace: an
+#   option's value (`-p 'a b'`, `-p "a b"`, `-p $'a b'`, `-p a\ b`) or an option and its
+#   value in one word (`'--profile=a b'`, `'-f -'`);
+# - an option word in quotes for any other reason (`--file="x(1).yml"`, `--file="$HOME/x"`,
+#   `--project-name="it's"`, `--file=café.yml`, a `;`, `&`, `*`, `~` or backquote in the
+#   value): it starts with `'`, so the template's rule reads it at best as the value of the
+#   option word before it, and not at all when it comes first, after a value or after
+#   another such word.
+# A value in quotes without whitespace, alone after its option word (`-p "$X"`,
+# `-f "x(1).yml"`), is a value to the template's rule too, which reaches the verb. This rule
+# reads the words whole (`_SEGMENT_WORD_REST`) and an option word inside its quotes too
+# (`_COMPOSE_OPTION`): it denies a Compose command whose options before the verb hold a word
+# with whitespace inside its quotes, an option word or an option's value, or an option word
+# in quotes, wherever the template's rule reads that word or not, when the verb is one the
+# template's rule names (`COMPOSE_LIFECYCLE_VERBS`, and `run` without its `--no-deps`
+# option, the template's own `_RUN_WITHOUT_DEPS`). A read verb keeps its decision, as the
+# template allows it with any project and file. Remove the rule when the installed template
+# denies the forms of `ComposeQuotedOptionValueTest.LIFECYCLE_FORMS` in
+# `tests/test_project_policy.py` itself (`test_the_template_still_allows_the_lifecycle_forms`
+# there fails). `_RUN_WITHOUT_DEPS` is a private name of the template: if an update renames
+# it, `load_project_policy` raises on this file and every test of the project policy fails
+# in the template-update pull request.
+#
+# Where the rule reads. The options before the verb are read as `compose-file-on-stdin` reads
+# them, above (`_COMPOSE_OPTION`): a run of option words, each followed by at most one word
+# that is not one, its value; when the rule cannot tell whether an option word takes the next
+# word, it reads that word as a value and reads on. The verb is the word after that run, and
+# nothing after a word that is neither an option word, a value, nor a verb of the list is
+# read: a quoted argument after the verb (`exec app sh -c 'echo a b'`, `stop 'a b'`) and a
+# lifecycle verb's name after a read verb (`-p 'a b' exec app stop`) are left alone. A word
+# in quotes that is no option word (it does not start with `'-`), with a space or not,
+# where Compose looks for its command (right after the program, after an option's value, or
+# after an option word of `_COMPOSE_NO_NEXT_WORD`) is no option value and is not read
+# either: Compose finds no command in it and looks no further (ADR 0003, the passage of
+# ticket #138). A word with `$` there is not allowed for all that: the policy asks the
+# maintainer (`docker compose "$X" down`).
+#
+# The rule over-denies in the shapes the reading-on gives, and never allows: a word with a
+# space after an option without a value (`--dry-run 'a b' down`), where Compose looks for its
+# command and finds none; and a read verb, or any other word, read as the value of the
+# option word before it (`--dry-run`, `--`, `-1`, a short-option cluster), when a word with
+# a space or an option word in quotes stands among the options before it or among its own,
+# and a lifecycle verb's name at an option position after it (`-p 'a b' --dry-run ps start`,
+# `-p 'a b' --dry-run foo down`, `--dry-run exec -T 'a b' stop`,
+# `--file="x(1).yml" --dry-run ps start`). The template's rule denies the second shape
+# itself when every word is one it reads.
+COMPOSE_LIFECYCLE_VERBS = "down|stop|restart|build|kill|rm|up|create|start|pause|unpause|scale|watch"
+_SEGMENT_WORD_WITHOUT_SPACE = r"""(?:"'"|'[^'\s]*'|[^\s'"])*"""
+_SEGMENT_SPACED_WORD = (rf"{_SEGMENT_WORD_WITHOUT_SPACE}'[^'\s]*\s[^']*'"
+                        rf"{_SEGMENT_WORD_REST}{_SEGMENT_WORD_END}")
+# An option word with its value, when one of the two holds whitespace inside its quotes, or
+# when the option word is in quotes (`'-`).
+_COMPOSE_UNREAD_OPTION = (rf"(?=(?:{_SEGMENT_WORD_REST}\s+)?{_SEGMENT_SPACED_WORD}|'-)"
+                          rf"{_COMPOSE_OPTION}")
+_COMPOSE_QUOTED_OPTION_VALUE = (
+    rf"^(?:docker-compose|docker\s+compose)(?:\s+{_COMPOSE_OPTION})*"
+    rf"\s+{_COMPOSE_UNREAD_OPTION}(?:\s+{_COMPOSE_OPTION})*"
+    rf"\s+(?:{COMPOSE_LIFECYCLE_VERBS}|{_RUN_WITHOUT_DEPS}){_SEGMENT_WORD_END}")
+
 RULES = [
     Rule("deny", _COMPOSE_FILE_ON_STDIN,
          "A Compose command that takes its file from standard input (-f -, --file -, -f-, "
@@ -161,6 +231,17 @@ RULES = [
          "the verb and the project: a file on standard input is never deploy/compose.yaml. "
          "Name deploy/compose.yaml with -f, or ask the maintainer (ADR 0003).",
          "compose-file-on-stdin"),
+    Rule("deny", _COMPOSE_QUOTED_OPTION_VALUE,
+         "A Compose lifecycle command with, among its options before the verb, a word that "
+         "holds whitespace (a quoted value such as -p 'a b' or -f 'my file.yml', an option "
+         "and its value in one quoted word such as '--profile=a b') or an option word with a "
+         "character other than ASCII letters, digits and _@%+=:,./-, quoted or not "
+         "(--file=\"x(1).yml\", --file=\"$HOME/x.yml\", --file=café.yml, '--ansi(1)'), is "
+         "denied whatever the project: the policy cannot read such a word as written, so "
+         "the template's rule can miss the verb after it. Write each option and its value as "
+         "plain separate words, of those characters only, or ask the maintainer to run the "
+         "command (ADR 0003).",
+         "compose-quoted-option-value"),
     Rule("deny", rf"^docker\b.*(?:{_HOST_OPTION}|{_HOST_NAMESPACE})",
          "A privileged container, a host namespace, an added capability, a device or a "
          "security option gives a container the host; ask the maintainer (ADR 0003).",
