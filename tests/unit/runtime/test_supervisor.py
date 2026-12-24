@@ -181,19 +181,33 @@ WAIT_S = 5.0
 
 
 class StandInWorker:
-    """What `Workers` and `supervise` use of a `subprocess.Popen`, without a process."""
+    """What `Workers` and `supervise` use of a `subprocess.Popen`, without a process.
+
+    It stands for a process that runs until it is killed: `wait` returns only once `kill` was
+    called, as the wait for a real process returns only once the process has ended. A
+    `supervise` therefore cannot reap this worker, and take it out of the live set, before a
+    `stop` has read that set and killed it (ticket #137, the race of the first stop test below).
+
+    A `wait` that no `kill` ends returns after `WAIT_S`, whatever its `timeout`, and is not
+    counted: the worker is then not `dead`, so the test fails and does not hang.
+    """
 
     pid = 4242
 
     def __init__(self) -> None:
-        self.killed = False
+        self._killed = threading.Event()
         self.waited = False
 
+    @property
+    def killed(self) -> bool:
+        return self._killed.is_set()
+
     def kill(self) -> None:
-        self.killed = True
+        self._killed.set()
 
     def wait(self, timeout: float | None = None) -> int:
-        self.waited = True
+        if self._killed.wait(WAIT_S):
+            self.waited = True
         return -9
 
     @property
@@ -251,6 +265,8 @@ def test_a_stop_during_a_start_kills_the_worker_whose_popen_was_in_flight(
 
     monkeypatch.setattr(supervisor.subprocess, "Popen", popen)
     workers = supervisor.Workers()
+    told = TellsItsWaits(workers._lock)
+    monkeypatch.setattr(workers, "_none_starting", told)
     run = config()
     events_path = tmp_path / "events.jsonl"
     running, outcomes = in_thread(
@@ -271,9 +287,10 @@ def test_a_stop_during_a_start_kills_the_worker_whose_popen_was_in_flight(
         return [worker.dead for worker in made]
 
     stopping, left = in_thread(stop)
-    # The one wait on a clock: nothing tells the test that a stop is waiting. A stop that does
-    # not wait for the start returns here, with no worker to kill.
-    stopping.join(0.3)
+    # No wait on a clock: the stop tells the test that it waits for the start, however late
+    # its thread reaches it, and `Popen` is released only then. A stop that does not wait for
+    # the start never tells, with no worker to kill.
+    assert told.waits.acquire(timeout=WAIT_S), "the stop does not wait for the start"
     assert stopping.is_alive(), "the stop returned while a Popen was in flight"
     release.set()
     stopping.join(WAIT_S)
