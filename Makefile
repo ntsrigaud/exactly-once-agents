@@ -258,7 +258,11 @@ it: image
 # The look and the moves are one turn, held as the directory RUNS_OUT/<prefix>.lock for the
 # milliseconds they take, so two copies under one prefix cannot both find a name free. A turn
 # not free within COPY_TURN_WAIT seconds (another copy holds it, or a killed recipe left the
-# directory) fails the copy the same way, and names the `rmdir` that removes it.
+# directory) fails the copy the same way, and names the `rmdir` that removes it. A turn that
+# a killed recipe left would so be met only after the whole shard ran: the recipe therefore
+# also looks for it before anything starts, waits the same seconds for a copy that holds it
+# to give it back, and ends with 3 and the same `rmdir` when it is still there, before any
+# stack or run (#98). It does not take the turn then: the copy does, when it has runs to move.
 # A stopped recipe (#98). SIGHUP, SIGINT and SIGTERM run `stopped`: it releases the turn when
 # this recipe holds it (`held`, set once the turn is taken and emptied before it is given
 # back, so the turn of another copy is never removed), removes the archive, names the shard's
@@ -276,7 +280,8 @@ it: image
 # run off its cell's expectation or ended run_failed, and nothing else; 2: the shard could not
 # be run; 70: an error of the harness itself), 2 for a prefix whose aggregate of this shard is
 # there already or a stack that does not run the image whose id its runner was given, 3 (the
-# project has containers, networks or volumes already, the stack did not start, the runs could not be copied,
+# turn of the prefix is not free, the project has containers, networks or volumes already, the
+# stack did not start, the runs could not be copied,
 # something of the stack remains, or a name of this shard is under the prefix already, which
 # ends with 3 whatever the harness's own status was), or 129, 130 or 143 after SIGHUP, SIGINT
 # or SIGTERM.
@@ -360,6 +365,14 @@ MATRIX_RECIPE = status=0; prefix="$(RUN_PREFIX)"; \
 	if [ -e "$$out/$$prefix-cells-$(SHARD_LABEL).csv" ]; then \
 	echo "matrix: $$out holds the aggregate of shard $(SHARD) already; a prefix names one execution: take another RUN_PREFIX" >&2; \
 	exit 2; fi; \
+	turn="$$out.lock"; waited=0; \
+	while [ -e "$$turn" ]; do \
+	waited=$$((waited + 1)); \
+	if [ $$waited -ge $(COPY_TURN_WAIT) ]; then \
+	echo "matrix: $$turn is there before shard $(SHARD) starts, and was not given back within $(COPY_TURN_WAIT) s: a copy under this prefix holds it, or a stopped make matrix or make cell left it; no stack is started. If none runs under this prefix, remove it with: rmdir $$turn" >&2; \
+	exit 3; fi; \
+	sleep 1; \
+	done; \
 	there="$$(docker ps -a $(LEFTOVER_FILTER))" || { \
 	echo "matrix: the containers of $(IT_PROJECT) could not be listed: no stack is started" >&2; exit 3; }; \
 	if [ -n "$$there" ]; then \
