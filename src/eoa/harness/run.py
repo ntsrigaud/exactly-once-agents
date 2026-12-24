@@ -290,8 +290,10 @@ def run_one(config: RunConfig, root: Path, stack: Stack, versions: Mapping[str, 
         # is a defect, which the command line reports as one (status 70).
         raise HarnessError(f"run {run_id}: the checker cannot judge it: {error}") from error
     except OSError as error:
-        # The system's refusal, which names the path: a file of the run directory the checker
-        # could not read, or `verdict.json`, which it could not write.
+        # The system's refusal: a file of the run directory the checker could not read, or
+        # `verdict.json`, which it could not write. It names the path only when the system's
+        # error carries one, which a write that fails once the file is open (a full disk) does
+        # not (ADR 0008).
         raise HarnessError(
             f"run {run_id}: the checker cannot read the run directory or write its verdict:"
             f" {error}{_without_a_verdict(directory)}"
