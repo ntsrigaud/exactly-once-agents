@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from eoa.runtime import supervisor
+from eoa.runtime import launch, supervisor
 from eoa.runtime.worker import resume_input, resume_mode
 from eoa.services.contract import EVENT_FIELDS, EVENTS, RunConfig
 
@@ -462,6 +462,15 @@ def test_a_stop_ends_within_its_bound_when_a_start_never_leaves_starting(
     # The bound is named in the code, and a `Workers` has it unless it is given another.
     assert supervisor.Workers().stop_wait_s == supervisor.STOP_WAIT_S
     assert supervisor.Workers(stop_wait_s=GIVE_UP_S).stop_wait_s == GIVE_UP_S
+
+
+def test_the_bound_of_a_stop_leaves_time_to_kill_and_reap_before_the_launcher_kills() -> None:
+    """Ticket #132, AC1: the bound's reason, held against the launcher's own bound.
+
+    The launcher sends the agent host SIGTERM, then SIGKILL `launch.STOP_TIMEOUT_S` later; a
+    `stop` that waited that long would be killed before it killed its workers.
+    """
+    assert 0 < 2 * supervisor.STOP_WAIT_S <= launch.STOP_TIMEOUT_S
 
 
 def test_a_stop_that_gave_up_says_how_many_starts_had_not_ended_and_kills_the_live_set(
