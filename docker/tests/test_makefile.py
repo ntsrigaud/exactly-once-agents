@@ -960,6 +960,9 @@ class MatrixTargets(MatrixStub):
         self.assertRegex(
             matrix, r"a project that already has containers[^;]* is refused[^;]* with status 3"
         )
+        # The image is built first (the `image` prerequisite): what is refused is the stack.
+        self.assertIn(" is refused before a stack starts with status 3", matrix)
+        self.assertNotIn("before anything starts", matrix)
         self.assertIn("make it-down IT_PROJECT=", matrix)
         for name, status in SIGNALS:
             with self.subTest(signal=name):
