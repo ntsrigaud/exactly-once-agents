@@ -83,18 +83,18 @@ class Workers:
 
     Once `stop` has returned, no worker of this set is alive, and none starts. `start` runs
     `Popen` outside the lock, so the starts of two runs do not wait for each other's fork and
-    exec (ticket #72). What the lock guards instead is the count of the starts between their
+    exec (ticket #72). What the lock guards instead is the set of the starts between their
     `stopped` check and the entry of their worker in the live set, `_starting`: a `stop` sets
-    `stopped`, then waits until that count is zero before it reads the live set. A start is
-    therefore either refused by `stopped`, or counted before the `stop` took the lock, and then
-    its worker is in the live set the `stop` reads.
+    `stopped`, then waits until that set is empty before it reads the live set. A start is
+    therefore either refused by `stopped`, or in `_starting` before the `stop` took the lock,
+    and then its worker is in the live set the `stop` reads.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._none_starting = threading.Condition(self._lock)
         self._live: set[subprocess.Popen[bytes]] = set()
-        self._starting = 0
+        self._starting: set[object] = set()
         self.stopped = False
 
     def start(
@@ -102,21 +102,29 @@ class Workers:
     ) -> subprocess.Popen[bytes] | None:
         """The started worker, or `None` once `stop` was called.
 
-        A worker whose `Popen` was in flight when `stop` was called is returned killed.
+        A worker whose `Popen` was in flight when `stop` was called is in the live set that
+        `stop` reads, so that `stop` kills and reaps it: the caller may get the worker back
+        before or after that.
         """
-        with self._lock:
-            if self.stopped:
-                return None
-            self._starting += 1
+        this_start = object()
         worker: subprocess.Popen[bytes] | None = None
         try:
+            with self._lock:
+                if self.stopped:
+                    return None
+                self._starting.add(this_start)
             worker = subprocess.Popen(args, stdout=out, stderr=subprocess.STDOUT, env=dict(env))
         finally:
-            # Also when `Popen` raised: a `stop` must not wait for a start that has ended.
+            # However the start ends, `Popen` raising and an interrupt right after the `add`
+            # included: a `stop` must not wait for a start that has ended. The `add` is inside
+            # the `try` and the `discard` needs no record that it ran, so no instruction lies
+            # between entering `_starting` and the guarantee of leaving it; a refused start
+            # discards nothing. The worker enters the live set in the lock hold that takes its
+            # start out of `_starting`, so a `stop` never reads the live set between the two.
             with self._lock:
                 if worker is not None:
                     self._live.add(worker)
-                self._starting -= 1
+                self._starting.discard(this_start)
                 self._none_starting.notify_all()
         return worker
 
