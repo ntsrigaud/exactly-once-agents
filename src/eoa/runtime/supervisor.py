@@ -25,6 +25,7 @@ Each worker's stdout and stderr go to `<log_dir>/<run_id>-<attempt>.log`.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import signal
 import subprocess
@@ -45,8 +46,10 @@ WORKER_TIMEOUT_S = 60.0
 # #132). From below: a start in flight is one `Popen`, a fork and an exec, which takes
 # milliseconds, so a start that has not ended after seconds is not going to. From above: what
 # stops the agent host sends SIGTERM, then SIGKILL 10 s later (`launch.STOP_TIMEOUT_S`, and
-# Compose's default grace period, which `deploy/compose.yaml` keeps); half of it is left for
-# the kill and the reap of the live workers, which must run before that SIGKILL.
+# the `stop_grace_period` of the `agent-host` service in `deploy/compose.yaml`); the kill and
+# the reap of the live workers must run before that SIGKILL. The agent host spends the rest on
+# a second wait, for the starts this one gave up on (`agent_host.LATE_START_WAIT_S`, where the
+# sum is stated; ticket #137).
 STOP_WAIT_S = 5.0
 
 WorkerArgv = Callable[[RunConfig, int], list[str]]
@@ -85,6 +88,17 @@ def worker_argv(config: RunConfig, attempt: int) -> list[str]:
     return [sys.executable, "-m", "eoa.runtime.worker", json.dumps(config.to_json()), str(attempt)]
 
 
+def report(line: str) -> None:
+    """Write `line` to standard error, for a stop that says what it gave up.
+
+    A standard error that cannot be written to (closed: `ValueError`; its descriptor gone or
+    its reader gone: `OSError`) loses the line and nothing else: the stop that reports goes on
+    to kill, reap and close what it has to (ticket #137). Any other error is raised.
+    """
+    with contextlib.suppress(OSError, ValueError):
+        print(line, file=sys.stderr, flush=True)
+
+
 class Workers:
     """The live workers of an agent host: `stop` kills and reaps them, and starts no more.
 
@@ -104,12 +118,23 @@ class Workers:
     that has returned, by no more than the time its start takes to end, and only while this
     process lives to end that start.
 
+    So that the process does live that long, a late start stays in `_starting` until it has
+    killed and reaped its worker, and `wait_for_late_starts` waits, within a bound of its
+    caller, until that set is empty (ticket #137). The agent host calls it after `stop` and
+    before it exits. A start still counted at that second bound is one whose `Popen` has not
+    returned, or whose worker is not yet reaped: when the process then exits, the thread of
+    that start ends with it, and the worker, made by then or a moment later, is killed by
+    nothing. No wait from inside the process closes that: the start is in a system call that
+    cannot be cancelled, the worker has no pid yet to signal, and what stops the process
+    kills it soon after anyway.
+
     One window stays open (the review of PR #130): an exception delivered to the starting
     thread inside the `finally` of `start`, before it takes the lock or once it has released
     it. Before the lock, the start stays in `_starting`, so a `stop` waits out its bound and
-    reports that start, and a worker `Popen` made is in no set: nothing kills it. After the
-    lock, a late start's worker is not killed either. Only an asynchronous exception lands
-    there, and Python delivers those to the main thread, where no `start` runs.
+    reports that start, as the second wait does, and a worker `Popen` made is in no set:
+    nothing kills it. After the lock, a late start's worker is not killed either. Only an
+    asynchronous exception lands there, and Python delivers those to the main thread, where
+    no `start` runs.
     """
 
     def __init__(self, stop_wait_s: float = STOP_WAIT_S) -> None:
@@ -153,16 +178,24 @@ class Workers:
             # discards nothing. The worker enters the live set in the lock hold that takes its
             # start out of `_starting`, so a `stop` never reads the live set between the two.
             # Once a `stop` has read the live set, no `stop` would find the worker there: this
-            # start is then late, and kills and reaps its worker itself, outside the lock.
+            # start is then late, and kills and reaps its worker itself, outside the lock. It
+            # stays in `_starting` until that reap is over, so that `wait_for_late_starts`
+            # holds the process back until the worker is dead (ticket #137).
             with self._lock:
-                late = self._live_read
+                late = worker is not None and self._live_read
                 if worker is not None and not late:
                     self._live.add(worker)
-                self._starting.discard(this_start)
-                self._none_starting.notify_all()
+                if not late:
+                    self._starting.discard(this_start)
+                    self._none_starting.notify_all()
             if worker is not None and late:
-                worker.kill()
-                worker.wait()
+                try:
+                    worker.kill()
+                    worker.wait()
+                finally:
+                    with self._lock:
+                        self._starting.discard(this_start)
+                        self._none_starting.notify_all()
         return worker
 
     def reaped(self, worker: subprocess.Popen[bytes]) -> None:
@@ -176,6 +209,8 @@ class Workers:
         finds in the live set. The first `stop` to find starts still in flight at the bound
         says how many on standard error, in one line; each of them is then a late start (see
         `start`). A `stop` after the first one that read the live set does not wait again.
+        A line that cannot be written (`report`) is lost: the kill and the reap run all the
+        same, and the `stop` returns without that error (ticket #137).
         """
         unended = 0
         with self._lock:
@@ -194,17 +229,29 @@ class Workers:
             live = list(self._live)
         try:
             if unended:
-                print(
+                report(
                     f"workers: stop gave up its wait after {self.stop_wait_s:g} s for the "
-                    f"starts in flight; starts not ended: {unended}",
-                    file=sys.stderr,
-                    flush=True,
+                    f"starts in flight; starts not ended: {unended}"
                 )
         finally:
             for worker in live:
                 worker.kill()
             for worker in live:
                 worker.wait()
+
+    def wait_for_late_starts(self, wait_s: float) -> int:
+        """How many starts have not ended after a wait of at most `wait_s` for them: 0 or more.
+
+        For the caller of a `stop`, after it and before the process exits (ticket #137). A
+        start is counted from its `stopped` check until its worker is in the live set or, for
+        a start that ended after `stop` gave up, until it has killed and reaped that worker.
+        With none in flight, which is every stop whose wait was not given up, it returns 0 at
+        once. It writes nothing: the line of a bound that is reached is the caller's. One
+        deadline holds for the whole wait, as in `stop`.
+        """
+        with self._lock:
+            self._none_starting.wait_for(lambda: not self._starting, wait_s)
+            return len(self._starting)
 
 
 @dataclass(frozen=True)
