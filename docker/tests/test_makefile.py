@@ -830,6 +830,35 @@ class MatrixTargets(MatrixStub):
         )
         self.assertIn(MX_CLEAN, result.lines)
 
+    def test_a_run_directory_with_an_empty_verdict_is_kept_apart_from_the_results(self):
+        # #98, AC11 (from the review of PR #128). A harness killed between opening
+        # verdict.json and writing it leaves the file empty. The copy looked for the file
+        # alone, and placed such a run among the results, where the aggregate of the
+        # execution then fails on it. An empty verdict.json is no verdict: the run goes to
+        # <prefix>.incomplete/ with what it holds, as one without the file does.
+        (self.runs / HALF_RUN_ID).mkdir()
+        (self.runs / HALF_RUN_ID / "config.json").write_text("{}\n", encoding="utf-8")
+        (self.runs / HALF_RUN_ID / "verdict.json").write_text("", encoding="utf-8")
+        self.pack()
+        result, _ = self.matrix("matrix", "entrypoint.sh matrix")
+        self.assertEqual(self.recipe_status(result), [1])
+        self.assertIn(f"matrix: {HALF_RUN_ID} has no verdict.json, or an empty one", result.stderr)
+        self.assertEqual(
+            self.copied(),
+            [
+                "p1",
+                "p1.incomplete",
+                f"p1.incomplete/{HALF_RUN_ID}",
+                f"p1.incomplete/{HALF_RUN_ID}/config.json",
+                f"p1.incomplete/{HALF_RUN_ID}/verdict.json",
+                "p1/p1-cells-1of1.csv",
+                f"p1/{RUN_ID}",
+                f"p1/{RUN_ID}/verdict.json",
+            ],
+        )
+        self.assertEqual(self.text(f"p1.incomplete/{HALF_RUN_ID}/verdict.json"), "")
+        self.assertNotIn(f"matrix: {RUN_ID} ", result.stderr)
+
     def test_cell_runs_one_cell_of_the_baseline_matrix(self):
         result, calls = self.matrix("cell", "", "CELL=sync/none/T4")
         self.assertEqual(result.returncode, 0, result.stderr)
