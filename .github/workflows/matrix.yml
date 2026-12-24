@@ -551,16 +551,53 @@ jobs:
 
       # The run directories must be the runs the matrix defines, each once and no other:
       # `list` prints the run ids of the whole matrix under this execution's prefix.
-      # A list that standard output cut short cannot pass: cut at the end of a line it has
-      # fewer lines than the run count the build job read, and cut inside a line it holds
-      # a line that is no run directory, which `diff` shows.
+      # The list leaves the working container as every other file does (#98; `checked_out`
+      # is the function of the shard job's copy step): written to a file in the container,
+      # whose SHA-256 is computed there, and used only when the file that arrives on the
+      # runner has the same SHA-256. A list cut short, at the end of a line or inside one,
+      # fails the step with both digests, before it is compared with anything.
+      # The run directories are those the step before put side by side, hidden ones too.
+      # Each must then hold a verdict.json that is not empty (#98): a run directory
+      # without one, or with an empty one, which a harness killed between opening the file
+      # and writing it leaves, is no result. `aggregate` ends with 2 on such a directory
+      # too; this step does not depend on that, and names each of them.
       - name: Check that the run directories are the runs of the matrix
         run: |
           set -euo pipefail
           export LC_ALL=C
-          sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- python -m eoa.harness list "${MATRIX}" --prefix "${EOA_RUN_PREFIX}" | sort > "${RUNNER_TEMP}/expected.txt"
-          find "${RUNNER_TEMP}/runs" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort > "${RUNNER_TEMP}/made.txt"
-          expected="$(wc -l < "${RUNNER_TEMP}/expected.txt")"
+          shopt -s nullglob dotglob
+          in_container() {
+            sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- "$@"
+          }
+          checked_out() {
+            local inside outside size
+            inside="$(in_container sha256sum "$1")"
+            inside="${inside%% *}"
+            if [[ ! "${inside}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::incomplete copy: sha256sum in the container printed no SHA-256 of $1: no byte of it is copied"
+              exit 1
+            fi
+            in_container cat "$1" > "$2"
+            outside="$(sha256sum "$2")"
+            outside="${outside%% *}"
+            size="$(( $(wc -c < "$2") ))"
+            echo "$1 in the container: sha256 ${inside}"
+            echo "${2##*/} on the runner: sha256 ${outside}, ${size} bytes"
+            if [[ "${outside}" != "${inside}" ]]; then
+              echo "::error::incomplete copy: $1 is sha256 ${inside} in the container and sha256 ${outside} on the runner, where ${size} bytes arrived: it is not used"
+              exit 1
+            fi
+          }
+          listed=/tmp/eoa-runs.txt
+          mkdir -p "${RUNNER_TEMP}/copy"
+          in_container sh -c 'file="$1"; shift; exec "$@" > "${file}"' to-file "${listed}" python -m eoa.harness list "${MATRIX}" --prefix "${EOA_RUN_PREFIX}"
+          checked_out "${listed}" "${RUNNER_TEMP}/copy/listed.txt"
+          sort "${RUNNER_TEMP}/copy/listed.txt" > "${RUNNER_TEMP}/expected.txt"
+          for run in "${RUNNER_TEMP}/runs"/*/; do
+            run="${run%/}"
+            echo "${run##*/}"
+          done | sort > "${RUNNER_TEMP}/made.txt"
+          expected="$(( $(wc -l < "${RUNNER_TEMP}/expected.txt") ))"
           if [[ "${expected}" -ne "${TOTAL_RUNS}" ]]; then
             echo "::error::the matrix lists ${expected} runs, the build job read ${TOTAL_RUNS}"
             exit 1
@@ -569,7 +606,14 @@ jobs:
             echo "::error::the run directories of the shards are not the runs of the matrix: no cells.csv"
             exit 1
           fi
-          echo "${expected} run directories, the runs of the matrix ${MATRIX}"
+          without="$(while read -r run; do
+            [[ -s "${RUNNER_TEMP}/runs/${run}/verdict.json" ]] || echo "${run}"
+          done < "${RUNNER_TEMP}/made.txt" | paste -s -d ' ' -)"
+          if [[ -n "${without}" ]]; then
+            echo "::error::run directories of the matrix hold no verdict.json, or an empty one, and are no result: ${without}: no cells.csv"
+            exit 1
+          fi
+          echo "${expected} run directories, the runs of the matrix ${MATRIX}, each with its verdict.json"
 
       # `aggregate` reads the directories under the runs directory and no file beside them,
       # so the shards' own aggregates take no part; it ends with 2 on a run directory
