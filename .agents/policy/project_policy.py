@@ -99,33 +99,52 @@ _DAEMON_VARIABLES = (r"\ADOCKER_(?:HOST|CONTEXT|CONFIG)(?:\[|\+?=|\Z)"
 # `tests/test_project_policy.py` itself (`test_the_template_still_allows_the_lifecycle_forms`
 # fails); the forms of `OTHER_VERB_FORMS` there are then allowed again (ADR 0003).
 #
-# Where the options before the verb end. A word is read as the policy writes it: bare, or
-# with the quoted pieces of `shlex.quote`. After `docker compose` or `docker-compose`, the
-# options are a run of option words (a word starting with `-`, also inside quotes), each
-# followed by at most one word that is not one, its value. The verb is the first word that is
-# neither: a non-option word right after the program, after another option's value, or after
-# an option word known to take no next word (`_COMPOSE_NO_NEXT_WORD`): a flag of
-# `_COMPOSE_FLAGS`; `--`; a `-<digits>` word, the negative value of the option before it
-# (`--parallel -1`); a `--name=value`; a `-f` or `-p` with its value attached, with or
-# without `=` (`-fx.yml`, `-f=x.yml`, `-p=eoa-it-1`); and the last two written whole in
-# quotes, as the policy writes a word whose value holds a space or a quote
-# (`'--file=a b.yml'`, `'-pa b'`). Nothing from the verb on is read, so a `-` there
-# (`exec -T postgres psql -f -`, `run --rm -T app -`, `logs -f`) is left alone.
+# Where the rule stops reading. A word is read as the policy writes it: bare, or with the
+# quoted pieces of `shlex.quote`. After `docker compose` or `docker-compose`, the rule reads a
+# run of option words (a word starting with `-`, also inside quotes), each followed by at
+# most one word that is not one, which it reads as the option's value, and it stops at the
+# first word that is neither: a non-option word right after the program, after an option's
+# value, or after an option word that holds its own value (`_COMPOSE_NO_NEXT_WORD`). Nothing
+# from that word on is read, so a `-` there (`exec -T postgres psql -f -`,
+# `run --rm -T app -`, `logs -f`) is left alone.
+#
+# The rule must never stop before Compose's verb: when it cannot tell whether an option word
+# takes the next word, it reads that word as a value and reads on. Compose's verb is not
+# found by the parsing of the options (pflag) but by cobra's lookup of the command
+# (`Command.Traverse`, spf13/cobra v1.10.2), which skips the word after every `--` word
+# without `=` that is not a flag it knows at that moment, the bare `--` included, and after
+# every two-character `-x` word that is not one, `-1` included. So only a word that both
+# readings leave without a next word, whatever options the installed Compose declares, is in
+# `_COMPOSE_NO_NEXT_WORD`:
+# - a `--name=value`: it holds `=`, so cobra skips nothing after it and pflag takes the
+#   value inside the word;
+# - a `-f` or `-p` with its value attached, with or without `=` (`-fx.yml`, `-f=x.yml`,
+#   `-p=eoa-it-1`): it is longer than two characters or holds `=`, so cobra skips nothing
+#   after it, and pflag takes the rest of the word as the value of `-f` or `-p`;
+# - either of them written whole in quotes, as the policy writes a word whose value holds a
+#   space or a quote (`'--file=a b.yml'`, `'-pa b'`), with at least one character after
+#   `-f` or `-p`.
+# The word after one of these is where cobra looks for the command: the verb, or a word that
+# is no command of Compose, after which cobra looks no further. No flag is listed: a flag of
+# Compose's documentation (`--dry-run`, `--help`, `-v`) takes no next word only if the
+# installed Compose declares it and cobra knows it when it looks for the verb, which the
+# rule cannot check. `--` and a `-<digits>` word are not listed either (the second review of
+# PR #139: `-- y -f - up -d` was allowed).
 #
 # The rule over-denies in one shape, and never allows: the verb is read as a value when the
-# word before it is an option the rule does not know to take no next word (an unknown flag, a
-# short-option cluster such as `-vf=x.yml`, an option value that starts with `-` and is not a
-# number, as in `--profile -x`), and the command is then denied when a bare `-` stands at an
-# option position after the verb (`--frobnicate exec -T app -`). That errs towards a deny,
-# the only direction a deny rule can err in safely.
+# word before it is an option word outside `_COMPOSE_NO_NEXT_WORD` (an option without a
+# value, a flag of Compose or not; `--`; an option value that starts with `-`, as in
+# `--parallel -1` or `--profile -x`; a short-option cluster such as `-vf=x.yml`), and the
+# command is then denied when a bare `-` stands at an option position after the verb
+# (`--dry-run exec -T app -`). That errs towards a deny, the only direction a deny rule can
+# err in safely.
 _SEGMENT_WORD_REST = r"""(?:"'"|'[^']*'|[^\s'"])*"""
 _SEGMENT_WORD_END = r"(?=\s|$)"
-_COMPOSE_FLAGS = r"--(?:all-resources|compatibility|dry-run|verbose|version|help|no-ansi)|-[vh]"
 _COMPOSE_LONG_NAME = r"--[A-Za-z][A-Za-z0-9-]*="
-_COMPOSE_NO_NEXT_WORD = (rf"(?:{_COMPOSE_FLAGS}|--|-[0-9]+"
-                         rf"|{_COMPOSE_LONG_NAME}{_SEGMENT_WORD_REST}"
+_COMPOSE_NO_NEXT_WORD = (rf"(?:{_COMPOSE_LONG_NAME}{_SEGMENT_WORD_REST}"
                          rf"|-[fp][^\s'\"]{_SEGMENT_WORD_REST}"
-                         rf"|'(?:{_COMPOSE_LONG_NAME}|-[fp])[^']*'{_SEGMENT_WORD_REST})"
+                         rf"|'{_COMPOSE_LONG_NAME}[^']*'{_SEGMENT_WORD_REST}"
+                         rf"""|'-[fp](?:[^']+'|'"'"){_SEGMENT_WORD_REST})"""
                          rf"{_SEGMENT_WORD_END}")
 _COMPOSE_OPTION = (rf"(?:{_COMPOSE_NO_NEXT_WORD}"
                    rf"|(?!{_COMPOSE_NO_NEXT_WORD})(?='?-){_SEGMENT_WORD_REST}"
