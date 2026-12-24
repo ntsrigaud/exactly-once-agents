@@ -4,8 +4,8 @@ Agents run this project's own Docker commands, and no other (maintainer decision
 2026-12-18). `exempt` lifts the template's infrastructure denies for three command forms:
 
 - Compose: `docker compose` with `up`, `down`, `build`, `stop`, `restart`, `kill`, `rm`,
-  `create`, `start` or `run`, when its global options name at least one file
-  `deploy/compose*.yaml` and only such files, and a project name starting with `eoa-`;
+  `create`, `start` or `run`, when its global options name `deploy/compose.yaml` at least
+  once and no other file (`COMPOSE_FILES`), and a project name starting with `eoa-`;
 - containers: `docker stop`, `kill`, `rm`, `start` and `restart`, when every named container
   starts with `eoa-`;
 - images: `docker image rm` of `eoa-app` tags only.
@@ -39,7 +39,7 @@ from policy import Rule
 # source is denied: an absolute path (`/`, `/proc/1/root/run`, `/etc`, `/dev`, `/tmp/...`),
 # `~`, `..`, and a relative path (`./`, `.`, `./data`, `data/x`), which resolves against the
 # shell's working directory, one a `cd`, `pushd` or `env -C` before the command moves
-# anywhere. The bind mounts the experiments need are declared in `deploy/compose*.yaml`.
+# anywhere. The bind mounts the experiments need are declared in `deploy/compose.yaml`.
 _NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]*"
 _ALLOWED_SOURCE = _NAME
 
@@ -58,7 +58,7 @@ _VOLUME = (rf"(?<=\s){_VOLUME_OPTION}(?:=|\s+|(?=[^=\s]))"
 # `bind-propagation`, `volume-opt` or `volume-driver` key, and a named volume in every
 # `source` or `src`. Every other `--mount` is denied: `type=bind`, a missing `type` (Docker's
 # default is a volume; denied for simplicity), and a quoted value (maintainer decision of
-# 2026-12-21). Bind mounts belong in `deploy/compose*.yaml`.
+# 2026-12-21). Bind mounts belong in `deploy/compose.yaml`.
 _MOUNT_FIELD = r"[A-Za-z0-9_@%+=:./-]*"
 _MOUNT_BEFORE = rf"(?:{_MOUNT_FIELD},)*"
 _MOUNT_FIELD_END = r"(?=[,\s]|$)"
@@ -99,7 +99,7 @@ RULES = [
          "-v takes only a named volume (eoa-cache:/c) or an anonymous one (/c), with no "
          "quote, space, backslash, $ or backtick; --mount takes only type=volume with a "
          "named volume, or type=tmpfs. A bind mount, relative ones included, can reach the "
-         "host: declare it in deploy/compose*.yaml, or ask the maintainer (ADR 0003).",
+         "host: declare it in deploy/compose.yaml, or ask the maintainer (ADR 0003).",
          "docker-mount-source"),
     Rule("deny", rf"^docker\s+volume\s+create\b.*(?:{_VOLUME_CREATE_OPTION}"
                  rf"|{_VOLUME_CREATE_DRIVER})",
@@ -126,7 +126,13 @@ RULES = [
 _SEGMENT_RULES = tuple(re.compile(rule.pattern) for rule in RULES if rule.assignments is None)
 
 PROJECT_NAME = re.compile(r"eoa-[a-z0-9][a-z0-9_-]*\Z")
-COMPOSE_FILE = re.compile(r"(\./)?deploy/compose[A-Za-z0-9_.-]*\.ya?ml\Z")
+# The Compose files this project keeps, in the two spellings the exemption accepts (ADR 0003,
+# amended on 2026-12-24, ticket #89): a `-f` or `--file` value is compared as written, word for
+# word, with no normalisation and no look at the disk. Any other spelling of the same file (an
+# absolute path, a `..` or `.` segment, a doubled slash, `.yml`) and any other file under
+# `deploy/` is not exempt, so the template's rule denies the command. A new Compose file is
+# added here by a decision recorded in ADR 0003.
+COMPOSE_FILES = frozenset({"deploy/compose.yaml", "./deploy/compose.yaml"})
 CONTAINER_NAME = re.compile(r"eoa-[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
 APP_IMAGE = re.compile(r"eoa-app(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?\Z")
 
@@ -186,7 +192,7 @@ def _own_compose(words):
     # (run --publish) is written out long here, so neither can name another file or project.
     if any(_names_file_or_project(word) for word in words[k + 1:]):
         return False
-    return (bool(files) and all(COMPOSE_FILE.match(f) for f in files)
+    return (bool(files) and all(f in COMPOSE_FILES for f in files)
             and bool(projects) and all(PROJECT_NAME.match(p) for p in projects))
 
 
