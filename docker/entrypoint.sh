@@ -10,7 +10,10 @@
 #                       `health` checks it, `launch` runs a command beside it (allinone.sh)
 #   runner [cmd...]     with no command, wait (the Compose stack's runner, for `compose run`);
 #                       with one, run it
-#   allinone [role...]  Postgres as a process, then the given role (default: hello); see allinone.sh
+#   allinone [role...]  the given role (default: hello) beside the processes it needs: none for
+#                       versions, check and unit; Postgres alone, as a process, for hello; the
+#                       whole stack (Postgres, the tool services, the agent host) for every
+#                       other role; see allinone.sh
 #   hello               reach Postgres through libpq and print one JSON line (docker/hello.py)
 #   it                  hello, then the integration tests under tests/integration; fails without
 #                       EOA_PG_DSN or without those tests
