@@ -165,7 +165,7 @@ help:
 	@echo "  it-up        Build the image, start the stack eoa-it-<IT_ID> and wait until it is healthy"
 	@echo "  it           it-up, the integration run in the runner (PYTEST_ARGS=<args> to pytest), then it-down"
 	@echo "  it-down      Remove the stack with its volumes, then fail on any leftover"
-	@echo "  matrix       Run shard SHARD=i/n (default 1/1) of the matrix MATRIX=<name> (default baseline) of experiments/matrix.yaml on a stack of its own; its runs and aggregate land in experiments/runs/<prefix>/ (RUN_PREFIX, default the UTC time); a prefix is used once: what is under it already is never overwritten, and a shard that meets one of its names there ends with status 3 and keeps its copy in experiments/runs/<prefix>.unplaced-<i>of<n>.*; a project that already has containers, or a network or a volume, of a run still going or stopped, is refused before anything starts with status 3 and the command that removes them, make it-down IT_PROJECT=<project>, and so is a prefix whose experiments/runs/<prefix>.lock a stopped run left; SIGHUP, SIGINT or SIGTERM take the stack down and end the recipe with status 129, 130 or 143"
+	@echo "  matrix       Run shard SHARD=i/n (default 1/1) of the matrix MATRIX=<name> (default baseline) of experiments/matrix.yaml on a stack of its own; its runs and aggregate land in experiments/runs/<prefix>/ (RUN_PREFIX, default the UTC time); a prefix is used once: what is under it already is never overwritten, and a shard that meets one of its names there ends with status 3 and keeps its copy in experiments/runs/<prefix>.unplaced-<i>of<n>.*; a project that already has containers, or a network or a volume, of a run still going or stopped, is refused before a stack starts with status 3 and the command that removes them, make it-down IT_PROJECT=<project>, and so is a prefix whose experiments/runs/<prefix>.lock a stopped run left; SIGHUP, SIGINT or SIGTERM take the stack down and end the recipe with status 129, 130 or 143"
 	@echo "  cell         Run one cell of the baseline matrix, CELL=<durability>/<fix>/<fault>, the same way, and print its aggregate row"
 
 lint:
@@ -260,7 +260,7 @@ it: image
 # not free within COPY_TURN_WAIT seconds (another copy holds it, or a killed recipe left the
 # directory) fails the copy the same way, and names the `rmdir` that removes it. A turn that
 # a killed recipe left would so be met only after the whole shard ran: the recipe therefore
-# also looks for it before anything starts, waits the same seconds for a copy that holds it
+# also looks for it before a stack starts, waits the same seconds for a copy that holds it
 # to give it back, and ends with 3 and the same `rmdir` when it is still there, before any
 # stack or run (#98). It does not take the turn then: the copy does, when it has runs to move.
 # Both waits count their looks against COPY_TURN_WAIT, and a value `[` cannot compare (empty, a
