@@ -113,6 +113,27 @@ def durable(saver: InMemorySaver, run_id: str) -> tuple[list[int], dict[int, set
     return sorted(steps), writes
 
 
+class StandIn:
+    """The test's `die`: the first call takes the crash's snapshot, every call raises `Died`."""
+
+    def __init__(self, saver: InMemorySaver, recorder: Recorder, run_id: str) -> None:
+        self.saver = saver
+        self.recorder = recorder
+        self.run_id = run_id
+        self.deaths: list[Death] = []
+        self.calls: list[tuple[str, str, int]] = []
+
+    def __call__(self, point: str, node: str, count: int) -> None:
+        # The first call is the crash; the loop's thread may die again where it already died.
+        self.calls.append((point, node, count))
+        if not self.deaths:
+            with self.recorder.lock:
+                effects = list(self.recorder.effects)
+            steps, writes = durable(self.saver, self.run_id)
+            self.deaths.append(Death(point, node, count, effects, steps, writes))
+        raise Died
+
+
 def crash_run(
     durability: str, fault: str, occurrence: int = 1, saver: MemoryCrashSaver | None = None
 ) -> Death:
@@ -125,24 +146,12 @@ def crash_run(
     )
     saver = saver if saver is not None else MemoryCrashSaver()
     recorder = Recorder()
-    deaths: list[Death] = []
-    calls: list[tuple[str, str, int]] = []
-
-    def die(point: str, node: str, count: int) -> None:
-        # The first call is the crash; the loop's thread may die again where it already died.
-        calls.append((point, node, count))
-        if not deaths:
-            with recorder.lock:
-                effects = list(recorder.effects)
-            steps, writes = durable(saver, config.run_id)
-            deaths.append(Death(point, node, count, effects, steps, writes))
-        raise Died
-
+    die = StandIn(saver, recorder, config.run_id)
     with pytest.raises(Died):
         run(config, 0, saver, w1.Tools(charge=recorder.charge, notify=recorder.notify), die=die)
-    assert len(deaths) == 1, deaths
-    assert set(calls) == {calls[0]}, calls
-    return deaths[0]
+    assert len(die.deaths) == 1, die.deaths
+    assert set(die.calls) == {die.calls[0]}, die.calls
+    return die.deaths[0]
 
 
 # --- CrashPoints: which crossing dies ---------------------------------------------------------
