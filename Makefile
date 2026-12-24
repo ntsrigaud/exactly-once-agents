@@ -267,12 +267,16 @@ it: image
 # that no signal reaches (SIGKILL, a host that stops) leaves its stack and perhaps the turn:
 # so, before a stack starts, the project's containers are listed, and a project that has some
 # (a run of this shard that is still going, or one that was killed) is refused with the
-# `make it-down` that removes them, and nothing is started on it or taken down.
+# `make it-down` that removes them, and nothing is started on it or taken down. A project
+# without a container may still hold a network or a volume (containers removed by hand, a
+# teardown that stopped midway), and a stack started on them would run on the volume of the
+# run before: so its networks and volumes are listed next, and one that has some is refused
+# the same way, each named.
 # Status of the recipe (make itself then ends with 2, and names this one): the harness's (1: a
 # run off its cell's expectation or ended run_failed, and nothing else; 2: the shard could not
 # be run; 70: an error of the harness itself), 2 for a prefix whose aggregate of this shard is
 # there already or a stack that does not run the image whose id its runner was given, 3 (the
-# project has containers already, the stack did not start, the runs could not be copied,
+# project has containers, networks or volumes already, the stack did not start, the runs could not be copied,
 # something of the stack remains, or a name of this shard is under the prefix already, which
 # ends with 3 whatever the harness's own status was), or 129, 130 or 143 after SIGHUP, SIGINT
 # or SIGTERM.
@@ -360,6 +364,14 @@ MATRIX_RECIPE = status=0; prefix="$(RUN_PREFIX)"; \
 	echo "matrix: the containers of $(IT_PROJECT) could not be listed: no stack is started" >&2; exit 3; }; \
 	if [ -n "$$there" ]; then \
 	echo "matrix: $(IT_PROJECT) has containers already: a run of shard $(SHARD) is still going, or a stopped one left them; nothing is started on them. If none runs, take it down with: make it-down IT_PROJECT=$(IT_PROJECT)" >&2; \
+	exit 3; fi; \
+	networks="$$(docker network ls $(LEFTOVER_FILTER))" && volumes="$$(docker volume ls $(LEFTOVER_FILTER))" || { \
+	echo "matrix: the networks and volumes of $(IT_PROJECT) could not be listed: no stack is started" >&2; exit 3; }; \
+	left=""; \
+	for each in $$networks; do left="$$left network $$each,"; done; \
+	for each in $$volumes; do left="$$left volume $$each,"; done; \
+	if [ -n "$$left" ]; then \
+	echo "matrix: $(IT_PROJECT) has no container but still has:$$left which a stopped run of shard $(SHARD) left; nothing is started on them. If none runs, remove them with: make it-down IT_PROJECT=$(IT_PROJECT)" >&2; \
 	exit 3; fi; \
 	archive=""; stage=""; held=""; $(MATRIX_STOPPED); \
 	archive="$$(mktemp "$${TMPDIR:-/tmp}/eoa-runs.XXXXXX")" || exit 3; \
