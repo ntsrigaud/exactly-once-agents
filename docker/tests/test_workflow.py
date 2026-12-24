@@ -1588,7 +1588,7 @@ def run_step(script, root, *, cut="whole", **env):
         (tools / name).write_text(text.replace("{python}", sys.executable), encoding="utf-8")
         (tools / name).chmod(0o755)
     (root / "runner").mkdir(exist_ok=True)
-    logs ={name: root / name for name in ("calls", "inside")}
+    logs = {name: root / name for name in ("calls", "inside")}
     result = subprocess.run(
         ["bash", "-c", script],
         capture_output=True,
