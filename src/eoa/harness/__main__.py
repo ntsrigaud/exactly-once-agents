@@ -184,9 +184,7 @@ def _writable(root: Path) -> None:
     """
     runs = root / RUNS_ROOT
     try:
-        nearest = next(
-            path for path in (runs, *runs.parents) if path.exists() or path.is_symlink()
-        )
+        nearest = next(path for path in (runs, *runs.parents) if path.exists() or path.is_symlink())
         if not nearest.exists():
             reason = (
                 f"{nearest} is a symbolic link that leads to no file or directory, so the"
