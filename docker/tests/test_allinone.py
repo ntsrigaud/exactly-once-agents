@@ -182,6 +182,105 @@ class WholeStackRoles(Launcher):
         self.assertEqual(calls, [])
 
 
+# What each role of docker/entrypoint.sh starts under the launcher (ticket #73, AC1). A role
+# that uses neither the services nor the agent host starts only what it needs: `hello` reaches
+# Postgres and nothing else, and `versions`, `check` and `unit` reach nothing. Every other role
+# keeps the whole stack, as before the ticket: the measuring roles, `runner` (any command
+# beside the stack), and the roles of the Compose services, which nothing runs under this
+# launcher.
+POSTGRES_ALONE = ["initdb", "pg_ctl start", "role", "pg_ctl stop"]
+NOTHING = ["role"]
+STARTS = {
+    "postgres": WHOLE_STACK,
+    "service": WHOLE_STACK,
+    "agent-host": WHOLE_STACK,
+    "runner": WHOLE_STACK,
+    "allinone": WHOLE_STACK,
+    "hello": POSTGRES_ALONE,
+    "it": WHOLE_STACK,
+    "matrix": WHOLE_STACK,
+    "versions": NOTHING,
+    "check": NOTHING,
+    "unit": NOTHING,
+}
+NO_PROCESS = tuple(role for role, starts in STARTS.items() if starts == NOTHING)
+
+ENTRYPOINT_ROLES = re.compile(r"unknown role '\$\{role\}' \(([^)]*)\)")
+
+
+class ProcessesPerRole(Launcher):
+    """AC1 of ticket #73: a role starts only the processes it needs."""
+
+    def test_every_role_of_the_entrypoint_has_its_processes_stated(self):
+        # A role added to the entrypoint is decided here before it runs under the launcher.
+        entrypoint = (ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
+        (roles,) = ENTRYPOINT_ROLES.findall(entrypoint)
+        self.assertEqual(roles.split(", "), list(STARTS))
+
+    def test_each_role_starts_its_processes_and_no_other(self):
+        for role, starts in STARTS.items():
+            with self.subTest(role=role):
+                self.log.unlink(missing_ok=True)
+                shutil.rmtree(self.base, ignore_errors=True)
+                result, calls = self.launch(role, "argument")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                started, ran, _ = self.events(calls)
+                self.assertEqual(started, starts)
+                self.assertEqual(ran, [f"{role} argument"])
+
+    def test_a_role_the_entrypoint_does_not_know_keeps_the_whole_stack(self):
+        # The default is the whole stack, so a role missing from the launcher's lists loses
+        # time, never a process it needs.
+        _, calls = self.launch("no-such-role")
+        self.assertEqual(self.events(calls)[0], WHOLE_STACK)
+
+    def test_hello_is_the_default_role_and_reaches_postgres_alone(self):
+        for args in ((), ("hello",)):
+            with self.subTest(args=args):
+                self.log.unlink(missing_ok=True)
+                shutil.rmtree(self.base, ignore_errors=True)
+                result, calls = self.launch(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                started, ran, given = self.events(calls)
+                self.assertEqual(started, POSTGRES_ALONE)
+                self.assertEqual(ran, ["hello"])
+                self.assertEqual(given, [f"{DSN} {PGPORT}"])
+
+    def test_a_failed_hello_fails_the_launcher_and_postgres_is_stopped(self):
+        result, calls = self.launch("hello", STUB_ROLE_STATUS="3")
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(self.events(calls)[0], POSTGRES_ALONE)
+
+    def test_a_role_without_processes_gets_no_cluster_and_no_postgres_address(self):
+        for role in NO_PROCESS:
+            with self.subTest(role=role):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.launch(role)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.events(calls)[2], ["unset unset"])
+                self.assertFalse(self.base.exists(), "no cluster directory for this role")
+
+    def test_a_role_without_processes_runs_beside_an_earlier_cluster_directory(self):
+        # It uses no cluster, so the directory of an earlier run in the container is no
+        # reason to refuse it.
+        self.base.mkdir()
+        for role in NO_PROCESS:
+            with self.subTest(role=role):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.launch(role)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.events(calls)[0], NOTHING)
+                self.assertEqual(list(self.base.iterdir()), [])
+
+    def test_a_role_without_processes_ends_the_launcher_with_its_status(self):
+        for role in NO_PROCESS:
+            with self.subTest(role=role):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.launch(role, STUB_ROLE_STATUS="3")
+                self.assertEqual(result.returncode, 3)
+                self.assertEqual(self.events(calls)[0], NOTHING)
+
+
 class AllInOne(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
