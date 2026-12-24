@@ -18,8 +18,10 @@ run that ended with `run_failed` is judged like any other (ADR 0008).
 
 **What is a run that could not be made, and what is a defect.** `HarnessError` also covers a
 run directory that cannot be created and a file of it that cannot be written (a root without
-permission, a full disk): the `OSError` of each write, naming the path, whether the harness
-writes the file or the checker writes `verdict.json`. Of the checker's errors, only its
+permission, a full disk): the `OSError` of each write, whether the harness writes the file,
+and then names its path in the message, or the checker writes `verdict.json`, whose error names
+the path only when the system's error carries one, which a write that fails once the file is
+open (a full disk) does not. Of the checker's errors, only its
 `InputError` (`eoa.checker.files`) is "a run the checker cannot judge". A `verdict.json` whose
 write failed is removed, so the run directory of a run that was not made never holds one, not
 even an empty one (#117): a `verdict.json` is what marks a result. Any other exception, a
