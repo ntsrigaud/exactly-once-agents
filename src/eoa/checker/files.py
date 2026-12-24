@@ -18,7 +18,9 @@ below, which turn each error of another kind into an `InputError` naming the fil
   a `ValueError`), and a row with a value too few or too many, which `csv.DictReader` would
   pass on as `None` values or under a `None` key.
 
-A missing or unreadable file stays the `OSError` the system raised, which names its path.
+A missing or unreadable file stays the `OSError` the system raised, which names its path only
+when the system's error carries one: a missing file or a refused open does, a read that fails
+once the file is open does not.
 `decimal` reads a number as the harness writes it and as nothing else. This module imports no
 psycopg.
 """

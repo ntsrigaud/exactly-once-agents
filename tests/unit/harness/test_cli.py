@@ -20,9 +20,10 @@ from harness_fakes import GIT_SHA, IMAGE_ID, IMAGE_VERSIONS, FakeStack
 
 from eoa.harness import StackError
 from eoa.harness import __main__ as cli
-from eoa.harness.matrix import MATRIX_FILE
+from eoa.harness.matrix import MATRIX_FILE, Cell, Matrix
 from eoa.harness.run import VERSION_FIELDS
 from eoa.services import contract
+from eoa.services.contract import RunConfig
 
 MATRICES = """\
 matrices:
@@ -304,13 +305,110 @@ def test_a_matrix_file_that_cannot_be_read_stays_status_2_without_a_traceback(
     assert stack.calls == []
 
 
+# --- Status 70: a defect of the matrix reader is no bad input (#117, AC1) -----------------------
+
+READER_DEFECTS = [
+    ValueError("a defect of the reader"),
+    KeyError("a defect of the reader"),
+    TypeError("a defect of the reader"),
+]
+
+
+@pytest.mark.parametrize("command", ["matrix", "list", "show"])
+@pytest.mark.parametrize("defect", READER_DEFECTS, ids=lambda defect: type(defect).__name__)
+def test_a_defect_inside_the_matrix_reader_is_status_70_with_its_traceback(
+    harness: Cli,
+    stack: FakeStack,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    defect: Exception,
+) -> None:
+    # The reader refuses its input with `MatrixError` and with nothing else, so an exception of
+    # another type out of it, a plain `ValueError` included, is the reader's own fault: reported
+    # as bad input, it would send the operator to a matrix file that is right.
+    def defective(*args: object) -> None:
+        raise defect
+
+    monkeypatch.setattr("eoa.harness.matrix._block", defective)
+    assert harness(command, "smoke") == cli.EXIT_INTERNAL == 70
+    err = capsys.readouterr().err
+    assert "Traceback (most recent call last)" in err
+    assert f"{type(defect).__name__}: " in err
+    assert "a defect of the reader" in err
+    assert err.splitlines()[-1].startswith("eoa.harness: internal error")
+    assert stack.calls == []
+
+
+@pytest.mark.parametrize("command", ["matrix", "list"])
+def test_a_defect_in_deriving_the_runs_of_a_shard_is_status_70_with_its_traceback(
+    harness: Cli,
+    stack: FakeStack,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+) -> None:
+    # The shard, the cell, the prefix and the runs are read with the reader too: the same rule.
+    def configs(self: Matrix, prefix: str, cell: Cell | None = None) -> list[RunConfig]:
+        raise ValueError("a defect of the reader")
+
+    monkeypatch.setattr(Matrix, "configs", configs)
+    assert harness(command, "smoke") == 70
+    err = capsys.readouterr().err
+    assert "Traceback (most recent call last)" in err
+    assert err.splitlines()[-1].startswith("eoa.harness: internal error")
+    assert stack.calls == []
+
+
+@pytest.mark.parametrize("command", ["matrix", "list", "show"])
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        # What Python itself refuses before the reader does: an integer of more digits than
+        # `int` reads, and more levels than the reader recurses. Bad input all the same.
+        ("matrices:\n  smoke:\n    runs: " + "9" * 5000 + "\n", "line 3"),
+        ("".join(" " * level + "k:\n" for level in range(1200)), "nested"),
+    ],
+    ids=["digits", "depth"],
+)
+def test_a_matrix_file_python_itself_refuses_is_status_2_without_a_traceback(
+    harness: Cli,
+    matrix_file: Path,
+    stack: FakeStack,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    content: str,
+    reason: str,
+) -> None:
+    matrix_file.write_text(content, encoding="utf-8")
+    assert harness(command, "smoke") == 2
+    err = capsys.readouterr().err
+    assert err.startswith("eoa.harness: ")
+    assert reason in err
+    assert "Traceback" not in err
+    assert stack.calls == []
+
+
+def test_a_shard_of_too_many_digits_is_status_2_without_a_traceback(
+    harness: Cli, stack: FakeStack, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert harness("list", "smoke", "--shard", "1/" + "9" * 5000) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("eoa.harness: ")
+    assert "Traceback" not in err
+    assert stack.calls == []
+
+
 # --- Status 2: a root, a run directory or a file of one that cannot be written (#97) ------------
 
 
 def refused_before_the_stack(
     harness: Cli, capsys: pytest.CaptureFixture[str], stack: FakeStack, root: Path, source: str
-) -> None:
-    """`matrix` under `root`, given by `source`, ends 2 with one line and never meets the stack."""
+) -> str:
+    """`matrix` under `root`, given by `source`, ends 2 with one line and never meets the stack.
+
+    It returns that line.
+    """
     connected: list[bool] = []
 
     def connect(env: Mapping[str, str]) -> FakeStack:
@@ -326,6 +424,7 @@ def refused_before_the_stack(
     assert "cannot be created or written" in err
     assert "Traceback" not in err
     assert (connected, stack.calls) == ([], [])
+    return err
 
 
 @pytest.mark.parametrize("source", ["--root", "EOA_HARNESS_ROOT"])
@@ -365,6 +464,48 @@ def test_a_root_without_permission_is_status_2_before_the_stack_is_reached(
     finally:
         read_only.chmod(0o755)
     assert list(read_only.iterdir()) == []
+
+
+@pytest.mark.parametrize("target", ["nothing", "link"], ids=["dangling", "loop"])
+@pytest.mark.parametrize("below", [[], ["root"], ["a", "b"]], ids=["itself", "under", "deeper"])
+def test_a_root_through_a_symlink_to_nothing_is_status_2_naming_the_link(
+    harness: Cli,
+    tmp_path: Path,
+    stack: FakeStack,
+    capsys: pytest.CaptureFixture[str],
+    target: str,
+    below: list[str],
+) -> None:
+    # A symbolic link whose target does not exist, or that leads back to itself, is no
+    # directory and nothing can be made at it or under it: `mkdir` answers "File exists" for
+    # the link, which read as "the run directory exists already: take a new prefix" after the
+    # stack was reached (#117, AC2). The root is unusable, and the link is why.
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / target)
+    err = refused_before_the_stack(harness, capsys, stack, link.joinpath(*below), "--root")
+    assert f"{link} is a symbolic link" in err
+    assert "exists already" not in err
+    assert sorted(path.name for path in tmp_path.iterdir() if path.is_dir()) == []
+
+
+def test_a_runs_directory_that_is_a_symlink_to_nothing_is_status_2_naming_the_link(
+    harness: Cli, tmp_path: Path, stack: FakeStack, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "root"
+    link = root / contract.RUNS_ROOT
+    link.parent.mkdir(parents=True)
+    link.symlink_to(tmp_path / "nothing")
+    err = refused_before_the_stack(harness, capsys, stack, root, "--root")
+    assert f"{link} is a symbolic link" in err
+    assert "exists already" not in err
+
+
+def test_a_root_through_a_symlink_to_a_directory_is_used(harness: Cli, tmp_path: Path) -> None:
+    # Only a link that leads nowhere is refused: one to a directory is that directory.
+    (tmp_path / "disk").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "disk")
+    assert harness("matrix", "smoke", "--root", str(tmp_path / "link" / "root")) == 0
+    assert len(run_ids(tmp_path / "disk" / "root")) == 6
 
 
 def test_the_check_of_the_root_creates_nothing(

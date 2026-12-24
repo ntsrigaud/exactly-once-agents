@@ -8,6 +8,7 @@ one, under either launcher.
 
 from __future__ import annotations
 
+import errno
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -251,6 +252,75 @@ def test_a_run_directory_that_cannot_be_created_stops_the_run_naming_it(
         run.run_one(config(), root, stack, VERSIONS)
     assert str(contract.run_dir(root, config().run_id)) in str(caught.value)
     assert stack.calls == []
+
+
+@pytest.mark.parametrize("target", ["nothing", "link"], ids=["dangling", "loop"])
+def test_a_run_directory_under_a_symlink_to_nothing_cannot_be_created(
+    tmp_path: Path, stack: FakeStack, target: str
+) -> None:
+    # `mkdir` answers "File exists" for a symbolic link that leads nowhere, in the path of a
+    # run directory that does not exist: "exists already, take a new prefix" would be the wrong
+    # reason (#117, AC2). The command line refuses such a root first; this is the same answer
+    # for a link made after its check.
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / target)
+    directory = contract.run_dir(link / "root", config().run_id)
+    with pytest.raises(HarnessError, match="cannot be created") as caught:
+        run.run_one(config(), link / "root", stack, VERSIONS)
+    assert str(directory) in str(caught.value)
+    assert "exists already" not in str(caught.value)
+    assert stack.calls == []
+
+
+def test_a_run_directory_whose_own_name_is_a_link_exists_already(
+    tmp_path: Path, stack: FakeStack
+) -> None:
+    # What is at the run directory's own name is there, whatever it is: the id was used.
+    directory = contract.run_dir(tmp_path, config().run_id)
+    directory.parent.mkdir(parents=True)
+    directory.symlink_to(tmp_path / "nothing")
+    with pytest.raises(HarnessError, match="exists already"):
+        run.run_one(config(), tmp_path, stack, VERSIONS)
+    assert stack.calls == []
+
+
+# --- A verdict the disk cut short is no verdict (#117, AC4) -------------------------------------
+
+
+def test_a_verdict_the_disk_cut_short_is_removed_so_the_run_has_none(
+    tmp_path: Path, stack: FakeStack, disk_fills_at_the_verdict: Callable[[], None]
+) -> None:
+    # A run directory that holds a `verdict.json` is a result (ADR 0005, Section 5), and the
+    # host's copy of `make matrix` tells by the file being there. An empty one, which a disk
+    # that fills at that write leaves, must not stay: the run was not made, so it has none.
+    disk_fills_at_the_verdict()
+    with pytest.raises(HarnessError, match="No space left on device") as caught:
+        run.run_one(config(), tmp_path, stack, VERSIONS)
+    directory = contract.run_dir(tmp_path, config().run_id)
+    assert sorted(path.name for path in directory.iterdir()) == sorted(
+        set(contract.RUN_DIR_FILES) - {"verdict.json"}
+    )
+    assert "could not be removed" not in str(caught.value)
+
+
+def test_a_cut_short_verdict_that_cannot_be_removed_is_named_as_no_verdict(
+    tmp_path: Path,
+    stack: FakeStack,
+    disk_fills_at_the_verdict: Callable[[], None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Then the file stays, and the one line the operator gets says that it is no verdict.
+    def unlink(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError(errno.EACCES, "Permission denied", str(self))
+
+    disk_fills_at_the_verdict()
+    monkeypatch.setattr(Path, "unlink", unlink)
+    with pytest.raises(HarnessError, match="No space left on device") as caught:
+        run.run_one(config(), tmp_path, stack, VERSIONS)
+    path = contract.run_dir(tmp_path, config().run_id) / "verdict.json"
+    assert f"{path} could not be removed" in str(caught.value)
+    assert "it is no verdict" in str(caught.value)
+    assert "Permission denied" in str(caught.value)
 
 
 # --- Only bad input is bad input: a defect of the checker is no `HarnessError` (#97) ------------

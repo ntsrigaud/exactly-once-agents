@@ -36,16 +36,19 @@ written (no permission, a full disk), named in the reason. 70 on an error of the
 any exception it does not expect, with its traceback on stderr: Python's own status for one is
 1, which would read as a run off its expectation. A shard is checked whole before its first
 run: an unknown matrix or cell, a shard that would be empty, a root under which the runs
-directory cannot be created or written and a missing commit or image id end the command with 2
-before the stack is reached.
+directory cannot be created or written, one whose path holds a symbolic link that leads nowhere
+included, and a missing commit or image id end the command with 2 before the stack is reached.
 
 **Which errors are status 2.** `HarnessError` only. It is what the harness expects of the stack
 and of a run, the system's refusal to write a run directory, one of its files or the shard's
 aggregate included (`eoa.harness.run`, `eoa.harness.shard`), and `BadInputError`: what reading
-the command's input raised, a `ValueError` or an `OSError` of the arguments, the prefix or the
-matrix file, and a root that cannot be written. Anywhere else, either of the two is an exception
-the harness does not expect, like any other: status 70, never "the input was wrong". So is an
-error of the checker that is not its `InputError`, met while a shard is judged or aggregated.
+the command's input raised, the matrix reader's `MatrixError` for the arguments, the prefix or
+the matrix file (`eoa.harness.matrix`) or the `OSError` of reading that file, and a root that
+cannot be written. Any other `ValueError` or `OSError` is an exception the harness does not
+expect, like any other: status 70, never "the input was wrong". That holds inside the matrix
+reader too: only its `MatrixError` is a refusal, so a defect of the reader is not reported as a
+matrix file that is wrong. So is an error of the checker that is not its `InputError`, met while
+a shard is judged or aggregated.
 
 `list` and `show` need the standard library alone: the modules that reach the stack are
 imported by the `matrix` command only.
@@ -64,7 +67,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 from eoa.harness import HarnessError
-from eoa.harness.matrix import MATRIX_FILE, Cell, Matrix, MatrixSource, Shard, get, read
+from eoa.harness.matrix import (
+    MATRIX_FILE,
+    Cell,
+    Matrix,
+    MatrixError,
+    MatrixSource,
+    Shard,
+    get,
+    read,
+)
 from eoa.services.contract import RUNS_ROOT, RunConfig
 
 if TYPE_CHECKING:
@@ -128,8 +140,10 @@ class BadInputError(HarnessError):
     """The command's input is wrong: an argument, the prefix, the matrix file or the root.
 
     Only the functions that read that input raise it: `_named` and `_shard`, from the
-    `ValueError` or `OSError` the reading raised, and `_writable`, for a root nothing can be
-    written under. Nowhere else is either of the two "bad input".
+    `MatrixError` the matrix reader refused it with or the `OSError` of reading the matrix
+    file, and `_writable`, for a root nothing can be written under. A `ValueError` that is not
+    a `MatrixError` is never "bad input", not even out of the matrix reader, and nowhere else
+    is an `OSError`.
     """
 
 
@@ -138,7 +152,9 @@ def _named(args: argparse.Namespace, env: Mapping[str, str]) -> tuple[MatrixSour
     try:
         source = read(args.file or matrix_file(env))
         return source, get(source.matrices, args.name)
-    except (ValueError, OSError) as error:
+    except (MatrixError, OSError) as error:
+        # The reader's refusal, or the system's of the file: any other exception out of the
+        # reader, a plain `ValueError` included, is its defect (status 70).
         raise BadInputError(str(error)) from error
 
 
@@ -152,7 +168,7 @@ def _shard(
         cell = Cell.parse(args.cell) if args.cell else None
         prefix = args.prefix or run_prefix(env)
         return source, matrix, shard, cell, prefix, shard.take(matrix.configs(prefix, cell))
-    except ValueError as error:
+    except MatrixError as error:
         raise BadInputError(str(error)) from error
 
 
@@ -160,13 +176,21 @@ def _writable(root: Path) -> None:
     """Refuse a root under which the runs directory cannot be created or written.
 
     It creates nothing: it looks at the nearest directory that exists, the runs directory or
-    the one its first missing part would be made in. A write that fails later all the same (a
+    the one its first missing part would be made in. A symbolic link that leads nowhere (its
+    target is missing, or it loops) is there too, although it "does not exist": no directory
+    can be made at it or under it, and `mkdir` would answer "File exists" for it, which reads
+    as a run directory that exists already (#117). A write that fails later all the same (a
     full disk) is the `HarnessError` of `eoa.harness.run` and `eoa.harness.shard`: status 2 too.
     """
     runs = root / RUNS_ROOT
     try:
-        nearest = next(path for path in (runs, *runs.parents) if path.exists())
-        if not nearest.is_dir():
+        nearest = next(path for path in (runs, *runs.parents) if path.exists() or path.is_symlink())
+        if not nearest.exists():
+            reason = (
+                f"{nearest} is a symbolic link that leads to no file or directory, so the"
+                " path cannot be used"
+            )
+        elif not nearest.is_dir():
             reason = f"{nearest} is not a directory"
         elif not os.access(nearest, os.W_OK | os.X_OK):
             reason = f"no permission to write in {nearest}"

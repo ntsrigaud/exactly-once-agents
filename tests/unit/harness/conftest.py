@@ -51,3 +51,26 @@ def disk_full(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
         monkeypatch.setattr(Path, "open", open_or_fail)
 
     return fail
+
+
+@pytest.fixture
+def disk_fills_at_the_verdict(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    """`disk_fills_at_the_verdict()`: from then on a `verdict.json` is opened, then not written.
+
+    `Path.write_text` opens its file for writing, which creates it or empties it, before it
+    writes: on a disk that fills then, the write fails and an empty file stays. `disk_full`
+    fails at the open, so it leaves no file; this one leaves what a full disk does.
+    """
+
+    def fill() -> None:
+        write_text = Path.write_text
+
+        def write_or_fill(self: Path, data: str, *args: Any, **kwargs: Any) -> int:
+            if self.name == "verdict.json":
+                self.touch()
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return write_text(self, data, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "write_text", write_or_fill)
+
+    return fill
