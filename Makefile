@@ -263,6 +263,9 @@ it: image
 # also looks for it before anything starts, waits the same seconds for a copy that holds it
 # to give it back, and ends with 3 and the same `rmdir` when it is still there, before any
 # stack or run (#98). It does not take the turn then: the copy does, when it has runs to move.
+# Both waits count their looks against COPY_TURN_WAIT, and a value `[` cannot compare (empty, a
+# word, a fraction) would make them wait for as long as the turn is there: a COPY_TURN_WAIT
+# that is not digits only is therefore refused first of all, with status 2 and its value.
 # A stopped recipe (#98). SIGHUP, SIGINT and SIGTERM run `stopped`: it releases the turn when
 # this recipe holds it (`held`, set once the turn is taken and emptied before it is given
 # back, so the turn of another copy is never removed), removes the archive, names the shard's
@@ -278,7 +281,8 @@ it: image
 # the same way, each named.
 # Status of the recipe (make itself then ends with 2, and names this one): the harness's (1: a
 # run off its cell's expectation or ended run_failed, and nothing else; 2: the shard could not
-# be run; 70: an error of the harness itself), 2 for a prefix whose aggregate of this shard is
+# be run; 70: an error of the harness itself), 2 for a COPY_TURN_WAIT that is not a whole number
+# of seconds, a prefix whose aggregate of this shard is
 # there already or a stack that does not run the image whose id its runner was given, 3 (the
 # turn of the prefix is not free, the project has containers, networks or volumes already, the
 # stack did not start, the runs could not be copied,
@@ -360,6 +364,9 @@ MATRIX_STOPPED = stopped() { trap '' HUP INT TERM; \
 	trap 'stopped 129 HUP' HUP; trap 'stopped 130 INT' INT; trap 'stopped 143 TERM' TERM
 # No recursive $(MAKE), as in `it`. The archive is a temporary file, removed in every case.
 MATRIX_RECIPE = status=0; prefix="$(RUN_PREFIX)"; \
+	case "$(COPY_TURN_WAIT)" in ""|*[!0-9]*) \
+	echo "matrix: COPY_TURN_WAIT='$(COPY_TURN_WAIT)' is not a whole number of seconds (digits only): no stack is started" >&2; \
+	exit 2 ;; esac; \
 	[ -n "$$prefix" ] || prefix="$$(date -u +%Y%m%dT%H%M%SZ)"; \
 	out="$(RUNS_OUT)/$$prefix"; \
 	if [ -e "$$out/$$prefix-cells-$(SHARD_LABEL).csv" ]; then \
