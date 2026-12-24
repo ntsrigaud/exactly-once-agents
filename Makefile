@@ -243,9 +243,9 @@ it: image
 # aggregated as one: the matrix's cells.csv is `python -m eoa.checker aggregate` over that one
 # directory, which holds the run directories of all its shards, since a shard holds only part
 # of a cell's runs. A shard whose aggregate is there already is refused before the stack starts.
-# A run directory without its verdict.json, which a shard that stopped midway leaves, is no
-# result: it is moved to RUNS_OUT/<prefix>.incomplete/, kept for the diagnosis and out of every
-# aggregate.
+# A run directory without its verdict.json, or with an empty one (a harness killed between
+# opening the file and writing it), which a shard that stopped midway leaves, is no result: it
+# is moved to RUNS_OUT/<prefix>.incomplete/, kept for the diagnosis and out of every aggregate.
 # A shard touches nothing but its own runs, and nothing under a prefix is ever overwritten. The
 # archive is unpacked into a fresh directory of this shard, RUNS_OUT/<prefix>.unplaced-<i>of<n>.*,
 # beside the execution's and on its file system, and only what is in there is classified. Each
@@ -336,9 +336,9 @@ MATRIX_PLACE = place() { \
 	for item in "$$stage"/*; do \
 	[ -e "$$item" ] || continue; \
 	name="$$(basename "$$item")"; dest="$$out"; \
-	if [ -d "$$item" ] && [ ! -f "$$item/verdict.json" ]; then \
+	if [ -d "$$item" ] && [ ! -s "$$item/verdict.json" ]; then \
 	dest="$$out.incomplete"; \
-	echo "matrix: $$name has no verdict.json: moved to $$dest, it is no result" >&2; \
+	echo "matrix: $$name has no verdict.json, or an empty one: moved to $$dest, it is no result" >&2; \
 	mkdir -p "$$dest" || moved=1; \
 	fi; \
 	mv "$$item" "$$dest/$$name" || moved=1; \
