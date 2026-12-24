@@ -160,6 +160,52 @@ def test_a_helper_no_test_reaches_is_dead() -> None:
     }
 
 
+ANNOTATED = """
+USED: int = 1
+UNUSED: int = 2
+DECLARED: int
+
+def test_something():
+    assert USED
+"""
+
+
+def test_an_annotated_constant_no_test_reaches_is_dead() -> None:
+    # `NAME: int = 1` is a constant like `NAME = 1`, and so is a bare `NAME: int`: taken for a
+    # statement that reaches names, none was ever reported (#117, AC6).
+    assert unused_helpers(ANNOTATED) == {"UNUSED", "DECLARED"}
+
+
+OWN_TESTS = """
+SHARED = 1
+ONLY_THE_CHECK = 2
+
+def checker(source):
+    return set()
+
+def sample():
+    return ONLY_THE_CHECK
+
+def test_the_checker_finds_dead_code():
+    assert checker(sample()) == set() and SHARED
+
+def test_something():
+    assert SHARED
+"""
+
+
+def test_what_only_the_checkers_own_tests_load_is_not_used() -> None:
+    # A test that calls the checker is the checker's own: what only such tests load serves no
+    # test of the module's subject, so with the checker named it is not used (#117, AC6). The
+    # checker is then unused by that rule too, and so is the sample it is given.
+    assert unused_helpers(OWN_TESTS) == set()
+    assert unused_helpers(OWN_TESTS, checker="checker") == {
+        "checker",
+        "sample",
+        "ONLY_THE_CHECK",
+    }
+
+
 def test_this_module_keeps_no_dead_helper() -> None:
     # The amendments are accepted (PR #94) and the ADR holds no pending mark, so a helper that
     # strips one changes nothing: with it gone, "no test here reads them" (above) is what the
@@ -168,3 +214,11 @@ def test_this_module_keeps_no_dead_helper() -> None:
     assert "\nPENDING = " not in source
     assert "\ndef accepted(" not in source
     assert unused_helpers(source) == set()
+    # And none is kept alive by the tests of the checker alone: apart from them, only the
+    # checker and the samples it is tested on are unused, and nothing about the ADR (#117).
+    assert unused_helpers(source, checker="unused_helpers") == {
+        "unused_helpers",
+        "DEAD_CODE",
+        "ANNOTATED",
+        "OWN_TESTS",
+    }
