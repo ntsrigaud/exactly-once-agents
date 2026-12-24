@@ -225,19 +225,22 @@ jobs:
       #      leaves on standard output too: it must be 64 hexadecimal digits, which a cut
       #      or empty line is not, before a byte is copied (`checked_out`, the one function
       #      through which a file leaves a working container, here and in matrix.yml);
-      #   3. the run directories that hold a verdict.json must be the runs the shard was to
-      #      make, which `python -m eoa.harness list` prints in the image, and the shard's
-      #      aggregate must be there. The list is written to a file in the container and
+      #   3. the run directories that hold a verdict.json that is not empty must be the runs
+      #      the shard was to make, which `python -m eoa.harness list` prints in the image,
+      #      and the shard's aggregate must be there.
+      #      The list is written to a file in the container and
       #      leaves it as the archive does: cut at the end of a line it would be a shorter
       #      list of whole run ids, which names fewer missing runs than there are.
       # It is copied whatever the smoke step's outcome, since a failed run is the one to
-      # read; a run directory without a verdict.json is a run the shard did not finish, no
-      # result (docker/allinone.sh), and is copied and uploaded as it is. After a smoke
+      # read; a run directory without a verdict.json, or with an empty one (a harness
+      # killed between opening the file and writing it), is a run the shard did not finish,
+      # no result (docker/allinone.sh), and is copied and uploaded as it is. After a smoke
       # step that failed, missing runs or a missing aggregate are what the shard left out,
       # not the copy: the step passes with a warning that names them. So the step fails on
       # an incomplete copy, of the archive or of the list; on a run the shard was not to
       # make; and, after a smoke step that succeeded, on a listed run without a
-      # verdict.json or on a missing aggregate, which are then no result of the shard.
+      # verdict.json that is not empty or on a missing aggregate, which are then no result
+      # of the shard.
       # When the smoke step did not start, there is nothing to copy.
       # The script is the one of matrix.yml's shard job: `env:` alone tells them apart.
       - name: Copy the smoke runs and their aggregate out of the container
@@ -289,16 +292,20 @@ jobs:
           in_container sh -c 'file="$1"; shift; exec "$@" > "${file}"' to-file "${listed}" python -m eoa.harness list "${MATRIX}" --shard "${SHARD}/${SHARDS}" --prefix "${EOA_RUN_PREFIX}"
           checked_out "${listed}" "${work}/listed.txt"
           sort "${work}/listed.txt" > "${work}/expected.txt"
+          # A made run holds a verdict.json that is not empty (#98): a harness killed
+          # between creating the file and writing it leaves an empty one, no result.
           for verdict in "${DEST}"/*/verdict.json; do
-            run="${verdict%/verdict.json}"
-            echo "${run##*/}"
+            if [[ -s "${verdict}" ]]; then
+              run="${verdict%/verdict.json}"
+              echo "${run##*/}"
+            fi
           done | sort > "${work}/made.txt"
           missing="$(comm -23 "${work}/expected.txt" "${work}/made.txt" | paste -s -d ' ' -)"
           unexpected="$(comm -13 "${work}/expected.txt" "${work}/made.txt" | paste -s -d ' ' -)"
           aggregate="${EOA_RUN_PREFIX}-cells-${SHARD}of${SHARDS}.csv"
-          found="$(( $(wc -l < "${work}/made.txt") )) of $(( $(wc -l < "${work}/expected.txt") )) runs of ${shard} hold a verdict.json"
+          found="$(( $(wc -l < "${work}/made.txt") )) of $(( $(wc -l < "${work}/expected.txt") )) runs of ${shard} hold a verdict.json that is not empty"
           if [[ -n "${unexpected}" ]]; then
-            echo "::error::the run directories with a verdict.json are not the runs of ${shard}: missing: ${missing:-none}; unexpected: ${unexpected}"
+            echo "::error::the run directories with a verdict.json that is not empty are not the runs of ${shard}: missing: ${missing:-none}; unexpected: ${unexpected}"
             exit 1
           fi
           left_out="missing: ${missing:-none}; the aggregate ${aggregate}: "

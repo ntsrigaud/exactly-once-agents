@@ -452,6 +452,8 @@ class EoaWorkflow(unittest.TestCase):
 
 HEAD = "c" * 40
 MERGE = "d" * 40
+# The prefix of an execution, which its run ids start with.
+PREFIX = "20261223T075329Z"
 NO_INPUTS = {"class_": None, "matrix": None, "shards": None}
 BUILD_OUTPUTS = {
     "shards": 8,
@@ -815,8 +817,8 @@ class MatrixWorkflow(unittest.TestCase):
         script = scripts(cells)
         self.assertRegex(
             script,
-            r'-- python -m eoa\.harness list "\$\{MATRIX\}" '
-            r'--prefix "\$\{EOA_RUN_PREFIX\}"',
+            r'(?m) python -m eoa\.harness list "\$\{MATRIX\}" '
+            r'--prefix "\$\{EOA_RUN_PREFIX\}"$',
         )
         self.assertRegex(script, r"\bdiff \S+expected\S+ \S+made\S+")
         self.assertRegex(
@@ -917,6 +919,135 @@ class MatrixWorkflow(unittest.TestCase):
                 self.assertIn(part, errors[0])
         self.assertNotIn("shard-2of3", errors[0])
         self.assertEqual(made, {})
+
+    def test_a_run_directory_uploaded_by_three_shards_is_named_once_with_all_three(self):
+        # #98, AC11: the test above has two shards holding one run directory. With three,
+        # the step still names the run directory in one error, with every shard that
+        # uploaded it and their count, and gathers nothing.
+        result, made = self.gather(
+            {
+                "shard-1of3": ["p-cell-a-0", "p-cell-b-1"],
+                "shard-2of3": ["p-cell-b-1"],
+                "shard-3of3": ["p-cell-b-1", "p-cell-b-0"],
+            }
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        errors = [line for line in result.stdout.splitlines() if line.startswith("::error::")]
+        self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+        self.assertIn("the run directory p-cell-b-1 was uploaded by 3 shards", errors[0])
+        self.assertIn("shard-1of3 and shard-2of3 and shard-3of3", errors[0])
+        self.assertEqual(made, {})
+
+    def runs_check(self, runs, *, listed=None, cut="whole"):
+        """Run the `cells` step that checks the run directories of all shards against the
+        runs of the matrix. `runs` is what the step before put side by side: {run
+        directory: the text of its verdict.json, None for no file}. `listed` is what
+        `eoa.harness list` prints in the image (default: those run directories), which is
+        also the run count the build job read; `cut` is how the stand-in for `sudo` cuts
+        what leaves the container. Gives the step's result, its `::error::` lines, the
+        commands it ran in the container and the commands that ran `python` there."""
+        script = self.step("cells", r"eoa\.harness list\b")["run"]
+        listed = sorted(runs) if listed is None else listed
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "container" / "tmp").mkdir(parents=True)
+            for run, verdict in runs.items():
+                directory = root / "runner" / "runs" / run
+                directory.mkdir(parents=True)
+                if verdict is not None:
+                    (directory / "verdict.json").write_text(verdict, encoding="utf-8")
+            result, calls, inside = run_step(
+                script,
+                root,
+                cut=cut,
+                MATRIX="baseline",
+                EOA_RUN_PREFIX=PREFIX,
+                TOTAL_RUNS=str(len(listed)),
+                STAND_IN_LIST="".join(f"{run}\n" for run in listed),
+                STAND_IN_ROOT=str(root / "container"),
+            )
+        errors = [line for line in result.stdout.splitlines() if line.startswith("::error::")]
+        return result, errors, [call[len(BUILDAH_RUN) :] for call in calls], inside
+
+    RUNS: ClassVar[dict[str, str | None]] = {
+        f"{PREFIX}-w1-sync-none-none-s000": "{}\n",
+        f"{PREFIX}-w1-sync-none-T4-s000": "{}\n",
+        f"{PREFIX}-w1-exit-none-T5-s000": "{}\n",
+    }
+
+    def test_the_run_list_of_the_matrix_leaves_the_container_with_its_digest_checked(self):
+        # #98, AC11: the whole matrix's run list was the last file to leave a working
+        # container on a live pipe (`buildah run ... list | sort`). It now leaves as every
+        # other file does: written to a file in the container, whose SHA-256 is computed
+        # there, and used only when the file on the runner has the same SHA-256.
+        result, errors, commands, inside = self.runs_check(self.RUNS)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(errors, [])
+        self.assertEqual([command.split()[0] for command in commands], ["sh", "sha256sum", "cat"])
+        self.assertEqual(inside, [f"python -m eoa.harness list baseline --prefix {PREFIX}"])
+        listed = commands[1].split()[1]
+        self.assertEqual(commands[2], f"cat {listed}")
+        self.assertIn(f" to-file {listed} python -m eoa.harness list ", commands[0])
+        digests = DIGEST.findall(result.stdout)
+        self.assertEqual(len(digests), 2, result.stdout)
+        self.assertEqual(len(set(digests)), 1, result.stdout)
+        self.assertIn("3 run directories, the runs of the matrix baseline", result.stdout)
+
+    def test_a_run_list_of_the_matrix_cut_short_fails_the_cells_job_on_its_digest(self):
+        # #98, AC11: cut at the end of a line, the list is a shorter list of whole run ids;
+        # cut inside its last line, it has every line, the last one shorter. Neither is
+        # judged by its lines or compared with the run directories: the digests differ,
+        # and the step fails with both. A cut or empty digest line is no digest.
+        for cut in ("line", "inside"):
+            with self.subTest(cut=cut):
+                result, errors, _, _ = self.runs_check(self.RUNS, cut=cut)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+                self.assertIn("incomplete copy", errors[0])
+                self.assertEqual(len(set(DIGEST.findall(errors[0]))), 2, errors[0])
+        for cut in ("digest", "empty"):
+            with self.subTest(cut=cut):
+                result, errors, commands, _ = self.runs_check(self.RUNS, cut=cut)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+                self.assertIn("incomplete copy", errors[0])
+                self.assertFalse([each for each in commands if each.startswith("cat ")])
+
+    def test_run_directories_that_are_not_the_runs_of_the_matrix_fail_the_cells_job(self):
+        first, second, third = sorted(self.RUNS)
+        absent = f"{PREFIX}-w1-async-none-T3-s000"
+        for runs, listed in (
+            ({first: "{}\n", third: "{}\n"}, [first, second, third]),
+            (self.RUNS, [first, third]),
+            (self.RUNS, [first, third, absent]),
+            ({}, [first, second, third]),
+        ):
+            with self.subTest(runs=sorted(runs), listed=listed):
+                result, errors, _, _ = self.runs_check(runs, listed=listed)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+                self.assertIn("are not the runs of the matrix: no cells.csv", errors[0])
+
+    def test_a_run_directory_without_a_verdict_fails_the_cells_job_by_a_check_of_its_own(self):
+        # #98, AC11: the step counted run directories, with or without a verdict.json, and
+        # was sound only because `eoa.checker aggregate`, two steps later, ends with 2 on a
+        # run directory without one. The step now looks itself: a run directory of the
+        # matrix that holds no verdict.json, or an empty one (a harness killed between
+        # opening the file and writing it), is no result. The step names each and fails.
+        first, second, third = sorted(self.RUNS)
+        for verdicts, named in (
+            ({second: None}, [second]),
+            ({second: ""}, [second]),
+            ({first: "", third: None}, [first, third]),
+        ):
+            with self.subTest(verdicts=verdicts):
+                result, errors, _, _ = self.runs_check({**self.RUNS, **verdicts})
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+                self.assertIn("no verdict.json, or an empty one", errors[0])
+                self.assertIn("no cells.csv", errors[0])
+                for run in self.RUNS:
+                    self.assertEqual(run in errors[0], run in named, errors[0])
 
     def test_cells_csv_is_uploaded_named_with_matrix_commit_and_architecture(self):
         upload = self.step("cells", r"^actions/upload-artifact@")
@@ -1219,6 +1350,25 @@ class MatrixWorkflow(unittest.TestCase):
                     self.assertEqual(errors, [])
                     self.assertIn(made_at, result.stdout)
 
+    def test_an_image_artifact_made_later_than_this_runners_clock_fails_the_job(self):
+        # #98, AC6. The age is this runner's clock less the time the build job's runner
+        # noted. A checking runner whose clock is behind gives a negative age, which is less
+        # than any retention: the check passed, also on an artifact that had gone. A negative
+        # age tells nothing of the expiry: the job fails and names it, in seconds.
+        for job in ("shard", "cells"):
+            for behind in (600, 2 * self.DAY):
+                with self.subTest(job=job, behind=behind):
+                    result, errors, made_at = self.image_age(job, -behind)
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+                    self.assertIn("negative", errors[0])
+                    # The step reads the clock a moment after the test did.
+                    self.assertRegex(errors[0], rf"-({behind}|{behind - 1}|{behind - 2}) seconds")
+                    self.assertIn(f"at {made_at}", errors[0])
+                    self.assertIn("clock", errors[0])
+                    self.assertNotIn("has expired", errors[0])
+                    self.assertNotIn("hours old", result.stdout)
+
     def test_a_time_or_a_retention_that_is_none_fails_the_job_and_is_not_printed(self):
         # The job cannot tell whether the artifact is still there: it stops, and prints no
         # value it refuses.
@@ -1313,6 +1463,9 @@ class MatrixWorkflow(unittest.TestCase):
 #   digest, empty  the line of `sha256sum`, cut inside the digest, or with nothing left
 #   line, field    a file that is no archive, cut at the end of its last line but one, or
 #                  after the fifth field of its last line
+#   inside         a file that is no archive, cut in the middle of its last line
+# A step that writes what a command prints to a file of the container does so with
+# `sh -c ... to-file <file> <command>`: the stand-in puts that file under STAND_IN_ROOT too.
 #   number, word   what `python -c` prints, cut before its last digit, or before its last
 #                  character
 # `tar`, `sh` and `python` run as they are; `python` is the stand-in below.
@@ -1339,6 +1492,8 @@ command = args[args.index("--") + 1:]
 cut = os.environ["STAND_IN_CUT"]
 root = os.environ.get("STAND_IN_ROOT", "")
 if command[0] in ("tar", "sh"):
+    if command[0] == "sh" and root and command[3:4] == ["to-file"]:
+        command[4] = root + command[4]
     sys.exit(subprocess.run(command, check=False).returncode)
 if command[0] == "python":
     done = subprocess.run(command, check=False, stdout=subprocess.PIPE, text=True)
@@ -1365,6 +1520,8 @@ elif command[0] == "cat":
                 data = data[: archive.getmembers()[-1].offset]
     elif cut == "line":
         data = data[:last]
+    elif cut == "inside":
+        data = data[: last + (len(data) - last) // 2]
     elif cut == "field":
         data = data[:last] + b",".join(data[last:].split(b",")[:5])
     sys.stdout.buffer.write(data)
@@ -1408,7 +1565,6 @@ with open(sys.argv[1], "rb") as file:
     print(f"{hashlib.sha256(file.read()).hexdigest()}  {sys.argv[1]}")
 """
 
-PREFIX = "20261223T075329Z"
 BUILDAH_RUN = (
     "buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "
     "eoa-app-working-container -- "
@@ -1431,7 +1587,7 @@ def run_step(script, root, *, cut="whole", **env):
     for name, text in stand_ins.items():
         (tools / name).write_text(text.replace("{python}", sys.executable), encoding="utf-8")
         (tools / name).chmod(0o755)
-    (root / "runner").mkdir()
+    (root / "runner").mkdir(exist_ok=True)
     logs = {name: root / name for name in ("calls", "inside")}
     result = subprocess.run(
         ["bash", "-c", script],
@@ -1459,7 +1615,8 @@ def copy_out(script, runs, *, listed=None, outcome="success", cut="whole", aggre
     """Run a copy step's own `script` with bash, against the stand-in for `sudo buildah run`.
 
     `runs` is what the shard left in the container: {run directory: whether it holds a
-    verdict.json}, with the shard's aggregate beside them unless `aggregate` is false. `listed`
+    verdict.json, or the text of that file, "" for an empty one}, with the shard's
+    aggregate beside them unless `aggregate` is false. `listed`
     is what `eoa.harness list` prints for the shard (default: the run directories), `outcome`
     the outcome of the step that ran the shard, `cut` how the stand-in cuts what leaves the
     container. Gives the step's result, what it left in the destination ({name: the files of
@@ -1473,8 +1630,9 @@ def copy_out(script, runs, *, listed=None, outcome="success", cut="whole", aggre
         for run, verdict in runs.items():
             (source / run).mkdir()
             (source / run / "config.json").write_text(run * 40, encoding="utf-8")
-            if verdict:
-                (source / run / "verdict.json").write_text("{}", encoding="utf-8")
+            if verdict is not False:
+                text = "{}" if verdict is True else verdict
+                (source / run / "verdict.json").write_text(text, encoding="utf-8")
         if aggregate:
             (source / f"{PREFIX}-cells-1of1.csv").write_text("workload\n", encoding="utf-8")
         destination = root / "runner" / "out"
@@ -1648,6 +1806,35 @@ class CopyOutOfTheContainer:
                 self.assertNotIn("::warning::", result.stdout)
                 self.assertNotIn("missing:", result.stdout)
 
+    def test_a_run_list_cut_inside_a_line_fails_the_step(self):
+        # #98, AC11: the test above cuts the list at the end of a line. Cut inside its
+        # last line, the list has every line, the last one a shorter name: compared as it
+        # is, it would call the last run missing and no run unexpected, and after a failed
+        # shard pass with a warning that names a run id that is none. The digests differ:
+        # the step fails on them, and no run is called missing or made.
+        first, second, third = sorted(self.RUNS)
+        script = self.copy_step()["run"]
+        for runs, outcome, aggregate in (
+            (self.RUNS, "success", True),
+            ({first: True, second: False}, "failure", False),
+        ):
+            with self.subTest(outcome=outcome):
+                result, _, _ = copy_out(
+                    script,
+                    runs,
+                    listed=[first, second, third],
+                    cut="inside",
+                    outcome=outcome,
+                    aggregate=aggregate,
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                errors = self.errors(result)
+                self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+                self.assertIn("incomplete copy", errors[0])
+                self.assertEqual(len(set(DIGEST.findall(errors[0]))), 2, errors[0])
+                self.assertNotIn("::warning::", result.stdout)
+                self.assertNotIn("missing:", result.stdout)
+
     def test_runs_other_than_the_shards_fail_the_step_naming_them(self):
         # AC2: after a shard that passed, the run directories that hold a verdict.json are
         # exactly the runs the shard was to make. A listed run without one is missing, also
@@ -1713,6 +1900,41 @@ class CopyOutOfTheContainer:
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(copied, self.COPIED)
         self.assertNotIn("::warning::", result.stdout)
+
+    def test_a_run_with_an_empty_verdict_is_a_run_the_shard_did_not_finish(self):
+        # #98, AC11 (from the review of PR #128): a harness killed between creating
+        # verdict.json and writing it leaves an empty file. Counted by presence, that run
+        # was a made run and the copy of a shard that passed was complete. An empty verdict
+        # is no result: the run is missing, as one without the file, after a shard that
+        # passed (the step fails) and after one that failed (the warning names it). The
+        # file is copied as it is, for the upload.
+        first, second, third = sorted(self.RUNS)
+        script = self.copy_step()["run"]
+        copied_whole = {**self.COPIED, second: ["config.json", "verdict.json"]}
+        result, copied, _ = copy_out(script, {**self.RUNS, second: ""})
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        errors = self.errors(result)
+        self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+        self.assertIn("2 of 3 runs", errors[0])
+        self.assertIn("verdict.json that is not empty", errors[0])
+        self.assertRegex(errors[0], rf"missing: {second}\b")
+        self.assertNotIn(first, errors[0])
+        self.assertNotIn(third, errors[0])
+        self.assertEqual(copied, copied_whole)
+        result, copied, _ = copy_out(script, {**self.RUNS, second: ""}, outcome="failure")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.errors(result), [])
+        warnings = [line for line in result.stdout.splitlines() if line.startswith("::warning::")]
+        self.assertEqual(len(warnings), 1, result.stdout + result.stderr)
+        self.assertIn("2 of 3 runs", warnings[0])
+        self.assertRegex(warnings[0], rf"missing: {second}\b")
+        self.assertEqual(copied, copied_whole)
+        # An empty verdict of a run the shard was not to make is no made run either: it is
+        # not called unexpected, and the listed runs are all there.
+        other = f"{PREFIX}-w1-async-none-T3-s000"
+        result, _, _ = copy_out(script, {**self.RUNS, other: ""}, listed=[first, second, third])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("complete copy: 3 of 3 runs", result.stdout)
 
     def test_the_step_hides_no_failed_copy(self):
         # AC4: no retry loop, no swallowed status, no bind mount; the step runs whatever the
@@ -1810,6 +2032,7 @@ class MatrixCopyOut(CopyOutOfTheContainer, unittest.TestCase):
             [
                 "Copy the smoke runs and their aggregate out of the container",
                 "Copy the runs and the shard's aggregate out of the container",
+                "Check that the run directories are the runs of the matrix",
                 "Aggregate the runs of all shards",
             ],
         )

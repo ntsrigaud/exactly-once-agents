@@ -261,7 +261,9 @@ jobs:
       # before its upload, with the retention, and fails with the expiry: when the image was
       # made, how long it is kept, and that all jobs are to be re-run, which builds it again.
       # The three values are checked for their form first, and none that is refused is
-      # printed. The `cells` job runs the same script.
+      # printed. An age below zero (this runner's clock is behind the one that noted the
+      # time) is less than any retention and says nothing of the expiry: the job fails
+      # with that age, in seconds, and both times. The `cells` job runs the same script.
       - name: Check that the image artifact has not expired
         env:
           IMAGE_MADE: ${{ needs.build.outputs.image_made }}
@@ -273,6 +275,10 @@ jobs:
             exit 1
           fi
           age="$(( $(date -u +%s) - IMAGE_MADE ))"
+          if (( age < 0 )); then
+            echo "::error::the age of the image artifact of this run is negative, ${age} seconds: the build job made it at ${IMAGE_MADE_AT}, which is later than the clock of this job's runner, $(date -u +%Y-%m-%dT%H:%M:%SZ). The clocks of the two runners differ, so whether the artifact is still kept cannot be told: set the clocks, then re-run all jobs of the run"
+            exit 1
+          fi
           if (( age >= IMAGE_RETENTION_DAYS * 86400 )); then
             echo "::error::the image artifact of this run has expired: the build job made it at ${IMAGE_MADE_AT}, it is kept ${IMAGE_RETENTION_DAYS} day(s), and this job starts $(( age / 3600 )) hours after. A re-run of this job alone finds no image: re-run all jobs of the run, so that the build job makes the image again"
             exit 1
@@ -341,7 +347,8 @@ jobs:
       #      leaves it as the archive does: cut at the end of a line it would be a shorter
       #      list of whole run ids, which names fewer missing runs than there are.
       # It is copied and uploaded whatever the shard's outcome. A run directory without a
-      # verdict.json is a run the shard did not finish, no result: it is copied as it is,
+      # verdict.json, or with an empty one, is a run the shard did not finish, no result
+      # (it counts as a run without a verdict.json below): it is copied as it is,
       # and the `cells` job then publishes no cells.csv. After a shard that failed, missing
       # runs or a missing aggregate are what the shard left out, not the copy: the step
       # passes with a warning that names them. So the step fails on an incomplete copy, of
@@ -397,16 +404,20 @@ jobs:
           in_container sh -c 'file="$1"; shift; exec "$@" > "${file}"' to-file "${listed}" python -m eoa.harness list "${MATRIX}" --shard "${SHARD}/${SHARDS}" --prefix "${EOA_RUN_PREFIX}"
           checked_out "${listed}" "${work}/listed.txt"
           sort "${work}/listed.txt" > "${work}/expected.txt"
+          # A made run holds a verdict.json that is not empty (#98): a harness killed
+          # between creating the file and writing it leaves an empty one, no result.
           for verdict in "${DEST}"/*/verdict.json; do
-            run="${verdict%/verdict.json}"
-            echo "${run##*/}"
+            if [[ -s "${verdict}" ]]; then
+              run="${verdict%/verdict.json}"
+              echo "${run##*/}"
+            fi
           done | sort > "${work}/made.txt"
           missing="$(comm -23 "${work}/expected.txt" "${work}/made.txt" | paste -s -d ' ' -)"
           unexpected="$(comm -13 "${work}/expected.txt" "${work}/made.txt" | paste -s -d ' ' -)"
           aggregate="${EOA_RUN_PREFIX}-cells-${SHARD}of${SHARDS}.csv"
-          found="$(( $(wc -l < "${work}/made.txt") )) of $(( $(wc -l < "${work}/expected.txt") )) runs of ${shard} hold a verdict.json"
+          found="$(( $(wc -l < "${work}/made.txt") )) of $(( $(wc -l < "${work}/expected.txt") )) runs of ${shard} hold a verdict.json that is not empty"
           if [[ -n "${unexpected}" ]]; then
-            echo "::error::the run directories with a verdict.json are not the runs of ${shard}: missing: ${missing:-none}; unexpected: ${unexpected}"
+            echo "::error::the run directories with a verdict.json that is not empty are not the runs of ${shard}: missing: ${missing:-none}; unexpected: ${unexpected}"
             exit 1
           fi
           left_out="missing: ${missing:-none}; the aggregate ${aggregate}: "
@@ -461,6 +472,10 @@ jobs:
             exit 1
           fi
           age="$(( $(date -u +%s) - IMAGE_MADE ))"
+          if (( age < 0 )); then
+            echo "::error::the age of the image artifact of this run is negative, ${age} seconds: the build job made it at ${IMAGE_MADE_AT}, which is later than the clock of this job's runner, $(date -u +%Y-%m-%dT%H:%M:%SZ). The clocks of the two runners differ, so whether the artifact is still kept cannot be told: set the clocks, then re-run all jobs of the run"
+            exit 1
+          fi
           if (( age >= IMAGE_RETENTION_DAYS * 86400 )); then
             echo "::error::the image artifact of this run has expired: the build job made it at ${IMAGE_MADE_AT}, it is kept ${IMAGE_RETENTION_DAYS} day(s), and this job starts $(( age / 3600 )) hours after. A re-run of this job alone finds no image: re-run all jobs of the run, so that the build job makes the image again"
             exit 1
@@ -541,16 +556,53 @@ jobs:
 
       # The run directories must be the runs the matrix defines, each once and no other:
       # `list` prints the run ids of the whole matrix under this execution's prefix.
-      # A list that standard output cut short cannot pass: cut at the end of a line it has
-      # fewer lines than the run count the build job read, and cut inside a line it holds
-      # a line that is no run directory, which `diff` shows.
+      # The list leaves the working container as every other file does (#98; `checked_out`
+      # is the function of the shard job's copy step): written to a file in the container,
+      # whose SHA-256 is computed there, and used only when the file that arrives on the
+      # runner has the same SHA-256. A list cut short, at the end of a line or inside one,
+      # fails the step with both digests, before it is compared with anything.
+      # The run directories are those the step before put side by side, hidden ones too.
+      # Each must then hold a verdict.json that is not empty (#98): a run directory
+      # without one, or with an empty one, which a harness killed between opening the file
+      # and writing it leaves, is no result. `aggregate` ends with 2 on such a directory
+      # too; this step does not depend on that, and names each of them.
       - name: Check that the run directories are the runs of the matrix
         run: |
           set -euo pipefail
           export LC_ALL=C
-          sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- python -m eoa.harness list "${MATRIX}" --prefix "${EOA_RUN_PREFIX}" | sort > "${RUNNER_TEMP}/expected.txt"
-          find "${RUNNER_TEMP}/runs" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort > "${RUNNER_TEMP}/made.txt"
-          expected="$(wc -l < "${RUNNER_TEMP}/expected.txt")"
+          shopt -s nullglob dotglob
+          in_container() {
+            sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- "$@"
+          }
+          checked_out() {
+            local inside outside size
+            inside="$(in_container sha256sum "$1")"
+            inside="${inside%% *}"
+            if [[ ! "${inside}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::incomplete copy: sha256sum in the container printed no SHA-256 of $1: no byte of it is copied"
+              exit 1
+            fi
+            in_container cat "$1" > "$2"
+            outside="$(sha256sum "$2")"
+            outside="${outside%% *}"
+            size="$(( $(wc -c < "$2") ))"
+            echo "$1 in the container: sha256 ${inside}"
+            echo "${2##*/} on the runner: sha256 ${outside}, ${size} bytes"
+            if [[ "${outside}" != "${inside}" ]]; then
+              echo "::error::incomplete copy: $1 is sha256 ${inside} in the container and sha256 ${outside} on the runner, where ${size} bytes arrived: it is not used"
+              exit 1
+            fi
+          }
+          listed=/tmp/eoa-runs.txt
+          mkdir -p "${RUNNER_TEMP}/copy"
+          in_container sh -c 'file="$1"; shift; exec "$@" > "${file}"' to-file "${listed}" python -m eoa.harness list "${MATRIX}" --prefix "${EOA_RUN_PREFIX}"
+          checked_out "${listed}" "${RUNNER_TEMP}/copy/listed.txt"
+          sort "${RUNNER_TEMP}/copy/listed.txt" > "${RUNNER_TEMP}/expected.txt"
+          for run in "${RUNNER_TEMP}/runs"/*/; do
+            run="${run%/}"
+            echo "${run##*/}"
+          done | sort > "${RUNNER_TEMP}/made.txt"
+          expected="$(( $(wc -l < "${RUNNER_TEMP}/expected.txt") ))"
           if [[ "${expected}" -ne "${TOTAL_RUNS}" ]]; then
             echo "::error::the matrix lists ${expected} runs, the build job read ${TOTAL_RUNS}"
             exit 1
@@ -559,7 +611,14 @@ jobs:
             echo "::error::the run directories of the shards are not the runs of the matrix: no cells.csv"
             exit 1
           fi
-          echo "${expected} run directories, the runs of the matrix ${MATRIX}"
+          without="$(while read -r run; do
+            [[ -s "${RUNNER_TEMP}/runs/${run}/verdict.json" ]] || echo "${run}"
+          done < "${RUNNER_TEMP}/made.txt" | paste -s -d ' ' -)"
+          if [[ -n "${without}" ]]; then
+            echo "::error::run directories of the matrix hold no verdict.json, or an empty one, and are no result: ${without}: no cells.csv"
+            exit 1
+          fi
+          echo "${expected} run directories, the runs of the matrix ${MATRIX}, each with its verdict.json"
 
       # `aggregate` reads the directories under the runs directory and no file beside them,
       # so the shards' own aggregates take no part; it ends with 2 on a run directory

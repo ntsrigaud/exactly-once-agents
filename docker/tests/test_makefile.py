@@ -222,7 +222,14 @@ class ImageAndItTargets(StubDocker):
 # A stopped run (ticket 4a.1, #98, AC2): the call whose arguments contain STUB_SIGNAL_AT sends
 # STUB_SIGNAL to the shell that runs the recipe, its parent, as a terminal or a supervisor
 # would while that call runs, and fails. STUB_LEFTOVER is what `docker ps -a` lists: the
-# containers a stopped run left.
+# containers a stopped run left; STUB_LEFT_NETWORKS and STUB_LEFT_VOLUMES are what
+# `docker network ls` and `docker volume ls` list (#98, AC8). The recipe asks for all three
+# before its stack starts and after it is down: STUB_FAIL_ONCE_DOWN fails a call as STUB_FAIL
+# does, but only once the stack was taken down, so the check after the teardown alone.
+# The call whose arguments contain STUB_TURN_AT makes the directory STUB_TURN: the turn of a
+# prefix, taken by another copy while this shard runs (#98, AC9: one that is there before
+# the shard starts is refused then). The archive call also lists the directory of temporary
+# files into STUB_SEEN, where the recipe's archive is while that call runs.
 MATRIX_STUB = STUB.replace(
     "exit 0\n",
     """if [ -n "${STUB_SIGNAL_AT:-}" ]; then
@@ -230,10 +237,22 @@ MATRIX_STUB = STUB.replace(
     *"$STUB_SIGNAL_AT"*) kill -s "$STUB_SIGNAL" "$PPID"; exit 1 ;;
   esac
 fi
+if [ -n "${STUB_TURN_AT:-}" ]; then
+  case "$*" in
+    *"$STUB_TURN_AT"*) mkdir -p "$STUB_TURN" ;;
+  esac
+fi
+if [ -n "${STUB_FAIL_ONCE_DOWN:-}" ] && grep -q -- " down --volumes" "$STUB_LOG"; then
+  case "$*" in
+    *"$STUB_FAIL_ONCE_DOWN"*) echo "stub docker: $* fails" >&2; exit 1 ;;
+  esac
+fi
 case "$*" in
-  *" tar -C "*) cat "$STUB_TAR" ;;
+  *" tar -C "*) [ -z "${STUB_SEEN:-}" ] || ls "${TMPDIR:-/tmp}" > "$STUB_SEEN"; cat "$STUB_TAR" ;;
   *" up --detach "*) printf 'EOA_IMAGE_ID=%s\\n' "${EOA_IMAGE_ID-unset}" >> "$STUB_UP_ENV" ;;
   "ps -a "*) [ -z "${STUB_LEFTOVER:-}" ] || printf '%s\\n' "$STUB_LEFTOVER" ;;
+  "network ls "*) [ -z "${STUB_LEFT_NETWORKS:-}" ] || printf '%s\\n' "$STUB_LEFT_NETWORKS" ;;
+  "volume ls "*) [ -z "${STUB_LEFT_VOLUMES:-}" ] || printf '%s\\n' "$STUB_LEFT_VOLUMES" ;;
 esac
 exit 0
 """,
@@ -253,8 +272,11 @@ INSPECT = "image inspect --format {{.Id}} eoa-app:stub"
 HARNESS = " exec -T runner /app/docker/entrypoint.sh matrix "
 ARCHIVE = " exec -T runner tar -C /tmp/eoa-harness/experiments/runs -cf - ."
 DOWN = " down --volumes --remove-orphans"
-# What the recipe asks the engine before it starts a stack: the containers of the project.
+# What the recipe asks the engine before it starts a stack: the containers of the project,
+# then, when it has none, its networks and its volumes.
 LEFT = "ps -a -q --filter label=com.docker.compose.project=eoa-mx-stub-"
+LEFT_NETWORKS = "network ls -q --filter label=com.docker.compose.project=eoa-mx-stub-"
+LEFT_VOLUMES = "volume ls -q --filter label=com.docker.compose.project=eoa-mx-stub-"
 
 
 class MatrixStub(StubDocker):
@@ -274,9 +296,20 @@ class MatrixStub(StubDocker):
         self.pack()
         self.out = tmp / "out" / "runs"
         self.up_env = tmp / "up.env"
+        # The recipe makes its archive in TMPDIR: a directory of this test alone, so what
+        # `archives()` sees is never the archive of another run on the host (#98, AC10).
+        self.temporary = tmp / "tmp"
+        self.temporary.mkdir()
         self.env.update(
-            STUB_TAR=str(self.archive), STUB_IMAGE_ID=IMAGE_ID, STUB_UP_ENV=str(self.up_env)
+            STUB_TAR=str(self.archive),
+            STUB_IMAGE_ID=IMAGE_ID,
+            STUB_UP_ENV=str(self.up_env),
+            TMPDIR=str(self.temporary),
         )
+
+    def archives(self):
+        """The archives the recipes of this test have in their directory of temporary files."""
+        return set(self.temporary.glob("eoa-runs.*"))
 
     def pack(self):
         with tarfile.open(self.archive, "w") as archive:
@@ -334,9 +367,11 @@ class MatrixTargets(MatrixStub):
         self.assertRegex(calls[0], BUILD)
         compose = "compose -p eoa-mx-stub-3of8 -f deploy/compose.yaml"
         self.assertEqual(
-            calls[1:9],
+            calls[1:11],
             [
                 f"{LEFT}3of8",
+                f"{LEFT_NETWORKS}3of8",
+                f"{LEFT_VOLUMES}3of8",
                 INSPECT,
                 f"{compose} up --detach --wait --wait-timeout 180",
                 f"{compose}{CONTAINERS}",
@@ -358,9 +393,14 @@ class MatrixTargets(MatrixStub):
                 result, calls = self.matrix(target, "", "CELL=sync/none/T4", f"RUN_PREFIX={target}")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertRegex(calls[0], BUILD)
-                # `matrix` and `cell` first ask for the containers a stopped run left.
-                asked = [call for call in calls[1:2] if call.startswith(LEFT)]
-                self.assertEqual(len(asked), 0 if target.startswith("it") else 1, calls)
+                # `matrix` and `cell` first ask for the containers, the networks and the
+                # volumes a stopped run left.
+                asked = [
+                    call
+                    for call in calls[1:4]
+                    if call.startswith((LEFT, LEFT_NETWORKS, LEFT_VOLUMES))
+                ]
+                self.assertEqual(len(asked), 0 if target.startswith("it") else 3, calls)
                 self.assertEqual(calls[1 + len(asked)], INSPECT)
                 self.assertIn(" up --detach ", calls[2 + len(asked)])
                 self.assertEqual(
@@ -738,9 +778,15 @@ class MatrixTargets(MatrixStub):
 
     def test_a_copy_that_cannot_take_its_turn_moves_nothing(self):
         # Two copies under one prefix move their runs one after the other: <prefix>.lock is
-        # the turn. One that a stopped recipe left fails the copy, which keeps its runs whole.
-        (self.out / "p1.lock").mkdir(parents=True)
-        result, _ = self.matrix("matrix", "", "COPY_TURN_WAIT=1")
+        # the turn. One that another copy took while this shard ran, and was killed holding,
+        # fails the copy, which keeps its runs whole.
+        result, _ = self.matrix(
+            "matrix",
+            "",
+            "COPY_TURN_WAIT=1",
+            STUB_TURN_AT="entrypoint.sh matrix",
+            STUB_TURN=str(self.out / "p1.lock"),
+        )
         self.assertEqual(self.recipe_status(result), [3])
         self.assertIn(f"matrix: {self.out}/p1.lock", result.stderr)
         # #98, AC2: the run after a stopped one says exactly what to remove, and how.
@@ -783,6 +829,35 @@ class MatrixTargets(MatrixStub):
             ],
         )
         self.assertIn(MX_CLEAN, result.lines)
+
+    def test_a_run_directory_with_an_empty_verdict_is_kept_apart_from_the_results(self):
+        # #98, AC11 (from the review of PR #128). A harness killed between opening
+        # verdict.json and writing it leaves the file empty. The copy looked for the file
+        # alone, and placed such a run among the results, where the aggregate of the
+        # execution then fails on it. An empty verdict.json is no verdict: the run goes to
+        # <prefix>.incomplete/ with what it holds, as one without the file does.
+        (self.runs / HALF_RUN_ID).mkdir()
+        (self.runs / HALF_RUN_ID / "config.json").write_text("{}\n", encoding="utf-8")
+        (self.runs / HALF_RUN_ID / "verdict.json").write_text("", encoding="utf-8")
+        self.pack()
+        result, _ = self.matrix("matrix", "entrypoint.sh matrix")
+        self.assertEqual(self.recipe_status(result), [1])
+        self.assertIn(f"matrix: {HALF_RUN_ID} has no verdict.json, or an empty one", result.stderr)
+        self.assertEqual(
+            self.copied(),
+            [
+                "p1",
+                "p1.incomplete",
+                f"p1.incomplete/{HALF_RUN_ID}",
+                f"p1.incomplete/{HALF_RUN_ID}/config.json",
+                f"p1.incomplete/{HALF_RUN_ID}/verdict.json",
+                "p1/p1-cells-1of1.csv",
+                f"p1/{RUN_ID}",
+                f"p1/{RUN_ID}/verdict.json",
+            ],
+        )
+        self.assertEqual(self.text(f"p1.incomplete/{HALF_RUN_ID}/verdict.json"), "")
+        self.assertNotIn(f"matrix: {RUN_ID} ", result.stderr)
 
     def test_cell_runs_one_cell_of_the_baseline_matrix(self):
         result, calls = self.matrix("cell", "", "CELL=sync/none/T4")
@@ -831,9 +906,9 @@ class MatrixTargets(MatrixStub):
         self.assertIn(MX_CLEAN, result.lines)
 
     def test_matrix_fails_when_the_leftover_check_fails(self):
-        # `network ls`: a command of the check after the stack is down. `ps -a` is also
-        # what the recipe asks before the stack starts (InterruptedMatrix, below).
-        result, calls = self.matrix("matrix", "network ls")
+        # A command of the check after the stack is down. The recipe asks the same three
+        # before the stack starts (InterruptedMatrix, below), where each then passes.
+        result, calls = self.matrix("matrix", "", STUB_FAIL_ONCE_DOWN="network ls")
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.recipe_status(result), [3])
         self.assertTrue(any(DOWN in call for call in calls), calls)
@@ -858,10 +933,13 @@ class MatrixTargets(MatrixStub):
                     )
 
     def test_matrix_leaves_no_archive_behind(self):
-        before = set(Path(tempfile.gettempdir()).glob("eoa-runs.*"))
+        seen = Path(self.tmp.name) / "seen"
         for prefix, fail in (("a", ""), ("b", "tar -C")):
-            self.matrix("matrix", fail, f"RUN_PREFIX={prefix}")
-        self.assertEqual(set(Path(tempfile.gettempdir()).glob("eoa-runs.*")), before)
+            self.matrix("matrix", fail, f"RUN_PREFIX={prefix}", STUB_SEEN=str(seen))
+            self.assertEqual(self.archives(), set())
+        # The archive was there, in the directory the test looks in, while the shard that
+        # passed was copied: the comparison above is not one of two empty listings.
+        self.assertRegex(seen.read_text(encoding="utf-8"), r"\Aeoa-runs\.\w{6}\n\Z")
 
     def test_help_names_matrix_and_cell(self):
         result, _ = self.make("help")
@@ -873,6 +951,24 @@ class MatrixTargets(MatrixStub):
         matrix = next(line for line in result.lines if line.startswith("  matrix "))
         self.assertIn("a prefix is used once", matrix)
         self.assertIn("never overwritten", matrix)
+
+    def test_help_names_the_refusal_before_the_start_and_the_statuses_of_a_signal(self):
+        # #98, AC12: what the recipe refuses before it starts a stack, with its status, and
+        # the statuses a signal ends it with, as InterruptedMatrix shows them.
+        result, _ = self.make("help")
+        matrix = next(line for line in result.lines if line.startswith("  matrix "))
+        self.assertRegex(
+            matrix, r"a project that already has containers[^;]* is refused[^;]* with status 3"
+        )
+        # The image is built first (the `image` prerequisite): what is refused is the stack.
+        self.assertIn(" is refused before a stack starts with status 3", matrix)
+        self.assertNotIn("before anything starts", matrix)
+        self.assertIn("make it-down IT_PROJECT=", matrix)
+        for name, status in SIGNALS:
+            with self.subTest(signal=name):
+                self.assertRegex(matrix, rf"\bSIG{name}\b")
+                self.assertRegex(matrix, rf"\b{status}\b")
+        self.assertRegex(matrix, r"SIGHUP, SIGINT or SIGTERM [^;]*status 129, 130 or 143\b")
 
 
 # A tool of the host that the recipe calls, played by a stand-in that first sends SIGTERM to
@@ -936,8 +1032,20 @@ class InterruptedMatrix(MatrixStub):
         )
         path.chmod(0o755)
 
-    def archives(self):
-        return set(Path(tempfile.gettempdir()).glob("eoa-runs.*"))
+    def test_the_archives_seen_are_those_of_this_tests_own_runs(self):
+        # #98, AC10. `archives()` looked for `eoa-runs.*` in the host's directory of
+        # temporary files, which every `make docker-test` on the host shares: the archive of
+        # another run, there for the seconds of its copy, made the comparison of before and
+        # after differ. Each test now gives its recipes a directory of temporary files of
+        # their own, and looks there: an archive of another run is never seen, and the
+        # recipe's own is where the test looks while the shard is copied.
+        seen = Path(self.tmp.name) / "seen"
+        with tempfile.NamedTemporaryFile(prefix="eoa-runs.", dir=tempfile.gettempdir()) as other:
+            self.assertNotIn(Path(other.name), self.archives())
+            result, _ = self.matrix("matrix", "", STUB_SEEN=str(seen))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.archives(), set())
+        self.assertRegex(seen.read_text(encoding="utf-8"), r"\Aeoa-runs\.\w{6}\n\Z")
 
     def test_a_signal_during_the_shard_takes_the_stack_down_and_leaves_nothing(self):
         for target in ("matrix", "cell"):
@@ -1006,10 +1114,15 @@ class InterruptedMatrix(MatrixStub):
         self.assertTrue((self.out / "p1" / OTHER_RUN_ID / "verdict.json").is_file())
 
     def test_a_signal_while_waiting_never_releases_the_turn_of_another_copy(self):
-        # Another copy under the prefix holds the turn; this one is stopped while it waits.
-        (self.out / "p1.lock").mkdir(parents=True)
+        # Another copy under the prefix took the turn while this shard ran, and holds it;
+        # this one is stopped while it waits.
         self.tool("sleep", "exit 0")
-        result, calls = self.stopped("matrix", "COPY_TURN_WAIT=5")
+        result, calls = self.stopped(
+            "matrix",
+            "COPY_TURN_WAIT=5",
+            STUB_TURN_AT="entrypoint.sh matrix",
+            STUB_TURN=str(self.out / "p1.lock"),
+        )
         self.assertEqual(self.recipe_status(result), [143], result.stderr)
         self.assertTrue((self.out / "p1.lock").is_dir())
         self.assertFalse((self.out / "p1").exists() and self.held(self.out / "p1"))
@@ -1052,11 +1165,146 @@ class InterruptedMatrix(MatrixStub):
         self.assertEqual(calls[0], f"compose -p eoa-mx-stub-1of1 -f deploy/compose.yaml{DOWN}")
         self.assertIn(MX_CLEAN, result.lines)
 
-    def test_a_stack_whose_containers_cannot_be_listed_is_not_started(self):
-        result, calls = self.matrix("matrix", "ps -a")
-        self.assertEqual(self.recipe_status(result), [3], result.stderr)
-        self.assertFalse([call for call in calls if call.startswith("compose ")], calls)
-        self.assertEqual(self.copied(), [])
+    def test_a_turn_a_killed_run_left_is_found_before_the_shard_starts(self):
+        # #98, AC9. SIGKILL in the copy leaves RUNS_OUT/<prefix>.lock. The next run under
+        # the prefix met it only when it came to copy, after its whole shard had run, and
+        # kept the runs in a directory no command places afterwards. Now the turn is looked
+        # for before anything of the shard starts: one still there after COPY_TURN_WAIT
+        # seconds ends the recipe with 3 and the `rmdir` that removes it, and no stack
+        # starts, no run is made and nothing is left to place.
+        turn = self.out / "p1.lock"
+        turn.mkdir(parents=True)
+        for target in ("matrix", "cell"):
+            with self.subTest(target=target):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.matrix(target, "", "CELL=sync/none/T4", "COPY_TURN_WAIT=1")
+                self.assertEqual(self.recipe_status(result), [3], result.stderr)
+                self.assertRegex(calls[0], BUILD)
+                self.assertEqual(calls[1:], [])
+                refusal = [
+                    line for line in result.stderr.splitlines() if line.startswith("matrix: ")
+                ]
+                self.assertEqual(len(refusal), 1, result.stderr)
+                self.assertIn(f"matrix: {turn} is there before shard 1/1 starts", refusal[0])
+                self.assertIn("no stack is started", refusal[0])
+                self.assertIn(f"remove it with: rmdir {turn}", refusal[0])
+                self.assertTrue(turn.is_dir())
+                self.assertEqual(self.copied(), ["p1.lock"])
+
+    def test_a_turn_that_another_copy_gives_back_in_time_does_not_stop_the_shard(self):
+        # The turn is also what a copy of another shard of the execution holds for the
+        # milliseconds of its moves: the recipe waits for it, as its own copy does, and
+        # goes on once it is free. Here the stand-in for `sleep` gives it back.
+        turn = self.out / "p1.lock"
+        turn.mkdir(parents=True)
+        waiting = Path(self.tmp.name) / "bin" / "sleep"
+        waiting.write_text(f'#!/bin/sh\nrmdir "{turn}"\n', encoding="utf-8")
+        waiting.chmod(0o755)
+        result, calls = self.matrix("matrix", "", "COPY_TURN_WAIT=5")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any(HARNESS in call for call in calls), calls)
+        self.assertEqual(
+            self.copied(),
+            ["p1", "p1/p1-cells-1of1.csv", f"p1/{RUN_ID}", f"p1/{RUN_ID}/verdict.json"],
+        )
+
+    def test_a_wait_that_is_not_a_whole_number_of_seconds_is_refused_before_any_wait(self):
+        # #98, review of PR #134. Both waits for the turn end on `[ $waited -ge <wait> ]`:
+        # with an empty COPY_TURN_WAIT or a word that is an error of `[`, which `if` reads
+        # as false, so the wait went on for as long as the turn was there. Such a value is
+        # now refused with status 2 before any wait, with or without a turn to wait for,
+        # and nothing but the image is built. The stand-in for `sleep` notes its call and
+        # gives the turn back, so a recipe that waits all the same ends, and fails here.
+        turn = self.out / "p1.lock"
+        slept = Path(self.tmp.name) / "slept"
+        waiting = Path(self.tmp.name) / "bin" / "sleep"
+        script = f'#!/bin/sh\necho slept >> "{slept}"\nrmdir "{turn}"\n'
+        waiting.write_text(script, encoding="utf-8")
+        waiting.chmod(0o755)
+        for target in ("matrix", "cell"):
+            for value in ("", "soon", "1.5", "-1", "3 0"):
+                for left in (True, False):
+                    with self.subTest(target=target, value=value, turn_left=left):
+                        self.log.unlink(missing_ok=True)
+                        shutil.rmtree(self.out, ignore_errors=True)
+                        if left:
+                            turn.mkdir(parents=True)
+                        result, calls = self.matrix(
+                            target, "", "CELL=sync/none/T4", f"COPY_TURN_WAIT={value}"
+                        )
+                        self.assertEqual(self.recipe_status(result), [2], result.stderr)
+                        self.assertRegex(calls[0], BUILD)
+                        self.assertEqual(calls[1:], [])
+                        refusal = [
+                            line
+                            for line in result.stderr.splitlines()
+                            if line.startswith("matrix: ")
+                        ]
+                        self.assertEqual(len(refusal), 1, result.stderr)
+                        self.assertIn(f"COPY_TURN_WAIT='{value}'", refusal[0])
+                        self.assertIn("not a whole number of seconds", refusal[0])
+                        self.assertIn("no stack is started", refusal[0])
+                        self.assertFalse(slept.exists(), "the recipe waited")
+                        self.assertEqual(self.copied(), ["p1.lock"] if left else [])
+
+    def test_a_wait_of_a_whole_number_of_seconds_is_taken_as_before(self):
+        # Digits only is the whole rule: 0 and a number with a leading zero stay accepted.
+        for value in ("0", "07"):
+            with self.subTest(value=value):
+                self.log.unlink(missing_ok=True)
+                shutil.rmtree(self.out, ignore_errors=True)
+                result, _ = self.matrix("matrix", "", f"COPY_TURN_WAIT={value}")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"p1/{RUN_ID}/verdict.json", self.copied())
+
+    def test_a_project_with_a_network_or_a_volume_and_no_container_is_refused(self):
+        # #98, AC8. The check before the start listed containers only. A killed run whose
+        # containers were removed by hand, or a teardown that stopped midway, leaves the
+        # project's network or its volumes, and the next stack started on them: on the
+        # Postgres volume of the run before. Such a project is refused as one with
+        # containers is: status 3, each thing that is left named, with the command that
+        # removes it, and nothing is started or taken down.
+        volume = "eoa-mx-stub-1of1_pgdata"
+        for target in ("matrix", "cell"):
+            for left, named in (
+                ({"STUB_LEFT_NETWORKS": "n1"}, ("network n1",)),
+                ({"STUB_LEFT_VOLUMES": volume}, (f"volume {volume}",)),
+                (
+                    {"STUB_LEFT_NETWORKS": "n1\nn2", "STUB_LEFT_VOLUMES": volume},
+                    ("network n1", "network n2", f"volume {volume}"),
+                ),
+            ):
+                with self.subTest(target=target, left=left):
+                    self.log.unlink(missing_ok=True)
+                    result, calls = self.matrix(target, "", "CELL=sync/none/T4", **left)
+                    self.assertEqual(self.recipe_status(result), [3], result.stderr)
+                    self.assertEqual(
+                        calls[1:],
+                        [f"{LEFT}1of1", f"{LEFT_NETWORKS}1of1", f"{LEFT_VOLUMES}1of1"],
+                    )
+                    refusal = [
+                        line
+                        for line in result.stderr.splitlines()
+                        if line.startswith("matrix: eoa-mx-stub-1of1 has no container but")
+                    ]
+                    self.assertEqual(len(refusal), 1, result.stderr)
+                    for name in named:
+                        self.assertIn(name, refusal[0])
+                    self.assertIn(
+                        "remove them with: make it-down IT_PROJECT=eoa-mx-stub-1of1", refusal[0]
+                    )
+                    self.assertNotIn("has containers already", result.stderr)
+                    self.assertEqual(self.copied(), [])
+
+    def test_a_stack_whose_containers_networks_or_volumes_cannot_be_listed_is_not_started(self):
+        for command in ("ps -a", "network ls", "volume ls"):
+            with self.subTest(command=command):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.matrix("matrix", command)
+                self.assertEqual(self.recipe_status(result), [3], result.stderr)
+                self.assertIn("could not be listed: no stack is started", result.stderr)
+                self.assertFalse([call for call in calls if call.startswith("compose ")], calls)
+                self.assertEqual(self.copied(), [])
 
     def test_a_run_that_no_signal_stops_is_as_before(self):
         result, _ = self.stopped()
