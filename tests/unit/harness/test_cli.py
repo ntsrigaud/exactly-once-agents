@@ -367,7 +367,7 @@ def test_a_defect_in_deriving_the_runs_of_a_shard_is_status_70_with_its_tracebac
         # What Python itself refuses before the reader does: an integer of more digits than
         # `int` reads, and more levels than the reader recurses. Bad input all the same.
         ("matrices:\n  smoke:\n    runs: " + "9" * 5000 + "\n", "line 3"),
-        ("".join(" " * level + "k:\n" for level in range(3000)), "nested"),
+        ("".join(" " * level + "k:\n" for level in range(1200)), "nested"),
     ],
     ids=["digits", "depth"],
 )
