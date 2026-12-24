@@ -302,8 +302,16 @@ def test_a_start_whose_popen_fails_does_not_hold_back_a_stop(
     assert not stopping.is_alive()
 
 
+class Interrupted(BaseException):
+    """What the stand-in locks raise where an asynchronous exception could land.
+
+    Not an `Exception`, as a `KeyboardInterrupt` is not; and not a `KeyboardInterrupt`, which
+    pytest takes for a request to end the session when it leaves a test.
+    """
+
+
 class InterruptedOnce:
-    """The lock of `Workers`, with a `KeyboardInterrupt` right after its first release.
+    """The lock of `Workers`, with an `Interrupted` right after its first release.
 
     An asynchronous exception can land between any two instructions: this puts one where a
     start has just been counted and has not yet reached `Popen`.
@@ -320,7 +328,7 @@ class InterruptedOnce:
         self._lock.release()
         if not self.interrupted:
             self.interrupted = True
-            raise KeyboardInterrupt
+            raise Interrupted
 
 
 def test_the_interrupt_of_the_stand_in_lock_cannot_end_the_pytest_session() -> None:
@@ -349,7 +357,7 @@ def test_a_start_interrupted_once_counted_does_not_hold_back_a_stop(
     workers = supervisor.Workers()
     # The condition `stop` waits on keeps the real lock, which this stand-in takes and releases.
     monkeypatch.setattr(workers, "_lock", InterruptedOnce(workers._lock))
-    with pytest.raises(KeyboardInterrupt):
+    with pytest.raises(Interrupted):
         workers.start(["worker"], io.BytesIO(), {})
     assert reached == []
     stopping, _ = in_thread(workers.stop)
