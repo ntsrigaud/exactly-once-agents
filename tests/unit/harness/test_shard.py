@@ -8,6 +8,7 @@ run of a cell with an expectation shows something else. The stack is `FakeStack`
 from __future__ import annotations
 
 import csv
+import errno
 import io
 import os
 import re
@@ -344,6 +345,88 @@ def test_an_aggregate_that_cannot_be_written_stops_the_shard_naming_it(
         shard_of(tmp_path, stack)
     assert str(tmp_path / contract.RUNS_ROOT / "p1-cells-1of1.csv") in str(caught.value)
     assert "cannot be written" in str(caught.value)
+    assert "cannot be read" not in str(caught.value)
+
+
+# --- Read or written: the shard names the failure that happened (#117, AC3) ---------------------
+
+# The system's refusal with the path it names, as at `open`, and without one, as at a `read` or
+# a `write` of a file that is open: the reason must not depend on the error naming a path.
+REFUSALS = [
+    lambda path: PermissionError(errno.EACCES, "Permission denied", str(path)),
+    lambda path: OSError(errno.EIO, "Input/output error"),
+]
+REFUSAL_IDS = ["with-its-path", "without-a-path"]
+
+
+@pytest.mark.parametrize("refusal", REFUSALS, ids=REFUSAL_IDS)
+def test_a_run_directory_that_cannot_be_read_stops_the_shard_saying_read(
+    tmp_path: Path,
+    stack: FakeStack,
+    monkeypatch: pytest.MonkeyPatch,
+    refusal: Callable[[Path], OSError],
+) -> None:
+    # The shard's runs are made; the checker then reads each run directory to aggregate them,
+    # and only it reads a `verdict.json`. Nothing was written, so nothing "cannot be written".
+    read_bytes = Path.read_bytes
+
+    def read_or_fail(self: Path) -> bytes:
+        if self.name == "verdict.json":
+            raise refusal(self)
+        return read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_or_fail)
+    with pytest.raises(HarnessError) as caught:
+        shard_of(tmp_path, stack)
+    message = str(caught.value)
+    assert "cannot be read" in message
+    assert "cannot be written" not in message
+    assert str(tmp_path / contract.RUNS_ROOT) in message
+    assert refusal(tmp_path).strerror in message
+    assert len(stack.ran) == 6
+    assert not list((tmp_path / contract.RUNS_ROOT).glob("*.csv"))
+
+
+@pytest.mark.parametrize("refusal", REFUSALS, ids=REFUSAL_IDS)
+def test_an_aggregate_that_cannot_be_written_is_not_one_that_cannot_be_read(
+    tmp_path: Path,
+    stack: FakeStack,
+    monkeypatch: pytest.MonkeyPatch,
+    refusal: Callable[[Path], OSError],
+) -> None:
+    opened = Path.open
+
+    def open_or_fail(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if "w" in mode and self.name == "p1-cells-1of1.csv":
+            raise refusal(self)
+        return opened(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_or_fail)
+    with pytest.raises(HarnessError) as caught:
+        shard_of(tmp_path, stack)
+    message = str(caught.value)
+    assert f"{tmp_path / contract.RUNS_ROOT / 'p1-cells-1of1.csv'} cannot be written" in message
+    assert "cannot be read" not in message
+    assert refusal(tmp_path).strerror in message
+
+
+def test_an_aggregate_that_cannot_be_read_back_stops_the_shard_saying_read(
+    tmp_path: Path, stack: FakeStack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The shard prints the aggregate from the file the checker wrote.
+    opened = Path.open
+
+    def open_or_fail(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if "w" not in mode and self.name == "p1-cells-1of1.csv":
+            raise OSError(errno.EIO, "Input/output error", str(self))
+        return opened(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_or_fail)
+    with pytest.raises(HarnessError) as caught:
+        shard_of(tmp_path, stack)
+    message = str(caught.value)
+    assert f"{tmp_path / contract.RUNS_ROOT / 'p1-cells-1of1.csv'} cannot be read" in message
+    assert "cannot be written" not in message
 
 
 def test_a_runs_directory_that_cannot_be_made_stops_the_shard_before_any_run(
