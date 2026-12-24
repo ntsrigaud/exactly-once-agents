@@ -1205,6 +1205,55 @@ class InterruptedMatrix(MatrixStub):
             ["p1", "p1/p1-cells-1of1.csv", f"p1/{RUN_ID}", f"p1/{RUN_ID}/verdict.json"],
         )
 
+    def test_a_wait_that_is_not_a_whole_number_of_seconds_is_refused_before_any_wait(self):
+        # #98, review of PR #134. Both waits for the turn end on `[ $waited -ge <wait> ]`:
+        # with an empty COPY_TURN_WAIT or a word that is an error of `[`, which `if` reads
+        # as false, so the wait went on for as long as the turn was there. Such a value is
+        # now refused with status 2 before any wait, with or without a turn to wait for,
+        # and nothing but the image is built. The stand-in for `sleep` notes its call and
+        # gives the turn back, so a recipe that waits all the same ends, and fails here.
+        turn = self.out / "p1.lock"
+        slept = Path(self.tmp.name) / "slept"
+        waiting = Path(self.tmp.name) / "bin" / "sleep"
+        script = f'#!/bin/sh\necho slept >> "{slept}"\nrmdir "{turn}"\n'
+        waiting.write_text(script, encoding="utf-8")
+        waiting.chmod(0o755)
+        for target in ("matrix", "cell"):
+            for value in ("", "soon", "1.5", "-1", "3 0"):
+                for left in (True, False):
+                    with self.subTest(target=target, value=value, turn_left=left):
+                        self.log.unlink(missing_ok=True)
+                        shutil.rmtree(self.out, ignore_errors=True)
+                        if left:
+                            turn.mkdir(parents=True)
+                        result, calls = self.matrix(
+                            target, "", "CELL=sync/none/T4", f"COPY_TURN_WAIT={value}"
+                        )
+                        self.assertEqual(self.recipe_status(result), [2], result.stderr)
+                        self.assertRegex(calls[0], BUILD)
+                        self.assertEqual(calls[1:], [])
+                        refusal = [
+                            line
+                            for line in result.stderr.splitlines()
+                            if line.startswith("matrix: ")
+                        ]
+                        self.assertEqual(len(refusal), 1, result.stderr)
+                        self.assertIn(f"COPY_TURN_WAIT='{value}'", refusal[0])
+                        self.assertIn("not a whole number of seconds", refusal[0])
+                        self.assertIn("no stack is started", refusal[0])
+                        self.assertFalse(slept.exists(), "the recipe waited")
+                        self.assertEqual(self.copied(), ["p1.lock"] if left else [])
+
+    def test_a_wait_of_a_whole_number_of_seconds_is_taken_as_before(self):
+        # Digits only is the whole rule: 0 and a number with a leading zero stay accepted.
+        for value in ("0", "07"):
+            with self.subTest(value=value):
+                self.log.unlink(missing_ok=True)
+                shutil.rmtree(self.out, ignore_errors=True)
+                result, _ = self.matrix("matrix", "", f"COPY_TURN_WAIT={value}")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"p1/{RUN_ID}/verdict.json", self.copied())
+
     def test_a_project_with_a_network_or_a_volume_and_no_container_is_refused(self):
         # #98, AC8. The check before the start listed containers only. A killed run whose
         # containers were removed by hand, or a teardown that stopped midway, leaves the
