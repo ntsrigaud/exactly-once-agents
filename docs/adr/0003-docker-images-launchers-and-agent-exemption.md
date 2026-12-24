@@ -3,6 +3,7 @@
 **Date**: 2026-12-21
 **Status**: Accepted
 **Amended by**: [0009](./0009-one-image-two-launchers.md)
+**Amended**: 2026-12-24 (ticket #89): the Compose exemption accepts `deploy/compose.yaml` only, no longer every `deploy/compose*.yaml` (Decision)
 
 ## Context
 
@@ -21,7 +22,7 @@ The maintainer accepted this decision on 2026-12-21 with the approving review of
 We exempt this project's own Docker commands from the template's infrastructure denies, and nothing else.
 
 - **Allowed** (`exempt()` in `.agents/policy/project_policy.py`):
-  - Compose: `docker compose` with `up`, `down`, `build`, `stop`, `restart`, `kill`, `rm`, `create`, `start` or `run`, when its global options name at least one Compose file and every one matches `deploy/compose*.yaml`, name a project and every one starts with `eoa-`, and hold no other option than `--profile`. No `--file`, `--project-name`, `--project-directory`, or short option holding `f` or `p` may follow the verb, since Compose reads those there too (a verb's own `--force` or `--publish` is written long).
+  - Compose: `docker compose` with `up`, `down`, `build`, `stop`, `restart`, `kill`, `rm`, `create`, `start` or `run`, when its global options name at least one Compose file and every one matches `deploy/compose*.yaml` (amended 2026-12-24, below: `deploy/compose.yaml` only), name a project and every one starts with `eoa-`, and hold no other option than `--profile`. No `--file`, `--project-name`, `--project-directory`, or short option holding `f` or `p` may follow the verb, since Compose reads those there too (a verb's own `--force` or `--publish` is written long).
   - Containers: `docker stop`, `kill`, `rm`, `start` and `restart`, with known options only, when every named container starts with `eoa-`.
   - Images: `docker image rm` of `eoa-app` tags only (`eoa-app` or `eoa-app:<tag>`).
   - Make: `make it-up`, `make it-down`, `make it` and `make matrix-local`. The template's `make-infrastructure` rule matches none of these targets, so they need no exemption.
@@ -39,6 +40,25 @@ We exempt this project's own Docker commands from the template's infrastructure 
 - **Narrow forms only**: the exemption reads one spelling of each command and leaves the others denied. The legacy `docker-compose` binary, the `docker container <verb>` forms and `docker rmi` stay denied, as do the Compose verbs `pause`, `unpause`, `scale` and `watch`. Each added spelling is another parser to keep right; this project writes the one form in its Makefile, fixtures and runner.
 - **Settings rules lifted**: these 15 rules leave `.claude/settings.json → permissions.deny` and go into `.agents/config.json → permission_exemptions`: `Bash(docker compose up:*)`, `Bash(docker compose down:*)`, `Bash(docker compose build:*)`, `Bash(docker compose stop:*)`, `Bash(docker compose restart:*)`, `Bash(docker compose kill:*)`, `Bash(docker compose rm:*)`, `Bash(docker compose create:*)`, `Bash(docker compose start:*)`, `Bash(docker stop:*)`, `Bash(docker kill:*)`, `Bash(docker rm:*)`, `Bash(docker start:*)`, `Bash(docker restart:*)` and `Bash(docker image rm:*)`. A settings rule matches by prefix and cannot tell an `eoa-` project from another, so the policy hook, which can, stays the only judge of these commands. The other Docker settings rules (prunes, `docker-compose`, `docker container <verb>`, `docker image remove`, `pause`, `unpause`, `scale`, `watch`, services and stacks) stay.
 - **Scope**: only this repository's files change. No user-level setting changes, so other repositories keep their protection.
+
+**The Compose exemption accepts `deploy/compose.yaml` only** (amended 2026-12-24, ticket #89). The maintainer decided on 2026-12-24 to narrow the Compose exemption to the Compose files that exist: today that is `deploy/compose.yaml` only, and the `deploy/compose*.yaml` pattern goes (https://github.com/ntsrigaud/exactly-once-agents/issues/89#issuecomment-8014775053). The reason is that the pattern was wider than the files the project decided to keep. Its one other use was the plan's developer override `deploy/compose.dev.yaml`, which ADR 0009's amendment of 2026-12-22 (ticket 2b.4, #80) dropped; with the pattern, a second Compose file added under `deploy/` would have been exempt on the day it was written, with the services and mounts it defines, which the policy does not read (Known limits). A new Compose file under `deploy/` now needs a decision: an amendment of this ADR, and its name added to `COMPOSE_FILES` in `.agents/policy/project_policy.py`.
+
+A Compose command is therefore exempt only when its global options name a Compose file at least once and every `-f` or `--file` value is that file, the other conditions of the Compose item above unchanged (an `eoa-` project, no other option than `--profile`, nothing naming a file or a project after the verb). The value is compared as written, word for word, once the shell's quotes are removed: the policy does not normalise the path, resolve it against a directory, or look at the disk. Two spellings are accepted, `deploy/compose.yaml` and `./deploy/compose.yaml`, the second because the exemption has accepted it since ticket 0.3 and a test pins it. Every other word is not exempt, and the template's `compose-lifecycle` rule then denies the command, another spelling of the same file included:
+
+| `-f` or `--file` value | Exempt |
+|---|---|
+| `deploy/compose.yaml`, also quoted, as `--file=deploy/compose.yaml`, or named twice | yes |
+| `./deploy/compose.yaml` | yes |
+| `deploy/compose.dev.yaml`, `deploy/compose.override.yaml`, any other file under `deploy/`, alone or beside `deploy/compose.yaml` | no |
+| `deploy/compose.yml`, `deploy/Compose.yaml`, `deploy/compose.yaml.bak` | no |
+| An absolute path to the file (`/<repository>/deploy/compose.yaml`) | no |
+| `deploy/../deploy/compose.yaml`, `deploy/./compose.yaml`, `././deploy/compose.yaml`, `deploy//compose.yaml`, `deploy/compose.yaml/` | no |
+| A value with an expansion or a pattern (`"$PWD/deploy/compose.yaml"`, `deploy/compose*.yaml`) | no |
+| A symbolic link to the file under another name | no |
+
+A refusal of a harmless spelling costs a rewrite in the accepted form, which is the one the `Makefile` writes; accepting a spelling the policy has to normalise would be one more parser to keep right (Narrow forms only). Comparing the word and not the file has the limits Known limits already states, which this amendment leaves as they are: the word is read relative to the current directory, so after a `cd` it names another directory's `deploy/compose.yaml`, and if `deploy/compose.yaml` itself were replaced by a symbolic link the word would still be accepted, since no word match sees where a path leads on disk. The template's rule covers the lifecycle verbs only, so the verbs it allows with any file (`config`, `ps`, `logs`, `exec`, `run --no-deps`) are allowed as before.
+
+Where this ADR says `deploy/compose*.yaml` elsewhere (the `docker-mount-source` items, Alternatives Considered, Consequences, Known limits), the file meant is now `deploy/compose.yaml`. The policy's tests pin each row above but the last (`ComposeFileTest`), that every file of `COMPOSE_FILES` exists, and the Compose forms the `Makefile` writes (`MakefileFormsTest`).
 
 ## Alternatives Considered
 
