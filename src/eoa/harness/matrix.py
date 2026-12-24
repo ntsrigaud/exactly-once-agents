@@ -50,7 +50,9 @@ nothing else does: a matrix file that is not one, a matrix the file lacks, a cel
 off the matrix, a shard that is not `i/n` or would be empty, and a prefix that is no plain name.
 That holds where Python would refuse first: an integer of more digits than `int` reads, and a
 file nested deeper than the reader recurses (`RecursionError`). A file that is missing or cannot
-be read stays the `OSError` the system raised, which names its path. So the command line tells a
+be read stays the `OSError` the system raised, which names its path only when the system's
+error carries one: a missing file or a refused open does, a read that fails once the file is
+open does not. So the command line tells a
 refusal, status 2, from any other exception out of this module, a plain `ValueError` included,
 which is a defect of the reader: status 70 (#117; `eoa.checker.files.InputError` is the model).
 """
