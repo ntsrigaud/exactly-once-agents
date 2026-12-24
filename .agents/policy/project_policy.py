@@ -232,12 +232,15 @@ RULES = [
          "Name deploy/compose.yaml with -f, or ask the maintainer (ADR 0003).",
          "compose-file-on-stdin"),
     Rule("deny", _COMPOSE_QUOTED_OPTION_VALUE,
-         "A Compose lifecycle command with, among its options before the verb, a quoted value "
-         "that holds a space (-p 'a b', -f 'my file.yml') or an option and its value in one "
-         "quoted word ('--profile=a b', --file=\"x(1).yml\", --file=\"$HOME/x.yml\") is denied "
-         "whatever the project: the template's rule does not read the verb after such a "
-         "word. Write the option values with letters, digits and _@%+=:,./- only, or ask the "
-         "maintainer (ADR 0003).",
+         "A Compose lifecycle command with, among its options before the verb, a word that "
+         "holds whitespace (a quoted value such as -p 'a b' or -f 'my file.yml', an option "
+         "and its value in one quoted word such as '--profile=a b') or an option word with a "
+         "character other than ASCII letters, digits and _@%+=:,./-, quoted or not "
+         "(--file=\"x(1).yml\", --file=\"$HOME/x.yml\", --file=café.yml, '--ansi(1)'), is "
+         "denied whatever the project: the policy cannot read such a word as written, so "
+         "the template's rule can miss the verb after it. Write each option and its value as "
+         "plain separate words, of those characters only, or ask the maintainer to run the "
+         "command (ADR 0003).",
          "compose-quoted-option-value"),
     Rule("deny", rf"^docker\b.*(?:{_HOST_OPTION}|{_HOST_NAMESPACE})",
          "A privileged container, a host namespace, an added capability, a device or a "
