@@ -8,6 +8,7 @@ SIGKILL at that point would leave. The real SIGKILL runs in `tests/integration/t
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -15,13 +16,19 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
 from langchain_core.runnables import RunnableConfig
-from langgraph.checkpoint.base import ChannelVersions, Checkpoint, CheckpointMetadata
+from langgraph.checkpoint.base import (
+    ChannelVersions,
+    Checkpoint,
+    CheckpointMetadata,
+    CheckpointTuple,
+)
 from langgraph.checkpoint.memory import InMemorySaver
 
 from eoa.runtime.crashpoints import TOOL_NODES, CrashPoints, CrashPointSaver
@@ -152,6 +159,48 @@ def crash_run(
     assert len(die.deaths) == 1, die.deaths
     assert set(die.calls) == {die.calls[0]}, die.calls
     return die.deaths[0]
+
+
+# --- The stand-in: two threads die, one death ---------------------------------------------------
+
+
+class MeetingSaver(MemoryCrashSaver):
+    """A snapshot two threads can be in at once: each waits in it for the other, `DELAY_S`."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.meeting = threading.Barrier(2)
+        self.entered = threading.Event()
+
+    def list(self, config: RunnableConfig | None, **kwargs: Any) -> Iterator[CheckpointTuple]:
+        self.entered.set()
+        # Alone in the snapshot, the wait ends after `DELAY_S` and the barrier stays broken.
+        with contextlib.suppress(threading.BrokenBarrierError):
+            self.meeting.wait(DELAY_S)
+        return super().list(config, **kwargs)
+
+
+def test_two_threads_meeting_in_the_stand_in_record_one_death() -> None:
+    # Under `async` the save thread and the loop's thread can both be in `die` (#122): the second
+    # enters while the first takes its snapshot, and must not record a death of its own.
+    saver = MeetingSaver()
+    die = StandIn(saver, Recorder(), "u-meeting")
+
+    def dying() -> None:
+        with pytest.raises(Died):
+            die("T6", "charge", 1)
+
+    first = threading.Thread(target=dying)
+    second = threading.Thread(target=dying)
+    first.start()
+    assert saver.entered.wait(10.0)
+    second.start()
+    first.join(10.0)
+    second.join(10.0)
+    assert not first.is_alive()
+    assert not second.is_alive()
+    assert die.calls == [("T6", "charge", 1)] * 2
+    assert len(die.deaths) == 1, die.deaths
 
 
 # --- CrashPoints: which crossing dies ---------------------------------------------------------
