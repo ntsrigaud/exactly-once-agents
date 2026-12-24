@@ -282,9 +282,11 @@ class MatrixTargets(unittest.TestCase):
         self.assertIn("-ge 5 ]; then ", recipe("matrix", "COPY_TURN_WAIT=5"))
 
     def test_a_run_directory_without_a_verdict_is_moved_out_of_the_results(self):
+        # `-s`: a verdict.json that is there and empty, which a harness killed between
+        # opening and writing it leaves, is no verdict either (#98, AC11).
         text = recipe("matrix")
         self.assertIn(
-            'if [ -d "$item" ] && [ ! -f "$item/verdict.json" ]; then dest="$out.incomplete"; ',
+            'if [ -d "$item" ] && [ ! -s "$item/verdict.json" ]; then dest="$out.incomplete"; ',
             text,
         )
         self.assertIn('mv "$item" "$dest/$name" || moved=1; ', text)
