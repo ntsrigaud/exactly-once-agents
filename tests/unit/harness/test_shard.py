@@ -25,8 +25,10 @@ from eoa.checker.files import InputError
 from eoa.harness import HarnessError
 from eoa.harness import shard as shard_module
 from eoa.harness.matrix import Cell, Expectation, Matrix, Shard
+from eoa.harness.run import Result
 from eoa.harness.shard import run_shard
 from eoa.services import contract
+from eoa.services.contract import RunConfig
 
 CLEAN = Cell.parse("sync/none/none")
 T4 = Cell.parse("sync/none/T4")
@@ -455,6 +457,56 @@ def test_a_runs_directory_that_cannot_be_listed_stops_the_shard_before_any_run(
         runs.chmod(0o755)
     assert str(runs) in str(caught.value)
     assert stack.calls == []
+
+
+# --- An empty verdict.json, which a full disk leaves, is no verdict (#117, AC4) -----------------
+
+
+def test_a_shard_a_full_disk_stops_at_a_verdict_leaves_that_run_without_one(
+    tmp_path: Path, stack: FakeStack, disk_fills_at_the_verdict: Callable[[], None]
+) -> None:
+    # The disk fills while the first run's verdict is written: the shard stops there, with no
+    # aggregate, and the run directory it leaves holds no `verdict.json`, not an empty one. So
+    # the host's copy, which takes a run directory without that file for an incomplete run
+    # (`<prefix>.incomplete/`, ADR 0005, Section 5), counts it as one.
+    disk_fills_at_the_verdict()
+    with pytest.raises(HarnessError, match="No space left on device"):
+        shard_of(tmp_path, stack)
+    assert run_dirs(tmp_path) == ["p1-w1-sync-none-none-s000"]
+    left = contract.run_dir(tmp_path, "p1-w1-sync-none-none-s000")
+    assert sorted(path.name for path in left.iterdir()) == sorted(
+        set(contract.RUN_DIR_FILES) - {"verdict.json"}
+    )
+    assert not list((tmp_path / contract.RUNS_ROOT).glob("*.csv"))
+
+
+def test_the_shards_aggregation_refuses_an_empty_verdict_and_counts_no_run(
+    tmp_path: Path, stack: FakeStack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # However an empty `verdict.json` came to be among the shard's runs (a harness killed
+    # between the open and the write), the aggregation never reads it as a run with a verdict:
+    # the checker refuses the file by name, the shard stops (status 2 at the command line) and
+    # no aggregate is written, so no cell's `runs` counts it.
+    emptied = "p1-w1-sync-none-T4-s001"
+    made = shard_module.run_one
+
+    def run_then_empty(config: RunConfig, *args: Any) -> Result:
+        result = made(config, *args)
+        if config.run_id == emptied:
+            (result.directory / "verdict.json").write_text("", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(shard_module, "run_one", run_then_empty)
+    with pytest.raises(HarnessError) as caught:
+        shard_of(tmp_path, stack)
+    path = contract.run_dir(tmp_path, emptied) / "verdict.json"
+    assert "the checker cannot aggregate" in str(caught.value)
+    assert f"{path} is not JSON" in str(caught.value)
+    assert len(stack.ran) == 6
+    assert not list((tmp_path / contract.RUNS_ROOT).glob("*.csv"))
+    # The checker's own command over the same directory: the same refusal, and no row.
+    with pytest.raises(InputError, match=r"s001/verdict\.json is not JSON"):
+        aggregate(tmp_path / contract.RUNS_ROOT)
 
 
 @pytest.mark.parametrize("defect", [ValueError("a defect"), KeyError("a defect")])
