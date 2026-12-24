@@ -228,7 +228,8 @@ class ImageAndItTargets(StubDocker):
 # does, but only once the stack was taken down, so the check after the teardown alone.
 # The call whose arguments contain STUB_TURN_AT makes the directory STUB_TURN: the turn of a
 # prefix, taken by another copy while this shard runs (#98, AC9: one that is there before
-# the shard starts is refused then).
+# the shard starts is refused then). The archive call also lists the directory of temporary
+# files into STUB_SEEN, where the recipe's archive is while that call runs.
 MATRIX_STUB = STUB.replace(
     "exit 0\n",
     """if [ -n "${STUB_SIGNAL_AT:-}" ]; then
@@ -247,7 +248,7 @@ if [ -n "${STUB_FAIL_ONCE_DOWN:-}" ] && grep -q -- " down --volumes" "$STUB_LOG"
   esac
 fi
 case "$*" in
-  *" tar -C "*) cat "$STUB_TAR" ;;
+  *" tar -C "*) [ -z "${STUB_SEEN:-}" ] || ls "${TMPDIR:-/tmp}" > "$STUB_SEEN"; cat "$STUB_TAR" ;;
   *" up --detach "*) printf 'EOA_IMAGE_ID=%s\\n' "${EOA_IMAGE_ID-unset}" >> "$STUB_UP_ENV" ;;
   "ps -a "*) [ -z "${STUB_LEFTOVER:-}" ] || printf '%s\\n' "$STUB_LEFTOVER" ;;
   "network ls "*) [ -z "${STUB_LEFT_NETWORKS:-}" ] || printf '%s\\n' "$STUB_LEFT_NETWORKS" ;;
@@ -972,6 +973,21 @@ class InterruptedMatrix(MatrixStub):
 
     def archives(self):
         return set(Path(tempfile.gettempdir()).glob("eoa-runs.*"))
+
+    def test_the_archives_seen_are_those_of_this_tests_own_runs(self):
+        # #98, AC10. `archives()` looked for `eoa-runs.*` in the host's directory of
+        # temporary files, which every `make docker-test` on the host shares: the archive of
+        # another run, there for the seconds of its copy, made the comparison of before and
+        # after differ. Each test now gives its recipes a directory of temporary files of
+        # their own, and looks there: an archive of another run is never seen, and the
+        # recipe's own is where the test looks while the shard is copied.
+        seen = Path(self.tmp.name) / "seen"
+        with tempfile.NamedTemporaryFile(prefix="eoa-runs.", dir=tempfile.gettempdir()) as other:
+            self.assertNotIn(Path(other.name), self.archives())
+            result, _ = self.matrix("matrix", "", STUB_SEEN=str(seen))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(self.archives(), set())
+        self.assertRegex(seen.read_text(encoding="utf-8"), r"\Aeoa-runs\.\w{6}\n\Z")
 
     def test_a_signal_during_the_shard_takes_the_stack_down_and_leaves_nothing(self):
         for target in ("matrix", "cell"):
