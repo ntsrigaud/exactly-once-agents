@@ -36,8 +36,8 @@ written (no permission, a full disk), named in the reason. 70 on an error of the
 any exception it does not expect, with its traceback on stderr: Python's own status for one is
 1, which would read as a run off its expectation. A shard is checked whole before its first
 run: an unknown matrix or cell, a shard that would be empty, a root under which the runs
-directory cannot be created or written and a missing commit or image id end the command with 2
-before the stack is reached.
+directory cannot be created or written, one whose path holds a symbolic link that leads nowhere
+included, and a missing commit or image id end the command with 2 before the stack is reached.
 
 **Which errors are status 2.** `HarnessError` only. It is what the harness expects of the stack
 and of a run, the system's refusal to write a run directory, one of its files or the shard's
@@ -176,13 +176,23 @@ def _writable(root: Path) -> None:
     """Refuse a root under which the runs directory cannot be created or written.
 
     It creates nothing: it looks at the nearest directory that exists, the runs directory or
-    the one its first missing part would be made in. A write that fails later all the same (a
+    the one its first missing part would be made in. A symbolic link that leads nowhere (its
+    target is missing, or it loops) is there too, although it "does not exist": no directory
+    can be made at it or under it, and `mkdir` would answer "File exists" for it, which reads
+    as a run directory that exists already (#117). A write that fails later all the same (a
     full disk) is the `HarnessError` of `eoa.harness.run` and `eoa.harness.shard`: status 2 too.
     """
     runs = root / RUNS_ROOT
     try:
-        nearest = next(path for path in (runs, *runs.parents) if path.exists())
-        if not nearest.is_dir():
+        nearest = next(
+            path for path in (runs, *runs.parents) if path.exists() or path.is_symlink()
+        )
+        if not nearest.exists():
+            reason = (
+                f"{nearest} is a symbolic link that leads to no file or directory, so the"
+                " path cannot be used"
+            )
+        elif not nearest.is_dir():
             reason = f"{nearest} is not a directory"
         elif not os.access(nearest, os.W_OK | os.X_OK):
             reason = f"no permission to write in {nearest}"
