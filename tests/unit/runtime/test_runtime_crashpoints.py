@@ -129,15 +129,19 @@ class StandIn:
         self.run_id = run_id
         self.deaths: list[Death] = []
         self.calls: list[tuple[str, str, int]] = []
+        # One thread at a time, as `crash` with `_DYING`: under `async` the loop's thread dies
+        # again while the save thread still takes its snapshot, and would record a second death.
+        self.dying = threading.Lock()
 
     def __call__(self, point: str, node: str, count: int) -> None:
         # The first call is the crash; the loop's thread may die again where it already died.
-        self.calls.append((point, node, count))
-        if not self.deaths:
-            with self.recorder.lock:
-                effects = list(self.recorder.effects)
-            steps, writes = durable(self.saver, self.run_id)
-            self.deaths.append(Death(point, node, count, effects, steps, writes))
+        with self.dying:
+            self.calls.append((point, node, count))
+            if not self.deaths:
+                with self.recorder.lock:
+                    effects = list(self.recorder.effects)
+                steps, writes = durable(self.saver, self.run_id)
+                self.deaths.append(Death(point, node, count, effects, steps, writes))
         raise Died
 
 
