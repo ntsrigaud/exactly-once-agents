@@ -997,6 +997,26 @@ class ComposeQuotedOptionValueTest(ProjectPolicyTestCase):
                 self.assertIn("in one quoted word", reason)
                 self.assertIn("ADR 0003", reason)
 
+    def test_the_reason_is_true_of_a_word_nobody_quoted(self):
+        # The second review of PR #143: the reason must hold for a word nobody quoted, for
+        # a quoted option word without a value, and for a space behind a backslash too. It
+        # names the two classes by what the word holds, and says what to write instead.
+        for command in ("docker compose --file=café.yml down",
+                        "docker compose -pé pause",
+                        "docker compose '--ansi(1)' up -d",
+                        "docker compose -p a\\ b down",
+                        "docker compose -p 'a b' down",
+                        'docker compose --file="x(1)/compose.yaml" down'):
+            with self.subTest(command=command):
+                reason = self.reason(command)
+                self.assertIn("a word that holds whitespace", reason)
+                self.assertIn("quoted value", reason)
+                self.assertIn("quoted or not", reason)
+                self.assertIn("cannot read such a word as written", reason)
+                self.assertIn("plain separate words", reason)
+                self.assertIn("ask the maintainer", reason)
+                self.assertIn("ADR 0003", reason)
+
     def test_a_quoted_option_word_the_template_reads_as_a_value_stays_denied(self):
         # After an option word without a value of its own, the template's rule reads the
         # quoted option word as that option's value and reaches the verb: denied on `dev`,
