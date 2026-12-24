@@ -49,12 +49,23 @@
 # inside another checkout, git answers with the commit of the repository above, which is not
 # the tree's (#98). Such a tree is one without a checkout: the caller names the commit, and
 # the refusal names the checkout above (GIT_ABOVE), whose commit is never taken.
+# git is asked without the caller's GIT_DIR and GIT_WORK_TREE (GIT): with either exported, git
+# answers in any directory as at the top of the checkout the variable names, and a tree that is
+# no checkout would take that repository's commit (#98). So the tree is judged by what it
+# holds, a refusal names the variables that were there and not read (GIT_NOT_READ), and a
+# checkout reads its own commit whatever they name.
 COMMIT_TARGETS := image image-check unit check it-up it matrix cell
-GIT_HEAD := $(shell git rev-parse HEAD 2>/dev/null)
+GIT := env -u GIT_DIR -u GIT_WORK_TREE git
+GIT_NAMED := $(strip $(foreach name,GIT_DIR GIT_WORK_TREE,$(if $(findstring environment,$(origin $(name))),$(name))))
+GIT_NOT_READ :=
+ifneq ($(GIT_NAMED),)
+GIT_NOT_READ := ; git is asked without these of the environment, which name no checkout of this tree: $(GIT_NAMED)
+endif
+GIT_HEAD := $(shell $(GIT) rev-parse HEAD 2>/dev/null)
 GIT_ABOVE :=
 ifneq ($(GIT_HEAD),)
-ifneq ($(shell git rev-parse --show-cdup 2>/dev/null),)
-GIT_ABOVE := $(shell git rev-parse --show-toplevel 2>/dev/null)
+ifneq ($(shell $(GIT) rev-parse --show-cdup 2>/dev/null),)
+GIT_ABOVE := $(shell $(GIT) rev-parse --show-toplevel 2>/dev/null)
 GIT_HEAD :=
 endif
 endif
@@ -62,7 +73,7 @@ COMMIT_GIVEN := $(value EOA_GIT_SHA)
 TAG_GIVEN := $(value EOA_TAG)
 COMMIT_REFUSED :=
 ifneq ($(GIT_HEAD),)
-GIT_TAG := $(shell git rev-parse --short=12 HEAD 2>/dev/null)
+GIT_TAG := $(shell $(GIT) rev-parse --short=12 HEAD 2>/dev/null)
 ifneq ($(origin EOA_GIT_SHA),undefined)
 ifneq ($(COMMIT_GIVEN),$(GIT_HEAD))
 COMMIT_REFUSED := EOA_GIT_SHA=$(COMMIT_GIVEN) from the $(origin EOA_GIT_SHA) is not the commit of this checkout, $(GIT_HEAD): unset it, the Makefile reads the commit from the checkout
@@ -89,9 +100,9 @@ override EOA_GIT_SHA := $(COMMIT_GIVEN)
 else
 override EOA_GIT_SHA :=
 ifeq ($(GIT_ABOVE),)
-COMMIT_REFUSED := there is no git checkout here to read the commit from: EOA_GIT_SHA must name it, as 40 hexadecimal digits
+COMMIT_REFUSED := there is no git checkout here to read the commit from: EOA_GIT_SHA must name it, as 40 hexadecimal digits$(GIT_NOT_READ)
 else
-COMMIT_REFUSED := this directory is not itself a git checkout: it lies inside the checkout $(GIT_ABOVE), whose commit is not this tree's and is not taken: EOA_GIT_SHA must name the commit, as 40 hexadecimal digits
+COMMIT_REFUSED := this directory is not itself a git checkout: it lies inside the checkout $(GIT_ABOVE), whose commit is not this tree's and is not taken: EOA_GIT_SHA must name the commit, as 40 hexadecimal digits$(GIT_NOT_READ)
 endif
 endif
 EOA_TAG ?= $(EOA_GIT_SHA)
