@@ -6,6 +6,7 @@
 **Amended**: 2026-12-22 (ticket 3.1, #11): the run directory gains `state.json`, the agent's final state (Section 5)
 **Amended**: 2026-12-23 (ticket 3.2, #12): `versions.json` names its fields, with the image digest and the matrix file, and a host keeps each execution's run directories under its prefix (Section 5)
 **Amended**: 2026-12-24 (ticket 4a.8, #96): what the caller of the all-in-one launcher copies out of a shard, and which CI jobs are that caller (Section 5)
+**Amended**: 2026-12-24 (ticket 4.0, #111): ADR 0007 supersedes every statement that `dedup` on answers 501: with `dedup` on a service deduplicates calls by key (Section 2)
 
 ## Context
 
@@ -57,7 +58,7 @@ Each service is an HTTP app (FastAPI, served by uvicorn's h11 server on asyncio)
 |---|---|---|
 | `POST` `/effects` | `{"run_id": ..., "args": {...}}`, optional header `Idempotency-Key` | 200 with the committed row as JSON (`committed_at` in ISO 8601) |
 | `GET` `/effects` | `?run_id=...&key=...` | With `readback` on for the run: 200 `{"effects": [<rows of the run with that key, oldest first>]}`; with it off: 404 |
-| `PUT` `/runs/{run_id}/variants` | the variants below | 200 with the variants now set; 422 for a value outside its axis; 501 for `dedup` on |
+| `PUT` `/runs/{run_id}/variants` | the variants below | 200 with the variants now set; 422 for a value outside its axis; 501 for `dedup` on (amended 2026-12-24, below: superseded by ADR 0007) |
 | `GET` `/runs/{run_id}/variants` | | 200 with the run's variants |
 | `GET` `/health` | | 200 `{"service", "tool", "status": "ok"}` when the ledger answers, 503 otherwise |
 
@@ -65,12 +66,14 @@ The contract variants (plan Section 4.2) are chosen per run, as service state th
 
 | Variant | Values (default first) | Behaviour |
 |---|---|---|
-| `dedup` | `off`, `on` | `off` records every call. `on` is the fix's server middleware (plan Section 4.4, Sprint 4): until it exists the service refuses it with 501, so no run measures a fix that is not there. |
+| `dedup` | `off`, `on` | `off` records every call. `on` is the fix's server middleware (plan Section 4.4, Sprint 4): until it exists the service refuses it with 501, so no run measures a fix that is not there. (Amended 2026-12-24, below: superseded by ADR 0007.) |
 | `readback` | `off`, `on` | `on` serves `GET /effects?run_id=&key=` for the run. |
 | `fault` | `none`, `lost_reply` | `lost_reply` loses the reply of the run's `occurrence`-th call on this service (T3). |
 | `occurrence` | `1`, `2`, ... | Which call `lost_reply` hits: the call whose row is the run's `occurrence`-th row in this ledger. |
 
 **How `lost_reply` surfaces to the client.** The selected call is committed like any other; then, instead of replying, the service sets `SO_LINGER` to zero on the client's TCP connection and aborts it, which sends a TCP reset and no byte of a reply. The client sees a connection-level failure after the commit, never an HTTP status and never a timeout: with `eoa.services.client` (httpx) it is `httpx.ReadError` (`ECONNRESET`), observed on the pinned versions in `tests/unit/services/test_lost_reply.py`; a client that reads end-of-stream before the reset would see `httpx.RemoteProtocolError` instead. Both are among the connection errors W1 retries, so W1's retry sends the call again, the service records a second row, and the run shows the T3 duplicate. Only the selected call loses its reply, so the retry is answered and the run completes. ASGI does not expose the connection, so the service reaches it through the `send` callable of uvicorn's h11 server (`eoa.services.app.reset_connection`, uvicorn 0.58.0 and h11 0.16.0 in `uv.lock`); when that transport is not there, the app raises instead of replying, so the fault can never silently turn off, and the test above fails on an upgrade that moves it. The selection assumes that a run's calls reach a service one at a time, as W1 makes them (its tool nodes run in sequence, and a retry follows the failed call): the service records the row, then counts the run's rows, in two statements, so two concurrent calls of one run could both count past `occurrence` and the fault would hit neither. A workload that calls a service concurrently within one run needs the count taken in the same transaction as the insert first.
+
+**`dedup` on deduplicates, and no longer answers 501** (amended 2026-12-24, ticket 4.0, #111). Four statements of this ADR say that a service refuses `dedup` on with 501 until the fix's server middleware exists: the `PUT /runs/{run_id}/variants` row of the API table and the `dedup` row of the variants table above, the row "`dedup` on as a no-op until Sprint 4" of Alternatives Considered, and the line of Validation that names the `dedup` stub. [ADR 0007](./0007-fix-protocol-intent-log-and-server-dedup.md) decides that middleware and supersedes all four: `PUT /runs/{run_id}/variants` answers 200 for `dedup` on, as for any other value of the axis, and nothing answers 501. What a service then does for a run with `dedup` on is ADR 0007, Section 4, and is no part of this ADR: its dedup table beside each ledger table, the replies of `POST` `/effects` (the stored reply for a call whose key is known, 400 without a key, 409 for a duplicate that waited past its bound, 422 for a known key with other arguments), and which call `lost_reply` selects, a call that wrote a ledger row, counted in the transaction that wrote it. The reason the 501 was chosen still holds and is kept by other means: a run cannot measure a fix that is not there, because the middleware now exists and a call without a key is refused under `dedup` on. Everything this ADR states for `dedup` off is unchanged, and so are the ledger tables and their columns, `GET` `/effects`, the variants' names, values and defaults, the faults, T1 and L (Section 3), the run protocol with `RunConfig.service_variants()`, the run directory and the verdict's six fields.
 
 Service addresses: under Compose each service is `http://<service>:<port>` on the stack network; under all-in-one, `eoa.services.launch` starts both on `127.0.0.1` and exports `EOA_PAYMENTS_URL` and `EOA_EMAIL_URL` to the role it runs (`contract.service_url`). `python -m eoa.services.<service>` serves a service and `python -m eoa.services.<service> health` checks it, which the Compose healthcheck runs. The in-process functions `eoa.services.payments.ensure_ledger`, `charge` and `charges` (and `email.ensure_ledger`, `send` and `sends`) write the same tables without the HTTP hop.
 
@@ -163,7 +166,7 @@ Each run has the directory `<run_id>/` under `experiments/runs` (`contract.run_d
 | `lost_reply` by closing the connection after the status line | The client would hold a partial reply. The reset sends nothing, the omission failure T3 models. |
 | Variants from environment variables at service start | Each cell would need a service restart, which the long-lived Compose stack and the agents' Docker rules (ADR 0003) avoid. |
 | Variants in a header of each call | The agent's tool client would then carry the fault; the harness sets it on the service, as a real service's behaviour is not chosen by its caller. |
-| `dedup` on as a no-op until Sprint 4 | A `server` or `both` cell would then measure no fix as if it were one; refusing it with 501 makes such a run fail loudly. |
+| `dedup` on as a no-op until Sprint 4 | A `server` or `both` cell would then measure no fix as if it were one; refusing it with 501 makes such a run fail loudly. (Amended 2026-12-24, in Section 2: superseded by ADR 0007.) |
 | The interfaces in `eoa.harness` or `eoa.runtime` | Ticket 2.1 owns only `eoa.services`; the later tickets import from it. |
 
 ## Consequences
@@ -181,6 +184,6 @@ Each run has the directory `<run_id>/` under `experiments/runs` (`contract.run_d
 ## Validation
 
 - `tests/unit/services/` (native tier, `make unit`): the frozen values, the ledger, the service API and its variants, `lost_reply` over a real socket, and the service processes and their all-in-one launcher.
-- `tests/integration/test_services.py` (`make it`, and `allinone it` in the GB10 job): both services healthy under each launcher, one row per call in Postgres, `lost_reply`, read-back and the `dedup` stub against the running services.
+- `tests/integration/test_services.py` (`make it`, and `allinone it` in the GB10 job): both services healthy under each launcher, one row per call in Postgres, `lost_reply`, read-back and the `dedup` stub against the running services (amended 2026-12-24, in Section 2: superseded by ADR 0007).
 - `tests/integration/test_duplicate_repro.py` keeps passing unchanged: 2 charges in each of its 10 runs.
 - Ticket 2.3 (#10, AC6) runs W1 under each fault through this protocol and leaves each run directory in this layout.
