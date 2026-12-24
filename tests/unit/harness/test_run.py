@@ -253,6 +253,36 @@ def test_a_run_directory_that_cannot_be_created_stops_the_run_naming_it(
     assert stack.calls == []
 
 
+@pytest.mark.parametrize("target", ["nothing", "link"], ids=["dangling", "loop"])
+def test_a_run_directory_under_a_symlink_to_nothing_cannot_be_created(
+    tmp_path: Path, stack: FakeStack, target: str
+) -> None:
+    # `mkdir` answers "File exists" for a symbolic link that leads nowhere, in the path of a
+    # run directory that does not exist: "exists already, take a new prefix" would be the wrong
+    # reason (#117, AC2). The command line refuses such a root first; this is the same answer
+    # for a link made after its check.
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / target)
+    directory = contract.run_dir(link / "root", config().run_id)
+    with pytest.raises(HarnessError, match="cannot be created") as caught:
+        run.run_one(config(), link / "root", stack, VERSIONS)
+    assert str(directory) in str(caught.value)
+    assert "exists already" not in str(caught.value)
+    assert stack.calls == []
+
+
+def test_a_run_directory_whose_own_name_is_a_link_exists_already(
+    tmp_path: Path, stack: FakeStack
+) -> None:
+    # What is at the run directory's own name is there, whatever it is: the id was used.
+    directory = contract.run_dir(tmp_path, config().run_id)
+    directory.parent.mkdir(parents=True)
+    directory.symlink_to(tmp_path / "nothing")
+    with pytest.raises(HarnessError, match="exists already"):
+        run.run_one(config(), tmp_path, stack, VERSIONS)
+    assert stack.calls == []
+
+
 # --- Only bad input is bad input: a defect of the checker is no `HarnessError` (#97) ------------
 
 
