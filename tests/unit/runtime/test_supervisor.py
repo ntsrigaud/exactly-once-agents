@@ -6,7 +6,9 @@ it die by SIGKILL, reaps it and restarts it, as it does the real worker.
 
 from __future__ import annotations
 
+import io
 import json
+import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -171,3 +173,169 @@ def test_the_real_worker_command_runs_the_worker_module() -> None:
     assert argv[1:3] == ["-m", "eoa.runtime.worker"]
     assert RunConfig.from_json(json.loads(argv[3])) == run
     assert argv[4] == "2"
+
+
+# The bound on a wait of the tests below for another thread: reached only by a failing test.
+WAIT_S = 5.0
+
+
+class StandInWorker:
+    """What `Workers` and `supervise` use of a `subprocess.Popen`, without a process."""
+
+    pid = 4242
+
+    def __init__(self) -> None:
+        self.killed = False
+        self.waited = False
+
+    def kill(self) -> None:
+        self.killed = True
+
+    def wait(self, timeout: float | None = None) -> int:
+        self.waited = True
+        return -9
+
+    @property
+    def dead(self) -> bool:
+        return self.killed and self.waited
+
+
+def in_thread(call: Callable[[], Any]) -> tuple[threading.Thread, list[Any]]:
+    """`call` in a daemon thread, and the list its result lands in; a hung one fails its test."""
+    results: list[Any] = []
+    thread = threading.Thread(target=lambda: results.append(call()), daemon=True)
+    thread.start()
+    return thread, results
+
+
+def test_two_starts_at_once_do_not_wait_for_each_others_popen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ticket #72, AC2: both starts are inside `Popen` at once, and a `stop` then kills both."""
+    both_inside = threading.Barrier(2)
+
+    def popen(*args: Any, **kwargs: Any) -> StandInWorker:
+        # Passed only once the other start is in its `Popen` too: a start that waits for this
+        # one to return never gets here, and the barrier breaks.
+        both_inside.wait(timeout=WAIT_S)
+        return StandInWorker()
+
+    monkeypatch.setattr(supervisor.subprocess, "Popen", popen)
+    workers = supervisor.Workers()
+    starts = [in_thread(lambda: workers.start(["worker"], io.BytesIO(), {})) for _ in range(2)]
+    for thread, _ in starts:
+        thread.join(2 * WAIT_S + 1)
+    started = [worker for _, results in starts for worker in results]
+    assert len(started) == 2, "a start waited for the other's Popen"
+    workers.stop()
+    assert all(worker.dead for worker in started)
+
+
+def test_a_stop_during_a_start_kills_the_worker_whose_popen_was_in_flight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ticket #72, AC2: a start past the `stopped` check ends `Popen` only after the `stop` began.
+
+    The `stop` returns only once that worker is started, killed and reaped: none is left alive.
+    """
+    inside = threading.Event()
+    release = threading.Event()
+    made: list[StandInWorker] = []
+
+    def popen(*args: Any, **kwargs: Any) -> StandInWorker:
+        inside.set()
+        assert release.wait(WAIT_S)
+        made.append(StandInWorker())
+        return made[-1]
+
+    monkeypatch.setattr(supervisor.subprocess, "Popen", popen)
+    workers = supervisor.Workers()
+    run = config()
+    events_path = tmp_path / "events.jsonl"
+    running, outcomes = in_thread(
+        lambda: supervisor.supervise(
+            run,
+            supervisor.Events(events_path, run.run_id),
+            tmp_path / "workers",
+            {},
+            argv=lambda _run, _attempt: ["worker"],
+            workers=workers,
+        )
+    )
+    assert inside.wait(WAIT_S)
+
+    def stop() -> list[bool]:
+        workers.stop()
+        # What the stop left behind it, read at its return.
+        return [worker.dead for worker in made]
+
+    stopping, left = in_thread(stop)
+    # The one wait on a clock: nothing tells the test that a stop is waiting. A stop that does
+    # not wait for the start returns here, with no worker to kill.
+    stopping.join(0.3)
+    assert stopping.is_alive(), "the stop returned while a Popen was in flight"
+    release.set()
+    stopping.join(WAIT_S)
+    running.join(WAIT_S)
+    assert left == [[True]]
+    assert [outcome.status for outcome in outcomes] == ["run_failed"]
+    events = supervisor.read_events(events_path)
+    assert names(events) == ["run_start", "worker_start", "run_failed"]
+    assert events[-1]["reason"] == "stopped"
+    # After the stop no start reaches `Popen`.
+    assert workers.start(["worker"], io.BytesIO(), {}) is None
+    assert len(made) == 1
+
+
+def test_a_start_whose_popen_fails_does_not_hold_back_a_stop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def popen(*args: Any, **kwargs: Any) -> StandInWorker:
+        raise OSError("no such worker")
+
+    monkeypatch.setattr(supervisor.subprocess, "Popen", popen)
+    workers = supervisor.Workers()
+    with pytest.raises(OSError, match="no such worker"):
+        workers.start(["worker"], io.BytesIO(), {})
+    stopping, _ = in_thread(workers.stop)
+    stopping.join(WAIT_S)
+    assert not stopping.is_alive()
+
+
+class InterruptedOnce:
+    """The lock of `Workers`, with a `KeyboardInterrupt` right after its first release.
+
+    An asynchronous exception can land between any two instructions: this puts one where a
+    start has just been counted and has not yet reached `Popen`.
+    """
+
+    def __init__(self, lock: threading.Lock) -> None:
+        self._lock = lock
+        self.interrupted = False
+
+    def __enter__(self) -> bool:
+        return self._lock.acquire()
+
+    def __exit__(self, *exc: object) -> None:
+        self._lock.release()
+        if not self.interrupted:
+            self.interrupted = True
+            raise KeyboardInterrupt
+
+
+def test_a_start_interrupted_once_counted_does_not_hold_back_a_stop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A start that ends between its count and its `Popen` is no longer counted as starting."""
+    reached: list[Any] = []
+    monkeypatch.setattr(supervisor.subprocess, "Popen", lambda *a, **k: reached.append(a))
+    workers = supervisor.Workers()
+    # The condition `stop` waits on keeps the real lock, which this stand-in takes and releases.
+    monkeypatch.setattr(workers, "_lock", InterruptedOnce(workers._lock))
+    with pytest.raises(KeyboardInterrupt):
+        workers.start(["worker"], io.BytesIO(), {})
+    assert reached == []
+    stopping, _ = in_thread(workers.stop)
+    stopping.join(WAIT_S)
+    assert not stopping.is_alive(), "the stop waits for a start that has ended"
+    assert workers.start(["worker"], io.BytesIO(), {}) is None
