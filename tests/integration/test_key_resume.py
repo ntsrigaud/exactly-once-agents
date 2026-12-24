@@ -62,8 +62,7 @@ def record_with_keys(dsn: str, phase: str, node: str, config: Any, runtime: Any)
     keys = {
         "logical": [key_from_config(config, index) for index in CALL_INDEXES],
         "task_id": [
-            task_id_key(config["configurable"]["__pregel_task_id"], index)
-            for index in CALL_INDEXES
+            task_id_key(config["configurable"]["__pregel_task_id"], index) for index in CALL_INDEXES
         ],
     }
     thread_id = config["configurable"]["thread_id"]
@@ -143,8 +142,7 @@ def test_ac3_the_logical_key_survives_a_sigkill_at_t4_under_async_and_the_task_i
     assert crashed["logical"] == resumed["logical"]
     # The key computed inside the node is the key of the fields ADR 0002 gives for `a`.
     assert resumed["logical"] == [
-        logical_step_key(thread_id, 1, "a", ("__pregel_pull", "a"), index)
-        for index in CALL_INDEXES
+        logical_step_key(thread_id, 1, "a", ("__pregel_pull", "a"), index) for index in CALL_INDEXES
     ]
     # The task id changed with the unsaved start checkpoint (ADR 0002, N1), and its key with it.
     before, after = facts._first_and_last(outcome["a"])
