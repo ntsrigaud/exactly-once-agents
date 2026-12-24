@@ -300,3 +300,42 @@ def test_a_start_whose_popen_fails_does_not_hold_back_a_stop(
     stopping, _ = in_thread(workers.stop)
     stopping.join(WAIT_S)
     assert not stopping.is_alive()
+
+
+class InterruptedOnce:
+    """The lock of `Workers`, with a `KeyboardInterrupt` right after its first release.
+
+    An asynchronous exception can land between any two instructions: this puts one where a
+    start has just been counted and has not yet reached `Popen`.
+    """
+
+    def __init__(self, lock: threading.Lock) -> None:
+        self._lock = lock
+        self.interrupted = False
+
+    def __enter__(self) -> bool:
+        return self._lock.acquire()
+
+    def __exit__(self, *exc: object) -> None:
+        self._lock.release()
+        if not self.interrupted:
+            self.interrupted = True
+            raise KeyboardInterrupt
+
+
+def test_a_start_interrupted_once_counted_does_not_hold_back_a_stop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A start that ends between its count and its `Popen` is no longer counted as starting."""
+    reached: list[Any] = []
+    monkeypatch.setattr(supervisor.subprocess, "Popen", lambda *a, **k: reached.append(a))
+    workers = supervisor.Workers()
+    # The condition `stop` waits on keeps the real lock, which this stand-in takes and releases.
+    monkeypatch.setattr(workers, "_lock", InterruptedOnce(workers._lock))
+    with pytest.raises(KeyboardInterrupt):
+        workers.start(["worker"], io.BytesIO(), {})
+    assert reached == []
+    stopping, _ = in_thread(workers.stop)
+    stopping.join(WAIT_S)
+    assert not stopping.is_alive(), "the stop waits for a start that has ended"
+    assert workers.start(["worker"], io.BytesIO(), {}) is None
