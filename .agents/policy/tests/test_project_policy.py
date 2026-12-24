@@ -82,9 +82,9 @@ class AllowedFormsTest(ProjectPolicyTestCase):
     def test_compose_run(self):
         self.assert_allowed(f"{COMPOSE} run --rm runner pytest")
 
-    def test_compose_with_long_options_and_two_deploy_files(self):
+    def test_compose_with_long_options(self):
         self.assert_allowed("docker compose --project-name=eoa-it-s1 --file deploy/compose.yaml "
-                            "-f deploy/compose.dev.yaml up -d")
+                            "up -d")
 
     def test_compose_after_cd_and_with_a_quoted_project(self):
         self.assert_allowed(f"cd /tmp && docker compose -p 'eoa-mx-3' -f ./deploy/compose.yaml down")
@@ -236,6 +236,131 @@ class StillDeniedTest(ProjectPolicyTestCase):
 
     def test_push_to_dev(self):
         self.assertEqual(self.decide("git push origin HEAD:dev"), "ask")
+
+
+class ComposeFileTest(ProjectPolicyTestCase):
+    """Ticket #89: a Compose command is exempt only when every `-f` or `--file` it names is
+    `deploy/compose.yaml`, the one Compose file this project keeps (ADR 0003, amended on
+    2026-12-24). The word is compared as written, with no normalisation and no look at the
+    disk: `deploy/compose.yaml` or `./deploy/compose.yaml`, and no other spelling. Every other
+    word leaves the command to the template's rule, which denies it, one test per form."""
+
+    REPOSITORY = POLICY_DIR.parents[1]
+
+    def test_the_file_as_written(self):
+        self.assert_allowed("docker compose -p eoa-probe -f deploy/compose.yaml up -d")
+
+    def test_the_file_with_a_leading_dot_slash(self):
+        self.assert_allowed("docker compose -p eoa-probe -f ./deploy/compose.yaml up -d")
+
+    def test_the_file_with_an_attached_long_option(self):
+        self.assert_allowed("docker compose -p eoa-probe --file=deploy/compose.yaml up -d")
+
+    def test_the_file_in_quotes(self):
+        self.assert_allowed("docker compose -p eoa-probe -f 'deploy/compose.yaml' up -d")
+
+    def test_the_file_named_twice(self):
+        self.assert_allowed("docker compose -p eoa-probe -f deploy/compose.yaml "
+                            "--file ./deploy/compose.yaml up -d")
+
+    def test_every_exempt_file_exists(self):
+        for name in sorted(self.project.COMPOSE_FILES):
+            with self.subTest(name=name):
+                self.assertTrue((self.REPOSITORY / name).is_file(), f"{name} is not a file")
+
+    def test_the_dropped_developer_override(self):
+        self.assert_denied("docker compose -p eoa-probe -f deploy/compose.dev.yaml up -d")
+
+    def test_the_dropped_developer_override_after_the_file(self):
+        self.assert_denied("docker compose --project-name=eoa-it-s1 --file deploy/compose.yaml "
+                           "-f deploy/compose.dev.yaml up -d")
+
+    def test_the_dropped_developer_override_with_an_attached_long_option(self):
+        self.assert_denied("docker compose -p eoa-probe --file=deploy/compose.dev.yaml up -d")
+
+    def test_an_override_file_under_deploy(self):
+        self.assert_denied("docker compose -p eoa-probe -f deploy/compose.yaml "
+                           "-f deploy/compose.override.yaml up -d")
+
+    def test_another_compose_file_under_deploy(self):
+        self.assert_denied("docker compose -p eoa-probe -f deploy/compose-link.yaml up -d")
+
+    def test_the_yml_spelling(self):
+        self.assert_denied("docker compose -p eoa-probe -f deploy/compose.yml up -d")
+
+    def test_another_letter_case(self):
+        self.assert_denied("docker compose -p eoa-probe -f deploy/Compose.yaml up -d")
+
+    def test_a_longer_name(self):
+        self.assert_denied("docker compose -p eoa-probe -f deploy/compose.yaml.bak up -d")
+
+    def test_an_absolute_path_to_the_file(self):
+        self.assert_denied(f"docker compose -p eoa-probe "
+                           f"-f {self.REPOSITORY / 'deploy' / 'compose.yaml'} up -d")
+
+    def test_a_parent_segment(self):
+        self.assert_denied("docker compose -p eoa-probe -f deploy/../deploy/compose.yaml up -d")
+
+    def test_a_dot_segment(self):
+        self.assert_denied("docker compose -p eoa-probe -f deploy/./compose.yaml up -d")
+
+    def test_a_doubled_dot_slash(self):
+        self.assert_denied("docker compose -p eoa-probe -f ././deploy/compose.yaml up -d")
+
+    def test_a_doubled_slash(self):
+        self.assert_denied("docker compose -p eoa-probe -f deploy//compose.yaml up -d")
+
+    def test_a_trailing_slash(self):
+        self.assert_denied("docker compose -p eoa-probe -f deploy/compose.yaml/ up -d")
+
+    def test_a_variable_in_the_path(self):
+        self.assert_denied('docker compose -p eoa-probe -f "$PWD/deploy/compose.yaml" up -d')
+
+    def test_a_shell_pattern(self):
+        self.assert_denied("docker compose -p eoa-probe -f deploy/compose*.yaml up -d")
+
+
+class MakefileFormsTest(ProjectPolicyTestCase):
+    """Ticket #89: the Compose commands the `Makefile` writes (`make it`, `make it-up`,
+    `make it-down`, `make matrix`, `make cell`) stay allowed, one test per form: every one is
+    `$(COMPOSE)`, which names an `eoa-` project and `deploy/compose.yaml`."""
+
+    IT = "EOA_GIT_SHA=6b2aa2a EOA_TAG=6b2aa2a docker compose -p eoa-it-local -f deploy/compose.yaml"
+    MX = ("EOA_GIT_SHA=6b2aa2a EOA_TAG=6b2aa2a docker compose -p eoa-mx-local-1of4 "
+          "-f deploy/compose.yaml")
+
+    def test_the_makefile_writes_one_compose_form(self):
+        lines = (POLICY_DIR.parents[1] / "Makefile").read_text().splitlines()
+        self.assertEqual([line for line in lines if "docker compose" in line],
+                         ["COMPOSE = EOA_GIT_SHA=$(EOA_GIT_SHA) EOA_TAG=$(EOA_TAG) "
+                          "docker compose -p $(IT_PROJECT) -f deploy/compose.yaml"])
+
+    def test_it_up(self):
+        self.assert_allowed(f'EOA_IMAGE_ID="$image_id" {self.IT} up --detach --wait '
+                            "--wait-timeout 180")
+
+    def test_matrix_up(self):
+        self.assert_allowed(f'EOA_IMAGE_ID="$image_id" {self.MX} up --detach --wait '
+                            "--wait-timeout 180")
+
+    def test_it_down(self):
+        self.assert_allowed(f"{self.IT} down --volumes --remove-orphans")
+
+    def test_matrix_down(self):
+        self.assert_allowed(f"{self.MX} down --volumes --remove-orphans")
+
+    def test_same_image_listing(self):
+        self.assert_allowed(f"{self.IT} ps --all --quiet")
+
+    def test_it_exec(self):
+        self.assert_allowed(f"{self.IT} exec -T runner /app/docker/entrypoint.sh it")
+
+    def test_matrix_exec(self):
+        self.assert_allowed(f"{self.MX} exec -T runner /app/docker/entrypoint.sh matrix smoke "
+                            '--shard 1/4 --prefix "$prefix"')
+
+    def test_matrix_stage(self):
+        self.assert_allowed(f"{self.MX} exec -T runner tar -C /runs -cf - .")
 
 
 class HostMountTest(ProjectPolicyTestCase):
@@ -446,7 +571,7 @@ class RelativeVolumeDeniedTest(ProjectPolicyTestCase):
     named volumes only, after review of PR #35, round 4, finding 1): a relative source
     resolves against the shell's working directory, which a `cd`, `pushd` or `env -C` before
     the command moves anywhere, and the policy cannot track it. One test per form; the bind
-    mounts the experiments need are declared in `deploy/compose*.yaml`."""
+    mounts the experiments need are declared in `deploy/compose.yaml`."""
 
     def test_docker_run_with_the_working_directory_slash(self):
         self.assert_denied(f"{RUN} -v ./:/x eoa-app")
