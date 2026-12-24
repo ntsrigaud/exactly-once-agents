@@ -296,9 +296,20 @@ class MatrixStub(StubDocker):
         self.pack()
         self.out = tmp / "out" / "runs"
         self.up_env = tmp / "up.env"
+        # The recipe makes its archive in TMPDIR: a directory of this test alone, so what
+        # `archives()` sees is never the archive of another run on the host (#98, AC10).
+        self.temporary = tmp / "tmp"
+        self.temporary.mkdir()
         self.env.update(
-            STUB_TAR=str(self.archive), STUB_IMAGE_ID=IMAGE_ID, STUB_UP_ENV=str(self.up_env)
+            STUB_TAR=str(self.archive),
+            STUB_IMAGE_ID=IMAGE_ID,
+            STUB_UP_ENV=str(self.up_env),
+            TMPDIR=str(self.temporary),
         )
+
+    def archives(self):
+        """The archives the recipes of this test have in their directory of temporary files."""
+        return set(self.temporary.glob("eoa-runs.*"))
 
     def pack(self):
         with tarfile.open(self.archive, "w") as archive:
@@ -893,10 +904,13 @@ class MatrixTargets(MatrixStub):
                     )
 
     def test_matrix_leaves_no_archive_behind(self):
-        before = set(Path(tempfile.gettempdir()).glob("eoa-runs.*"))
+        seen = Path(self.tmp.name) / "seen"
         for prefix, fail in (("a", ""), ("b", "tar -C")):
-            self.matrix("matrix", fail, f"RUN_PREFIX={prefix}")
-        self.assertEqual(set(Path(tempfile.gettempdir()).glob("eoa-runs.*")), before)
+            self.matrix("matrix", fail, f"RUN_PREFIX={prefix}", STUB_SEEN=str(seen))
+            self.assertEqual(self.archives(), set())
+        # The archive was there, in the directory the test looks in, while the shard that
+        # passed was copied: the comparison above is not one of two empty listings.
+        self.assertRegex(seen.read_text(encoding="utf-8"), r"\Aeoa-runs\.\w{6}\n\Z")
 
     def test_help_names_matrix_and_cell(self):
         result, _ = self.make("help")
@@ -970,9 +984,6 @@ class InterruptedMatrix(MatrixStub):
             encoding="utf-8",
         )
         path.chmod(0o755)
-
-    def archives(self):
-        return set(Path(tempfile.gettempdir()).glob("eoa-runs.*"))
 
     def test_the_archives_seen_are_those_of_this_tests_own_runs(self):
         # #98, AC10. `archives()` looked for `eoa-runs.*` in the host's directory of
