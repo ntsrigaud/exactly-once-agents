@@ -226,11 +226,19 @@ class ImageAndItTargets(StubDocker):
 # `docker network ls` and `docker volume ls` list (#98, AC8). The recipe asks for all three
 # before its stack starts and after it is down: STUB_FAIL_ONCE_DOWN fails a call as STUB_FAIL
 # does, but only once the stack was taken down, so the check after the teardown alone.
+# The call whose arguments contain STUB_TURN_AT makes the directory STUB_TURN: the turn of a
+# prefix, taken by another copy while this shard runs (#98, AC9: one that is there before
+# the shard starts is refused then).
 MATRIX_STUB = STUB.replace(
     "exit 0\n",
     """if [ -n "${STUB_SIGNAL_AT:-}" ]; then
   case "$*" in
     *"$STUB_SIGNAL_AT"*) kill -s "$STUB_SIGNAL" "$PPID"; exit 1 ;;
+  esac
+fi
+if [ -n "${STUB_TURN_AT:-}" ]; then
+  case "$*" in
+    *"$STUB_TURN_AT"*) mkdir -p "$STUB_TURN" ;;
   esac
 fi
 if [ -n "${STUB_FAIL_ONCE_DOWN:-}" ] && grep -q -- " down --volumes" "$STUB_LOG"; then
@@ -758,9 +766,15 @@ class MatrixTargets(MatrixStub):
 
     def test_a_copy_that_cannot_take_its_turn_moves_nothing(self):
         # Two copies under one prefix move their runs one after the other: <prefix>.lock is
-        # the turn. One that a stopped recipe left fails the copy, which keeps its runs whole.
-        (self.out / "p1.lock").mkdir(parents=True)
-        result, _ = self.matrix("matrix", "", "COPY_TURN_WAIT=1")
+        # the turn. One that another copy took while this shard ran, and was killed holding,
+        # fails the copy, which keeps its runs whole.
+        result, _ = self.matrix(
+            "matrix",
+            "",
+            "COPY_TURN_WAIT=1",
+            STUB_TURN_AT="entrypoint.sh matrix",
+            STUB_TURN=str(self.out / "p1.lock"),
+        )
         self.assertEqual(self.recipe_status(result), [3])
         self.assertIn(f"matrix: {self.out}/p1.lock", result.stderr)
         # #98, AC2: the run after a stopped one says exactly what to remove, and how.
@@ -1026,10 +1040,15 @@ class InterruptedMatrix(MatrixStub):
         self.assertTrue((self.out / "p1" / OTHER_RUN_ID / "verdict.json").is_file())
 
     def test_a_signal_while_waiting_never_releases_the_turn_of_another_copy(self):
-        # Another copy under the prefix holds the turn; this one is stopped while it waits.
-        (self.out / "p1.lock").mkdir(parents=True)
+        # Another copy under the prefix took the turn while this shard ran, and holds it;
+        # this one is stopped while it waits.
         self.tool("sleep", "exit 0")
-        result, calls = self.stopped("matrix", "COPY_TURN_WAIT=5")
+        result, calls = self.stopped(
+            "matrix",
+            "COPY_TURN_WAIT=5",
+            STUB_TURN_AT="entrypoint.sh matrix",
+            STUB_TURN=str(self.out / "p1.lock"),
+        )
         self.assertEqual(self.recipe_status(result), [143], result.stderr)
         self.assertTrue((self.out / "p1.lock").is_dir())
         self.assertFalse((self.out / "p1").exists() and self.held(self.out / "p1"))
@@ -1071,6 +1090,49 @@ class InterruptedMatrix(MatrixStub):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls[0], f"compose -p eoa-mx-stub-1of1 -f deploy/compose.yaml{DOWN}")
         self.assertIn(MX_CLEAN, result.lines)
+
+    def test_a_turn_a_killed_run_left_is_found_before_the_shard_starts(self):
+        # #98, AC9. SIGKILL in the copy leaves RUNS_OUT/<prefix>.lock. The next run under
+        # the prefix met it only when it came to copy, after its whole shard had run, and
+        # kept the runs in a directory no command places afterwards. Now the turn is looked
+        # for before anything of the shard starts: one still there after COPY_TURN_WAIT
+        # seconds ends the recipe with 3 and the `rmdir` that removes it, and no stack
+        # starts, no run is made and nothing is left to place.
+        turn = self.out / "p1.lock"
+        turn.mkdir(parents=True)
+        for target in ("matrix", "cell"):
+            with self.subTest(target=target):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.matrix(target, "", "CELL=sync/none/T4", "COPY_TURN_WAIT=1")
+                self.assertEqual(self.recipe_status(result), [3], result.stderr)
+                self.assertRegex(calls[0], BUILD)
+                self.assertEqual(calls[1:], [])
+                refusal = [
+                    line for line in result.stderr.splitlines() if line.startswith("matrix: ")
+                ]
+                self.assertEqual(len(refusal), 1, result.stderr)
+                self.assertIn(f"matrix: {turn} is there before shard 1/1 starts", refusal[0])
+                self.assertIn("no stack is started", refusal[0])
+                self.assertIn(f"remove it with: rmdir {turn}", refusal[0])
+                self.assertTrue(turn.is_dir())
+                self.assertEqual(self.copied(), ["p1.lock"])
+
+    def test_a_turn_that_another_copy_gives_back_in_time_does_not_stop_the_shard(self):
+        # The turn is also what a copy of another shard of the execution holds for the
+        # milliseconds of its moves: the recipe waits for it, as its own copy does, and
+        # goes on once it is free. Here the stand-in for `sleep` gives it back.
+        turn = self.out / "p1.lock"
+        turn.mkdir(parents=True)
+        waiting = Path(self.tmp.name) / "bin" / "sleep"
+        waiting.write_text(f'#!/bin/sh\nrmdir "{turn}"\n', encoding="utf-8")
+        waiting.chmod(0o755)
+        result, calls = self.matrix("matrix", "", "COPY_TURN_WAIT=5")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any(HARNESS in call for call in calls), calls)
+        self.assertEqual(
+            self.copied(),
+            ["p1", "p1/p1-cells-1of1.csv", f"p1/{RUN_ID}", f"p1/{RUN_ID}/verdict.json"],
+        )
 
     def test_a_project_with_a_network_or_a_volume_and_no_container_is_refused(self):
         # #98, AC8. The check before the start listed containers only. A killed run whose
