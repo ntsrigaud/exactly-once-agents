@@ -2,22 +2,35 @@
 # All-in-one mode of eoa-app (ADR 0009): the processes of the Compose stack in one container.
 #
 # Paddock CI jobs cannot start containers, so they run this inside the built image with
-# `sudo buildah run --isolation chroot` (plan Section 5.3). It starts Postgres as a process of
-# this container, as the current user, in a fresh cluster under a temporary directory, runs the
-# given entrypoint role (default: hello) against it, and stops Postgres again, whatever the role's
-# outcome. The tool services (ticket 2.1, eoa.services.launch) and the agent host (ticket 2.3,
-# eoa.runtime.launch) run beside it as processes.
+# `sudo buildah run --isolation chroot` (plan Section 5.3). It runs the given entrypoint role
+# (default: hello) beside the processes that role needs, and starts no other (ticket #73).
 #
 #   allinone.sh [role [args...]]
 #   allinone.sh matrix <name> [--shard i/n] [--cell <durability>/<fix>/<fault>]
+#
+# Which roles start the stack:
+#   versions, check, unit   nothing: the role runs as it is, with no cluster directory and no
+#                           Postgres address
+#   hello                   Postgres alone
+#   every other role        the whole stack: it and matrix, the roles the results come from;
+#                           runner, for a command beside the stack; postgres, service,
+#                           agent-host and allinone, the roles of the Compose services, which
+#                           nothing runs under this launcher; and a role the entrypoint does
+#                           not know, which it then refuses
+# The stack is, in the order it starts: Postgres as a process of this container, as the
+# current user, in a fresh cluster under a temporary directory; the tool services, payments
+# and email (ticket 2.1, eoa.services.launch); the agent host (ticket 2.3,
+# eoa.runtime.launch); then the role. They stop in the reverse order, Postgres last, whatever
+# the role's outcome, and the launcher ends with the role's status.
 #
 # The second form runs a shard of a matrix with the harness (ticket 3.2, the entrypoint's
 # `matrix` role) on these processes, and writes its run directories and its aggregate under
 # EOA_HARNESS_ROOT.
 #
-# Environment: EOA_ALLINONE_DIR (default /tmp/eoa-allinone, must not exist yet),
-# EOA_ALLINONE_PGPORT (default 5432), EOA_PAYMENTS_PORT and EOA_EMAIL_PORT (default 8001 and
-# 8002, ADR 0005). The role gets this script's environment and its standard input. For `matrix`
+# Environment: EOA_ALLINONE_DIR (default /tmp/eoa-allinone, must not exist yet when the role
+# starts Postgres), EOA_ALLINONE_PGPORT (default 5432), EOA_PAYMENTS_PORT and EOA_EMAIL_PORT
+# (default 8001 and 8002, ADR 0005). The role gets this script's environment and its standard
+# input. For `matrix`
 # the caller sets EOA_GIT_SHA, the commit of the image, and EOA_IMAGE_ID, the id of the image
 # this container runs: the harness records both in each run's versions.json (git_sha, image_id)
 # and refuses to run without either, since an image holds no git checkout and cannot know its
@@ -52,6 +65,21 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if [ "$#" -eq 0 ]; then
+  set -- hello
+fi
+# What the role needs (ticket #73; docker/tests/test_allinone.py states it per role). The whole
+# stack is the default, so a role missing from these lists loses time, never a process.
+case "$1" in
+  versions|check|unit) needs=nothing ;;
+  hello) needs=postgres ;;
+  *) needs=stack ;;
+esac
+if [ "${needs}" = nothing ]; then
+  exec "${here}/entrypoint.sh" "$@"
+fi
+
 base="${EOA_ALLINONE_DIR:-/tmp/eoa-allinone}"
 port="${EOA_ALLINONE_PGPORT:-5432}"
 pgdata="${base}/pgdata"
@@ -83,8 +111,11 @@ export PGHOST=127.0.0.1 PGPORT="${port}" PGUSER=postgres PGDATABASE=postgres
 export EOA_PG_DSN="${EOA_PG_DSN:-postgresql://postgres@127.0.0.1:${port}/postgres}"
 export EOA_LAUNCHER="${EOA_LAUNCHER:-allinone}"
 
-if [ "$#" -eq 0 ]; then
-  set -- hello
+if [ "${needs}" = postgres ]; then
+  # No exec: the EXIT trap stops Postgres, and under `set -e` a failed role ends the launcher
+  # with the role's status.
+  "${here}/entrypoint.sh" "$@"
+  exit 0
 fi
 # The agent host (ticket 2.3): the role runs through the entrypoint's `agent-host launch`
 # (eoa.runtime.launch), which starts the agent host on 127.0.0.1 with the services' addresses,
