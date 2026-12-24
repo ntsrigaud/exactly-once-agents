@@ -4,7 +4,12 @@ The launcher itself runs in the built image (`make image-check`, the GB10 job of
 `.github/workflows/eoa-ci.yml`); these checks pin what its roles are given.
 """
 
+import os
 import re
+import shutil
+import stat
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -14,6 +19,266 @@ WORKFLOWS = (
     ROOT / ".github" / "workflows" / "eoa-ci.yml",
     ROOT / ".github" / "workflows" / "matrix.yml",
 )
+
+# The stub of `initdb`, `pg_ctl` and `python`: logs its name and arguments and starts nothing.
+# As `python -m eoa.services.launch <command...>` it runs the command, as the launcher of the
+# tool services does once both are healthy.
+TOOL_STUB = """#!/bin/sh
+name="$(basename "$0")"
+printf '%s %s\\n' "${name}" "$*" >> "$STUB_LOG"
+if [ "${name}" = python ]; then
+  shift 2
+  exec "$@"
+fi
+exit 0
+"""
+
+# The stub of entrypoint.sh beside the launcher: logs its arguments. As `agent-host launch
+# <command...>` it runs the command, as eoa.runtime.launch does once the agent host is healthy;
+# as a role it logs the Postgres it was given and ends with STUB_ROLE_STATUS.
+ENTRYPOINT_STUB = """#!/bin/sh
+printf 'entrypoint %s\\n' "$*" >> "$STUB_LOG"
+if [ "${1:-} ${2:-}" = "agent-host launch" ]; then
+  shift 2
+  exec "$@"
+fi
+printf 'given %s %s\\n' "${EOA_PG_DSN:-unset}" "${PGPORT:-unset}" >> "$STUB_LOG"
+exit "${STUB_ROLE_STATUS:-0}"
+"""
+
+PGPORT = "5499"
+DSN = f"postgresql://postgres@127.0.0.1:{PGPORT}/postgres"
+
+# What the launcher starts for a role of the whole stack, in this order (ticket #73, AC2):
+# Postgres, the tool services (payments and email, eoa.services.launch), the agent host
+# (eoa.runtime.launch), the role; Postgres is stopped last.
+WHOLE_STACK = ["initdb", "pg_ctl start", "services", "agent-host", "role", "pg_ctl stop"]
+
+# The roles the measurements run on, with the arguments CI gives them (eoa-ci.yml, matrix.yml).
+MEASURING = (("it", "-rs"), ("matrix", "smoke"), ("matrix", "baseline", "--shard", "1/2"))
+
+
+class Launcher(unittest.TestCase):
+    """Runs of a copy of allinone.sh beside a stub entrypoint, with stub processes on PATH."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        for name in ("initdb", "pg_ctl", "python"):
+            self.executable(bin_dir / name, TOOL_STUB)
+        docker = self.root / "app" / "docker"
+        docker.mkdir(parents=True)
+        self.launcher = docker / "allinone.sh"
+        shutil.copy2(ALLINONE, self.launcher)
+        self.entrypoint = docker / "entrypoint.sh"
+        self.executable(self.entrypoint, ENTRYPOINT_STUB)
+        self.base = self.root / "allinone"
+        self.log = self.root / "calls.log"
+        kept = {
+            name: value
+            for name, value in os.environ.items()
+            if not name.startswith(("EOA_", "PG", "STUB_"))
+        }
+        self.env = dict(
+            kept,
+            PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            STUB_LOG=str(self.log),
+            EOA_ALLINONE_DIR=str(self.base),
+            EOA_ALLINONE_PGPORT=PGPORT,
+        )
+
+    @staticmethod
+    def executable(path, text):
+        path.write_text(text, encoding="utf-8")
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+
+    def launch(self, *args, **env):
+        result = subprocess.run(
+            ["bash", str(self.launcher), *args],
+            capture_output=True,
+            text=True,
+            env=dict(self.env, **env),
+            check=False,
+            cwd=self.root,
+        )
+        calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+        return result, calls
+
+    def events(self, calls):
+        """What the launcher started, in order, and the lines the role's stub logged."""
+        started, role, given = [], [], []
+        for call in calls:
+            program, _, arguments = call.partition(" ")
+            if program == "initdb":
+                started.append("initdb")
+            elif program == "pg_ctl":
+                started.append(f"pg_ctl {arguments.split()[-1]}")
+            elif program == "python":
+                self.assertEqual(arguments.split()[:2], ["-m", "eoa.services.launch"], call)
+                started.append("services")
+            elif program == "entrypoint" and arguments.startswith("agent-host launch "):
+                started.append("agent-host")
+            elif program == "entrypoint":
+                started.append("role")
+                role.append(arguments)
+            else:
+                self.assertEqual(program, "given", call)
+                given.append(arguments)
+        return started, role, given
+
+
+class WholeStackRoles(Launcher):
+    """AC2 of ticket #73: `it` and `matrix` start what they started before it, in that order."""
+
+    def test_the_measuring_roles_start_the_whole_stack_in_order(self):
+        for args in MEASURING:
+            with self.subTest(args=args):
+                self.log.unlink(missing_ok=True)
+                shutil.rmtree(self.base, ignore_errors=True)
+                result, calls = self.launch(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                started, role, given = self.events(calls)
+                self.assertEqual(started, WHOLE_STACK)
+                self.assertEqual(role, [" ".join(args)])
+                self.assertEqual(given, [f"{DSN} {PGPORT}"])
+
+    def test_the_measuring_roles_are_wrapped_by_the_services_then_the_agent_host(self):
+        # The one command line that starts everything after Postgres: the services' launcher
+        # runs the agent host's launcher, which runs the role.
+        _, calls = self.launch("it", "-rs")
+        wrapped = f"{self.entrypoint} agent-host launch {self.entrypoint} it -rs"
+        self.assertIn(f"python -m eoa.services.launch {wrapped}", calls)
+        self.assertIn(f"entrypoint agent-host launch {self.entrypoint} it -rs", calls)
+
+    def test_postgres_is_a_fresh_cluster_on_the_loopback_for_the_measuring_roles(self):
+        _, calls = self.launch("matrix", "smoke")
+        pgdata = f"--pgdata={self.base}/pgdata"
+        self.assertEqual(
+            calls[0],
+            f"initdb {pgdata} --username=postgres --auth-local=trust --auth-host=trust "
+            "--encoding=UTF8 --locale=C.UTF-8",
+        )
+        self.assertEqual(
+            calls[1],
+            f"pg_ctl {pgdata} --log={self.base}/postgres.log --wait --timeout=60 "
+            f"--options=-c listen_addresses=127.0.0.1 -c port={PGPORT} "
+            f"-c unix_socket_directories={self.base} start",
+        )
+        self.assertEqual(calls[-1], f"pg_ctl {pgdata} --mode=fast --wait stop")
+
+    def test_a_failed_measuring_role_fails_the_launcher_and_postgres_is_stopped(self):
+        result, calls = self.launch("it", STUB_ROLE_STATUS="3")
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(self.events(calls)[0], WHOLE_STACK)
+
+    def test_a_cluster_directory_that_exists_refuses_the_measuring_roles(self):
+        self.base.mkdir()
+        result, calls = self.launch("it")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("exists already", result.stderr)
+        self.assertEqual(calls, [])
+
+
+# What each role of docker/entrypoint.sh starts under the launcher (ticket #73, AC1). A role
+# that uses neither the services nor the agent host starts only what it needs: `hello` reaches
+# Postgres and nothing else, and `versions`, `check` and `unit` reach nothing. Every other role
+# keeps the whole stack, as before the ticket: the measuring roles, `runner` (any command
+# beside the stack), and the roles of the Compose services, which nothing runs under this
+# launcher.
+POSTGRES_ALONE = ["initdb", "pg_ctl start", "role", "pg_ctl stop"]
+NOTHING = ["role"]
+STARTS = {
+    "postgres": WHOLE_STACK,
+    "service": WHOLE_STACK,
+    "agent-host": WHOLE_STACK,
+    "runner": WHOLE_STACK,
+    "allinone": WHOLE_STACK,
+    "hello": POSTGRES_ALONE,
+    "it": WHOLE_STACK,
+    "matrix": WHOLE_STACK,
+    "versions": NOTHING,
+    "check": NOTHING,
+    "unit": NOTHING,
+}
+NO_PROCESS = tuple(role for role, starts in STARTS.items() if starts == NOTHING)
+
+ENTRYPOINT_ROLES = re.compile(r"unknown role '\$\{role\}' \(([^)]*)\)")
+
+
+class ProcessesPerRole(Launcher):
+    """AC1 of ticket #73: a role starts only the processes it needs."""
+
+    def test_every_role_of_the_entrypoint_has_its_processes_stated(self):
+        # A role added to the entrypoint is decided here before it runs under the launcher.
+        entrypoint = (ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
+        (roles,) = ENTRYPOINT_ROLES.findall(entrypoint)
+        self.assertEqual(roles.split(", "), list(STARTS))
+
+    def test_each_role_starts_its_processes_and_no_other(self):
+        for role, starts in STARTS.items():
+            with self.subTest(role=role):
+                self.log.unlink(missing_ok=True)
+                shutil.rmtree(self.base, ignore_errors=True)
+                result, calls = self.launch(role, "argument")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                started, ran, _ = self.events(calls)
+                self.assertEqual(started, starts)
+                self.assertEqual(ran, [f"{role} argument"])
+
+    def test_a_role_the_entrypoint_does_not_know_keeps_the_whole_stack(self):
+        # The default is the whole stack, so a role missing from the launcher's lists loses
+        # time, never a process it needs.
+        _, calls = self.launch("no-such-role")
+        self.assertEqual(self.events(calls)[0], WHOLE_STACK)
+
+    def test_hello_is_the_default_role_and_reaches_postgres_alone(self):
+        for args in ((), ("hello",)):
+            with self.subTest(args=args):
+                self.log.unlink(missing_ok=True)
+                shutil.rmtree(self.base, ignore_errors=True)
+                result, calls = self.launch(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                started, ran, given = self.events(calls)
+                self.assertEqual(started, POSTGRES_ALONE)
+                self.assertEqual(ran, ["hello"])
+                self.assertEqual(given, [f"{DSN} {PGPORT}"])
+
+    def test_a_failed_hello_fails_the_launcher_and_postgres_is_stopped(self):
+        result, calls = self.launch("hello", STUB_ROLE_STATUS="3")
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(self.events(calls)[0], POSTGRES_ALONE)
+
+    def test_a_role_without_processes_gets_no_cluster_and_no_postgres_address(self):
+        for role in NO_PROCESS:
+            with self.subTest(role=role):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.launch(role)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.events(calls)[2], ["unset unset"])
+                self.assertFalse(self.base.exists(), "no cluster directory for this role")
+
+    def test_a_role_without_processes_runs_beside_an_earlier_cluster_directory(self):
+        # It uses no cluster, so the directory of an earlier run in the container is no
+        # reason to refuse it.
+        self.base.mkdir()
+        for role in NO_PROCESS:
+            with self.subTest(role=role):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.launch(role)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.events(calls)[0], NOTHING)
+                self.assertEqual(list(self.base.iterdir()), [])
+
+    def test_a_role_without_processes_ends_the_launcher_with_its_status(self):
+        for role in NO_PROCESS:
+            with self.subTest(role=role):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.launch(role, STUB_ROLE_STATUS="3")
+                self.assertEqual(result.returncode, 3)
+                self.assertEqual(self.events(calls)[0], NOTHING)
 
 
 class AllInOne(unittest.TestCase):
