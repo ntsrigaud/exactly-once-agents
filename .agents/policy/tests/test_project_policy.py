@@ -892,7 +892,8 @@ class ComposeQuotedOptionValueTest(ProjectPolicyTestCase):
         self.assertTrue(
             allowed,
             "The installed template denies every form of LIFECYCLE_FORMS without the project "
-            f"rule {self.RULE}: the template's fix (ntsrigaud/skills#1803) is installed. "
+            f"rule {self.RULE}, the words with a space and the option words in quotes for "
+            "another reason: the template's fix (ntsrigaud/skills#1803) is installed. "
             "Remove the rule and this class's tests of it by an amendment of ADR 0003 (the "
             "passage of ticket #141, 'The rule is temporary').")
 
@@ -941,12 +942,15 @@ class ComposeQuotedOptionValueTest(ProjectPolicyTestCase):
     # The wider class: an option word in quotes for another reason than a space.
 
     def test_the_six_commands_of_the_widened_note(self):
-        self.assert_denied('docker compose --file="x(1)/compose.yaml" down')
-        self.assert_denied('docker-compose --project-directory="x(1)" stop')
-        self.assert_denied('docker compose -f="x(1).yml" up -d')
-        self.assert_denied('docker compose --file="$HOME/other/compose.yaml" down')
-        self.assert_denied('docker compose --project-name="it\'s" down')
-        self.assert_denied("docker compose --file=café.yml down")
+        # Each is in `LIFECYCLE_FORMS` too, so the removal check reads it (AC5).
+        for command in ('docker compose --file="x(1)/compose.yaml" down',
+                        'docker-compose --project-directory="x(1)" stop',
+                        'docker compose -f="x(1).yml" up -d',
+                        'docker compose --file="$HOME/other/compose.yaml" down',
+                        'docker compose --project-name="it\'s" down',
+                        "docker compose --file=café.yml down"):
+            self.assertIn(command, self.LIFECYCLE_FORMS)
+            self.assert_denied(command)
 
     def test_every_verb_after_a_quoted_option_word(self):
         for verb in self.VERBS:
@@ -1170,6 +1174,9 @@ class ComposeQuotedOptionValueTest(ProjectPolicyTestCase):
             'docker compose --project-name="it\'s" -- logs up',
             'docker compose --dry-run exec -e"A=b(1)" app stop',
             'docker compose -- exec --user="u(1)" build',
+            # 5. Shape 2 with a word that is no read verb in its place.
+            'docker compose -p "a b" --dry-run foo down',
+            'docker compose --file="x(1).yml" --dry-run foo down',
         )
         project = self.without(self.RULE)
         for command in over_denied:
