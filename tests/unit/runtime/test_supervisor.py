@@ -323,6 +323,23 @@ class InterruptedOnce:
             raise KeyboardInterrupt
 
 
+def test_the_interrupt_of_the_stand_in_lock_cannot_end_the_pytest_session() -> None:
+    """Ticket #132, AC5: an escape from `pytest.raises` fails one test, not the session.
+
+    pytest takes a `KeyboardInterrupt` or a `SystemExit` that leaves a test for a request to
+    end the session; an `Exception` could be caught by a later `except Exception` in `start`.
+    """
+    lock = InterruptedOnce(threading.Lock())
+    caught: BaseException | None = None
+    try:
+        with lock:
+            pass
+    except BaseException as error:
+        caught = error
+    assert caught is not None
+    assert not isinstance(caught, KeyboardInterrupt | SystemExit | Exception)
+
+
 def test_a_start_interrupted_once_counted_does_not_hold_back_a_stop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
