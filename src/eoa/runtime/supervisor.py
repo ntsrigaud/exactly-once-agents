@@ -79,23 +79,46 @@ def worker_argv(config: RunConfig, attempt: int) -> list[str]:
 
 
 class Workers:
-    """The live workers of an agent host: `stop` kills and reaps them, and starts no more."""
+    """The live workers of an agent host: `stop` kills and reaps them, and starts no more.
+
+    Once `stop` has returned, no worker of this set is alive, and none starts. `start` runs
+    `Popen` outside the lock, so the starts of two runs do not wait for each other's fork and
+    exec (ticket #72). What the lock guards instead is the count of the starts between their
+    `stopped` check and the entry of their worker in the live set, `_starting`: a `stop` sets
+    `stopped`, then waits until that count is zero before it reads the live set. A start is
+    therefore either refused by `stopped`, or counted before the `stop` took the lock, and then
+    its worker is in the live set the `stop` reads.
+    """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._none_starting = threading.Condition(self._lock)
         self._live: set[subprocess.Popen[bytes]] = set()
+        self._starting = 0
         self.stopped = False
 
     def start(
         self, args: list[str], out: IO[bytes], env: Mapping[str, str]
     ) -> subprocess.Popen[bytes] | None:
-        """The started worker, or `None` once `stop` was called."""
+        """The started worker, or `None` once `stop` was called.
+
+        A worker whose `Popen` was in flight when `stop` was called is returned killed.
+        """
         with self._lock:
             if self.stopped:
                 return None
+            self._starting += 1
+        worker: subprocess.Popen[bytes] | None = None
+        try:
             worker = subprocess.Popen(args, stdout=out, stderr=subprocess.STDOUT, env=dict(env))
-            self._live.add(worker)
-            return worker
+        finally:
+            # Also when `Popen` raised: a `stop` must not wait for a start that has ended.
+            with self._lock:
+                if worker is not None:
+                    self._live.add(worker)
+                self._starting -= 1
+                self._none_starting.notify_all()
+        return worker
 
     def reaped(self, worker: subprocess.Popen[bytes]) -> None:
         with self._lock:
@@ -105,6 +128,8 @@ class Workers:
         """Kill every live worker, from Python, and wait for each one."""
         with self._lock:
             self.stopped = True
+            while self._starting:
+                self._none_starting.wait()
             live = list(self._live)
         for worker in live:
             worker.kill()
