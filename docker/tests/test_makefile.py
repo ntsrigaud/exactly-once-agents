@@ -952,6 +952,21 @@ class MatrixTargets(MatrixStub):
         self.assertIn("a prefix is used once", matrix)
         self.assertIn("never overwritten", matrix)
 
+    def test_help_names_the_refusal_before_the_start_and_the_statuses_of_a_signal(self):
+        # #98, AC12: what the recipe refuses before it starts a stack, with its status, and
+        # the statuses a signal ends it with, as InterruptedMatrix shows them.
+        result, _ = self.make("help")
+        matrix = next(line for line in result.lines if line.startswith("  matrix "))
+        self.assertRegex(
+            matrix, r"a project that already has containers[^;]* is refused[^;]* with status 3"
+        )
+        self.assertIn("make it-down IT_PROJECT=", matrix)
+        for name, status in SIGNALS:
+            with self.subTest(signal=name):
+                self.assertRegex(matrix, rf"\bSIG{name}\b")
+                self.assertRegex(matrix, rf"\b{status}\b")
+        self.assertRegex(matrix, r"SIGHUP, SIGINT or SIGTERM [^;]*status 129, 130 or 143\b")
+
 
 # A tool of the host that the recipe calls, played by a stand-in that first sends SIGTERM to
 # the shell that runs the recipe, its parent: the signal arrives while that very step runs.
