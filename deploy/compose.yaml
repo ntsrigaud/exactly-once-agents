@@ -114,9 +114,15 @@ services:
   # only that worker. Healthy once it answers and reaches both tool services. Its state (each
   # run's events.jsonl, the workers' logs) stays on its tmpfs; the runner reads the events over
   # HTTP. Room for 4 concurrent runs, each worker a Python process.
+  # stop_grace_period is Compose's default, stated because the stop of the agent host is sized
+  # to it (ticket #137): on SIGTERM it waits at most 5 s, then at most 4 s more, for the worker
+  # starts in flight, and keeps 1 s to kill and reap its workers and close its server before
+  # the SIGKILL. docker/tests/test_compose.py holds it equal to that sum and to the all-in-one
+  # launcher's bound (launch.STOP_TIMEOUT_S).
   agent-host:
     <<: *hardening
     command: ["agent-host"]
+    stop_grace_period: 10s
     environment:
       EOA_PG_DSN: postgresql://postgres@postgres:5432/postgres
       EOA_LAUNCHER: compose

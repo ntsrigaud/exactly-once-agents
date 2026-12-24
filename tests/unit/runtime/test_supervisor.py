@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -180,19 +181,33 @@ WAIT_S = 5.0
 
 
 class StandInWorker:
-    """What `Workers` and `supervise` use of a `subprocess.Popen`, without a process."""
+    """What `Workers` and `supervise` use of a `subprocess.Popen`, without a process.
+
+    It stands for a process that runs until it is killed: `wait` returns only once `kill` was
+    called, as the wait for a real process returns only once the process has ended. A
+    `supervise` therefore cannot reap this worker, and take it out of the live set, before a
+    `stop` has read that set and killed it (ticket #137, the race of the first stop test below).
+
+    A `wait` that no `kill` ends returns after `WAIT_S`, whatever its `timeout`, and is not
+    counted: the worker is then not `dead`, so the test fails and does not hang.
+    """
 
     pid = 4242
 
     def __init__(self) -> None:
-        self.killed = False
+        self._killed = threading.Event()
         self.waited = False
 
+    @property
+    def killed(self) -> bool:
+        return self._killed.is_set()
+
     def kill(self) -> None:
-        self.killed = True
+        self._killed.set()
 
     def wait(self, timeout: float | None = None) -> int:
-        self.waited = True
+        if self._killed.wait(WAIT_S):
+            self.waited = True
         return -9
 
     @property
@@ -250,6 +265,8 @@ def test_a_stop_during_a_start_kills_the_worker_whose_popen_was_in_flight(
 
     monkeypatch.setattr(supervisor.subprocess, "Popen", popen)
     workers = supervisor.Workers()
+    told = TellsItsWaits(workers._lock)
+    monkeypatch.setattr(workers, "_none_starting", told)
     run = config()
     events_path = tmp_path / "events.jsonl"
     running, outcomes = in_thread(
@@ -270,9 +287,10 @@ def test_a_stop_during_a_start_kills_the_worker_whose_popen_was_in_flight(
         return [worker.dead for worker in made]
 
     stopping, left = in_thread(stop)
-    # The one wait on a clock: nothing tells the test that a stop is waiting. A stop that does
-    # not wait for the start returns here, with no worker to kill.
-    stopping.join(0.3)
+    # No wait on a clock: the stop tells the test that it waits for the start, however late
+    # its thread reaches it, and `Popen` is released only then. A stop that does not wait for
+    # the start never tells, with no worker to kill.
+    assert told.waits.acquire(timeout=WAIT_S), "the stop does not wait for the start"
     assert stopping.is_alive(), "the stop returned while a Popen was in flight"
     release.set()
     stopping.join(WAIT_S)
@@ -428,18 +446,23 @@ class TellsItsWaits(threading.Condition):
 class HeldPopen:
     """A `Popen` that tells the test it was entered, then returns or raises when released."""
 
-    def __init__(self, error: BaseException | None = None) -> None:
+    def __init__(
+        self,
+        error: BaseException | None = None,
+        make: Callable[[], StandInWorker] = StandInWorker,
+    ) -> None:
         self.inside = threading.Event()
         self.release = threading.Event()
         self.made: list[StandInWorker] = []
         self._error = error
+        self._make = make
 
     def __call__(self, *args: Any, **kwargs: Any) -> StandInWorker:
         self.inside.set()
         assert self.release.wait(NEVER_S)
         if self._error is not None:
             raise self._error
-        self.made.append(StandInWorker())
+        self.made.append(self._make())
         return self.made[-1]
 
 
@@ -634,3 +657,183 @@ def test_a_wake_up_with_a_start_in_flight_does_not_end_the_wait_of_a_stop(
     assert [worker.dead for worker in started] == [True]
     assert workers._live == set(started)
     assert capsys.readouterr().err == ""
+
+
+# Ticket #137: after a `stop` that gave up, the agent host waits for the late starts to end.
+
+
+class HeldReap(StandInWorker):
+    """A worker whose reap the test holds: `wait` tells the test it was entered, then waits."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reaping = threading.Event()
+        self.release = threading.Event()
+
+    def wait(self, timeout: float | None = None) -> int:
+        self.reaping.set()
+        assert self.release.wait(NEVER_S)
+        return super().wait(timeout)
+
+
+def test_a_late_start_is_counted_until_it_has_killed_and_reaped_its_worker(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Ticket #137, AC1: a start has ended only once its own kill and reap are over.
+
+    A wait of 0 s reads the count and returns: the test reads it while the start is inside
+    `Popen`, then while it is inside the reap of its worker, then after it.
+    """
+    worker = HeldReap()
+    popen = HeldPopen(make=lambda: worker)
+    monkeypatch.setattr(supervisor.subprocess, "Popen", popen)
+    workers = bounded(GIVE_UP_S)
+    starting, started = in_thread(lambda: workers.start(["worker"], io.BytesIO(), {}))
+    assert popen.inside.wait(WAIT_S)
+    try:
+        workers.stop()
+        assert "starts not ended: 1" in capsys.readouterr().err
+        assert workers.wait_for_late_starts(0) == 1
+    finally:
+        popen.release.set()
+    try:
+        assert worker.reaping.wait(WAIT_S), "the late start does not reap its worker"
+        assert worker.killed
+        assert workers.wait_for_late_starts(0) == 1, "a start not yet reaped counts as ended"
+    finally:
+        worker.release.set()
+    starting.join(WAIT_S)
+    assert not starting.is_alive()
+    assert started == [worker] and worker.dead
+    assert workers.wait_for_late_starts(0) == 0
+    assert workers._live == set() and workers._starting == set()
+    # The wait writes nothing: the line of its bound is its caller's.
+    assert capsys.readouterr().err == ""
+
+
+def test_the_wait_for_the_late_starts_ends_when_the_last_one_has_reaped_its_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ticket #137, AC1: the wait returns 0 once the start is over, well before its bound."""
+    popen = HeldPopen()
+    monkeypatch.setattr(supervisor.subprocess, "Popen", popen)
+    workers = bounded(GIVE_UP_S)
+    told = TellsItsWaits(workers._lock)
+    monkeypatch.setattr(workers, "_none_starting", told)
+    starting, _ = in_thread(lambda: workers.start(["worker"], io.BytesIO(), {}))
+    assert popen.inside.wait(WAIT_S)
+    workers.stop()
+    assert told.waits.acquire(timeout=WAIT_S)
+
+    def wait() -> tuple[int, list[bool]]:
+        left = workers.wait_for_late_starts(NEVER_S)
+        # What the wait left behind it, read at its return.
+        return left, [worker.dead for worker in popen.made]
+
+    waiting, found = in_thread(wait)
+    try:
+        assert told.waits.acquire(timeout=WAIT_S), "nothing waits for the late start"
+        assert waiting.is_alive() and popen.made == []
+    finally:
+        popen.release.set()
+    waiting.join(WAIT_S)
+    starting.join(WAIT_S)
+    assert found == [(0, [True])]
+
+
+def test_the_wait_for_the_late_starts_gives_up_at_its_bound_and_says_how_many_are_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ticket #137, AC2: a `Popen` that does not return is counted, and the wait still ends."""
+    popen = HeldPopen()
+    monkeypatch.setattr(supervisor.subprocess, "Popen", popen)
+    workers = bounded(GIVE_UP_S)
+    starts = [in_thread(lambda: workers.start(["worker"], io.BytesIO(), {}))[0] for _ in range(2)]
+    assert popen.inside.wait(WAIT_S)
+    try:
+        workers.stop()
+        waiting, left = in_thread(lambda: workers.wait_for_late_starts(GIVE_UP_S))
+        waiting.join(WAIT_S)
+        assert not waiting.is_alive(), "the wait for the late starts has no bound"
+        # One start at least is inside `Popen`; the other is there or about to be refused.
+        assert left in ([1], [2])
+    finally:
+        popen.release.set()
+    for start in starts:
+        start.join(WAIT_S)
+    assert workers.wait_for_late_starts(0) == 0
+
+
+def test_the_wait_for_the_late_starts_takes_no_time_when_none_is_in_flight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ticket #137, AC4: after a stop that did not give up, nothing is waited for."""
+    monkeypatch.setattr(supervisor.subprocess, "Popen", lambda *a, **k: StandInWorker())
+    workers = bounded(NEVER_S)
+    live = workers.start(["worker"], io.BytesIO(), {})
+    workers.stop()
+    waiting, left = in_thread(lambda: workers.wait_for_late_starts(NEVER_S))
+    waiting.join(WAIT_S)
+    assert not waiting.is_alive(), "the wait is held with no start in flight"
+    assert left == [0]
+    assert live is not None and live.dead
+
+
+class RefusesWrites:
+    """A standard error that cannot be written to: `write` raises `error`."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+        self.asked = 0
+
+    def write(self, text: str) -> int:
+        self.asked += 1
+        raise self.error
+
+    def flush(self) -> None:
+        """Nothing was written."""
+
+
+def given_up_with_two_live(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[supervisor.Workers, list[Any]]:
+    """A `Workers` with two live workers and one start that never ends: its `stop` gives up."""
+    monkeypatch.setattr(supervisor.subprocess, "Popen", lambda *a, **k: StandInWorker())
+    workers = bounded(GIVE_UP_S)
+    live = [workers.start(["worker"], io.BytesIO(), {}) for _ in range(2)]
+    lock = InterruptedBeforeItsFinallyHold(workers._lock)
+    monkeypatch.setattr(workers, "_lock", lock)
+    with pytest.raises(Interrupted):
+        workers.start(["worker"], io.BytesIO(), {})
+    lock.armed = False
+    return workers, live
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OSError(9, "Bad file descriptor"), ValueError("I/O operation on closed file")],
+    ids=["OSError", "ValueError"],
+)
+def test_a_stop_that_cannot_write_its_line_kills_and_reaps_the_live_set_and_returns(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """Ticket #137, AC3: a closed standard error does not make `stop` end by an exception."""
+    workers, live = given_up_with_two_live(monkeypatch)
+    refused = RefusesWrites(error)
+    monkeypatch.setattr(sys, "stderr", refused)
+    workers.stop()
+    assert refused.asked == 1, "the stop did not try to write its line"
+    assert [worker.dead for worker in live] == [True, True]
+    # The start that never ended is still what the agent host's second wait finds.
+    assert workers.wait_for_late_starts(0) == 1
+
+
+def test_a_stop_whose_line_fails_for_another_reason_still_kills_the_live_set_and_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ticket #137, AC3: only the errors of a write that cannot be made are let go."""
+    workers, live = given_up_with_two_live(monkeypatch)
+    monkeypatch.setattr(sys, "stderr", RefusesWrites(TypeError("not a text stream")))
+    with pytest.raises(TypeError, match="not a text stream"):
+        workers.stop()
+    assert [worker.dead for worker in live] == [True, True]

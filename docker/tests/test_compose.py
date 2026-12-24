@@ -172,6 +172,43 @@ class ComposeStack(unittest.TestCase):
         mib = int(memory[:-1]) * (1024 if memory.endswith("g") else 1)
         self.assertGreaterEqual(mib, 1024)
 
+    # The stop of the agent host (ticket #137): two bounded waits and what is left for the rest.
+    # These tests run on the host, without the package: each constant is read from the one
+    # line of its module that assigns it.
+    RUNTIME = ROOT / "src" / "eoa" / "runtime"
+
+    def seconds_of(self, module, name):
+        text = (self.RUNTIME / f"{module}.py").read_text(encoding="utf-8")
+        found = re.findall(rf"^{name} = (\d+(?:\.\d+)?)$", text, re.M)
+        self.assertEqual(len(found), 1, f"{name} in {module}.py: {found}")
+        return float(found[0])
+
+    def test_the_agent_host_is_given_the_time_its_stop_takes_and_no_other(self):
+        # Compose sends SIGTERM, then SIGKILL after stop_grace_period: the same time as the
+        # all-in-one launcher gives (launch.STOP_TIMEOUT_S), which the two waits of the stop
+        # and the rest left to it add up to. Equalities, so that none of them changes alone.
+        service = self.services["agent-host"]
+        self.assertIn("stop_grace_period", service)
+        grace = re.fullmatch(r"(\d+)s", str(service["stop_grace_period"]))
+        self.assertIsNotNone(grace, service["stop_grace_period"])
+        seconds = float(grace.group(1))
+        self.assertEqual(seconds, self.seconds_of("launch", "STOP_TIMEOUT_S"))
+        self.assertEqual(
+            seconds,
+            self.seconds_of("supervisor", "STOP_WAIT_S")
+            + self.seconds_of("agent_host", "LATE_START_WAIT_S")
+            + self.seconds_of("agent_host", "STOP_REST_S"),
+        )
+
+    def test_the_grace_period_is_stated_on_the_agent_host_not_inherited(self):
+        # The anchor every service merges does not set it: the agent host's value is its own,
+        # and the other services keep Compose's default.
+        self.assertNotIn("stop_grace_period", self.compose["x-hardening"])
+        for name, service in self.services.items():
+            if name != "agent-host":
+                with self.subTest(service=name):
+                    self.assertNotIn("stop_grace_period", service)
+
     def test_runner_waits_for_a_healthy_agent_host_and_reaches_it_as_compose(self):
         runner = self.services["runner"]
         self.assertEqual(runner["depends_on"]["agent-host"]["condition"], "service_healthy")
