@@ -47,6 +47,7 @@ import collections
 import csv
 import io
 import json
+import os
 import platform
 import re
 import socket
@@ -226,6 +227,13 @@ def run_one(config: RunConfig, root: Path, stack: Stack, versions: Mapping[str, 
     try:
         directory.mkdir(parents=True)
     except FileExistsError as error:
+        if not os.path.lexists(directory):
+            # Nothing is at the run directory's name: `mkdir` met, in its path, a name that is
+            # taken by no directory, which a symbolic link that leads nowhere is.
+            raise HarnessError(
+                f"the run directory {directory} cannot be created: {error}: what is at that"
+                " name is no directory (a symbolic link that leads nowhere?)"
+            ) from error
         raise HarnessError(
             f"the run directory {directory} exists already: a run id is run once, so a re-run"
             " takes a new prefix"
