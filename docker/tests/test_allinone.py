@@ -281,6 +281,31 @@ class ProcessesPerRole(Launcher):
                 self.assertEqual(self.events(calls)[0], NOTHING)
 
 
+NEEDS_BRANCH = re.compile(r'^if \[ "\$\{needs\}" = (\w+) \]; then$')
+ENTRYPOINT_CALL = re.compile(r'^\s*(exec )?"\$\{here\}/entrypoint\.sh"')
+
+
+def direct_entrypoint_calls(text):
+    """Each line of the launcher that calls the entrypoint directly, at any indentation, with
+    the branch of `needs` it is in: `nothing` or `postgres` between that branch's `if` and the
+    `fi` that closes it at the start of a line, None anywhere else."""
+    branch, calls = None, []
+    for line in text.splitlines():
+        opened = NEEDS_BRANCH.match(line)
+        if opened:
+            branch = opened.group(1)
+        elif line == "fi":
+            branch = None
+        elif ENTRYPOINT_CALL.match(line):
+            calls.append((branch, line.strip()))
+    return calls
+
+
+def calls_outside_the_role_branches(text):
+    """The launcher's lines that call the entrypoint directly outside a branch of `needs`."""
+    return [line for branch, line in direct_entrypoint_calls(text) if branch is None]
+
+
 class AllInOne(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -309,9 +334,40 @@ class AllInOne(unittest.TestCase):
         r'^python -m eoa\.services\.launch "\$\{here\}/entrypoint\.sh" "\$@"$', re.M
     )
 
-    def test_the_role_runs_beside_both_tool_services(self):
+    def test_the_whole_stack_runs_the_role_through_the_services_launcher(self):
         self.assertRegex(self.text, self.LAUNCH)
-        self.assertNotRegex(self.text, re.compile(r'^(exec )?"\$\{here\}/entrypoint\.sh"', re.M))
+
+    def test_the_entrypoint_is_called_directly_only_in_the_branches_of_the_lighter_roles(self):
+        # Since ticket #73 the roles that need nothing, or Postgres alone, call the entrypoint
+        # themselves, each in its branch of `needs`; every other role reaches it through the
+        # services' launcher, so no direct call stands outside those two branches.
+        calls = direct_entrypoint_calls(self.text)
+        self.assertEqual([branch for branch, _ in calls], ["nothing", "postgres"])
+        self.assertEqual(calls_outside_the_role_branches(self.text), [])
+
+    # Ticket #53, AC4: the check above must fail on a launcher that calls the entrypoint
+    # directly anywhere but in the branches of the roles that need less than the whole stack.
+    # Each case is the launcher's own text with one such call put in.
+    def mutated(self, old, new):
+        self.assertEqual(self.text.count(old), 1, old)
+        return self.text.replace(old, new)
+
+    def test_a_direct_call_in_place_of_the_services_launcher_is_found(self):
+        call = '"${here}/entrypoint.sh" "$@"'
+        text = self.mutated('python -m eoa.services.launch "${here}/entrypoint.sh" "$@"', call)
+        self.assertEqual(calls_outside_the_role_branches(text), [call])
+
+    def test_an_indented_direct_call_in_the_default_role_block_is_found(self):
+        call = '"${here}/entrypoint.sh" versions'
+        text = self.mutated("  set -- hello\n", f"  set -- hello\n  {call}\n")
+        self.assertEqual(calls_outside_the_role_branches(text), [call])
+
+    def test_an_indented_direct_call_in_a_block_after_the_role_branches_is_found(self):
+        call = 'exec "${here}/entrypoint.sh" "$@"'
+        text = self.mutated(
+            "trap stop_postgres EXIT\n", f"trap stop_postgres EXIT\nif true; then\n  {call}\nfi\n"
+        )
+        self.assertEqual(calls_outside_the_role_branches(text), [call])
 
     def test_the_services_start_once_their_ledger_dsn_is_exported(self):
         launch = self.LAUNCH.search(self.text)

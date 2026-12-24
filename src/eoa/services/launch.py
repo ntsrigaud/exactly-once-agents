@@ -1,6 +1,7 @@
 """Run a command beside both tool services: `python -m eoa.services.launch <command...>`.
 
-The all-in-one launcher (`docker/allinone.sh`, ADR 0009) runs every role through it once
+The all-in-one launcher (`docker/allinone.sh`, ADR 0009) runs through it each role that needs the
+whole stack, every role but `versions`, `check`, `unit` and `hello` (ticket #73), once
 Postgres is up. It starts each service as a child process on 127.0.0.1, at its port in
 `contract.SERVICE_PORTS` or at `EOA_<NAME>_PORT`, waits until each passes its health check
 (bounded by `START_TIMEOUT_S`), runs the command with `EOA_<NAME>_URL` exported, then stops the
