@@ -16,7 +16,9 @@ and every form `RULES` denies, in every Docker command, the ones the template al
 host namespace, an added capability, a device, a security option), the Docker socket, a
 `-v` bind source (relative ones included), a `--mount` other than a named volume or a tmpfs,
 a volume created with a driver option or another driver, and a command pointed at another daemon
-(maintainer decisions of 2026-12-21). Pruning and the human gates are not exemptable
+(maintainer decisions of 2026-12-21); and, in every Compose command, `docker-compose`
+included, a file on standard input (`-f -`, `--file -`, `-f-`, `--file=-`) or any other bare
+`-` among the options before the verb (ticket #138, `_COMPOSE_FILE_ON_STDIN`). Pruning and the human gates are not exemptable
 (`policy.EXEMPTABLE`). The make targets this project runs (`it-up`, `it-down`, `it`,
 `matrix-local`) are not denied by the template, so they need no exemption.
 
@@ -86,7 +88,46 @@ _HOST_OPTION = r"\s'?--(?:privileged|cap-add|device|device-cgroup-rule|security-
 _DAEMON_VARIABLES = (r"\ADOCKER_(?:HOST|CONTEXT|CONFIG)(?:\[|\+?=|\Z)"
                      r"|\A(?![A-Za-z_][A-Za-z0-9_]*(?:\[|\+?=|\Z))")
 
+# A Compose file on standard input (ADR 0003, amended on 2026-12-24, ticket #138). The
+# template's `compose-lifecycle` rule reads the options before the verb as `-x` words, each
+# with at most one value that does not start with `-`, so a bare `-` there (`-f -`, `--file -`)
+# is neither to it: the rule matches nothing and the command is allowed for any project and
+# verb, without `exempt` being asked (ntsrigaud/skills#1796). This rule denies a Compose
+# command with a bare `-` word among its options before the verb, the value of `-f` or of any
+# other option, and the attached spellings `-f-`, `-f=-` and `--file=-`, whatever the verb.
+# Remove it when the installed template denies the forms of `ALLOWED_BY_THE_TEMPLATE` in
+# `tests/test_project_policy.py` itself (`test_the_template_still_allows_these_forms` fails).
+#
+# Where the options before the verb end. A word is read as the policy writes it: bare, or
+# with the quoted pieces of `shlex.quote`. After `docker compose` or `docker-compose`, the
+# options are a run of option words (a word starting with `-`, also inside quotes), each
+# followed by at most one word that is not one, its value. The verb is the first word that is
+# neither: a non-option word right after the program, after another option's value, or after
+# an option word known to take no next word (a flag of `_COMPOSE_FLAGS`, a `--name=value`, a
+# `-f` or `-p` with its value attached). Nothing from the verb on is read, so a `-` there
+# (`exec -T postgres psql -f -`, `run --rm -T app -`, `logs -f`) is left alone. An option the
+# rule does not know may be a flag, so the word after it is read as its value and the options
+# go on: that errs towards a deny, the only direction a deny rule can err in safely.
+_SEGMENT_WORD_REST = r"""(?:"'"|'[^']*'|[^\s'"])*"""
+_SEGMENT_WORD_END = r"(?=\s|$)"
+_COMPOSE_FLAGS = r"--(?:all-resources|compatibility|dry-run|verbose|version|help|no-ansi)|-[vh]"
+_COMPOSE_NO_NEXT_WORD = (rf"(?:{_COMPOSE_FLAGS}|--[A-Za-z][A-Za-z0-9-]*={_SEGMENT_WORD_REST}"
+                         rf"|-[fp][^\s'\"=]{_SEGMENT_WORD_REST}){_SEGMENT_WORD_END}")
+_COMPOSE_OPTION = (rf"(?:{_COMPOSE_NO_NEXT_WORD}"
+                   rf"|(?!{_COMPOSE_NO_NEXT_WORD})(?='?-){_SEGMENT_WORD_REST}"
+                   rf"(?:\s+(?!'?-)(?=\S){_SEGMENT_WORD_REST})?)"
+                   rf"{_SEGMENT_WORD_END}")
+_COMPOSE_STDIN = rf"(?:-|-[A-Za-z]*f=?-|--file=-){_SEGMENT_WORD_END}"
+_COMPOSE_FILE_ON_STDIN = (rf"^(?:docker-compose|docker\s+compose)(?:\s+{_COMPOSE_OPTION})*"
+                          rf"\s+{_COMPOSE_STDIN}")
+
 RULES = [
+    Rule("deny", _COMPOSE_FILE_ON_STDIN,
+         "A Compose command that takes its file from standard input (-f -, --file -, -f-, "
+         "--file=-), or gives a bare - to another option before the verb, is denied whatever "
+         "the verb and the project: a file on standard input is never deploy/compose.yaml. "
+         "Name deploy/compose.yaml with -f, or ask the maintainer (ADR 0003).",
+         "compose-file-on-stdin"),
     Rule("deny", rf"^docker\b.*(?:{_HOST_OPTION}|{_HOST_NAMESPACE})",
          "A privileged container, a host namespace, an added capability, a device or a "
          "security option gives a container the host; ask the maintainer (ADR 0003).",
