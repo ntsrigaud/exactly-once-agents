@@ -261,7 +261,9 @@ jobs:
       # before its upload, with the retention, and fails with the expiry: when the image was
       # made, how long it is kept, and that all jobs are to be re-run, which builds it again.
       # The three values are checked for their form first, and none that is refused is
-      # printed. The `cells` job runs the same script.
+      # printed. An age below zero (this runner's clock is behind the one that noted the
+      # time) is less than any retention and says nothing of the expiry: the job fails
+      # with that age, in seconds, and both times. The `cells` job runs the same script.
       - name: Check that the image artifact has not expired
         env:
           IMAGE_MADE: ${{ needs.build.outputs.image_made }}
@@ -273,6 +275,10 @@ jobs:
             exit 1
           fi
           age="$(( $(date -u +%s) - IMAGE_MADE ))"
+          if (( age < 0 )); then
+            echo "::error::the age of the image artifact of this run is negative, ${age} seconds: the build job made it at ${IMAGE_MADE_AT}, which is later than the clock of this job's runner, $(date -u +%Y-%m-%dT%H:%M:%SZ). The clocks of the two runners differ, so whether the artifact is still kept cannot be told: set the clocks, then re-run all jobs of the run"
+            exit 1
+          fi
           if (( age >= IMAGE_RETENTION_DAYS * 86400 )); then
             echo "::error::the image artifact of this run has expired: the build job made it at ${IMAGE_MADE_AT}, it is kept ${IMAGE_RETENTION_DAYS} day(s), and this job starts $(( age / 3600 )) hours after. A re-run of this job alone finds no image: re-run all jobs of the run, so that the build job makes the image again"
             exit 1
@@ -461,6 +467,10 @@ jobs:
             exit 1
           fi
           age="$(( $(date -u +%s) - IMAGE_MADE ))"
+          if (( age < 0 )); then
+            echo "::error::the age of the image artifact of this run is negative, ${age} seconds: the build job made it at ${IMAGE_MADE_AT}, which is later than the clock of this job's runner, $(date -u +%Y-%m-%dT%H:%M:%SZ). The clocks of the two runners differ, so whether the artifact is still kept cannot be told: set the clocks, then re-run all jobs of the run"
+            exit 1
+          fi
           if (( age >= IMAGE_RETENTION_DAYS * 86400 )); then
             echo "::error::the image artifact of this run has expired: the build job made it at ${IMAGE_MADE_AT}, it is kept ${IMAGE_RETENTION_DAYS} day(s), and this job starts $(( age / 3600 )) hours after. A re-run of this job alone finds no image: re-run all jobs of the run, so that the build job makes the image again"
             exit 1
