@@ -484,24 +484,96 @@ class CommitInsideAnotherCheckout(unittest.TestCase):
             "GIT_COMMITTER_NAME": "test",
             "GIT_COMMITTER_EMAIL": "test@example.invalid",
         }
-        clean = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        self.repository(self.above, "the checkout above")
+        self.enclosing = self.head(self.root)
+
+    def repository(self, directory, message):
+        """Make `directory` the top of a repository with one commit, and give that commit."""
+        directory.mkdir(parents=True, exist_ok=True)
         for command in (
             ("init", "--quiet"),
-            ("commit", "--quiet", "--allow-empty", "-m", "the checkout above"),
+            ("commit", "--quiet", "--allow-empty", "-m", message),
         ):
             subprocess.run(
-                ["git", "-C", str(self.above), *command],
+                ["git", "-C", str(directory), *command],
                 check=True,
                 capture_output=True,
-                env=dict(clean, **self.git),
+                env=dict(self.clean(), **self.git),
             )
-        self.enclosing = subprocess.run(
-            ["git", "-C", str(self.root), "rev-parse", "HEAD"],
+        return self.head(directory)
+
+    def head(self, directory):
+        return subprocess.run(
+            ["git", "-C", str(directory), "rev-parse", "HEAD"],
             check=True,
             capture_output=True,
             text=True,
-            env=dict(clean, **self.git),
+            env=dict(self.clean(), **self.git),
         ).stdout.strip()
+
+    @staticmethod
+    def clean():
+        return {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+
+    def named_by_the_environment(self):
+        """What a caller may export that names a repository or its work tree to git, each
+        with a value that makes git answer in the tree as at the top of a checkout."""
+        return (("GIT_DIR", str(self.above / ".git")), ("GIT_WORK_TREE", str(self.root)))
+
+    def test_a_repository_the_environment_names_does_not_make_the_tree_a_checkout(self):
+        # #98, AC7. With GIT_DIR exported by the caller, git takes the directory it runs in
+        # as the top of that repository's work tree, wherever it is, and with GIT_WORK_TREE
+        # it takes the one named: the tree then looked like the top of a checkout, and the
+        # commit of the repository above was taken as the tree's. The Makefile asks git
+        # without either, so the tree is judged by what it holds, and is still refused.
+        for name, value in self.named_by_the_environment():
+            for target in NAMED_BY_THE_COMMIT:
+                with self.subTest(variable=name, target=target):
+                    result = attempt(
+                        target, "CELL=sync/none/T4", root=self.root, **self.git, **{name: value}
+                    )
+                    self.assertEqual(result.returncode, 2, result.stdout)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("is not itself a git checkout", result.stderr)
+                    self.assertIn(str(self.above), result.stderr)
+                    self.assertIn("40 hexadecimal digits", result.stderr)
+                    # The refusal says that the variable was there and was not read.
+                    self.assertIn(name, result.stderr)
+                    self.assertNotIn(self.enclosing, result.stderr)
+
+    def test_a_tree_outside_every_checkout_is_refused_whatever_git_dir_names(self):
+        # The same tree beside the repository, not inside it: no checkout at all, and
+        # GIT_DIR alone made git answer there with that repository's commit.
+        outside = Path(self.tmp.name).resolve() / "outside"
+        outside.mkdir()
+        shutil.copy2(ROOT / "Makefile", outside / "Makefile")
+        git_dir = str(self.above / ".git")
+        result = attempt("it-up", root=outside, **self.git, GIT_DIR=git_dir)
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("no git checkout", result.stderr)
+        self.assertIn("GIT_DIR", result.stderr)
+        self.assertNotIn(self.enclosing, result.stderr)
+        # The commit the caller names is used there, as without the variable.
+        result = attempt("it-up", root=outside, **self.git, GIT_DIR=git_dir, EOA_GIT_SHA=STALE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"EOA_GIT_SHA={STALE} EOA_TAG={STALE} docker compose ", result.stdout)
+        self.assertNotIn(self.enclosing[:12], result.stdout)
+
+    def test_the_top_of_a_checkout_reads_its_own_commit_whatever_git_dir_names(self):
+        # A checkout's commit is its own also when the caller's GIT_DIR names another
+        # repository, as a hook of that repository exports it.
+        other = Path(self.tmp.name).resolve() / "other"
+        foreign = self.repository(other, "another repository")
+        self.assertNotEqual(foreign, self.enclosing)
+        shutil.copy2(ROOT / "Makefile", self.above / "Makefile")
+        result = attempt("it-up", root=self.above, **self.git, GIT_DIR=str(other / ".git"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            f"EOA_GIT_SHA={self.enclosing} EOA_TAG={self.enclosing[:12]} docker compose ",
+            result.stdout,
+        )
+        self.assertNotIn(foreign[:12], result.stdout)
 
     def test_git_answers_in_the_tree_with_the_commit_of_the_checkout_above(self):
         # What the Makefile must not take: the tree has no commit of its own.
