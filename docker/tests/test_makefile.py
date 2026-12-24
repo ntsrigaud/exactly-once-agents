@@ -222,7 +222,10 @@ class ImageAndItTargets(StubDocker):
 # A stopped run (ticket 4a.1, #98, AC2): the call whose arguments contain STUB_SIGNAL_AT sends
 # STUB_SIGNAL to the shell that runs the recipe, its parent, as a terminal or a supervisor
 # would while that call runs, and fails. STUB_LEFTOVER is what `docker ps -a` lists: the
-# containers a stopped run left.
+# containers a stopped run left; STUB_LEFT_NETWORKS and STUB_LEFT_VOLUMES are what
+# `docker network ls` and `docker volume ls` list (#98, AC8). The recipe asks for all three
+# before its stack starts and after it is down: STUB_FAIL_ONCE_DOWN fails a call as STUB_FAIL
+# does, but only once the stack was taken down, so the check after the teardown alone.
 MATRIX_STUB = STUB.replace(
     "exit 0\n",
     """if [ -n "${STUB_SIGNAL_AT:-}" ]; then
@@ -230,10 +233,17 @@ MATRIX_STUB = STUB.replace(
     *"$STUB_SIGNAL_AT"*) kill -s "$STUB_SIGNAL" "$PPID"; exit 1 ;;
   esac
 fi
+if [ -n "${STUB_FAIL_ONCE_DOWN:-}" ] && grep -q -- " down --volumes" "$STUB_LOG"; then
+  case "$*" in
+    *"$STUB_FAIL_ONCE_DOWN"*) echo "stub docker: $* fails" >&2; exit 1 ;;
+  esac
+fi
 case "$*" in
   *" tar -C "*) cat "$STUB_TAR" ;;
   *" up --detach "*) printf 'EOA_IMAGE_ID=%s\\n' "${EOA_IMAGE_ID-unset}" >> "$STUB_UP_ENV" ;;
   "ps -a "*) [ -z "${STUB_LEFTOVER:-}" ] || printf '%s\\n' "$STUB_LEFTOVER" ;;
+  "network ls "*) [ -z "${STUB_LEFT_NETWORKS:-}" ] || printf '%s\\n' "$STUB_LEFT_NETWORKS" ;;
+  "volume ls "*) [ -z "${STUB_LEFT_VOLUMES:-}" ] || printf '%s\\n' "$STUB_LEFT_VOLUMES" ;;
 esac
 exit 0
 """,
@@ -253,8 +263,11 @@ INSPECT = "image inspect --format {{.Id}} eoa-app:stub"
 HARNESS = " exec -T runner /app/docker/entrypoint.sh matrix "
 ARCHIVE = " exec -T runner tar -C /tmp/eoa-harness/experiments/runs -cf - ."
 DOWN = " down --volumes --remove-orphans"
-# What the recipe asks the engine before it starts a stack: the containers of the project.
+# What the recipe asks the engine before it starts a stack: the containers of the project,
+# then, when it has none, its networks and its volumes.
 LEFT = "ps -a -q --filter label=com.docker.compose.project=eoa-mx-stub-"
+LEFT_NETWORKS = "network ls -q --filter label=com.docker.compose.project=eoa-mx-stub-"
+LEFT_VOLUMES = "volume ls -q --filter label=com.docker.compose.project=eoa-mx-stub-"
 
 
 class MatrixStub(StubDocker):
@@ -334,9 +347,11 @@ class MatrixTargets(MatrixStub):
         self.assertRegex(calls[0], BUILD)
         compose = "compose -p eoa-mx-stub-3of8 -f deploy/compose.yaml"
         self.assertEqual(
-            calls[1:9],
+            calls[1:11],
             [
                 f"{LEFT}3of8",
+                f"{LEFT_NETWORKS}3of8",
+                f"{LEFT_VOLUMES}3of8",
                 INSPECT,
                 f"{compose} up --detach --wait --wait-timeout 180",
                 f"{compose}{CONTAINERS}",
@@ -358,9 +373,14 @@ class MatrixTargets(MatrixStub):
                 result, calls = self.matrix(target, "", "CELL=sync/none/T4", f"RUN_PREFIX={target}")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertRegex(calls[0], BUILD)
-                # `matrix` and `cell` first ask for the containers a stopped run left.
-                asked = [call for call in calls[1:2] if call.startswith(LEFT)]
-                self.assertEqual(len(asked), 0 if target.startswith("it") else 1, calls)
+                # `matrix` and `cell` first ask for the containers, the networks and the
+                # volumes a stopped run left.
+                asked = [
+                    call
+                    for call in calls[1:4]
+                    if call.startswith((LEFT, LEFT_NETWORKS, LEFT_VOLUMES))
+                ]
+                self.assertEqual(len(asked), 0 if target.startswith("it") else 3, calls)
                 self.assertEqual(calls[1 + len(asked)], INSPECT)
                 self.assertIn(" up --detach ", calls[2 + len(asked)])
                 self.assertEqual(
@@ -831,9 +851,9 @@ class MatrixTargets(MatrixStub):
         self.assertIn(MX_CLEAN, result.lines)
 
     def test_matrix_fails_when_the_leftover_check_fails(self):
-        # `network ls`: a command of the check after the stack is down. `ps -a` is also
-        # what the recipe asks before the stack starts (InterruptedMatrix, below).
-        result, calls = self.matrix("matrix", "network ls")
+        # A command of the check after the stack is down. The recipe asks the same three
+        # before the stack starts (InterruptedMatrix, below), where each then passes.
+        result, calls = self.matrix("matrix", "", STUB_FAIL_ONCE_DOWN="network ls")
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.recipe_status(result), [3])
         self.assertTrue(any(DOWN in call for call in calls), calls)
@@ -1052,11 +1072,54 @@ class InterruptedMatrix(MatrixStub):
         self.assertEqual(calls[0], f"compose -p eoa-mx-stub-1of1 -f deploy/compose.yaml{DOWN}")
         self.assertIn(MX_CLEAN, result.lines)
 
-    def test_a_stack_whose_containers_cannot_be_listed_is_not_started(self):
-        result, calls = self.matrix("matrix", "ps -a")
-        self.assertEqual(self.recipe_status(result), [3], result.stderr)
-        self.assertFalse([call for call in calls if call.startswith("compose ")], calls)
-        self.assertEqual(self.copied(), [])
+    def test_a_project_with_a_network_or_a_volume_and_no_container_is_refused(self):
+        # #98, AC8. The check before the start listed containers only. A killed run whose
+        # containers were removed by hand, or a teardown that stopped midway, leaves the
+        # project's network or its volumes, and the next stack started on them: on the
+        # Postgres volume of the run before. Such a project is refused as one with
+        # containers is: status 3, each thing that is left named, with the command that
+        # removes it, and nothing is started or taken down.
+        volume = "eoa-mx-stub-1of1_pgdata"
+        for target in ("matrix", "cell"):
+            for left, named in (
+                ({"STUB_LEFT_NETWORKS": "n1"}, ("network n1",)),
+                ({"STUB_LEFT_VOLUMES": volume}, (f"volume {volume}",)),
+                (
+                    {"STUB_LEFT_NETWORKS": "n1\nn2", "STUB_LEFT_VOLUMES": volume},
+                    ("network n1", "network n2", f"volume {volume}"),
+                ),
+            ):
+                with self.subTest(target=target, left=left):
+                    self.log.unlink(missing_ok=True)
+                    result, calls = self.matrix(target, "", "CELL=sync/none/T4", **left)
+                    self.assertEqual(self.recipe_status(result), [3], result.stderr)
+                    self.assertEqual(
+                        calls[1:],
+                        [f"{LEFT}1of1", f"{LEFT_NETWORKS}1of1", f"{LEFT_VOLUMES}1of1"],
+                    )
+                    refusal = [
+                        line
+                        for line in result.stderr.splitlines()
+                        if line.startswith("matrix: eoa-mx-stub-1of1 has no container but")
+                    ]
+                    self.assertEqual(len(refusal), 1, result.stderr)
+                    for name in named:
+                        self.assertIn(name, refusal[0])
+                    self.assertIn(
+                        "remove them with: make it-down IT_PROJECT=eoa-mx-stub-1of1", refusal[0]
+                    )
+                    self.assertNotIn("has containers already", result.stderr)
+                    self.assertEqual(self.copied(), [])
+
+    def test_a_stack_whose_containers_networks_or_volumes_cannot_be_listed_is_not_started(self):
+        for command in ("ps -a", "network ls", "volume ls"):
+            with self.subTest(command=command):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.matrix("matrix", command)
+                self.assertEqual(self.recipe_status(result), [3], result.stderr)
+                self.assertIn("could not be listed: no stack is started", result.stderr)
+                self.assertFalse([call for call in calls if call.startswith("compose ")], calls)
+                self.assertEqual(self.copied(), [])
 
     def test_a_run_that_no_signal_stops_is_as_before(self):
         result, _ = self.stopped()
