@@ -44,6 +44,15 @@ harness's default, so an image fixes the matrices its results come from; `--file
 `EOA_MATRIX_FILE` name another one. `read` gives a file's matrices with its absolute path and
 the SHA-256 of the bytes it parsed, which the harness records in each run's `versions.json`
 (`eoa.harness.__main__`): a result whose matrix is not its image's shows it.
+
+**Refusals.** Input this module refuses raises `MatrixError`, a `ValueError` of its own, and
+nothing else does: a matrix file that is not one, a matrix the file lacks, a cell off the axes or
+off the matrix, a shard that is not `i/n` or would be empty, and a prefix that is no plain name.
+That holds where Python would refuse first: an integer of more digits than `int` reads, and a
+file nested deeper than the reader recurses (`RecursionError`). A file that is missing or cannot
+be read stays the `OSError` the system raised, which names its path. So the command line tells a
+refusal, status 2, from any other exception out of this module, a plain `ValueError` included,
+which is a defect of the reader: status 70 (#117; `eoa.checker.files.InputError` is the model).
 """
 
 from __future__ import annotations
@@ -72,6 +81,27 @@ _PREFIX = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}")
 _SHARD = re.compile(r"([1-9][0-9]*)/([1-9][0-9]*)")
 
 
+class MatrixError(ValueError):
+    """Input this module refuses: a matrix file, a matrix name, a cell, a shard or a prefix.
+
+    Its message says what is wrong, and names the file and the line for a matrix file. It is a
+    `ValueError`, so a caller that catches `ValueError` still catches it.
+    """
+
+
+def _integer(digits: str, what: str) -> int:
+    """The integer the decimal `digits` spell; `what` names it in the refusal.
+
+    `int` reads at most 4300 digits from a string, and raises a plain `ValueError` beyond.
+    """
+    try:
+        return int(digits)
+    except ValueError as error:
+        raise MatrixError(
+            f"{what}... is an integer of {len(digits)} digits, more than can be read"
+        ) from error
+
+
 @dataclass(frozen=True)
 class Cell:
     """One cell of the matrix: its values on the axes of plan Section 4.5."""
@@ -83,15 +113,15 @@ class Cell:
 
     @classmethod
     def parse(cls, label: str) -> Self:
-        """The cell `<durability>/<fix>/<fault>` names; a `ValueError` off the axes."""
+        """The cell `<durability>/<fix>/<fault>` names; a `MatrixError` off the axes."""
         parts = label.split("/")
         if len(parts) != 3:
-            raise ValueError(f"cell {label!r} is not <durability>/<fix>/<fault>")
+            raise MatrixError(f"cell {label!r} is not <durability>/<fix>/<fault>")
         for name, value, axis in zip(
             ("durability", "fix", "fault"), parts, (DURABILITIES, FIXES, FAULTS), strict=True
         ):
             if value not in axis:
-                raise ValueError(f"cell {label!r}: {name} {value!r} is not one of {axis}")
+                raise MatrixError(f"cell {label!r}: {name} {value!r} is not one of {axis}")
         return cls(durability=parts[0], fix=parts[1], fault=parts[2])
 
     @property
@@ -102,7 +132,7 @@ class Cell:
 def run_id(prefix: str, cell: Cell, seed: int) -> str:
     """The id of the run of `cell` with `seed`, under `prefix`."""
     if not _PREFIX.fullmatch(prefix):
-        raise ValueError(f"prefix {prefix!r} must match {_PREFIX.pattern}")
+        raise MatrixError(f"prefix {prefix!r} must match {_PREFIX.pattern}")
     return f"{prefix}-{cell.workload}-{cell.durability}-{cell.fix}-{cell.fault}-s{seed:03d}"
 
 
@@ -158,7 +188,7 @@ class Matrix:
     def configs(self, prefix: str, cell: Cell | None = None) -> list[RunConfig]:
         """The runs of the matrix, or of its one cell `cell`: cell by cell, seed by seed."""
         if cell is not None and cell not in self.cells:
-            raise ValueError(
+            raise MatrixError(
                 f"matrix {self.name!r} has no cell {cell.label}; it has"
                 f" {', '.join(each.label for each in self.cells)}"
             )
@@ -188,14 +218,15 @@ class Shard:
 
     def __post_init__(self) -> None:
         if not 1 <= self.index <= self.count:
-            raise ValueError(f"shard {self.index}/{self.count} must be i/n with 1 <= i <= n")
+            raise MatrixError(f"shard {self.index}/{self.count} must be i/n with 1 <= i <= n")
 
     @classmethod
     def parse(cls, text: str) -> Self:
         found = _SHARD.fullmatch(text)
         if found is None:
-            raise ValueError(f"shard {text!r} must be i/n with 1 <= i <= n, such as 3/8")
-        return cls(int(found.group(1)), int(found.group(2)))
+            raise MatrixError(f"shard {text!r} must be i/n with 1 <= i <= n, such as 3/8")
+        index, count = (_integer(digits, f"shard {text[:40]!r}") for digits in found.groups())
+        return cls(index, count)
 
     @property
     def label(self) -> str:
@@ -205,7 +236,7 @@ class Shard:
     def take[T](self, runs: Sequence[T]) -> list[T]:
         """This shard's share of `runs`: every `count`-th one, from the `index`-th on."""
         if self.count > len(runs):
-            raise ValueError(
+            raise MatrixError(
                 f"{self.count} shards for {len(runs)} runs: a shard would be empty; use at most"
                 f" {len(runs)} shards"
             )
@@ -234,19 +265,19 @@ def _lines(text: str, source: str) -> list[_Line]:
         stripped = content.lstrip(" ")
         indent = len(content) - len(stripped)
         if stripped[0] == "\t" or "\t" in content[:indent]:
-            raise ValueError(f"{source} line {number} is indented with a tab")
+            raise MatrixError(f"{source} line {number} is indented with a tab")
         lines.append((number, indent, stripped))
     return lines
 
 
 def _scalar(text: str, source: str, number: int, *, of_key: bool = False) -> int | str | bool:
     if _INTEGER.fullmatch(text):
-        return int(text)
+        return _integer(text, f"{source} line {number}: {text[:40]!r}")
     if of_key and text in ("true", "false"):
         return text == "true"
     if _WORD.fullmatch(text) and text.lower() not in _NOT_STRINGS:
         return text
-    raise ValueError(
+    raise MatrixError(
         f"{source} line {number}: {text!r} is not a plain name or a decimal integer, the only"
         " values this file takes beside true and false as the value of a key"
     )
@@ -262,7 +293,7 @@ def _block(lines: Sequence[_Line], start: int, source: str) -> tuple[Any, int]:
             number, _, content = lines[index]
             item = _ITEM.fullmatch(content)
             if item is None:
-                raise ValueError(f"{source} line {number}: a key inside a list")
+                raise MatrixError(f"{source} line {number}: a key inside a list")
             items.append(_scalar(item.group(1), source, number))
             index += 1
         value: Any = items
@@ -272,20 +303,20 @@ def _block(lines: Sequence[_Line], start: int, source: str) -> tuple[Any, int]:
             number, _, content = lines[index]
             entry = _KEY.fullmatch(content)
             if entry is None:
-                raise ValueError(f"{source} line {number}: {content!r} is no `key:` or `key: x`")
+                raise MatrixError(f"{source} line {number}: {content!r} is no `key:` or `key: x`")
             key, text = entry.group(1), entry.group(2)
             if key in mapping:
-                raise ValueError(f"{source} line {number} names the key {key!r} a second time")
+                raise MatrixError(f"{source} line {number} names the key {key!r} a second time")
             index += 1
             if text is not None:
                 mapping[key] = _scalar(text, source, number, of_key=True)
             elif index < len(lines) and lines[index][1] > indent:
                 mapping[key], index = _block(lines, index, source)
             else:
-                raise ValueError(f"{source} line {number}: the key {key!r} has no value")
+                raise MatrixError(f"{source} line {number}: the key {key!r} has no value")
         value = mapping
     if index < len(lines) and lines[index][1] > indent:
-        raise ValueError(f"{source} line {lines[index][0]} is indented deeper than its block")
+        raise MatrixError(f"{source} line {lines[index][0]} is indented deeper than its block")
     return value, index
 
 
@@ -298,57 +329,63 @@ def read_yaml_subset(text: str, source: str) -> dict[str, Any]:
     if not lines:
         return {}
     if lines[0][1] != 0:
-        raise ValueError(f"{source} line {lines[0][0]} is indented, at the top of the file")
-    value, index = _block(lines, 0, source)
+        raise MatrixError(f"{source} line {lines[0][0]} is indented, at the top of the file")
+    try:
+        value, index = _block(lines, 0, source)
+    except RecursionError as error:
+        # One call of `_block` per level: no `ValueError`, and a refusal all the same.
+        raise MatrixError(
+            f"{source} is nested deeper than this reader goes; a matrix file needs 6 levels"
+        ) from error
     if index < len(lines):
-        raise ValueError(f"{source} line {lines[index][0]} is indented less than its block")
+        raise MatrixError(f"{source} line {lines[index][0]} is indented less than its block")
     if not isinstance(value, dict):
-        raise ValueError(f"{source} line {lines[0][0]}: the file must hold a mapping")
+        raise MatrixError(f"{source} line {lines[0][0]}: the file must hold a mapping")
     return value
 
 
 def _count(source: str, name: str, key: str, value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{source}: matrix {name!r} needs {key}, an integer of at least 1")
+        raise MatrixError(f"{source}: matrix {name!r} needs {key}, an integer of at least 1")
     return value
 
 
 def _matrix(source: str, name: str, data: object) -> Matrix:
     where = f"{source}: matrix {name!r}"
     if not _NAME.fullmatch(name):
-        raise ValueError(f"{where} must be named as {_NAME.pattern}")
+        raise MatrixError(f"{where} must be named as {_NAME.pattern}")
     if not isinstance(data, dict):
-        raise ValueError(f"{where} must hold runs, shards and cells")
+        raise MatrixError(f"{where} must hold runs, shards and cells")
     unknown = sorted(set(data) - set(_MATRIX_KEYS))
     if unknown:
-        raise ValueError(f"{where} has the unknown key {', '.join(unknown)}")
+        raise MatrixError(f"{where} has the unknown key {', '.join(unknown)}")
     runs = _count(source, name, "runs", data.get("runs"))
     shards = _count(source, name, "shards", data.get("shards"))
     labels = data.get("cells")
     if not isinstance(labels, list) or not labels:
-        raise ValueError(f"{where} needs cells, a list of <durability>/<fix>/<fault>")
+        raise MatrixError(f"{where} needs cells, a list of <durability>/<fix>/<fault>")
     cells: list[Cell] = []
     for label in labels:
         try:
             cell = Cell.parse(str(label))
-        except ValueError as error:
-            raise ValueError(f"{where}: {error}") from error
+        except MatrixError as error:
+            raise MatrixError(f"{where}: {error}") from error
         if cell in cells:
-            raise ValueError(f"{where} lists the cell {cell.label} twice")
+            raise MatrixError(f"{where} lists the cell {cell.label} twice")
         cells.append(cell)
     if shards > runs * len(cells):
-        raise ValueError(f"{where} has {shards} shards for {runs * len(cells)} runs")
+        raise MatrixError(f"{where} has {shards} shards for {runs * len(cells)} runs")
     expected = data.get("expect", {})
     if not isinstance(expected, dict):
-        raise ValueError(f"{where}: expect must map a cell to what its runs must show")
+        raise MatrixError(f"{where}: expect must map a cell to what its runs must show")
     expect: dict[Cell, Expectation] = {}
     for label, stated in expected.items():
         try:
             cell = Cell.parse(label)
-        except ValueError as error:
-            raise ValueError(f"{where}: expect: {error}") from error
+        except MatrixError as error:
+            raise MatrixError(f"{where}: expect: {error}") from error
         if cell not in cells:
-            raise ValueError(f"{where}: expect names {cell.label}, not one of its cells")
+            raise MatrixError(f"{where}: expect names {cell.label}, not one of its cells")
         expect[cell] = _expectation(f"{where}: expect of {cell.label}", stated)
     return Matrix(
         name=name,
@@ -365,31 +402,31 @@ def _whole(value: object) -> bool:
 
 def _expectation(where: str, stated: object) -> Expectation:
     if not isinstance(stated, dict):
-        raise ValueError(f"{where} must hold duplicates, a mapping of each tool to its count")
+        raise MatrixError(f"{where} must hold duplicates, a mapping of each tool to its count")
     unknown = sorted(set(stated) - set(_EXPECT_KEYS))
     if unknown:
-        raise ValueError(
+        raise MatrixError(
             f"{where} has the unknown key {', '.join(unknown)}; it takes {', '.join(_EXPECT_KEYS)}"
         )
     duplicates = stated.get("duplicates")
     if not isinstance(duplicates, dict) or not duplicates:
-        raise ValueError(
+        raise MatrixError(
             f"{where} needs duplicates, a mapping of a ledger tool ({', '.join(LEDGER_TOOLS)}) to"
             " its duplicate rows in every run"
         )
     for tool, count in duplicates.items():
         if tool not in LEDGER_TOOLS:
-            raise ValueError(
+            raise MatrixError(
                 f"{where}: duplicates names {tool!r}, not one of {', '.join(LEDGER_TOOLS)}"
             )
         if not _whole(count):
-            raise ValueError(f"{where}: duplicates of {tool} must be an integer, not {count!r}")
+            raise MatrixError(f"{where}: duplicates of {tool} must be an integer, not {count!r}")
     restarts = stated.get("restarts")
     if restarts is not None and not _whole(restarts):
-        raise ValueError(f"{where}: restarts must be an integer, not {restarts!r}")
+        raise MatrixError(f"{where}: restarts must be an integer, not {restarts!r}")
     belief = stated.get("belief_mismatch")
     if belief is not None and not isinstance(belief, bool):
-        raise ValueError(f"{where}: belief_mismatch must be true or false, not {belief!r}")
+        raise MatrixError(f"{where}: belief_mismatch must be true or false, not {belief!r}")
     return Expectation(
         duplicates=MappingProxyType(dict(duplicates)), restarts=restarts, belief_mismatch=belief
     )
@@ -400,10 +437,10 @@ def parse(text: str, source: str) -> dict[str, Matrix]:
     data = read_yaml_subset(text, source)
     unknown = sorted(set(data) - {"matrices"})
     if unknown:
-        raise ValueError(f"{source} has the unknown key {', '.join(unknown)}; it holds matrices")
+        raise MatrixError(f"{source} has the unknown key {', '.join(unknown)}; it holds matrices")
     matrices = data.get("matrices")
     if not isinstance(matrices, dict) or not matrices:
-        raise ValueError(f"{source} must hold matrices, a mapping of each matrix by its name")
+        raise MatrixError(f"{source} must hold matrices, a mapping of each matrix by its name")
     return {name: _matrix(source, name, body) for name, body in matrices.items()}
 
 
@@ -426,7 +463,7 @@ def read(path: Path) -> MatrixSource:
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as error:
-        raise ValueError(f"{path} is not UTF-8 text: {error}") from error
+        raise MatrixError(f"{path} is not UTF-8 text: {error}") from error
     return MatrixSource(
         file=str(path.absolute()),
         sha256=hashlib.sha256(data).hexdigest(),
@@ -440,7 +477,7 @@ def load(path: Path) -> dict[str, Matrix]:
 
 
 def get(matrices: Mapping[str, Matrix], name: str) -> Matrix:
-    """The matrix `name`; a `ValueError` naming those the file holds otherwise."""
+    """The matrix `name`; a `MatrixError` naming those the file holds otherwise."""
     if name not in matrices:
-        raise ValueError(f"no matrix {name!r}; the file holds {', '.join(sorted(matrices))}")
+        raise MatrixError(f"no matrix {name!r}; the file holds {', '.join(sorted(matrices))}")
     return matrices[name]
