@@ -96,12 +96,18 @@ def test_the_pins_hold_whatever_the_state_of_the_amendment() -> None:
     assert names_what_a_copy_leaves_on_the_host(without_headers)
 
 
-def unused_helpers(source: str) -> set[str]:
+def unused_helpers(source: str, checker: str | None = None) -> set[str]:
     """The module-level helpers and constants of `source` that no test of it reaches.
 
-    A helper is a function that is no test, or a constant. It is used when a statement that
+    A helper is a function that is no test, or a constant, assigned with or without an
+    annotation (`NAME = 1`, `NAME: int = 1`, `NAME: int`). It is used when a statement that
     defines no helper (a test, most of all) loads its name, or when a used helper does: a load
     inside the helper's own definition, or inside another helper nothing reaches, is no use.
+
+    `checker` names the function of `source` that looks for dead helpers, this one here. A
+    test that loads it is a test of the checker, not of the module's subject, and what only
+    such tests load is not used: the checker itself and the samples it is tested on are then
+    in the result, and nothing else should be.
     """
     loads: dict[str, set[str]] = {}
     reached: set[str] = set()
@@ -115,6 +121,11 @@ def unused_helpers(source: str) -> set[str]:
             loads[node.name] = names
         elif isinstance(node, ast.Assign) and all(isinstance(t, ast.Name) for t in node.targets):
             loads.update({t.id: names for t in node.targets if isinstance(t, ast.Name)})
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            loads[node.target.id] = names
+        elif isinstance(node, ast.FunctionDef) and checker in names:
+            # A test of the checker itself: its loads keep nothing alive.
+            continue
         else:
             reached |= names
     used: set[str] = set()
