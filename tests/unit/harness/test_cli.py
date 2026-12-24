@@ -404,8 +404,11 @@ def test_a_shard_of_too_many_digits_is_status_2_without_a_traceback(
 
 def refused_before_the_stack(
     harness: Cli, capsys: pytest.CaptureFixture[str], stack: FakeStack, root: Path, source: str
-) -> None:
-    """`matrix` under `root`, given by `source`, ends 2 with one line and never meets the stack."""
+) -> str:
+    """`matrix` under `root`, given by `source`, ends 2 with one line and never meets the stack.
+
+    It returns that line.
+    """
     connected: list[bool] = []
 
     def connect(env: Mapping[str, str]) -> FakeStack:
@@ -421,6 +424,7 @@ def refused_before_the_stack(
     assert "cannot be created or written" in err
     assert "Traceback" not in err
     assert (connected, stack.calls) == ([], [])
+    return err
 
 
 @pytest.mark.parametrize("source", ["--root", "EOA_HARNESS_ROOT"])
@@ -460,6 +464,48 @@ def test_a_root_without_permission_is_status_2_before_the_stack_is_reached(
     finally:
         read_only.chmod(0o755)
     assert list(read_only.iterdir()) == []
+
+
+@pytest.mark.parametrize("target", ["nothing", "link"], ids=["dangling", "loop"])
+@pytest.mark.parametrize("below", [[], ["root"], ["a", "b"]], ids=["itself", "under", "deeper"])
+def test_a_root_through_a_symlink_to_nothing_is_status_2_naming_the_link(
+    harness: Cli,
+    tmp_path: Path,
+    stack: FakeStack,
+    capsys: pytest.CaptureFixture[str],
+    target: str,
+    below: list[str],
+) -> None:
+    # A symbolic link whose target does not exist, or that leads back to itself, is no
+    # directory and nothing can be made at it or under it: `mkdir` answers "File exists" for
+    # the link, which read as "the run directory exists already: take a new prefix" after the
+    # stack was reached (#117, AC2). The root is unusable, and the link is why.
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / target)
+    err = refused_before_the_stack(harness, capsys, stack, link.joinpath(*below), "--root")
+    assert f"{link} is a symbolic link" in err
+    assert "exists already" not in err
+    assert sorted(path.name for path in tmp_path.iterdir() if path.is_dir()) == []
+
+
+def test_a_runs_directory_that_is_a_symlink_to_nothing_is_status_2_naming_the_link(
+    harness: Cli, tmp_path: Path, stack: FakeStack, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "root"
+    link = root / contract.RUNS_ROOT
+    link.parent.mkdir(parents=True)
+    link.symlink_to(tmp_path / "nothing")
+    err = refused_before_the_stack(harness, capsys, stack, root, "--root")
+    assert f"{link} is a symbolic link" in err
+    assert "exists already" not in err
+
+
+def test_a_root_through_a_symlink_to_a_directory_is_used(harness: Cli, tmp_path: Path) -> None:
+    # Only a link that leads nowhere is refused: one to a directory is that directory.
+    (tmp_path / "disk").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "disk")
+    assert harness("matrix", "smoke", "--root", str(tmp_path / "link" / "root")) == 0
+    assert len(run_ids(tmp_path / "disk" / "root")) == 6
 
 
 def test_the_check_of_the_root_creates_nothing(
