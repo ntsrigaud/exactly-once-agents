@@ -1615,7 +1615,8 @@ def copy_out(script, runs, *, listed=None, outcome="success", cut="whole", aggre
     """Run a copy step's own `script` with bash, against the stand-in for `sudo buildah run`.
 
     `runs` is what the shard left in the container: {run directory: whether it holds a
-    verdict.json}, with the shard's aggregate beside them unless `aggregate` is false. `listed`
+    verdict.json, or the text of that file, "" for an empty one}, with the shard's
+    aggregate beside them unless `aggregate` is false. `listed`
     is what `eoa.harness list` prints for the shard (default: the run directories), `outcome`
     the outcome of the step that ran the shard, `cut` how the stand-in cuts what leaves the
     container. Gives the step's result, what it left in the destination ({name: the files of
@@ -1629,8 +1630,9 @@ def copy_out(script, runs, *, listed=None, outcome="success", cut="whole", aggre
         for run, verdict in runs.items():
             (source / run).mkdir()
             (source / run / "config.json").write_text(run * 40, encoding="utf-8")
-            if verdict:
-                (source / run / "verdict.json").write_text("{}", encoding="utf-8")
+            if verdict is not False:
+                text = "{}" if verdict is True else verdict
+                (source / run / "verdict.json").write_text(text, encoding="utf-8")
         if aggregate:
             (source / f"{PREFIX}-cells-1of1.csv").write_text("workload\n", encoding="utf-8")
         destination = root / "runner" / "out"
@@ -1898,6 +1900,41 @@ class CopyOutOfTheContainer:
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(copied, self.COPIED)
         self.assertNotIn("::warning::", result.stdout)
+
+    def test_a_run_with_an_empty_verdict_is_a_run_the_shard_did_not_finish(self):
+        # #98, AC11 (from the review of PR #128): a harness killed between creating
+        # verdict.json and writing it leaves an empty file. Counted by presence, that run
+        # was a made run and the copy of a shard that passed was complete. An empty verdict
+        # is no result: the run is missing, as one without the file, after a shard that
+        # passed (the step fails) and after one that failed (the warning names it). The
+        # file is copied as it is, for the upload.
+        first, second, third = sorted(self.RUNS)
+        script = self.copy_step()["run"]
+        copied_whole = {**self.COPIED, second: ["config.json", "verdict.json"]}
+        result, copied, _ = copy_out(script, {**self.RUNS, second: ""})
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        errors = self.errors(result)
+        self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+        self.assertIn("2 of 3 runs", errors[0])
+        self.assertIn("verdict.json that is not empty", errors[0])
+        self.assertRegex(errors[0], rf"missing: {second}\b")
+        self.assertNotIn(first, errors[0])
+        self.assertNotIn(third, errors[0])
+        self.assertEqual(copied, copied_whole)
+        result, copied, _ = copy_out(script, {**self.RUNS, second: ""}, outcome="failure")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.errors(result), [])
+        warnings = [line for line in result.stdout.splitlines() if line.startswith("::warning::")]
+        self.assertEqual(len(warnings), 1, result.stdout + result.stderr)
+        self.assertIn("2 of 3 runs", warnings[0])
+        self.assertRegex(warnings[0], rf"missing: {second}\b")
+        self.assertEqual(copied, copied_whole)
+        # An empty verdict of a run the shard was not to make is no made run either: it is
+        # not called unexpected, and the listed runs are all there.
+        other = f"{PREFIX}-w1-async-none-T3-s000"
+        result, _, _ = copy_out(script, {**self.RUNS, other: ""}, listed=[first, second, third])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("complete copy: 3 of 3 runs", result.stdout)
 
     def test_the_step_hides_no_failed_copy(self):
         # AC4: no retry loop, no swallowed status, no bind mount; the step runs whatever the
