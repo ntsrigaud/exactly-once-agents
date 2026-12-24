@@ -1219,6 +1219,25 @@ class MatrixWorkflow(unittest.TestCase):
                     self.assertEqual(errors, [])
                     self.assertIn(made_at, result.stdout)
 
+    def test_an_image_artifact_made_later_than_this_runners_clock_fails_the_job(self):
+        # #98, AC6. The age is this runner's clock less the time the build job's runner
+        # noted. A checking runner whose clock is behind gives a negative age, which is less
+        # than any retention: the check passed, also on an artifact that had gone. A negative
+        # age tells nothing of the expiry: the job fails and names it, in seconds.
+        for job in ("shard", "cells"):
+            for behind in (600, 2 * self.DAY):
+                with self.subTest(job=job, behind=behind):
+                    result, errors, made_at = self.image_age(job, -behind)
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+                    self.assertIn("negative", errors[0])
+                    # The step reads the clock a moment after the test did.
+                    self.assertRegex(errors[0], rf"-({behind}|{behind - 1}|{behind - 2}) seconds")
+                    self.assertIn(f"at {made_at}", errors[0])
+                    self.assertIn("clock", errors[0])
+                    self.assertNotIn("has expired", errors[0])
+                    self.assertNotIn("hours old", result.stdout)
+
     def test_a_time_or_a_retention_that_is_none_fails_the_job_and_is_not_printed(self):
         # The job cannot tell whether the artifact is still there: it stops, and prints no
         # value it refuses.
