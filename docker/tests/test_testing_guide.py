@@ -130,6 +130,53 @@ class MatrixEntries(unittest.TestCase):
         self.assertEqual(lacking(lines[0], *wanted), [])
 
 
+class BenchEntries(unittest.TestCase):
+    """The guide names `make bench` and the bench workflow, what they measure and where the
+    output goes (ticket 4c.1, #16, AC5)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.guide = GUIDE.read_text(encoding="utf-8")
+
+    def test_the_tiers_table_has_a_row_whose_local_command_is_bench(self):
+        rows = [line.split("|") for line in section(self.guide, "The Tiers").splitlines()]
+        local = [cited_targets(row[3]) for row in rows if len(row) > 4]
+        self.assertIn({"bench"}, local)
+
+    def test_the_guide_says_what_the_benchmark_measures_and_where_its_output_goes(self):
+        wanted = (
+            "`make bench`",
+            "`payments.charge`",
+            "`none`, `client`, `server` and `both`",
+            "5 repetitions of 200 calls",
+            "`eoa.runtime.worker.bind_tools`",
+            "`experiments/bench/<prefix>/`",
+            "`bench.csv`",
+            "`times.csv`",
+            "`method.json`",
+            "`versions.json`",
+            "nearest rank",
+            "`p50_ms`",
+            "`p99_ms`",
+            "A prefix is used once",
+        )
+        self.assertEqual(lacking(section(self.guide, "The Benchmark"), *wanted), [])
+
+    def test_the_file_names_and_columns_the_guide_gives_are_the_benchmarks(self):
+        # The names are constants of src/eoa/harness/bench.py, read as text: this suite runs
+        # on a host without the package's dependencies.
+        source = (ROOT / "src" / "eoa" / "harness" / "bench.py").read_text(encoding="utf-8")
+        for constant in (
+            'CSV_COLUMNS = ("fix", "arch", "count", "p50_ms", "p99_ms")',
+            'METHOD = "nearest-rank"',
+            'BENCH_ROOT = "experiments/bench"',
+            "CALLS = 200",
+            "REPETITIONS = 5",
+        ):
+            with self.subTest(constant=constant):
+                self.assertIn(f"\n{constant}\n", source)
+
+
 class UnitTestFileNames(unittest.TestCase):
     """The rule the guide states: one basename per test file across a suite."""
 
