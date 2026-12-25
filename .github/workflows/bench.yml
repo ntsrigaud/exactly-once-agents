@@ -1,25 +1,33 @@
 name: bench
 
 # The benchmark of the fix's per-call overhead in CI (ticket 4c.1, #16; plan Sections 3.2 and
-# 4.5): one job builds eoa-app at the commit with buildah, as matrix.yml's `build` job does,
-# runs `allinone bench` inside that image with `buildah run`, with the benchmark's own counts
-# (5 repetitions of 200 payments.charge calls for each fix value none, client, server and
-# both), and uploads the benchmark's directory as an artifact named with the commit and the
-# architecture: bench.csv, times.csv, method.json and versions.json.
+# 4.5): for each runner class, one job builds eoa-app at the commit with buildah, as
+# matrix.yml's `build` job does, runs `allinone bench` inside that image with `buildah run`,
+# with the benchmark's own counts (5 repetitions of 200 payments.charge calls for each fix
+# value none, client, server and both), and uploads the benchmark's directory as an artifact
+# named with the commit and the architecture: bench.csv, times.csv, method.json and
+# versions.json.
 #
-# One way in: `workflow_dispatch`, with the runner class, at the tip of the branch it is
-# dispatched from. One dispatch per class gives the rows of the two architectures. GitHub
-# dispatches a workflow only when its file is on the default branch, or with the API naming a
-# branch that holds it.
+# Two ways in, as matrix.yml has. The label `bench` added to a pull request runs the benchmark
+# on both classes, `arm64` and `amd64`, at that PR's head: GitHub dispatches a workflow only
+# when its file is on the default branch, which this one reaches with the release, so the
+# benchmark of Sprint 4c runs from its pull request. Any other label starts a run whose one
+# job is skipped, under a name that is not that of a benchmark's check (see `jobs`).
+# `workflow_dispatch` runs the one class it is given, at the tip of the branch it is
+# dispatched from.
 #
-# The job reads its runner from a repository variable (ADR 0004; template ADR 0044), with no
-# fallback to a GitHub-hosted runner: CI_RUNS_ON, the GB10, or AMD64_RUNS_ON, the x86_64 pair.
-# It runs in a fresh rootless Podman container, so the image builds and runs only with
-# `sudo buildah --isolation chroot --storage-driver vfs`, and no job runs Compose (ADR 0011).
+# Each job reads its runner from a repository variable (ADR 0004; template ADR 0044), with no
+# fallback to a GitHub-hosted runner: CI_RUNS_ON, the GB10, for `arm64`, and AMD64_RUNS_ON,
+# the x86_64 pair, for `amd64`. It runs in a fresh rootless Podman container, so the image
+# builds and runs only with `sudo buildah --isolation chroot --storage-driver vfs`, and no job
+# runs Compose (ADR 0011).
 #
-# The input and the commit reach a script through `env:` only, never as text of the script,
-# and the job checks their form before anything uses them.
+# An input, a label and a commit reach a script through `env:` only, never as text of the
+# script, and the job checks the form of the commit and of the class before anything uses
+# them.
 on:
+  pull_request:
+    types: [labeled]
   workflow_dispatch:
     inputs:
       class:
@@ -32,19 +40,40 @@ permissions:
   contents: read
 
 # The runs of one group wait for each other, and a run that runs is never cancelled. A group
-# holds the dispatches of one branch and one class, of which a later one stands for an
-# earlier one that still waits: an `arm64` and an `amd64` dispatch share no runner and do not
-# wait for each other.
+# holds one run that runs and one that waits: a third that enters it takes the place of the
+# one that waits, which GitHub cancels. So a group holds only runs of which a later one
+# stands for an earlier one that still waits: the `bench` label runs of one pull request, or
+# the dispatches of one branch and one class.
+# The label is part of the group, as in matrix.yml, so a run that another label starts and
+# skips neither waits for a benchmark nor takes the place of a waiting one. An `arm64` and
+# an `amd64` dispatch share no runner and do not wait for each other. The two classes of a
+# label run are jobs of one run, so the group, which is the run's, makes neither wait.
 concurrency:
-  group: bench-${{ github.ref }}-${{ inputs.class }}
+  group: bench-${{ github.event.pull_request.number || github.ref }}-${{ github.event.label.name || inputs.class }}
   cancel-in-progress: false
 
+# On a pull request, the commit is the PR's head, not the merge commit GITHUB_SHA names: it is
+# the commit checked out and built, the one versions.json records and the one in the
+# artifact's name. The class is the job's, in its own `env` (ARCH).
 env:
-  ARCH: ${{ inputs.class || 'arm64' }}
-  COMMIT: ${{ github.sha }}
-  IMAGE: localhost/eoa-app:${{ github.sha }}
+  COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+  IMAGE: localhost/eoa-app:${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
+  # One job over a job matrix of the classes, not one job per class: the steps exist once, so
+  # the two architectures cannot be measured by two texts that have drifted apart, and a
+  # dispatch, whose matrix holds its one class, lists no skipped job for the other.
+  # The list of classes is one of three literals, never text built from the input: both for a
+  # label run, `amd64` for a dispatch that names it, `arm64` for any other dispatch. With
+  # `fail-fast: false` a class that fails leaves the other to finish: each is its own result.
+  #
+  # The condition is that of matrix.yml's `build`, and reads no matrix value, so GitHub
+  # evaluates it before it expands the job matrix: a label other than `bench` starts one
+  # skipped job and takes no runner. GitHub lists that skipped job among the PR's checks under
+  # its name as written, expression and all, so the name follows matrix.yml's form: it gives
+  # a class, the name of a benchmark's check, only where the condition holds; a dispatch has
+  # no label and takes the class.
+  #
   # The bound of the job, 60 minutes, is the sum of its parts:
   #   30  the build, the bound matrix.yml gives its `build` job, which builds the same image
   #       the same way: on the x86_64 pair about 20 of them go to downloading the base image
@@ -52,8 +81,16 @@ jobs:
   #   20  the benchmark, the bound of its step (stated there);
   #   10  the checkout, buildah, the image id, the working container, the copy and the upload.
   bench:
-    runs-on: ${{ fromJSON(vars[inputs.class == 'amd64' && 'AMD64_RUNS_ON' || 'CI_RUNS_ON']) }}
+    name: ${{ github.event.label.name != 'bench' && github.event.label.name && 'no bench label' || matrix.arch }}
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'bench'
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.class == 'amd64' && '["amd64"]' || github.event_name == 'workflow_dispatch' && '["arm64"]' || '["arm64", "amd64"]') }}
+    runs-on: ${{ fromJSON(vars[matrix.arch == 'amd64' && 'AMD64_RUNS_ON' || 'CI_RUNS_ON']) }}
     timeout-minutes: 60
+    env:
+      ARCH: ${{ matrix.arch }}
     steps:
       # Nothing below prints a value it refuses: an input is data, also in a log.
       - name: Check the inputs
