@@ -16,6 +16,8 @@ test gives, executed once and then again as a resumed worker executes a step tha
 
 from __future__ import annotations
 
+import importlib
+import types
 from collections.abc import Callable, Mapping
 from typing import Any, TypedDict
 
@@ -34,7 +36,7 @@ from eoa.effects.intents import (
     Intent,
     IntentTransitionError,
 )
-from eoa.effects.key import logical_step_key
+from eoa.effects.key import StepFields, logical_step_key
 from eoa.services.contract import LEDGER_COLUMNS
 from eoa.services.ledger import Effect, MemoryLedger, args_hash
 from eoa.workloads.w1 import CHARGE_EFFECT, EMAIL_EFFECT, TOOL_RETRY
@@ -504,3 +506,24 @@ def test_the_decorator_takes_a_store_exactly_when_its_intent_log_is_on() -> None
         Effectful(CLIENT)
     with pytest.raises(ValueError, match="takes no store"):
         Effectful(SERVER, MemoryIntentStore())
+
+
+def test_a_call_counted_where_langgraph_gives_no_execution_info_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The guard of `CallCounter.take`: without an execution there is nothing to count in.
+
+    LangGraph gives every node execution its `ExecutionInfo`, so no graph reaches the guard,
+    and outside any runnable `get_config()` raises before the count is asked. It holds for a
+    runtime without the info (LangGraph's default one), given here in place of the node's.
+    """
+    module = importlib.import_module("eoa.effects.effectful")
+    monkeypatch.setattr(module, "get_runtime", lambda: types.SimpleNamespace(execution_info=None))
+    counter = module.CallCounter()
+    fields = StepFields(
+        thread_id="t-1", step=2, node="charge", task_path=("__pregel_pull", "charge")
+    )
+    with pytest.raises(module.OutsideNodeError, match="outside a node execution"):
+        counter.take(fields)
+    assert issubclass(module.OutsideNodeError, LookupError)
+    assert counter._counts == {}, "a refused call used an index"
