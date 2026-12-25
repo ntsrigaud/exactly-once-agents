@@ -145,8 +145,10 @@ def test_a_run_whose_probe_fails_is_answered_with_its_status_and_gives_its_slot_
                 reply = client.run(run_config(run_id))
                 assert reply == {"run_id": run_id, "status": "run_failed", "restarts": 3}
                 events = [json.loads(line) for line in client.events(run_id).splitlines()]
-                assert (events[-1]["event"], events[-1]["reason"]) == ("run_failed", "restart limit")
-                assert {event["resume"] for event in events if event["event"] == "restart"} == {None}
+                end = events[-1]
+                assert (end["event"], end["reason"]) == ("run_failed", "restart limit")
+                restarts = [event for event in events if event["event"] == "restart"]
+                assert [event["resume"] for event in restarts] == [None, None, None]
             assert client.health()["status"] == "ok"
 
 
