@@ -2,6 +2,7 @@
 
 **Date**: 2026-12-22
 **Status**: Accepted
+**Amended by**: [0007](./0007-fix-protocol-intent-log-and-server-dedup.md)
 **Amended**: 2026-12-22 (ticket 2.3, #10): the agent host's events endpoint
 **Amended**: 2026-12-22 (ticket 3.1, #11): the run directory gains `state.json`, the agent's final state (Section 5)
 **Amended**: 2026-12-23 (ticket 3.2, #12): `versions.json` names its fields, with the image digest and the matrix file, and a host keeps each execution's run directories under its prefix (Section 5)
