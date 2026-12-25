@@ -179,16 +179,20 @@ class BenchEntries(unittest.TestCase):
     def test_the_guide_names_bench_yml_with_its_input_and_its_artifact(self):
         bench = yaml.safe_load((WORKFLOWS / "bench.yml").read_text(encoding="utf-8"))
         # PyYAML reads the key `on` as True.
-        inputs = bench[True]["workflow_dispatch"]["inputs"]
-        self.assertEqual(set(bench[True]), {"workflow_dispatch"})
+        triggers = bench[True]
+        inputs = triggers["workflow_dispatch"]["inputs"]
+        self.assertEqual(set(triggers), {"pull_request", "workflow_dispatch"})
+        self.assertEqual(triggers["pull_request"]["types"], ["labeled"])
+        self.assertIn("github.event.label.name == 'bench'", bench["jobs"]["bench"]["if"])
         (upload,) = [
             step
             for step in bench["jobs"]["bench"]["steps"]
             if step.get("uses", "").startswith("actions/upload-artifact@")
         ]
         self.assertEqual(upload["with"]["name"], "bench-${{ env.COMMIT }}-${{ env.ARCH }}")
-        # One item of the guide gives the workflow: its file, its one way in, its input with
-        # both classes, what it runs and the artifact's name.
+        # One item of the guide gives the workflow: its file, its two ways in (the label, on
+        # both classes at the PR's head, and the dispatch with its input), why a dispatch
+        # cannot start it before the release, what it runs and the artifact's name.
         lines = [
             line
             for line in section(self.guide, "The Benchmark").splitlines()
@@ -197,9 +201,29 @@ class BenchEntries(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         wanted = [f"`{name}`" for name in inputs]
         wanted += [f"`{option}`" for option in inputs["class"]["options"]]
-        wanted += ["on a dispatch only", "`allinone bench`", "`bench-<commit>-<architecture>`"]
-        wanted += ["`checked_out`"]
+        wanted += ["the label `bench`", "on both classes", "at that PR's head"]
+        wanted += ["any other label", "only when its file is on the default branch"]
+        wanted += ["`allinone bench`", "`bench-<commit>-<architecture>`", "`checked_out`"]
         self.assertEqual(lacking(lines[0], *wanted), [])
+        self.assertNotIn("on a dispatch only", self.guide)
+
+    def test_the_tiers_row_of_the_benchmark_in_ci_names_the_label_and_the_dispatch(self):
+        rows = [
+            line.split("|")
+            for line in section(self.guide, "The Tiers").splitlines()
+            if "`entrypoint.sh allinone bench`" in line
+        ]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(lacking(rows[0][4], "the label `bench`", "a dispatch"), [])
+
+    def test_the_checked_copy_is_said_of_the_three_workflows(self):
+        # bench.yml takes its archive out of the working container through `checked_out` too
+        # (docker/tests/test_workflow.py compares the function's text in the three files).
+        lines = [line for line in self.guide.splitlines() if "one shell function" in line]
+        self.assertEqual(len(lines), 1)
+        wanted = ("in these three workflows", "`checked_out`", "the bench workflow")
+        self.assertEqual(lacking(lines[0], *wanted), [])
+        self.assertNotIn("two workflows", self.guide)
 
 
 class AdrCountsTheRoles(unittest.TestCase):
