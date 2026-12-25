@@ -1,0 +1,4 @@
+# The output of `make bench` (ticket 4c.1, #16): one directory per execution, named after its
+# prefix. A benchmark's files are results to keep beside the repository, never files of it.
+*
+!.gitignore
