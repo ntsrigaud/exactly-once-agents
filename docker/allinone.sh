@@ -7,12 +7,13 @@
 #
 #   allinone.sh [role [args...]]
 #   allinone.sh matrix <name> [--shard i/n] [--cell <durability>/<fix>/<fault>]
+#   allinone.sh bench [--calls <n>] [--repetitions <n>]
 #
 # Which roles start the stack:
 #   versions, check, unit   nothing: the role runs as it is, with no cluster directory and no
 #                           Postgres address
 #   hello                   Postgres alone
-#   every other role        the whole stack: it and matrix, the roles the results come from;
+#   every other role        the whole stack: it, bench and matrix, the roles the results come from;
 #                           runner, for a command beside the stack; postgres, service,
 #                           agent-host and allinone, the roles of the Compose services, which
 #                           nothing runs under this launcher; and a role the entrypoint does
@@ -26,6 +27,19 @@
 # The second form runs a shard of a matrix with the harness (ticket 3.2, the entrypoint's
 # `matrix` role) on these processes, and writes its run directories and its aggregate under
 # EOA_HARNESS_ROOT.
+#
+# The third form runs the benchmark of the fix's per-call overhead (ticket 4c.1, #16, the
+# entrypoint's `bench` role) on these processes: 5 repetitions of 200 payments.charge calls
+# for each fix value, unless the options give smaller counts. It reaches the two tool services
+# and Postgres, and needs the whole stack although it sends no run to the agent host: the
+# agent host creates, at its start, the checkpointer's tables and the intent table the timed
+# calls write to. As for `matrix`, the caller sets EOA_GIT_SHA and EOA_IMAGE_ID, which the
+# benchmark records in its versions.json and refuses to run without, and may set
+# EOA_RUN_PREFIX and EOA_HARNESS_ROOT; this script sets none of them. The caller copies the
+# benchmark out of EOA_HARNESS_ROOT/experiments/bench/<prefix>/: bench.csv, times.csv,
+# method.json and versions.json. bench.csv is written last, so a directory without one is no
+# result. The benchmark ends with 0; 1 when the measurement failed; 2 when it could not be
+# carried out; 70 on an error of its own (bench.yml runs this form).
 #
 # Environment: EOA_ALLINONE_DIR (default /tmp/eoa-allinone, must not exist yet when the role
 # starts Postgres), EOA_ALLINONE_PGPORT (default 5432), EOA_PAYMENTS_PORT and EOA_EMAIL_PORT
