@@ -380,14 +380,26 @@ def test_ac11_a_read_back_reply_that_cannot_be_parsed_is_raised_and_the_intent_s
     body, raised = MALFORMED[reply]
     case = Reconciled(switches, dedup=switches.server_dedup)
     answered = case.charge
+    left: list[Exception] = []
     # The same step and store, with the read-back of the real client: its parsing fails.
     with RepliesWith(body) as client:
+
+        def read_back(run_id: str, key: str) -> list[Effect]:
+            """The client's read-back, which notes the error it ends by: made in the client."""
+            try:
+                return client.read_back(run_id, key)
+            except Exception as error:
+                left.append(error)
+                raise
+
         effectful = Effectful(switches, case.store, after_intent=case.hooked.append)
-        case.charge = effectful(CHARGE_EFFECT, client.read_back)(case.service.call)
+        case.charge = effectful(CHARGE_EFFECT, read_back)(case.service.call)
         with pytest.raises(raised) as caught:
             case.run()
-    # The parsing's own error, not one the decorator made of it.
-    assert type(caught.value) is raised, repr(caught.value)
+    # The parsing's own error, of the type its parsing ends by: read-back was asked once, and
+    # what left the call is the very error that left the client, not one made of it.
+    assert [type(error) for error in left] == [raised], left
+    assert caught.value is left[0], repr(caught.value)
     # No send after a reply that says nothing, under `both` either, and no transition.
     assert case.service.keys == [], "a call was made"
     assert case.service.ledger.effects(RUN) == []
