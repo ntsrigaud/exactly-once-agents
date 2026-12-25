@@ -262,6 +262,88 @@ def test_ac2_twenty_concurrent_calls_of_one_key_write_one_row(dsn: str, name: st
     assert time.monotonic() - started < ROUNDS_BUDGET_S
 
 
+def waiting_backends(
+    watch: psycopg.Connection[tuple[Any, ...]], name: str, key: str
+) -> tuple[int, int]:
+    """The backends that wait now: for the ledger table of `name`, and for the lock of `key`.
+
+    Read from `pg_locks`, the lock view: a lock asked for and not granted. An advisory lock
+    taken with one `bigint` shows that id's high half in `classid`, its low half in `objid`,
+    and `objsubid` 1.
+    """
+    on_table = watch.execute(
+        "SELECT count(DISTINCT pid) FROM pg_locks WHERE locktype = 'relation' AND NOT granted"
+        " AND relation = %s::regclass",
+        (contract.LEDGER_TABLES[name],),
+    ).fetchone()
+    on_key = watch.execute(
+        "SELECT count(DISTINCT pid) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+        " AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = %s::bigint",
+        (adr_lock_id(name, key),),
+    ).fetchone()
+    assert on_table is not None and on_key is not None
+    return on_table[0], on_key[0]
+
+
+@pytest.mark.parametrize("name", ["payments", "email"])
+def test_ac2_while_one_call_of_a_key_is_inside_every_other_one_waits_for_its_lock(
+    dsn: str, name: str
+) -> None:
+    """That the calls of one key wait on its lock, shown by the lock view and not by a clock.
+
+    The rounds of the test above leave no record of a wait: a call waits there for the few
+    milliseconds the one before it takes, and nothing keeps that. Here the test's own session
+    holds `LOCK TABLE <ledger> IN SHARE MODE`, which holds the `INSERT` of the one call that
+    is inside the key's transaction for as long as the test needs. `pg_locks` then shows that
+    one backend waiting for the table and each of the 19 other calls waiting for the key's
+    advisory lock. The test releases the table once it has read exactly that, and every call
+    is then answered with the one stored reply.
+
+    No sleep stands for the wait and no threshold of the test bounds it: the loop ends when
+    the view shows the 20 backends, or when every call was answered without it, which the
+    service's own bound (`DEDUP_WAIT_S`) brings about and which fails the test.
+    """
+    run, key = new_run(), new_key()
+    url = contract.service_url(name, os.environ)
+    clients = [http(url) for _ in range(CALLS)]
+    hold = sql.SQL("LOCK TABLE {} IN SHARE MODE").format(
+        sql.Identifier(contract.LEDGER_TABLES[name])
+    )
+    wanted = (1, CALLS - 1)
+    seen = (0, 0)
+    try:
+        set_variants(clients[0], run, Variants(dedup="on"))
+        for service in clients:
+            # Open the connection now, so that the calls leave together.
+            assert service.get(contract.HEALTH_PATH).status_code == 200
+        with (
+            psycopg.connect(dsn) as holder,
+            psycopg.connect(dsn, autocommit=True) as watch,
+            ThreadPoolExecutor(max_workers=CALLS) as pool,
+        ):
+            holder.execute(hold)
+            try:
+                calls = [pool.submit(post, service, run, key, ARGS[name]) for service in clients]
+                while seen != wanted and not all(call.done() for call in calls):
+                    seen = waiting_backends(watch, name, key)
+                    time.sleep(0.01)
+            finally:
+                # Released whatever was seen: no later test may find the ledger locked.
+                holder.rollback()
+            replies = [call.result(TIMEOUT_S) for call in calls]
+    finally:
+        for service in clients:
+            service.close()
+    # One call held the key's lock and waited for the table; the 19 others waited for the key.
+    assert seen == wanted, f"(waiting for the table, waiting for the key's lock) was {seen}"
+    assert [reply.status_code for reply in replies] == [200] * CALLS
+    assert len({reply.content for reply in replies}) == 1
+    stored = dedup_rows(dsn, name, key)
+    assert len(stored) == 1
+    assert stored[0].reply.encode("utf-8") == replies[0].content
+    assert [row.idempotency_key for row in ledger_rows(dsn, name, run)] == [key]
+
+
 # --- AC3: the bound of a waiting duplicate ----------------------------------------------------
 
 
@@ -609,7 +691,9 @@ def test_ac10_a_lock_wait_that_is_not_the_key_s_is_a_500_not_a_409(dsn: str, loc
             finally:
                 holder.rollback()
         assert failed.status_code == 500, failed.text
-        assert waited < TIMEOUT_S
+        # The 500 is the bound of `lock_timeout` on the table, not an error that came at once:
+        # the call waited the bound out, and answered inside the client's timeout.
+        assert dedup.DEDUP_WAIT_S <= waited < TIMEOUT_S, waited
         assert ledger_rows(dsn, "payments", run) == []
         assert dedup_rows(dsn, "payments", key) == []
         again = post(service, run, key, ARGS["payments"])
