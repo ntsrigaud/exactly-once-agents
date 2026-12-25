@@ -229,6 +229,7 @@ SERVING_HOST = """
 import json, os, sys, types
 postgres = types.ModuleType("eoa.runtime.postgres")
 postgres.setup = lambda dsn: None
+postgres.ensure_intent_table = lambda dsn: None
 sys.modules["eoa.runtime.postgres"] = postgres
 from eoa.runtime import agent_host
 def hang(config, attempt):
@@ -625,6 +626,7 @@ def serving(
     calls: list[str] = []
     postgres = types.ModuleType("eoa.runtime.postgres")
     postgres.setup = lambda dsn: None
+    postgres.ensure_intent_table = lambda dsn: None
     monkeypatch.setitem(sys.modules, "eoa.runtime.postgres", postgres)
     monkeypatch.setattr(agent_host, "make_server", lambda *args: StandInServer(calls))
     monkeypatch.setattr(agent_host.signal, "signal", lambda signum, handler: None)
@@ -647,6 +649,37 @@ def test_serve_stops_its_agent_then_closes_its_server_and_exits_0(
         agent_host.serve(env)
     assert caught.value.code == 0
     assert calls == ["stop", "server_close"]
+
+
+def test_serve_creates_the_intent_table_beside_the_checkpointer_s_before_it_serves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ticket 4.3, AC9: the table exists before any run is served, so before any worker.
+
+    Created by the agent host at its start, once, where the checkpointer's schema is: the
+    server, through which every run and so every worker comes, is made only after both.
+    """
+    calls, env = serving(tmp_path, monkeypatch, None)
+    postgres = sys.modules["eoa.runtime.postgres"]
+    monkeypatch.setattr(postgres, "setup", lambda dsn: calls.append(f"setup {dsn}"))
+    monkeypatch.setattr(
+        postgres, "ensure_intent_table", lambda dsn: calls.append(f"intent table {dsn}")
+    )
+
+    def make_server(*args: Any) -> StandInServer:
+        calls.append("server")
+        return StandInServer(calls)
+
+    monkeypatch.setattr(agent_host, "make_server", make_server)
+    with pytest.raises(SystemExit):
+        agent_host.serve(env)
+    assert calls == [
+        "setup postgresql://stubbed",
+        "intent table postgresql://stubbed",
+        "server",
+        "stop",
+        "server_close",
+    ]
 
 
 def test_serve_closes_its_server_when_the_stop_of_its_agent_raises(
