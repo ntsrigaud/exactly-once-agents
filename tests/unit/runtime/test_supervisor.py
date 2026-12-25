@@ -11,6 +11,7 @@ import json
 import sys
 import threading
 import time
+import types
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -19,7 +20,6 @@ from typing import Any
 import pytest
 
 from eoa.runtime import launch, supervisor
-from eoa.runtime.worker import resume_input, resume_mode
 from eoa.services.contract import EVENT_FIELDS, EVENTS, RunConfig
 
 Env = Callable[[str], dict[str, str]]
@@ -32,8 +32,14 @@ def config(durability: str = "async", fault: str = "T4") -> RunConfig:
 def supervise(
     tmp_path: Path, run: RunConfig, fake_worker: Any, env: dict[str, str], **kwargs: Any
 ) -> tuple[supervisor.Outcome, list[dict[str, Any]]]:
+    """`supervisor.supervise` with the fake worker; the thread holds a checkpoint unless told.
+
+    The fake worker runs no graph and saves nothing, so what the thread holds at a restart is
+    the test's to say (`holds_checkpoint`), as Postgres says it to the agent host's supervisor.
+    """
     path = tmp_path / "events.jsonl"
     events = supervisor.Events(path, run.run_id)
+    kwargs.setdefault("holds_checkpoint", lambda run_id: True)
     outcome = supervisor.supervise(
         run, events, tmp_path / "workers", env, argv=fake_worker, **kwargs
     )
@@ -52,15 +58,28 @@ def test_a_worker_that_completes_is_one_start_and_no_restart(
     assert names(events) == ["run_start", "worker_start", "run_complete"]
 
 
-@pytest.mark.parametrize(
-    ("durability", "resume"),
-    [("exit", "resubmit"), ("async", "invoke_none"), ("sync", "invoke_none")],
-)
-def test_a_killed_worker_is_restarted_and_resumes_the_thread(
-    tmp_path: Path, fake_worker: Any, plan_env: Env, durability: str, resume: str
+@pytest.mark.parametrize("durability", ["exit", "async", "sync"])
+@pytest.mark.parametrize(("held", "resume"), [(True, "invoke_none"), (False, "resubmit")])
+def test_a_killed_worker_is_restarted_and_its_events_say_how_it_enters_the_thread(
+    tmp_path: Path, fake_worker: Any, plan_env: Env, durability: str, held: bool, resume: str
 ) -> None:
-    """AC2: under `async` and `sync` with `invoke(None, config)`; under `exit` by re-submitting."""
-    outcome, events = supervise(tmp_path, config(durability), fake_worker, plan_env("kill,ok"))
+    """Ticket 4.3, AC13: `resume` is the worker's re-submission rule, not the durability.
+
+    With `invoke(None, config)` when the thread holds a checkpoint, by re-submitting the input
+    when it holds none (ADR 0007, Section 3). The supervisor asks what the thread holds once
+    per restart, after the dead worker is reaped, and both events of the restart say it.
+    """
+    asked: list[tuple[str, list[str]]] = []
+    path = tmp_path / "events.jsonl"
+
+    def holds_checkpoint(run_id: str) -> bool:
+        asked.append((run_id, names(supervisor.read_events(path))))
+        return held
+
+    run = config(durability)
+    outcome, events = supervise(
+        tmp_path, run, fake_worker, plan_env("kill,ok"), holds_checkpoint=holds_checkpoint
+    )
     assert (outcome.status, outcome.restarts) == ("run_complete", 1)
     assert names(events) == [
         "run_start",
@@ -74,24 +93,70 @@ def test_a_killed_worker_is_restarted_and_resumes_the_thread(
     assert crash["signal"] == "SIGKILL"
     assert (crash["point"], crash["node"], crash["occurrence"]) == ("T4", "charge", 1)
     assert (events[3]["attempt"], events[3]["resume"]) == (1, resume)
-    assert [event["attempt"] for event in events if event["event"] == "worker_start"] == [0, 1]
+    starts = [event for event in events if event["event"] == "worker_start"]
+    assert [(event["attempt"], event["resume"]) for event in starts] == [(0, "start"), (1, resume)]
+    # Asked once, for this run, once the crash of attempt 0 was recorded and before the restart.
+    assert asked == [(run.run_id, ["run_start", "worker_start", "crash"])]
 
 
-@pytest.mark.parametrize(
-    ("durability", "resumed"), [("exit", True), ("async", False), ("sync", False)]
-)
-def test_the_restarted_worker_passes_none_or_the_original_input(
-    durability: str, resumed: bool
+def test_each_restart_asks_what_the_thread_holds_then(
+    tmp_path: Path, fake_worker: Any, plan_env: Env
 ) -> None:
-    run = config(durability)
-    assert resume_mode(run, 0) == "start"
-    assert resume_input(run, 0) == {
-        "run_id": run.run_id,
-        "amount_cents": 1250,
-        "email": "customer@example.test",
-    }
-    assert (resume_input(run, 1) == resume_input(run, 0)) is resumed
-    assert (resume_input(run, 2) is None) is not resumed
+    """Ticket 4.3, AC13: an empty thread, then one that holds a checkpoint, in one run."""
+    answers = iter([False, True])
+    outcome, events = supervise(
+        tmp_path,
+        config(),
+        fake_worker,
+        plan_env("kill,fail,ok"),
+        holds_checkpoint=lambda run_id: next(answers),
+    )
+    assert (outcome.status, outcome.restarts) == ("run_complete", 2)
+    assert [
+        (event["event"], event["attempt"], event["resume"])
+        for event in events
+        if event["event"] in ("worker_start", "restart")
+    ] == [
+        ("worker_start", 0, "start"),
+        ("restart", 1, "resubmit"),
+        ("worker_start", 1, "resubmit"),
+        ("restart", 2, "invoke_none"),
+        ("worker_start", 2, "invoke_none"),
+    ]
+
+
+def test_a_run_without_a_restart_never_asks_what_the_thread_holds(
+    tmp_path: Path, fake_worker: Any, plan_env: Env
+) -> None:
+    def holds_checkpoint(run_id: str) -> bool:
+        raise AssertionError("attempt 0 submits the input: nothing is asked")
+
+    outcome, events = supervise(
+        tmp_path, config(), fake_worker, plan_env("ok"), holds_checkpoint=holds_checkpoint
+    )
+    assert (outcome.status, events[1]["resume"]) == ("run_complete", "start")
+
+
+def test_the_default_probe_asks_the_checkpointer_of_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ticket 4.3, AC13: without a probe, the supervisor asks Postgres as the worker will.
+
+    psycopg needs libpq, which the unit tier lacks, so the runtime's Postgres module is a
+    stub here; `tests/integration/test_crashpoints.py` asks the real one.
+    """
+    asked: list[tuple[str, str]] = []
+    postgres = types.ModuleType("eoa.runtime.postgres")
+    postgres.thread_holds_checkpoint = (
+        lambda dsn, run_id: asked.append((dsn, run_id)) or run_id == "held"
+    )
+    monkeypatch.setitem(sys.modules, "eoa.runtime.postgres", postgres)
+    probe = supervisor.checkpoint_probe({"EOA_PG_DSN": "postgresql://stubbed"})
+    assert asked == [], "the probe asked before any restart"
+    assert (probe("held"), probe("empty")) == (True, False)
+    assert asked == [("postgresql://stubbed", "held"), ("postgresql://stubbed", "empty")]
+    with pytest.raises(RuntimeError, match="EOA_PG_DSN"):
+        supervisor.checkpoint_probe({})("held")
 
 
 def test_the_supervisor_restarts_at_most_three_times(
