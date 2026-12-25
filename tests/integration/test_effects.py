@@ -384,8 +384,6 @@ def failing_payments() -> Iterator[FailingPayments]:
 def test_ac12_under_exit_a_run_whose_charge_failed_once_resumes_at_charge_with_the_same_key(
     dsn: str, failing_payments: FailingPayments
 ) -> None:
-    from eoa.runtime.postgres import thread_holds_checkpoint
-
     config = new_config("server", "exit")
     charge_key, notify_key = keys_of(config.run_id)
     # Attempt 0: `plan` runs, `charge` sends its call, and the call ends by an HTTP 500.
@@ -397,7 +395,8 @@ def test_ac12_under_exit_a_run_whose_charge_failed_once_resumes_at_charge_with_t
     # Under `exit` an error exit saves the checkpoint the failed step starts from (ADR 0007,
     # Section 3): the thread is not empty, as it is after a SIGKILL.
     assert checkpoint_steps(dsn, config.run_id) == [1]
-    assert thread_holds_checkpoint(dsn, config.run_id)
+    # Asked as the supervisor asks it: its own probe, on its bounded connection.
+    assert supervisor.checkpoint_probe({DSN_ENV: dsn})(config.run_id)
     # Attempt 1, on the real service: the rule resumes the thread instead of submitting the
     # input again.
     resumed = run_worker(config, 1)
@@ -481,3 +480,113 @@ def test_ac13_for_an_empty_thread_under_async_the_events_and_the_worker_say_resu
     assert (last["attempt"], last["resume"], last["done"]) == (1, "resubmit", True), last
     charges, sends = ledgers(dsn, config.run_id)
     assert (len(charges), len(sends)) == (1, 1)
+
+
+# --- the probe's bounds, and a probe that fails (the review of PR #148) -----------------------
+
+
+def probe_conninfo(dsn: str, statement_timeout_s: float) -> str:
+    from eoa.runtime.postgres import bounded_conninfo
+
+    return bounded_conninfo(
+        dsn,
+        connect_timeout_s=supervisor.PROBE_CONNECT_TIMEOUT_S,
+        statement_timeout_s=statement_timeout_s,
+    )
+
+
+def test_the_probe_s_connection_carries_its_two_bounds_and_the_server_keeps_one(dsn: str) -> None:
+    from eoa.runtime.postgres import open_saver
+
+    with open_saver(probe_conninfo(dsn, supervisor.PROBE_STATEMENT_TIMEOUT_S)) as saver:
+        asked = saver.conn.info.get_parameters()
+        assert asked["connect_timeout"] == str(supervisor.PROBE_CONNECT_TIMEOUT_S) == "5"
+        shown = saver.conn.execute("SHOW statement_timeout").fetchone()
+        assert shown == {"statement_timeout": "10s"}
+    # The worker's own connection is as it was: no bound of the probe reaches it.
+    with open_saver(dsn) as saver:
+        assert "connect_timeout" not in saver.conn.info.get_parameters()
+        assert saver.conn.execute("SHOW statement_timeout").fetchone() == {"statement_timeout": "0"}
+
+
+def test_a_statement_past_the_probe_s_bound_is_ended_by_the_server(dsn: str) -> None:
+    from eoa.runtime.postgres import open_saver
+
+    with (
+        open_saver(probe_conninfo(dsn, 0.2)) as saver,
+        pytest.raises(psycopg.errors.QueryCanceled, match="statement timeout"),
+    ):
+        saver.conn.execute("SELECT pg_sleep(5)")
+    assert issubclass(psycopg.errors.QueryCanceled, psycopg.OperationalError)
+
+
+def away(dsn: str) -> str:
+    """The address of a Postgres that is not there: a port of this host nothing listens on."""
+    return make_conninfo(dsn, host="127.0.0.1", port="1")
+
+
+def test_a_probe_that_cannot_reach_postgres_writes_resume_null_and_the_worker_decides(
+    dsn: str, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """The supervisor's Postgres is away at the restart; the worker's is there.
+
+    The run is not failed by the probe: its events carry `resume` `null`, the worker reads the
+    thread itself, and its last line says what it did.
+    """
+    config = new_config("none", "async")
+
+    def argv(run: RunConfig, attempt: int) -> list[str]:
+        if attempt == 0:  # ends by an error before it reaches the thread: nothing is saved
+            return [sys.executable, "-c", "import sys; sys.exit(3)"]
+        return ["env", f"{DSN_ENV}={dsn}", *supervisor.worker_argv(run, attempt)]
+
+    events = supervisor.Events(tmp_path / "events.jsonl", config.run_id)
+    outcome = supervisor.supervise(
+        config,
+        events,
+        tmp_path / "logs",
+        worker_env(**{DSN_ENV: away(dsn)}),
+        argv=argv,
+        timeout_s=WORKER_TIMEOUT_S,
+    )
+    assert outcome.to_json() == {"run_id": config.run_id, "status": "run_complete", "restarts": 1}
+    assert resume_fields(supervisor.read_events(events.path)) == [
+        ("worker_start", 0, "start"),
+        ("restart", 1, None),
+        ("worker_start", 1, None),
+    ]
+    last = last_json((tmp_path / "logs" / f"{config.run_id}-1.log").read_text(encoding="utf-8"))
+    assert (last["attempt"], last["resume"], last["done"]) == (1, "resubmit", True), last
+    err = capfd.readouterr().err
+    assert f"supervisor: run {config.run_id}: " in err and "OperationalError" in err, err
+    charges, sends = ledgers(dsn, config.run_id)
+    assert (len(charges), len(sends)) == (1, 1)
+
+
+def test_with_postgres_away_for_good_the_run_ends_run_failed_at_the_restart_limit(
+    dsn: str, tmp_path: Path
+) -> None:
+    """Neither the probe nor a worker reaches Postgres: the run ends as it did in v0.1.0.
+
+    Each worker exits by the error of its own connect and is restarted, to the limit; the run
+    has its end event and `supervise` returns its outcome.
+    """
+    config = new_config("none", "async")
+    events = supervisor.Events(tmp_path / "events.jsonl", config.run_id)
+    outcome = supervisor.supervise(
+        config,
+        events,
+        tmp_path / "logs",
+        worker_env(**{DSN_ENV: away(dsn)}),
+        timeout_s=WORKER_TIMEOUT_S,
+    )
+    assert outcome.to_json() == {"run_id": config.run_id, "status": "run_failed", "restarts": 3}
+    written = supervisor.read_events(events.path)
+    assert resume_fields(written) == [
+        ("worker_start", 0, "start"),
+        *[(name, attempt, None) for attempt in (1, 2, 3) for name in ("restart", "worker_start")],
+    ]
+    crashes = [event for event in written if event["event"] == "crash"]
+    assert len(crashes) == 4 and all(crash["signal"] is None for crash in crashes), crashes
+    assert (written[-1]["event"], written[-1]["reason"]) == ("run_failed", "restart limit")
+    assert ledgers(dsn, config.run_id) == ([], [])
