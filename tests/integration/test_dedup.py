@@ -637,6 +637,53 @@ def test_the_local_service_deduplicates_as_the_stack_does(dsn: str, local: Local
     assert local.points == []
 
 
+def test_the_server_closes_the_connection_after_the_500_of_an_uncaught_error(
+    dsn: str, local: Local, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """What the server does with a connection once it answered an uncaught error (#160 AC1).
+
+    Read from a plain socket, so that no client's pool stands between the test and the
+    connection. The 500 of an uncaught error does not say `Connection: close`, and the server
+    then closes the connection: the read after the reply's last byte ends the stream. Nothing
+    is raced: the read waits for the close. A refusal the endpoint raises itself, the 400 of a
+    missing key, leaves the connection open, and the next request on it is answered.
+
+    It stands before the other tests of a 500 so that its 500 is the first uncaught error the
+    local service logs in this process: the time it prints, from the reply's last byte to the
+    close, is then that of a first log, which is the one the failed job of #160 met.
+    """
+    run = new_run()
+    with http(local.url) as service:
+        set_variants(service, run, Variants(dedup="on"))
+    address = local.socket.getsockname()
+    with socket.create_connection(address, timeout=TIMEOUT_S) as conn:
+        for _ in range(2):
+            conn.sendall(effects_request(run, None, ARGS["payments"]))
+            status, headers = read_reply(conn)
+            assert status == 400, "a refusal of the endpoint: the connection stays open"
+            assert headers.get("connection", "").lower() != "close"
+    with socket.create_connection(address, timeout=TIMEOUT_S) as conn:
+        local.points.append("between")
+        conn.sendall(effects_request(run, new_key(), ARGS["payments"]))
+        status, headers = read_reply(conn)
+        assert status == 500
+        assert local.points == []
+        # The reply does not announce the close: a client keeps the connection for its next
+        # request.
+        assert headers.get("connection", "").lower() != "close"
+        # The server closes it all the same: the stream ends, within the socket's timeout.
+        replied = time.monotonic()
+        assert conn.recv(1) == b""
+        closed = time.monotonic()
+    assert ledger_rows(dsn, "payments", run) == []
+    # The record the PR carries: how long after the reply's last byte the close came.
+    with capsys.disabled():
+        print(
+            f"\nafter the first 500, the close came {(closed - replied) * 1000:.2f} ms"
+            " after the reply"
+        )
+
+
 @pytest.mark.parametrize("point", ["between", "commit"])
 def test_ac7_ac10_a_failed_transaction_is_a_500_that_leaves_neither_row(
     dsn: str, local: Local, point: str
@@ -769,51 +816,12 @@ class HeldLog(logging.Handler):
     def __init__(self) -> None:
         super().__init__(level=logging.ERROR)
         self.reached = threading.Event()
-        self.release = threading.Event()
+        # Not `release`: that name is the handler's own method, which `handle` calls.
+        self.let_go = threading.Event()
 
     def emit(self, record: logging.LogRecord) -> None:
         self.reached.set()
-        self.release.wait(TIMEOUT_S)
-
-
-def test_the_server_closes_the_connection_after_the_500_of_an_uncaught_error(
-    dsn: str, local: Local, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """What the server does with a connection once it answered an uncaught error (#160 AC1).
-
-    Read from a plain socket, so that no client's pool stands between the test and the
-    connection. The 500 of an uncaught error does not say `Connection: close`, and the server
-    then closes the connection: the read after the reply's last byte ends the stream. Nothing
-    is raced: the read waits for the close. A refusal the endpoint raises itself, the 400 of a
-    missing key, leaves the connection open, and the next request on it is answered.
-    """
-    run = new_run()
-    with http(local.url) as service:
-        set_variants(service, run, Variants(dedup="on"))
-    address = local.socket.getsockname()
-    with socket.create_connection(address, timeout=TIMEOUT_S) as conn:
-        for _ in range(2):
-            conn.sendall(effects_request(run, None, ARGS["payments"]))
-            status, headers = read_reply(conn)
-            assert status == 400, "a refusal of the endpoint: the connection stays open"
-            assert headers.get("connection", "").lower() != "close"
-    with socket.create_connection(address, timeout=TIMEOUT_S) as conn:
-        local.points.append("between")
-        conn.sendall(effects_request(run, new_key(), ARGS["payments"]))
-        status, headers = read_reply(conn)
-        assert status == 500
-        assert local.points == []
-        # The reply does not announce the close: a client keeps the connection for its next
-        # request.
-        assert headers.get("connection", "").lower() != "close"
-        # The server closes it all the same: the stream ends, within the socket's timeout.
-        replied = time.monotonic()
-        assert conn.recv(1) == b""
-        closed = time.monotonic()
-    assert ledger_rows(dsn, "payments", run) == []
-    # The record the PR carries: how long after the reply's last byte the close came.
-    with capsys.disabled():
-        print(f"\nafter a 500, the close came {(closed - replied) * 1000:.2f} ms after the reply")
+        self.let_go.wait(TIMEOUT_S)
 
 
 def test_a_request_sent_between_a_500_and_the_server_s_close_is_reset_and_not_performed(
@@ -843,11 +851,11 @@ def test_a_request_sent_between_a_500_and_the_server_s_close_is_reset_and_not_pe
             sent = pool.submit(post, service, run, key, ARGS["payments"])
             time.sleep(0.5)
             assert not sent.done(), "the server, held in its log, neither reads nor closes"
-            held.release.set()
+            held.let_go.set()
             with pytest.raises(httpx.TransportError) as caught:
                 sent.result(TIMEOUT_S)
     finally:
-        held.release.set()
+        held.let_go.set()
         log.removeHandler(held)
     # The record the PR carries: the error as the client raised it.
     with capsys.disabled():
