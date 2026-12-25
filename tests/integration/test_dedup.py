@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import os
 import socket
 import threading
@@ -78,6 +79,8 @@ ROUNDS_BUDGET_S = 60.0
 # What an answer that waits for nothing may take.
 PROMPT_S = 2.0
 START_TIMEOUT_S = 10.0
+# #160: how often "a 500, then a request on the same client" is repeated.
+REPEATS = 200
 
 
 @pytest.fixture(scope="module")
@@ -712,6 +715,113 @@ def test_ac10_a_connection_that_cannot_be_opened_is_a_500(dsn: str) -> None:
             headers={contract.IDEMPOTENCY_HEADER: new_key()},
         )
     assert reply.status_code == 500, reply.text
+
+
+# --- The connection after a 500 (#160) ----------------------------------------------------------
+
+
+def effects_request(run: str, key: str | None, args: Mapping[str, Any]) -> bytes:
+    """The bytes of one `POST /effects` on a kept-alive HTTP/1.1 connection."""
+    body = json.dumps({"run_id": run, "args": dict(args)}).encode("utf-8")
+    head = [
+        f"POST {contract.EFFECTS_PATH} HTTP/1.1",
+        "Host: 127.0.0.1",
+        "Content-Type: application/json",
+        f"Content-Length: {len(body)}",
+    ]
+    if key is not None:
+        head.append(f"{contract.IDEMPOTENCY_HEADER}: {key}")
+    return ("\r\n".join(head) + "\r\n\r\n").encode("ascii") + body
+
+
+def read_reply(conn: socket.socket) -> tuple[int, dict[str, str]]:
+    """The status and the headers of one reply, read to the last byte of its body and no further."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = conn.recv(65536)
+        assert chunk, f"the connection ended inside the reply's head: {data!r}"
+        data += chunk
+    head, _, body = data.partition(b"\r\n\r\n")
+    status_line, *lines = head.decode("latin-1").split("\r\n")
+    headers = {
+        name.strip().lower(): value.strip()
+        for name, _, value in (line.partition(":") for line in lines)
+    }
+    length = int(headers["content-length"])
+    while len(body) < length:
+        chunk = conn.recv(65536)
+        assert chunk, f"the connection ended inside the reply's body: {body!r}"
+        body += chunk
+    assert len(body) == length, f"bytes after the reply's body: {body!r}"
+    return int(status_line.split()[1]), headers
+
+
+def test_the_server_closes_the_connection_after_the_500_of_an_uncaught_error(
+    dsn: str, local: Local
+) -> None:
+    """What the server does with a connection once it answered an uncaught error (#160 AC1).
+
+    Read from a plain socket, so that no client's pool stands between the test and the
+    connection. The 500 of an uncaught error does not say `Connection: close`, and the server
+    then closes the connection: the read after the reply's last byte ends the stream. Nothing
+    is raced: the read waits for the close. A refusal the endpoint raises itself, the 400 of a
+    missing key, leaves the connection open, and the next request on it is answered.
+    """
+    run = new_run()
+    with http(local.url) as service:
+        set_variants(service, run, Variants(dedup="on"))
+    address = local.socket.getsockname()
+    with socket.create_connection(address, timeout=TIMEOUT_S) as conn:
+        for _ in range(2):
+            conn.sendall(effects_request(run, None, ARGS["payments"]))
+            status, headers = read_reply(conn)
+            assert status == 400, "a refusal of the endpoint: the connection stays open"
+            assert headers.get("connection", "").lower() != "close"
+    with socket.create_connection(address, timeout=TIMEOUT_S) as conn:
+        local.points.append("between")
+        conn.sendall(effects_request(run, new_key(), ARGS["payments"]))
+        status, headers = read_reply(conn)
+        assert status == 500
+        assert local.points == []
+        # The reply does not announce the close: a client keeps the connection for its next
+        # request.
+        assert headers.get("connection", "").lower() != "close"
+        # The server closes it all the same: the stream ends, within the socket's timeout.
+        assert conn.recv(1) == b""
+    assert ledger_rows(dsn, "payments", run) == []
+
+
+def test_a_request_after_a_500_on_the_same_client_is_answered_every_time(
+    dsn: str, local: Local, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The sequence that failed once in CI, repeated: a 500, then a request on the same client."""
+    run = new_run()
+    reset_keys: list[str] = []
+    errors: set[str] = set()
+    with http(local.url) as service:
+        set_variants(service, run, Variants(dedup="on"))
+        for _ in range(REPEATS):
+            local.points.append("between")
+            failed = post(service, run, new_key(), ARGS["payments"])
+            assert failed.status_code == 500, failed.text
+            assert local.points == []
+            key = new_key()
+            try:
+                again = post(service, run, key, ARGS["payments"])
+            except httpx.TransportError as error:
+                reset_keys.append(key)
+                errors.add(repr(error))
+                continue
+            assert again.status_code == 200, again.text
+    recorded = {row.idempotency_key for row in ledger_rows(dsn, "payments", run)}
+    performed = [key for key in reset_keys if key in recorded]
+    # The record the PR carries: printed whatever the outcome.
+    with capsys.disabled():
+        print(
+            f"\nafter a 500, same client: {len(reset_keys)} of {REPEATS} requests met a"
+            f" connection error, {len(performed)} of them were performed; errors: {sorted(errors)}"
+        )
+    assert reset_keys == [], sorted(errors)
 
 
 # --- AC11: the budget, from the constants the service runs with -------------------------------
