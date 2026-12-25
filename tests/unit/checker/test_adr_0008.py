@@ -32,7 +32,9 @@ def test_adr_0008_is_accepted_and_indexed() -> None:
     assert "\n**Status**: Accepted\n" in text
     index = (ADR_DIR / "README.md").read_text(encoding="utf-8")
     row = next(line for line in index.splitlines() if line.startswith("| 0008 | ["))
-    assert "| Accepted |" in row
+    # The row's one form (`tests/unit/test_adr_index.py`, which derives the whole cell from
+    # the header): this ADR has dated amendments, and the latest one closes the cell.
+    assert "| Accepted (amended 20" in row
     assert f"(./{sorted(ADR_DIR.glob('0008-*.md'))[0].name})" in row
 
 
