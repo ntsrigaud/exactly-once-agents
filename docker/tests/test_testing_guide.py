@@ -176,6 +176,81 @@ class BenchEntries(unittest.TestCase):
             with self.subTest(constant=constant):
                 self.assertIn(f"\n{constant}\n", source)
 
+    def test_the_guide_gives_the_order_of_the_blocks_as_the_benchmark_rotates_it(self):
+        # The benchmark's rule, read as text (see above): repetition r is the fix values
+        # rotated left by r, and what ran is written to method.json.
+        source = (ROOT / "src" / "eoa" / "harness" / "bench.py").read_text(encoding="utf-8")
+        self.assertIn("FIXES[(repetition + position) % len(FIXES)]", source)
+        self.assertIn('"order": ran,', source)
+        self.assertIn('"bench order: "', source)
+        fixes = ("none", "client", "server", "both")
+        (item,) = [
+            line
+            for line in section(self.guide, "The Benchmark").splitlines()
+            if line.startswith("- **The order.**")
+        ]
+        wanted = [
+            "repetition {} {}".format(r, ", ".join(f"`{fix}`" for fix in fixes[r:] + fixes[:r]))
+            for r in range(4)
+        ]
+        wanted += [
+            "interleaved by repetition",
+            "rotated left by r",
+            "repetition 4 as repetition 0",
+            "`none` is first twice and `both` is last twice",
+            "a multiple of four repetitions",
+            "deterministic",
+            "`method.json` (`order`",
+            "`bench order:`",
+            # What the order does not even out, said and not hidden.
+            "dedup table grows only under `server` and `both`",
+            "the intent log only under `client` and `both`",
+        ]
+        self.assertEqual(lacking(item, *wanted), [])
+
+    def test_the_guide_says_how_the_overhead_is_read_from_the_csv(self):
+        (item,) = [
+            line
+            for line in section(self.guide, "The Benchmark").splitlines()
+            if line.startswith("- **How H2 is read.**")
+        ]
+        wanted = (
+            "no overhead column",
+            "its `p50_ms` minus the `p50_ms` of `none` on the same architecture",
+            "a difference of two medians",
+            "1000 pooled calls",
+            "not a median of paired differences",
+            "The first timed call of each repetition is in the sample, 5 of the 1000",
+            "by at most 5 ranks",
+            "rank 990 of 1000",
+            "The `arch` column holds the machine name (`aarch64`, `x86_64`)",
+            "`arm64`, `amd64`",
+        )
+        self.assertEqual(lacking(item, *wanted), [])
+
+    def test_the_guide_says_what_is_inside_the_timed_interval_and_what_is_outside(self):
+        (item,) = [
+            line
+            for line in section(self.guide, "The Benchmark").splitlines()
+            if line.startswith("- **What is timed.**")
+        ]
+        wanted = (
+            "Inside the timed interval is the bound tool's call and nothing else",
+            "Outside it, under every fix value",
+            "the checkpoint writes",
+            "the `PUT` that sets the variants",
+            "the read of the ledger",
+        )
+        self.assertEqual(lacking(item, *wanted), [])
+        # The clock is read around the tool's call alone, in these three lines of the node.
+        source = (ROOT / "src" / "eoa" / "harness" / "bench.py").read_text(encoding="utf-8")
+        self.assertIn(
+            "        started = clock()\n"
+            '        tools.charge(state["run_id"], state["amount_cents"])\n'
+            "        times_ns.append(clock() - started)\n",
+            source,
+        )
+
     def test_the_guide_names_bench_yml_with_its_input_and_its_artifact(self):
         bench = yaml.safe_load((WORKFLOWS / "bench.yml").read_text(encoding="utf-8"))
         # PyYAML reads the key `on` as True.
