@@ -302,7 +302,9 @@ def test_adr_0005_is_accepted_and_indexed() -> None:
     assert "\n**Status**: Accepted\n" in adr_0005()
     index = (ADR_DIR / "README.md").read_text(encoding="utf-8")
     row = next(line for line in index.splitlines() if line.startswith("| 0005 | ["))
-    assert "| Accepted |" in row
+    # The row's one form (`tests/unit/test_adr_index.py`, which derives the whole cell from
+    # the header): ADR 0007 amends this ADR, and its latest dated amendment closes the cell.
+    assert "| Accepted (amended by 0007; amended " in row
 
 
 def test_service_url_fails_without_an_address() -> None:
