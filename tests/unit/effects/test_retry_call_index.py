@@ -56,6 +56,7 @@ class FailingService:
         self.failures = failures
         self.ledger = MemoryLedger(CHARGE_EFFECT)
         self.seen: list[Seen] = []
+        self.reads: list[str] = []
 
     def call(self, run_id: str, args: Mapping[str, Any], key: str) -> Effect:
         info = get_runtime().execution_info
@@ -65,10 +66,16 @@ class FailingService:
             raise httpx.ConnectError("connection refused")
         return self.ledger.record(run_id, args, key)
 
+    def read_back(self, run_id: str, key: str) -> list[Effect]:
+        """The run's rows of the key: what reconcile asks when read-back is on."""
+        self.reads.append(key)
+        return self.ledger.effects(run_id, key)
+
 
 def graph_with_tool_retry(service: FailingService, effectful: Effectful | None = None) -> Any:
     """`START -> charge -> END`, the node with W1's `TOOL_RETRY`, its call decorated."""
-    charge_call = (effectful or Effectful(KEYED))(CHARGE_EFFECT)(service.call)
+    decorate = (effectful or Effectful(KEYED))(CHARGE_EFFECT, service.read_back)
+    charge_call = decorate(service.call)
 
     def charge(state: State) -> State:
         return {"effect_id": charge_call(state["run_id"], ARGS)}
@@ -110,22 +117,36 @@ def test_ac1_with_a_store_the_retried_call_meets_the_intent_of_the_failed_call()
 
     With the intent log on, the failed send leaves its intent `intended`. The retry by
     `TOOL_RETRY` has index 0 again, so the same key, and meets that row; a count that went on
-    to 1 would write a second row and send a second call. What the decorator then does with
-    the row is reconcile, which is ticket 4.4's: until then it raises `UnknownOutcome` for
-    that key and makes no call.
+    to 1 would write a second row under another key. What the decorator then does with the
+    row is reconcile (ticket 4.4, #146; ADR 0007, Section 3), under the key of the failed
+    call: with read-back on it reads back by that key, finds no row, since the failed call
+    never reached the service, and sends the call with that key. With neither read-back nor
+    server dedup it raises `UnknownOutcome` for that key and makes no call.
     """
     run_id = "ac1-retry-store"
+    key = logical_step_key(run_id, 1, "charge", ("__pregel_pull", "charge"), 0)
+    thread = {"configurable": {"thread_id": run_id}}
     service = FailingService(failures=1)
     store = MemoryIntentStore()
     logged = Switches(intent_log=True, read_back=True, server_dedup=False)
     graph = graph_with_tool_retry(service, Effectful(logged, store))
+    final = graph.invoke({"run_id": run_id}, thread)
+    # One row, under the key of index 0: attempt 2 met it, read back by it and sent with it.
+    assert [(call.node_attempt, call.key) for call in service.seen] == [(1, key), (2, key)]
+    assert service.reads == [key]
+    (effect,) = service.ledger.effects(run_id)
+    assert (effect.idempotency_key, final["effect_id"]) == (key, effect.effect_id)
+    assert [(row.idempotency_key, row.state) for row in store.rows()] == [(key, "committed")]
+    # With neither path, attempt 2 meets the row all the same, and makes no call.
+    service = FailingService(failures=1)
+    store = MemoryIntentStore()
+    alone = Switches(intent_log=True, read_back=False, server_dedup=False)
+    graph = graph_with_tool_retry(service, Effectful(alone, store))
     with pytest.raises(UnknownOutcome) as caught:
-        graph.invoke({"run_id": run_id}, {"configurable": {"thread_id": run_id}})
-    key = logical_step_key(run_id, 1, "charge", ("__pregel_pull", "charge"), 0)
-    # One send, by attempt 1; one row, under the key of index 0; attempt 2 met it.
+        graph.invoke({"run_id": run_id}, thread)
     assert [(call.node_attempt, call.key) for call in service.seen] == [(1, key)]
     assert [(row.idempotency_key, row.state) for row in store.rows()] == [(key, "intended")]
-    assert caught.value.key == key
+    assert caught.value.key == key and service.reads == []
     assert service.ledger.effects(run_id) == []
 
 
