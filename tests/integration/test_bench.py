@@ -10,7 +10,9 @@ it its arguments, is pinned where it can be, in `docker/tests/test_allinone.py`.
 
 The module then reads what the role left: `bench.csv`, the raw times, `method.json` and
 `versions.json`, and, in Postgres, the ledger of every repetition, which holds as many charges
-as calls were timed, for each fix value, each under a key of its own. It prints the role's
+as calls were timed, for each fix value, each under a key of its own. The ledger's serial also
+shows that the blocks were made in the order `method.json` names, the fix values rotated by
+repetition, and that order is printed with each block's first and last id. It prints the role's
 output and `bench.csv`, so a CI log shows the times that were measured. No time is asserted
 beyond being positive: the counts here are far too small for a result.
 
@@ -23,6 +25,7 @@ from __future__ import annotations
 
 import csv
 import importlib.util
+import itertools
 import json
 import os
 import subprocess
@@ -51,6 +54,8 @@ REPETITIONS = 2
 # The role's own bound here: 40 calls take seconds, and a role that hangs fails the test.
 ROLE_TIMEOUT_S = 150
 # The placeholders of this test where the launcher set neither (`allinone it` in CI).
+# The fix values of each of the REPETITIONS repetitions, in the order their blocks are run.
+ORDER = [["none", "client", "server", "both"], ["client", "server", "both", "none"]]
 NO_COMMIT = "0" * 40
 NO_IMAGE = "sha256:" + "0" * 64
 
@@ -142,6 +147,10 @@ def test_the_role_ends_with_0_and_prints_a_line_per_fix_value(
     for line in lines[: len(FIXES)]:
         assert f": {CALLS * REPETITIONS} calls, p50 " in line
         assert line.endswith(f"({bench.METHOD})")
+    # The order the blocks were run in, after the rows: the fix values rotated by repetition.
+    assert lines[len(FIXES)] == "bench order: " + "; ".join(
+        f"r{repetition} {' '.join(fixes)}" for repetition, fixes in enumerate(ORDER)
+    )
     assert lines[-1].startswith(f"bench: {len(FIXES) * CALLS * REPETITIONS} calls made in ")
     assert lines[-1].endswith(f"each with its charge in the ledger: {made.directory}/bench.csv")
 
@@ -189,6 +198,29 @@ def test_the_method_file_names_the_percentile_and_the_counts(made: Made) -> None
     assert (method["calls"], method["repetitions"]) == (CALLS, REPETITIONS)
     assert (method["tool"], method["fixes"]) == ("payments.charge", list(FIXES))
     assert (method["durability"], method["fault"], method["unit"]) == ("sync", "none", "ms")
+    assert method["order"] == ORDER
+    assert method["order_definition"] == bench.ORDER_DEFINITION
+
+
+def test_the_ledger_shows_the_blocks_were_made_in_the_order_the_method_file_names(
+    made: Made, dsn: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A charge's `effect_id` is the payments ledger's serial, so it grows in the order the
+    # charges were made: the ids of a block lie wholly before those of the block after it.
+    order = read(made.directory / "method.json")["order"]
+    named = [(repetition, fix) for repetition, fixes in enumerate(order) for fix in fixes]
+    assert named == bench.schedule(REPETITIONS)
+    spans: dict[tuple[int, str], tuple[int, int]] = {}
+    for repetition, fix in named:
+        ids = [effect.effect_id for effect in read_ledger(dsn, made.run_id(fix, repetition))]
+        assert len(ids) == CALLS, (repetition, fix)
+        spans[repetition, fix] = (min(ids), max(ids))
+    with capsys.disabled():
+        print(f"\nbench order, as method.json names it: {order}")
+        print(f"bench blocks, by their first and last effect_id: {spans}")
+    assert sorted(named, key=lambda block: spans[block][0]) == named
+    for before, after in itertools.pairwise(named):
+        assert spans[before][1] < spans[after][0], (before, after)
 
 
 def test_versions_json_holds_the_fields_a_runs_has(made: Made) -> None:
