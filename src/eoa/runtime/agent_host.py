@@ -2,8 +2,9 @@
 
 `python -m eoa.runtime.agent_host` serves the HTTP API of `eoa.runtime.client` on
 `EOA_AGENT_HOST_HOST` (default 127.0.0.1) and `EOA_AGENT_HOST_PORT` (default `PORT`). It first
-creates the checkpointer's tables in the Postgres database `EOA_PG_DSN` names, once, so the
-workers never race to create them. Each run request runs in its own thread: the supervisor
+creates the checkpointer's tables and the intent table of the fix (ADR 0007) in the Postgres
+database `EOA_PG_DSN` names, once, so the workers never race to create them, and a second
+start changes nothing. Each run request runs in its own thread: the supervisor
 (`eoa.runtime.supervisor`) starts and restarts the run's workers as children of this process,
 and the reply goes out only once every one of them is reaped. At most `MAX_RUNS` runs (or
 `EOA_AGENT_HOST_RUNS`) run at once; a further request waits for a slot. A crash point kills only
@@ -234,9 +235,12 @@ def serve(env: Mapping[str, str], *, argv: supervisor.WorkerArgv = supervisor.wo
     if not dsn:
         raise SystemExit("agent-host: EOA_PG_DSN must name the checkpointer's Postgres database")
     # psycopg needs libpq: imported only to serve, so `health` and the unit tests run without it.
-    from eoa.runtime.postgres import setup
+    from eoa.runtime.postgres import ensure_intent_table, setup
 
     setup(dsn)
+    # The intent log of the fix (ADR 0007, Section 2), created the same way and in the same
+    # place: once, before any run is served, whatever the fix values of the runs to come.
+    ensure_intent_table(dsn)
     host = env.get("EOA_AGENT_HOST_HOST") or "127.0.0.1"
     state = Path(env.get("EOA_AGENT_HOST_DIR") or STATE_DIR)
     agent = AgentHost(
