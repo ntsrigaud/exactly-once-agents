@@ -147,8 +147,8 @@ def test_the_default_probe_asks_the_checkpointer_of_the_environment(
     """
     asked: list[tuple[str, str]] = []
     postgres = types.ModuleType("eoa.runtime.postgres")
-    postgres.thread_holds_checkpoint = (
-        lambda dsn, run_id: asked.append((dsn, run_id)) or run_id == "held"
+    postgres.thread_holds_checkpoint = lambda dsn, run_id: (
+        asked.append((dsn, run_id)) or run_id == "held"
     )
     monkeypatch.setitem(sys.modules, "eoa.runtime.postgres", postgres)
     probe = supervisor.checkpoint_probe({"EOA_PG_DSN": "postgresql://stubbed"})
