@@ -26,6 +26,7 @@ each super-step's checkpoint (`eoa.runtime.crashpoints`).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -37,10 +38,11 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import StreamMode
 
+from eoa.effects import AfterIntent, Effectful, IntentStore, Switches
 from eoa.model.scripted import ScriptedChatModel
 from eoa.runtime.crashpoints import CrashPoints, CrashPointSaver, Die, Placement, crash
 from eoa.services.client import ServiceClient
-from eoa.services.contract import WORKER_CRASH_POINTS, RunConfig, service_url
+from eoa.services.contract import FIXES, TOOLS, WORKER_CRASH_POINTS, RunConfig, service_url
 from eoa.workloads import w1
 
 # The run's input: what W1's scripted model charges and whom it emails.
@@ -135,7 +137,10 @@ def run(
 
 
 def http_tools(payments: ServiceClient, email: ServiceClient) -> w1.Tools:
-    """W1's tools bound to the payments and email services (ADR 0005, Section 2)."""
+    """W1's tools bound to the payments and email services (ADR 0005, Section 2).
+
+    The binding of v0.1.0, and of fix `none`: no key, no decorator.
+    """
 
     def charge(run_id: str, amount_cents: int) -> int:
         return payments.call(run_id, {"amount_cents": amount_cents}).effect_id
@@ -144,6 +149,64 @@ def http_tools(payments: ServiceClient, email: ServiceClient) -> w1.Tools:
         return email.call(run_id, {"to": to, "subject": subject, "body": body}).effect_id
 
     return w1.Tools(charge=charge, notify=notify)
+
+
+def switches_of(fix: str) -> Switches:
+    """What fix value `fix` turns on in the decorator (ADR 0007, Section 1, the table).
+
+    `none` has no switches: its tools are not decorated at all (`http_tools`).
+    """
+    if fix not in FIXES or fix == "none":
+        raise ValueError(f"fix {fix!r} is not one of {FIXES[1:]}: only they decorate the tools")
+    return Switches(
+        intent_log=fix in ("client", "both"),
+        read_back=fix in ("client", "both"),
+        server_dedup=fix in ("server", "both"),
+    )
+
+
+def keyed_tools(payments: ServiceClient, email: ServiceClient, effectful: Effectful) -> w1.Tools:
+    """W1's tools bound to the two services through the decorator: every call has its key.
+
+    The arguments are the mappings `http_tools` sends; the decorator adds the key, and the
+    intent when its log is on.
+    """
+    charge_call = effectful(TOOLS["payments"])(payments.call)
+    send_call = effectful(TOOLS["email"])(email.call)
+
+    def charge(run_id: str, amount_cents: int) -> int:
+        return charge_call(run_id, {"amount_cents": amount_cents})
+
+    def notify(run_id: str, to: str, subject: str, body: str) -> int:
+        return send_call(run_id, {"to": to, "subject": subject, "body": body})
+
+    return w1.Tools(charge=charge, notify=notify)
+
+
+def bind_tools(
+    config: RunConfig,
+    payments: ServiceClient,
+    email: ServiceClient,
+    intents: IntentStore | None = None,
+    *,
+    after_intent: AfterIntent | None = None,
+) -> w1.Tools:
+    """The tools of the run, bound as its fix value says (ADR 0007, Section 1).
+
+    With fix `none` they are exactly those of v0.1.0, and `intents` is not used. With `server`
+    every call carries its key and no intent is written. With `client` and `both` every call
+    also has its intent in `intents`, which is then required. `after_intent` is the test seam
+    of T1 (ADR 0007, Section 6), handed to the decorator: `main` gives none, so no run of the
+    matrix can die there.
+    """
+    if config.fix == "none":
+        return http_tools(payments, email)
+    switches = switches_of(config.fix)
+    if not switches.intent_log:
+        return keyed_tools(payments, email, Effectful(switches, after_intent=after_intent))
+    if intents is None:
+        raise ValueError(f"fix {config.fix!r} turns the intent log on: the tools need its store")
+    return keyed_tools(payments, email, Effectful(switches, intents, after_intent=after_intent))
 
 
 def main(argv: Sequence[str]) -> int:
@@ -163,14 +226,20 @@ def main(argv: Sequence[str]) -> int:
         print("worker: EOA_PG_DSN must name the checkpointer's Postgres database", file=sys.stderr)
         return 64
     # psycopg needs libpq: imported only to run, so the unit tests load this module without it.
-    from eoa.runtime.postgres import open_saver
+    from eoa.runtime.postgres import open_intents, open_saver
 
     with (
         ServiceClient(service_url("payments", env)) as payments,
         ServiceClient(service_url("email", env)) as email,
         open_saver(dsn) as saver,
+        contextlib.ExitStack() as opened,
     ):
-        done = run_attempt(config, attempt, saver, http_tools(payments, email))
+        # The intent table is reached only by a run whose fix value turns the log on: a `none`
+        # or `server` run neither reads nor writes it.
+        logged = config.fix != "none" and switches_of(config.fix).intent_log
+        intents = opened.enter_context(open_intents(dsn)) if logged else None
+        # No `after_intent`: the hook is a test's (ADR 0007, Section 6).
+        done = run_attempt(config, attempt, saver, bind_tools(config, payments, email, intents))
     final = done.state
     print(
         json.dumps(
