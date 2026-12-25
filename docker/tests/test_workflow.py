@@ -32,6 +32,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "eoa-ci.yml"
 MATRIX_WORKFLOW = ROOT / ".github" / "workflows" / "matrix.yml"
+BENCH_WORKFLOW = ROOT / ".github" / "workflows" / "bench.yml"
 
 RUNS_ON = re.compile(r"^\$\{\{ fromJSON\(vars(?:\.([A-Z0-9_]+)|\[matrix\.variable\])\) \}\}$")
 LINUX_CLASSES = {"BUILD_RUNS_ON", "AMD64_RUNS_ON"}
@@ -2246,10 +2247,11 @@ class MatrixCopyOut(CopyOutOfTheContainer, unittest.TestCase):
 
     def test_every_file_leaves_a_container_through_one_checked_copy(self):
         # One function, the same text wherever a step takes a file out of a working
-        # container, in both workflows: what the tests show of it in one step holds in all.
+        # container, in the three workflows (bench.yml since ticket 4c.1, #16): what the tests
+        # show of it in one step holds in all.
         # Only that function writes what `cat` prints in a container to a file.
         texts, names = set(), []
-        for workflow in (WORKFLOW, MATRIX_WORKFLOW):
+        for workflow in (WORKFLOW, MATRIX_WORKFLOW, BENCH_WORKFLOW):
             jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
             for step in (step for job in jobs.values() for step in job["steps"]):
                 run = step.get("run", "")
@@ -2270,6 +2272,7 @@ class MatrixCopyOut(CopyOutOfTheContainer, unittest.TestCase):
                 "Copy the runs and the shard's aggregate out of the container",
                 "Check that the run directories are the runs of the matrix",
                 "Aggregate the runs of all shards",
+                "Copy the benchmark out of the container",
             ],
         )
         function = texts.pop()
@@ -2281,6 +2284,346 @@ class MatrixCopyOut(CopyOutOfTheContainer, unittest.TestCase):
         self.assertIn("`GITHUB_STEP_SUMMARY`", guide)
         self.assertEqual(function.count(' > "$2"'), 1, function)
         self.assertIn('in_container cat "$1" > "$2"', function)
+
+
+def bench_dispatched(runner_class="arm64", ref="refs/heads/feat/sprint-4c-measure"):
+    """The contexts of a dispatch of bench.yml on a branch whose tip is `HEAD`."""
+    github = {"event_name": "workflow_dispatch", "ref": ref, "sha": HEAD, "event": {}}
+    return github, {"class_": runner_class}
+
+
+# What a benchmark leaves under its prefix (eoa.harness.bench.FILES).
+BENCH_FILES = {
+    "versions.json": '{"arch": "aarch64"}\n',
+    "times.csv": "fix,arch,repetition,call,ms\nnone,aarch64,0,0,1.500000\n",
+    "method.json": '{"percentile": "nearest-rank"}\n',
+    "bench.csv": "fix,arch,count,p50_ms,p99_ms\n"
+    "none,aarch64,1000,1.500000,2.500000\n"
+    "client,aarch64,1000,1.600000,2.600000\n"
+    "server,aarch64,1000,1.700000,2.700000\n"
+    "both,aarch64,1000,1.800000,2.800000\n",
+}
+
+
+def bench_copy(script, files, *, cut="whole", whole_from=None):
+    """Run bench.yml's copy step against the stand-in for `sudo buildah run`.
+
+    `files` is what the benchmark left under its prefix in the container. Gives the step's
+    result, what it left in the destination ({path under it: text}), the commands it ran
+    through `sudo` and the lines it wrote to the job's summary."""
+    reader = {} if whole_from is None else {"STAND_IN_WHOLE_FROM": str(whole_from)}
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        source = root / "container" / "experiments" / "bench"
+        (source / PREFIX).mkdir(parents=True)
+        for name, text in files.items():
+            (source / PREFIX / name).write_text(text, encoding="utf-8")
+        # Another execution's directory in the same root: it is no part of this copy.
+        (source / "other").mkdir()
+        (source / "other" / "bench.csv").write_text("other\n", encoding="utf-8")
+        destination = root / "runner" / "upload"
+        result, calls, _ = run_step(
+            script,
+            root,
+            cut=cut,
+            BENCH_DIR=str(source),
+            DEST=str(destination),
+            EOA_RUN_PREFIX=PREFIX,
+            ARCH="arm64",
+            COMMIT=HEAD,
+            **reader,
+        )
+        copied = {
+            str(path.relative_to(destination)): path.read_text(encoding="utf-8")
+            for path in sorted(destination.rglob("*"))
+            if path.is_file()
+        }
+        written = root / "summary"
+        summary = written.read_text(encoding="utf-8").splitlines() if written.exists() else []
+    return result, copied, calls, summary
+
+
+class BenchWorkflow(unittest.TestCase):
+    """Checks of .github/workflows/bench.yml: ticket 4c.1, AC7 (#16).
+
+    A dispatch with a runner class builds the image as matrix.yml does, runs `allinone bench`
+    with the benchmark's own counts, and uploads the benchmark's directory as an artifact
+    named with the commit and the architecture. No job runs Compose.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = BENCH_WORKFLOW.read_text(encoding="utf-8")
+        cls.workflow = yaml.safe_load(cls.text)
+        cls.jobs = cls.workflow["jobs"]
+        cls.matrix = yaml.safe_load(MATRIX_WORKFLOW.read_text(encoding="utf-8"))
+
+    def step(self, pattern):
+        steps = [
+            step
+            for step in self.jobs["bench"]["steps"]
+            if re.search(pattern, step.get("name", "")) or re.search(pattern, step.get("uses", ""))
+        ]
+        self.assertEqual(len(steps), 1, pattern)
+        return steps[0]
+
+    def render(self, template, event):
+        github, inputs = event
+        env = {
+            name: render(str(value), github, inputs=inputs)
+            for name, value in self.workflow["env"].items()
+        }
+        return render(template, github, inputs=inputs, env=env, runner={"temp": "/tmp/runner"})
+
+    def test_starts_on_a_dispatch_only_with_the_class_as_its_one_input(self):
+        # PyYAML reads the key `on` as True.
+        triggers = self.workflow[True]
+        self.assertEqual(set(triggers), {"workflow_dispatch"})
+        inputs = triggers["workflow_dispatch"]["inputs"]
+        self.assertEqual(set(inputs), {"class"})
+        self.assertEqual(inputs["class"]["type"], "choice")
+        self.assertEqual(inputs["class"]["options"], ["arm64", "amd64"])
+        self.assertEqual(inputs["class"]["default"], "arm64")
+        # The class input is matrix.yml's, option for option.
+        matrix_class = self.matrix[True]["workflow_dispatch"]["inputs"]["class"]
+        self.assertEqual(inputs["class"], matrix_class)
+
+    def test_the_one_job_reads_its_runner_from_the_class_variables(self):
+        # `arm64` is CI_RUNS_ON, the GB10; `amd64` is AMD64_RUNS_ON. The expression is the
+        # one of matrix.yml's jobs, with no fallback to a GitHub-hosted runner.
+        self.assertEqual(list(self.jobs), ["bench"])
+        runs_on = self.jobs["bench"]["runs-on"]
+        self.assertEqual(runs_on, self.matrix["jobs"]["build"]["runs-on"])
+        found = re.match(r"^\$\{\{ fromJSON\(vars\[(.+)\]\) \}\}$", runs_on)
+        self.assertIsNotNone(found, runs_on)
+        for runner_class, variable in (("arm64", "CI_RUNS_ON"), ("amd64", "AMD64_RUNS_ON")):
+            with self.subTest(runner_class=runner_class):
+                github, inputs = bench_dispatched(runner_class)
+                self.assertEqual(_evaluate(found.group(1), github, inputs=inputs), variable)
+        self.assertNotRegex(self.text, r"(ubuntu|macos|windows)-latest")
+        self.assertEqual(
+            set(re.findall(r"\b[A-Z0-9]+_RUNS_ON\b", self.text)), {"CI_RUNS_ON", "AMD64_RUNS_ON"}
+        )
+        self.assertNotIn("strategy", self.jobs["bench"])
+
+    def test_the_inputs_are_checked_before_they_are_used(self):
+        steps = self.jobs["bench"]["steps"]
+        self.assertEqual(steps[0]["name"], "Check the inputs")
+        check = steps[0]["run"]
+        self.assertIn('[[ ! "${COMMIT}" =~ ^[0-9a-f]{40}$ ]]', check)
+        self.assertIn('case "${ARCH}-${RUNNER_ARCH}" in', check)
+        self.assertIn("arm64-ARM64|amd64-X64) ;;", check)
+        self.assertEqual(self.workflow["env"]["ARCH"], "${{ inputs.class || 'arm64' }}")
+        self.assertEqual(self.workflow["env"]["COMMIT"], "${{ github.sha }}")
+
+    def test_the_image_is_built_as_matrix_yml_builds_it(self):
+        # The checkout, the install of buildah and the build are the steps of matrix.yml's
+        # `build` job, text for text; the image id is read by the same commands.
+        theirs = {step["name"]: step for step in self.matrix["jobs"]["build"]["steps"]}
+        for name in ("Check out the commit", "Install buildah", "Build eoa-app"):
+            with self.subTest(step=name):
+                self.assertEqual(self.step(f"^{name}$"), theirs[name])
+        self.assertEqual(self.workflow["env"]["IMAGE"], "localhost/eoa-app:${{ github.sha }}")
+        read = self.step("^Read the image id$")["run"]
+        inspect = (
+            "sudo buildah inspect --storage-driver vfs --type image "
+            "--format '{{.FromImageID}}' \"${IMAGE}\""
+        )
+        for line in (
+            inspect,
+            'if [[ "${printed}" =~ ^[0-9a-f]{64}$ ]]; then',
+            'image_id="sha256:${printed}"',
+            'if [[ ! "${image_id}" =~ ^sha256:[0-9a-f]{64}$ ]]; then',
+        ):
+            with self.subTest(line=line):
+                self.assertIn(line, read)
+                self.assertIn(line, theirs["Read the image id"]["run"])
+        # The id goes to the steps after it, and the working container is made from the image.
+        self.assertIn('echo "EOA_IMAGE_ID=${image_id}" >> "${GITHUB_ENV}"', read)
+        self.assertIn('container="$(sudo buildah from --storage-driver vfs "${IMAGE}")"', read)
+
+    def test_the_benchmark_runs_in_allinone_with_its_own_counts(self):
+        # No count on the line: the 5 repetitions of 200 calls are the benchmark's defaults,
+        # so a dispatch is always the whole benchmark.
+        names = [step["name"] for step in self.jobs["bench"]["steps"]]
+        run = self.step("^Run the benchmark in the all-in-one launcher with buildah run$")
+        self.assertLess(names.index("Read the image id"), names.index(run["name"]))
+        self.assertEqual(run["id"], "run")
+        lines = [line for line in run["run"].splitlines() if "buildah run" in line]
+        self.assertEqual(
+            lines,
+            [
+                "sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001"
+                ' "${container}" -- /usr/bin/env EOA_LAUNCHER=allinone-buildah-run'
+                ' EOA_HARNESS_ROOT=/tmp/eoa-harness EOA_GIT_SHA="${COMMIT}"'
+                ' EOA_IMAGE_ID="${EOA_IMAGE_ID}" EOA_RUN_PREFIX="${EOA_RUN_PREFIX}"'
+                " /app/docker/entrypoint.sh allinone bench"
+            ],
+        )
+        self.assertNotRegex(run["run"], r"--calls|--repetitions")
+        # The prefix is written to the job's environment before the run, for the copy.
+        named = run["run"].index('echo "EOA_RUN_PREFIX=${EOA_RUN_PREFIX}" >> "${GITHUB_ENV}"')
+        self.assertRegex(run["run"][:named], r'EOA_RUN_PREFIX="\$\(date -u \+%Y%m%dT%H%M%SZ\)"')
+        self.assertLess(named, run["run"].index("sudo buildah run"))
+
+    def test_the_job_and_the_benchmark_have_bounded_timeouts_that_add_up(self):
+        # The job's bound holds the build's, which is the bound matrix.yml gives the job that
+        # builds the same image, then the benchmark step's, then 10 minutes for the rest.
+        job = self.jobs["bench"]["timeout-minutes"]
+        step = self.step("^Run the benchmark")["timeout-minutes"]
+        build = self.matrix["jobs"]["build"]["timeout-minutes"]
+        self.assertIsInstance(job, int)
+        self.assertIsInstance(step, int)
+        self.assertEqual(job, build + step + 10)
+        self.assertTrue(10 <= step <= 30, step)
+        comment = self.text.split("  bench:\n")[0].rsplit("jobs:\n", 1)[1]
+        for part in (f"{job} minutes", f"#   {build}  the build", f"#   {step}  the benchmark"):
+            with self.subTest(part=part):
+                self.assertIn(part, comment)
+
+    def test_the_benchmark_is_uploaded_named_with_the_commit_and_the_architecture(self):
+        upload = self.step(r"^actions/upload-artifact@")
+        self.assertEqual(upload["with"]["if-no-files-found"], "error")
+        for runner_class in ("arm64", "amd64"):
+            with self.subTest(runner_class=runner_class):
+                event = bench_dispatched(runner_class)
+                self.assertEqual(
+                    self.render(upload["with"]["name"], event), f"bench-{HEAD}-{runner_class}"
+                )
+        copy = self.step("^Copy the benchmark out of the container$")
+        self.assertEqual(upload["with"]["path"], copy["env"]["DEST"])
+        self.assertEqual(copy["env"]["BENCH_DIR"], "/tmp/eoa-harness/experiments/bench")
+        # Neither runs after a benchmark that failed: nothing that is no result is published.
+        for step in (copy, upload):
+            self.assertNotIn("if", step)
+        names = [step["name"] for step in self.jobs["bench"]["steps"]]
+        self.assertEqual(
+            names[-3:],
+            [
+                "Run the benchmark in the all-in-one launcher with buildah run",
+                "Copy the benchmark out of the container",
+                "Upload the benchmark",
+            ],
+        )
+
+    def test_a_whole_copy_is_the_benchmarks_directory_under_its_prefix(self):
+        script = self.step("^Copy the benchmark")["run"]
+        result, copied, calls, summary = bench_copy(script, BENCH_FILES)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(copied, {f"{PREFIX}/{name}": text for name, text in BENCH_FILES.items()})
+        self.assertEqual(reads_of(calls, "bench.tar"), 1)
+        self.assertEqual(len([call for call in calls if " -- sha256sum " in call]), 1)
+        # The summary of the job shows the rows.
+        self.assertIn(f"### bench arm64 at {HEAD}", summary)
+        for row in BENCH_FILES["bench.csv"].splitlines():
+            self.assertIn(row, summary)
+        self.assertNotIn("::warning::", result.stdout)
+
+    def test_a_short_copy_is_read_again_and_one_short_at_every_read_fails_the_step(self):
+        script = self.step("^Copy the benchmark")["run"]
+        reads = copy_reads(script)
+        result, copied, calls, summary = bench_copy(script, BENCH_FILES, cut="byte", whole_from=2)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(sorted(copied), sorted(f"{PREFIX}/{name}" for name in BENCH_FILES))
+        self.assertEqual(reads_of(calls, "bench.tar"), 2)
+        self.assertIn(f"whole at read 2 of {reads}", result.stdout)
+        self.assertTrue(any("short copy" in line for line in summary), summary)
+        result, copied, calls, _ = bench_copy(script, BENCH_FILES, cut="nothing")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"::error::incomplete copy: \S+/bench\.tar is sha256 ")
+        self.assertEqual(reads_of(calls, "bench.tar"), reads)
+        self.assertEqual(copied, {})
+
+    def test_a_copy_that_is_no_whole_benchmark_fails_the_step(self):
+        # A benchmark that succeeded left its four files, bench.csv with a row per fix value:
+        # a copy without one of them, or with a shorter bench.csv, is published nowhere.
+        script = self.step("^Copy the benchmark")["run"]
+        for name in BENCH_FILES:
+            for label, left in (
+                ("missing", {key: text for key, text in BENCH_FILES.items() if key != name}),
+                ("empty", {**BENCH_FILES, name: ""}),
+            ):
+                with self.subTest(name=name, state=label):
+                    result, _, _, summary = bench_copy(script, left)
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(
+                        f"::error::the copy is not a benchmark: {name} is missing or empty",
+                        result.stdout,
+                    )
+                    self.assertEqual(summary, [])
+        short = "".join(BENCH_FILES["bench.csv"].splitlines(keepends=True)[:4])
+        result, _, _, summary = bench_copy(script, {**BENCH_FILES, "bench.csv": short})
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("bench.csv has 4 lines, not its header and one row per", result.stdout)
+        self.assertEqual(summary, [])
+
+    def test_the_copy_step_names_the_benchmarks_files_as_the_benchmark_does(self):
+        # The names are a constant of src/eoa/harness/bench.py, read as text: this suite runs
+        # on a host without the package's dependencies.
+        source = (ROOT / "src" / "eoa" / "harness" / "bench.py").read_text(encoding="utf-8")
+        self.assertIn(
+            '\nFILES = ("versions.json", "times.csv", "method.json", "bench.csv")\n', source
+        )
+        self.assertIn(
+            "for name in versions.json times.csv method.json bench.csv; do",
+            self.step("^Copy the benchmark")["run"],
+        )
+
+    def test_no_step_swallows_an_error_binds_a_mount_or_runs_compose(self):
+        self.assertNotRegex(self.text, r"continue-on-error")
+        script = scripts(self.jobs["bench"])
+        self.assertNotRegex(script, r"\|\|\s*(true|:)\b|set \+e")
+        self.assertNotRegex(
+            script,
+            r"buildah[^\n]*(--volume\b|--mount\b|\s-v\s)|--cap-add|--privileged|--security-opt",
+        )
+        self.assertNotRegex(script, r"\b(docker|podman)[ -]compose\b|\bmake \w")
+        # The one engine is buildah: no step runs docker or podman.
+        self.assertNotRegex(script, r"(?m)^\s*(sudo )?(docker|podman)\s")
+        for step in self.jobs["bench"]["steps"]:
+            if "run" in step:
+                with self.subTest(step=step["name"]):
+                    self.assertIn("set -euo pipefail", step["run"])
+
+    def test_no_script_interpolates_an_expression(self):
+        # The class and the commit are data: they reach a script through `env:`.
+        self.assertNotIn("${{", scripts(self.jobs["bench"]))
+
+    def test_third_party_actions_are_pinned_by_commit_as_in_matrix_yml(self):
+        uses = [step["uses"] for step in self.jobs["bench"]["steps"] if "uses" in step]
+        self.assertEqual(len(uses), len(re.findall(r"^\s+uses: ", self.text, re.MULTILINE)))
+        pinned = {
+            step["uses"]
+            for job in self.matrix["jobs"].values()
+            for step in job["steps"]
+            if "uses" in step
+        }
+        for action in uses:
+            with self.subTest(uses=action):
+                self.assertRegex(action, r"^[\w.-]+/[\w.-]+@[0-9a-f]{40}$")
+                self.assertIn(action, pinned)
+
+    def test_permissions_are_read_only(self):
+        self.assertEqual(self.workflow["permissions"], {"contents": "read"})
+        self.assertNotIn("permissions", self.jobs["bench"])
+
+    def test_a_group_holds_the_dispatches_of_one_branch_and_class(self):
+        block = self.workflow["concurrency"]
+        self.assertIs(block["cancel-in-progress"], False)
+        groups = [
+            render(block["group"], github, inputs=inputs)
+            for github, inputs in (
+                bench_dispatched("arm64"),
+                bench_dispatched("amd64"),
+                bench_dispatched("arm64", "refs/heads/dev"),
+                bench_dispatched("amd64", "refs/heads/dev"),
+            )
+        ]
+        self.assertEqual(len(set(groups)), len(groups), groups)
+        again = bench_dispatched("arm64")
+        self.assertEqual(groups[0], render(block["group"], again[0], inputs=again[1]))
+        # No group of matrix.yml is one of these: a benchmark never waits for a matrix.
+        self.assertTrue(all(group.startswith("bench-") for group in groups), groups)
 
 
 if __name__ == "__main__":
