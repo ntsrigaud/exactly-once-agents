@@ -148,7 +148,8 @@ matrices:
       - sync/both/T5
       - sync/both/T6
 
-  # Five cells of baseline, 15 runs, in minutes: the end-to-end check of a change.
+  # Five cells of baseline and one cell of full for each fix value, 24 runs, in under a minute:
+  # the end-to-end check of a change, and of the fix (eoa CI runs it on every pull request).
   smoke:
     runs: 3
     shards: 1
@@ -158,6 +159,9 @@ matrices:
       - exit/none/T5
       - async/none/T5
       - async/none/T3
+      - async/client/T4
+      - async/server/T4
+      - async/both/T4
     # What ADR 0002 and the Sprint 2 fault matrix establish (tests/integration/
     # test_w1_faults.py): no duplicate without a fault; one duplicate charge after a crash at T4;
     # at T5 one duplicate charge under exit, where nothing is persisted yet, and none under
@@ -165,6 +169,14 @@ matrices:
     # charge and resets the connection (lost_reply), and W1 sends the call again in the same
     # worker, so the charge is duplicated without a crash and without a restart. A duplicate
     # charge leaves two rows where the agent's state holds one id, hence belief_mismatch.
+    #
+    # The three cells with a fix are the crash at T4 under async, which duplicates the charge
+    # without a fix (ADR 0007, Section 5: async, T4, 2/1 under none and 1/1 under client,
+    # server and both). The reply arrived before the crash: client and both find the intent
+    # committed and make no call, server sends again and gets the stored reply. So one charge
+    # and one email, no duplicate and no belief mismatch; the fix removes the duplicate, not
+    # the crash, so the run still restarts once. A run with a second restart had a worker end
+    # for another reason than the fault, and is off its expectation.
     expect:
       sync/none/none:
         duplicates:
@@ -196,3 +208,21 @@ matrices:
           email.send: 0
         restarts: 0
         belief_mismatch: true
+      async/client/T4:
+        duplicates:
+          payments.charge: 0
+          email.send: 0
+        restarts: 1
+        belief_mismatch: false
+      async/server/T4:
+        duplicates:
+          payments.charge: 0
+          email.send: 0
+        restarts: 1
+        belief_mismatch: false
+      async/both/T4:
+        duplicates:
+          payments.charge: 0
+          email.send: 0
+        restarts: 1
+        belief_mismatch: false
