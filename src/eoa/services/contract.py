@@ -104,7 +104,8 @@ def _known(cls: type, data: Mapping[str, Any]) -> None:
 class Variants:
     """The contract variants of one service for one run (plan Section 4.2).
 
-    `dedup`: `on` filters duplicates by idempotency key (the fix, Sprint 4; a stub until then).
+    `dedup`: `on` filters duplicates by idempotency key and answers them with the stored reply
+    of the first call (the fix's server half, ADR 0007, Section 4; `eoa.services.dedup`).
     `readback`: `on` serves `GET /effects?run_id=&key=`. `fault`: `lost_reply` commits the
     run's `occurrence`-th effect on this service, then resets the connection before replying.
     """
