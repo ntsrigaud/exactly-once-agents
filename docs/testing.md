@@ -27,6 +27,15 @@ No CI job runs `make matrix` or `make cell` (ADR 0011): CI runs the harness unde
   - One `shard` job per shard runs `allinone matrix <name> --shard i/n` in that image, then copies its run directories and its aggregate out the same proven way and uploads them, also after a failed shard.
   - Job `cells` (named `cells.csv` among the checks) runs `python -m eoa.checker aggregate` over the run directories of all shards and publishes `cells.csv` only when they are exactly the matrix's runs, each with its `verdict.json`, and the rows match the matrix's cells and runs per cell.
 
+**A short copy is read again.** Every file that leaves a working container in these two workflows (the archive of the run directories and the run list in eoa CI's copy step and in each `shard` job, the run list of the whole matrix and `cells.csv` in the `cells` job) leaves through one shell function, `checked_out`: the SHA-256 of the file is computed in the container, its bytes arrive on the runner on the standard output of `buildah run ... cat`, and the file is used only when its SHA-256 on the runner is the same. A short copy is a file that arrives with another SHA-256 while the file in the container is intact: in eoa CI run 51725093959 the archive arrived whole and no byte of the run list did (#154). Its cause is not established, so the steps bound its cost and keep it visible; they do not remove it.
+
+- A short copy is never used. The step reads the file again, at most 3 reads in all (the constant `COPY_READS` of `checked_out`), and prints for each read the digest in the container, the digest on the runner and the bytes that arrived.
+- A file that is whole at its second or third read is used, and the step says so in two places: a `::warning::` annotation on the job, and a line in the job's summary (`GITHUB_STEP_SUMMARY`), each naming the file and the read at which it was whole (`short copy of <file> out of the container: read again, whole at read 2 of 3`). The summary of a run is where to count short copies.
+- When all 3 reads are short, the step fails with `incomplete copy: <file> is sha256 ... in the container and sha256 ... on the runner, where <n> bytes arrived: it is not used`, and nothing is extracted or published.
+- Only the bytes of the file are read again. A digest that cannot be read in the container (`sha256sum` printed no SHA-256) fails the step at once, since another read of the file cannot repair it, and so does a `buildah run` that ends with an error.
+
+`docker/tests/test_workflow.py` runs the steps' own scripts against a stand-in for `sudo buildah run` that gives a file short once and then whole, short at every read, and whole at once.
+
 ## The Configured Gates
 
 The gates `.agents/config.json` names, which the agents and the template's Quality Gate run (ADR 0010):
