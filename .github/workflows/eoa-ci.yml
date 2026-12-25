@@ -220,11 +220,19 @@ jobs:
       #      and its SHA-256 is computed there, on that file;
       #   2. its bytes still leave on the standard output of `buildah run ... cat`, into a
       #      file on the runner: what proves them is that this file's SHA-256 is the one
-      #      computed in the container. A difference fails the step with both digests,
-      #      before anything is extracted; the step never tries a copy twice. The digest
+      #      computed in the container. A file that arrives with another SHA-256 is a short
+      #      copy, and is not used. The file in the container is intact when that happens
+      #      (run 51725093959, where no byte of the run list arrived; #154), so it is read
+      #      again, COPY_READS reads in all, each printed with both digests and the bytes
+      #      that arrived. A copy that is whole after a short one is used, with a warning
+      #      annotation and a line in the job's summary that name the file and the reads;
+      #      when every read is short the step fails with both digests, before anything is
+      #      extracted. Nothing else is tried twice. The digest
       #      leaves on standard output too: it must be 64 hexadecimal digits, which a cut
-      #      or empty line is not, before a byte is copied (`checked_out`, the one function
-      #      through which a file leaves a working container, here and in matrix.yml);
+      #      or empty line is not, before a byte is copied, and it is asked for once: a
+      #      digest that cannot be read fails the step at once (`checked_out`, the one
+      #      function through which a file leaves a working container, here and in
+      #      matrix.yml);
       #   3. the run directories that hold a verdict.json that is not empty must be the runs
       #      the shard was to make, which `python -m eoa.harness list` prints in the image,
       #      and the shard's aggregate must be there.
@@ -260,23 +268,34 @@ jobs:
             sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- "$@"
           }
           checked_out() {
-            local inside outside size
+            local inside outside size attempt
+            local -r COPY_READS=3
             inside="$(in_container sha256sum "$1")"
             inside="${inside%% *}"
             if [[ ! "${inside}" =~ ^[0-9a-f]{64}$ ]]; then
               echo "::error::incomplete copy: sha256sum in the container printed no SHA-256 of $1: no byte of it is copied"
               exit 1
             fi
-            in_container cat "$1" > "$2"
-            outside="$(sha256sum "$2")"
-            outside="${outside%% *}"
-            size="$(( $(wc -c < "$2") ))"
-            echo "$1 in the container: sha256 ${inside}"
-            echo "${2##*/} on the runner: sha256 ${outside}, ${size} bytes"
-            if [[ "${outside}" != "${inside}" ]]; then
-              echo "::error::incomplete copy: $1 is sha256 ${inside} in the container and sha256 ${outside} on the runner, where ${size} bytes arrived: it is not used"
-              exit 1
-            fi
+            for (( attempt = 1; attempt <= COPY_READS; attempt++ )); do
+              in_container cat "$1" > "$2"
+              outside="$(sha256sum "$2")"
+              outside="${outside%% *}"
+              size="$(( $(wc -c < "$2") ))"
+              echo "$1 in the container: sha256 ${inside}"
+              echo "${2##*/} on the runner, read ${attempt} of ${COPY_READS}: sha256 ${outside}, ${size} bytes"
+              if [[ "${outside}" == "${inside}" ]]; then
+                if (( attempt > 1 )); then
+                  echo "::warning::short copy of $1 out of the container: read again, whole at read ${attempt} of ${COPY_READS}"
+                  echo "- **Warning**: short copy of \`$1\` out of the container: read again, whole at read ${attempt} of ${COPY_READS}" >> "${GITHUB_STEP_SUMMARY}"
+                fi
+                return 0
+              fi
+              if (( attempt < COPY_READS )); then
+                echo "short copy of $1 at read ${attempt} of ${COPY_READS}: it is read again"
+              fi
+            done
+            echo "::error::incomplete copy: $1 is sha256 ${inside} in the container and sha256 ${outside} on the runner, where ${size} bytes arrived: it is not used"
+            exit 1
           }
           archive="${RUNS_DIR%/*}/runs.tar"
           listed="${RUNS_DIR%/*}/runs.txt"
