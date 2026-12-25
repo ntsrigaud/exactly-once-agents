@@ -2273,6 +2273,12 @@ class MatrixCopyOut(CopyOutOfTheContainer, unittest.TestCase):
             ],
         )
         function = texts.pop()
+        # #154, AC5: the testing guide states the function's number of reads as it is.
+        guide = (ROOT / "docs" / "testing.md").read_text(encoding="utf-8")
+        reads = copy_reads(function)
+        self.assertIn(f"at most {reads} reads in all (the constant `COPY_READS`", guide)
+        self.assertIn(f"whole at read 2 of {reads}", guide)
+        self.assertIn("`GITHUB_STEP_SUMMARY`", guide)
         self.assertEqual(function.count(' > "$2"'), 1, function)
         self.assertIn('in_container cat "$1" > "$2"', function)
 
