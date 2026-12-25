@@ -4,7 +4,9 @@
   and gives two calls of one execution two keys.
 - AC3: a committed intent gives its stored result, and the tool is not called again.
 - AC4: a known key with another run, tool or arguments raises `IntentMismatch`: no call.
-- AC5: an intent left `intended` raises `UnknownOutcome`: no call, and it stays `intended`.
+- AC5: an intent left `intended` with neither read-back nor server dedup raises
+  `UnknownOutcome`: no call, and it stays `intended`. With either, the decorator reconciles
+  since ticket 4.4 (#146): `test_reconcile.py`.
 - AC6: `after_intent` is called once with the key, after the intent's commit and before the
   request, for a call whose intent is written now, and on no other path.
 - AC14: a send that fails is raised unchanged, and its intent stays `intended`.
@@ -116,6 +118,10 @@ class Service:
             raise self.fail
         return self.ledger.record(run_id, args, key)
 
+    def read_back(self, run_id: str, key: str) -> list[Effect]:
+        """The run's rows of the key: what reconcile asks when read-back is on."""
+        return self.ledger.effects(run_id, key)
+
 
 def fails(body: Callable[[], None]) -> Callable[[], None]:
     """`body`, then an ordinary error: the step's writes are not saved and it runs again."""
@@ -161,7 +167,8 @@ def test_ac2_with_the_intent_log_a_re_execution_meets_the_two_intents_of_the_fir
     store = MemoryIntentStore()
     payments, email = Service(CHARGE_EFFECT), Service(EMAIL_EFFECT)
     effectful = Effectful(CLIENT, store)
-    charge, notify = effectful(CHARGE_EFFECT)(payments.call), effectful(EMAIL_EFFECT)(email.call)
+    charge = effectful(CHARGE_EFFECT, payments.read_back)(payments.call)
+    notify = effectful(EMAIL_EFFECT, email.read_back)(email.call)
     results: list[tuple[int, int]] = []
 
     def two_calls() -> None:
@@ -232,7 +239,7 @@ def test_ac3_a_committed_intent_gives_its_stored_result_without_a_call(switches:
     step = Step()
     store = MemoryIntentStore()
     payments = Service(CHARGE_EFFECT)
-    charge = Effectful(switches, store)(CHARGE_EFFECT)(payments.call)
+    charge = Effectful(switches, store)(CHARGE_EFFECT, payments.read_back)(payments.call)
     results: list[int] = []
 
     def one_call() -> None:
@@ -256,7 +263,7 @@ def test_ac3_a_retry_in_the_same_worker_gets_the_stored_result_too() -> None:
     step = Step(retry_policy=TOOL_RETRY)
     store = MemoryIntentStore()
     payments = Service(CHARGE_EFFECT)
-    charge = Effectful(CLIENT, store)(CHARGE_EFFECT)(payments.call)
+    charge = Effectful(CLIENT, store)(CHARGE_EFFECT, payments.read_back)(payments.call)
     results: list[int] = []
 
     def call_then_lose_the_connection_once() -> None:
@@ -275,7 +282,7 @@ def test_ac3_a_committed_intent_without_an_effect_id_is_refused() -> None:
     key = intended(store, step)
     store.commit(key, {"tool": CHARGE_EFFECT})
     payments = Service(CHARGE_EFFECT)
-    charge = Effectful(CLIENT, store)(CHARGE_EFFECT)(payments.call)
+    charge = Effectful(CLIENT, store)(CHARGE_EFFECT, payments.read_back)(payments.call)
     with pytest.raises(ValueError, match="effect_id"):
         step.run(lambda: charge(RUN, CHARGE_ARGS))
     assert payments.keys == []
@@ -304,11 +311,19 @@ def test_ac4_a_known_key_with_another_call_raises_intent_mismatch_and_makes_no_c
         store.commit(key, MemoryLedger(CHARGE_EFFECT).record(RUN, CHARGE_ARGS, key).to_json())
     before = store.rows()
     service = Service(tool)
-    call = Effectful(CLIENT, store)(tool)(service.call)
+    reads: list[tuple[str, str]] = []
+
+    def read_back(run: str, asked: str) -> list[Effect]:
+        reads.append((run, asked))
+        return service.read_back(run, asked)
+
+    call = Effectful(CLIENT, store)(tool, read_back)(service.call)
     with pytest.raises(IntentMismatch) as caught:
         step.run(lambda: call(run_id, args))
     assert (caught.value.key, caught.value.differing) == (key, differing)
-    assert service.keys == [], "a call was made"
+    # No call of the tool and none of read-back: the row itself differs from the call.
+    assert service.keys == [] and reads == [], "a call was made"
+    assert caught.value.read_back is False
     assert store.rows() == before, "the row changed"
     assert effects.IntentMismatch is IntentMismatch
 
@@ -318,7 +333,8 @@ def test_ac4_tool_retry_does_not_retry_an_intent_mismatch() -> None:
     store = MemoryIntentStore()
     intended(store, step)
     attempts: list[int] = []
-    charge = Effectful(CLIENT, store)(CHARGE_EFFECT)(Service(CHARGE_EFFECT).call)
+    payments = Service(CHARGE_EFFECT)
+    charge = Effectful(CLIENT, store)(CHARGE_EFFECT, payments.read_back)(payments.call)
 
     def other_arguments() -> None:
         attempts.append(1)
@@ -332,16 +348,19 @@ def test_ac4_tool_retry_does_not_retry_an_intent_mismatch() -> None:
 # --- AC5: an intent left intended -------------------------------------------------------------
 
 
-@pytest.mark.parametrize("switches", WITH_LOG)
-def test_ac5_an_intent_left_intended_raises_unknown_outcome_and_makes_no_call(
-    switches: Switches,
-) -> None:
+def test_ac5_an_intent_left_intended_with_neither_read_back_nor_dedup_is_unknown() -> None:
+    """The safe side, since ticket 4.4 (#146) only where reconcile has no other path.
+
+    Ticket 4.3 raised `UnknownOutcome` under every value of the switches, before reconcile
+    existed. Read-back and the resend are in `test_reconcile.py`; what is left of this
+    criterion is the combination with neither (ADR 0007, Section 3, step 3).
+    """
     step = Step(retry_policy=TOOL_RETRY)
     store = MemoryIntentStore()
     key = intended(store, step)
     payments = Service(CHARGE_EFFECT)
     hooked: list[str] = []
-    charge = Effectful(switches, store, after_intent=hooked.append)(CHARGE_EFFECT)(payments.call)
+    charge = Effectful(LOG_ALONE, store, after_intent=hooked.append)(CHARGE_EFFECT)(payments.call)
     attempts: list[int] = []
 
     def one_call() -> None:
@@ -371,7 +390,8 @@ def test_ac6_after_intent_is_called_once_with_the_key_between_the_commit_and_the
         # What is durable and what was sent, at T1.
         seen.append((key, store.rows(), list(payments.keys)))
 
-    charge = Effectful(CLIENT, store, after_intent=after_intent)(CHARGE_EFFECT)(payments.call)
+    effectful = Effectful(CLIENT, store, after_intent=after_intent)
+    charge = effectful(CHARGE_EFFECT, payments.read_back)(payments.call)
     with pytest.raises(BoomError):
         step.run(fails(lambda: charge(RUN, CHARGE_ARGS)))
     key = step.key(0)
@@ -390,7 +410,8 @@ def test_ac6_a_worker_that_dies_in_the_hook_has_sent_nothing_and_left_its_intent
     def die(key: str) -> None:
         raise BoomError(f"killed at T1 with {key}")
 
-    charge = Effectful(CLIENT, store, after_intent=die)(CHARGE_EFFECT)(payments.call)
+    effectful = Effectful(CLIENT, store, after_intent=die)
+    charge = effectful(CHARGE_EFFECT, payments.read_back)(payments.call)
     with pytest.raises(BoomError, match=step.key(0)):
         step.run(lambda: charge(RUN, CHARGE_ARGS))
     assert payments.keys == []
@@ -438,7 +459,7 @@ def test_ac14_a_send_that_fails_is_raised_unchanged_and_its_intent_stays_intende
     store = MemoryIntentStore()
     payments = Service(CHARGE_EFFECT)
     payments.fail = error
-    charge = Effectful(switches, store)(CHARGE_EFFECT)(payments.call)
+    charge = Effectful(switches, store)(CHARGE_EFFECT, payments.read_back)(payments.call)
     with pytest.raises(type(error)) as caught:
         step.run(lambda: charge(RUN, CHARGE_ARGS))
     assert caught.value is error

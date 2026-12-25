@@ -43,6 +43,7 @@ from eoa.model.scripted import ScriptedChatModel
 from eoa.runtime.crashpoints import CrashPoints, CrashPointSaver, Die, Placement, crash
 from eoa.services.client import ServiceClient
 from eoa.services.contract import FIXES, TOOLS, WORKER_CRASH_POINTS, RunConfig, service_url
+from eoa.services.ledger import Effect
 from eoa.workloads import w1
 
 # The run's input: what W1's scripted model charges and whom it emails.
@@ -169,10 +170,19 @@ def keyed_tools(payments: ServiceClient, email: ServiceClient, effectful: Effect
     """W1's tools bound to the two services through the decorator: every call has its key.
 
     The arguments are the mappings `http_tools` sends; the decorator adds the key, and the
-    intent when its log is on.
+    intent when its log is on. Each tool is given the read-back of its own service
+    (`GET /effects`), which the decorator asks only when a call reconciles an intent left
+    `intended` and read-back is on (ADR 0007, Section 3).
     """
-    charge_call = effectful(TOOLS["payments"])(payments.call)
-    send_call = effectful(TOOLS["email"])(email.call)
+
+    def charges_of(run_id: str, key: str) -> list[Effect]:
+        return payments.read_back(run_id, key)
+
+    def sends_of(run_id: str, key: str) -> list[Effect]:
+        return email.read_back(run_id, key)
+
+    charge_call = effectful(TOOLS["payments"], charges_of)(payments.call)
+    send_call = effectful(TOOLS["email"], sends_of)(email.call)
 
     def charge(run_id: str, amount_cents: int) -> int:
         return charge_call(run_id, {"amount_cents": amount_cents})
@@ -195,7 +205,8 @@ def bind_tools(
 
     With fix `none` they are exactly those of v0.1.0, and `intents` is not used. With `server`
     every call carries its key and no intent is written. With `client` and `both` every call
-    also has its intent in `intents`, which is then required. `after_intent` is the test seam
+    also has its intent in `intents`, which is then required, and a call that meets its
+    intent `intended` reconciles (ADR 0007, Section 3). `after_intent` is the test seam
     of T1 (ADR 0007, Section 6), handed to the decorator: `main` gives none, so no run of the
     matrix can die there.
     """
