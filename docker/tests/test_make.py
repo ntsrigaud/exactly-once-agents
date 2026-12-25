@@ -746,7 +746,7 @@ class MatrixFile(unittest.TestCase):
             ],
         )
         self.assertEqual(len(full["cells"]), 72)
-        self.assertEqual((full["runs"], full["shards"]), (30, 48))
+        self.assertEqual((full["runs"], full["shards"]), (30, 10))
         self.assertNotIn("expect", full)
         self.assertEqual(
             [cell for cell in full["cells"] if "/none/" in cell], self.matrices["baseline"]["cells"]
