@@ -27,7 +27,7 @@ def ledger(dsn: str) -> PostgresLedger:
 
 
 def ensure_ledger(dsn: str) -> None:
-    """Create the ledger table when it does not exist."""
+    """Create the ledger table and the dedup table (`email_dedup`) when they do not exist."""
     ledger(dsn).ensure()
 
 
