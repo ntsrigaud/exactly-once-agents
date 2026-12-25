@@ -612,11 +612,147 @@ class MatrixWorkflow(unittest.TestCase):
             set(re.findall(r"\b[A-Z0-9]+_RUNS_ON\b", self.text)), {"CI_RUNS_ON", "AMD64_RUNS_ON"}
         )
 
+    # What a job has taken on the amd64 class, the slower of the two, in minutes (ticket 4c.4,
+    # #163; the times are those of PR #162 and of its review, which read them in the run API):
+    #   BEFORE_THE_RUNS   a shard job before its first run, the slowest seen of each step: set
+    #                     up and buildah 2.1, the image download 25.6 (run 51354658844), the
+    #                     image load 2.7. The slowest whole job seen took 26 min 57 s to get
+    #                     there (the same run), and run 51751922004 took 20 min 24 s.
+    #   SLOW_RUN_S        a run, in seconds, as the mean over a shard: the slow bound of PR
+    #                     #162, where 3.44 s was measured without a fix. The client's timeout
+    #                     is 10 s (src/eoa/services/client.py), the lock wait 3 s
+    #                     (src/eoa/services/dedup.py).
+    #   AFTER_THE_RUNS    a shard job's copy out of the container and its upload.
+    #   AFTER_THE_IMAGE   the `cells` job once the image is loaded, for the run directories of
+    #                     the largest matrix: 30 s were measured for 15 runs, nearly all of it
+    #                     the start of `buildah run`; 2,160 run directories were not measured.
+    # MARGIN is what a bound adds to the slowest job: a quarter, so the slowest job ends with a
+    # fifth of its bound left. A bound is that, rounded up to a quarter of an hour.
+    BEFORE_THE_RUNS = 2.1 + 25.6 + 2.7
+    SLOW_RUN_S = 10
+    AFTER_THE_RUNS = 1
+    AFTER_THE_IMAGE = 2
+    MARGIN = 1.25
+    # GitHub's own limit on a job, in minutes: a bound above it bounds nothing.
+    JOB_LIMIT = 360
+
+    def matrices(self):
+        """The matrices of the committed experiments/matrix.yaml, which the image carries."""
+        file = ROOT / "experiments" / "matrix.yaml"
+        return yaml.safe_load(file.read_text(encoding="utf-8"))["matrices"]
+
+    def slowest_shard_job(self, matrix):
+        """The minutes a shard job of `matrix` takes with every step at its slowest."""
+        runs = -(-matrix["runs"] * len(matrix["cells"]) // matrix["shards"])
+        return self.BEFORE_THE_RUNS + runs * self.SLOW_RUN_S / 60 + self.AFTER_THE_RUNS
+
+    def slowest_cells_job(self):
+        return self.BEFORE_THE_RUNS + self.AFTER_THE_IMAGE
+
+    def slowest_first_pass(self):
+        """The minutes from the image to the end of the `full` matrix on the amd64 class
+        with one runner of its pair out: every shard job at its slowest, one at a time, then
+        the `cells` job. The retention is counted from the image, so `build` is not in it."""
+        full = self.matrices()["full"]
+        return full["shards"] * self.slowest_shard_job(full) + self.slowest_cells_job()
+
+    def bound(self, slowest):
+        """The bound of a job whose slowest time is `slowest` minutes: MARGIN over it, rounded
+        up to a quarter of an hour."""
+        return -(-slowest * self.MARGIN // 15) * 15
+
     def test_every_job_has_a_bounded_timeout(self):
+        # Ticket 4c.4 (#163), AC1. No number stands for "bounded" here: a job's bound is an
+        # integer under GitHub's own limit, and the two tests below hold the bound of each
+        # job that runs a matrix against what that job does. `build` builds the image once,
+        # whatever the matrix: its bound is unchanged, and bench.yml's job counts on it.
         for name, job in self.jobs.items():
             with self.subTest(job=name):
                 self.assertIsInstance(job["timeout-minutes"], int)
-                self.assertTrue(0 < job["timeout-minutes"] <= 60, job["timeout-minutes"])
+                self.assertTrue(0 < job["timeout-minutes"] <= self.JOB_LIMIT)
+        self.assertEqual(
+            {name: job["timeout-minutes"] for name, job in self.jobs.items()},
+            {"build": 30, "shard": 90, "cells": 45},
+        )
+
+    def test_the_slowest_shard_job_of_every_matrix_leaves_a_fifth_of_the_bound(self):
+        # Ticket 4c.4 (#163), AC1 and AC2. The shard job's steps share its bound, and what
+        # grows with the matrix file is the runs of a shard: whoever changes a matrix's
+        # shard count meets this rule before a job meets its bound. `full` has the largest
+        # shards, 216 runs: 30.4 minutes before the runs, 36 for them at 10 s a run and 1
+        # after, 67.4, which is 84.3 with the margin, hence 90. At the times measured (20.4
+        # minutes before, 3.44 s a run) such a job ends at about 34 minutes.
+        bound = self.jobs["shard"]["timeout-minutes"]
+        matrices = self.matrices()
+        for name, matrix in matrices.items():
+            with self.subTest(matrix=name):
+                self.assertLessEqual(self.slowest_shard_job(matrix) * self.MARGIN, bound)
+        slowest = max(self.slowest_shard_job(matrix) for matrix in matrices.values())
+        self.assertEqual(slowest, self.slowest_shard_job(matrices["full"]))
+        self.assertAlmostEqual(slowest, 67.4)
+        self.assertEqual(bound, self.bound(slowest))
+        # No step of the job has a bound of its own that the arithmetic would have to hold.
+        for step in self.jobs["shard"]["steps"]:
+            with self.subTest(step=step.get("name")):
+                self.assertNotIn("timeout-minutes", step)
+
+    def test_the_slowest_cells_job_leaves_a_fifth_of_the_bound(self):
+        # Ticket 4c.4 (#163), AC1. The `cells` job downloads and loads the image as a shard
+        # job does, then works on the run directories: 30.4 + 2 minutes with the slowest
+        # image download seen on the amd64 class, 40.5 with the margin, hence 45. The
+        # slowest `cells` job seen took 21.6 minutes (run 51354658844), 15.6 in run
+        # 51751922004; the bound of 30 it had did not hold the slowest download.
+        bound = self.jobs["cells"]["timeout-minutes"]
+        slowest = self.slowest_cells_job()
+        self.assertAlmostEqual(slowest, 32.4)
+        self.assertLessEqual(slowest * self.MARGIN, bound)
+        self.assertEqual(bound, self.bound(slowest))
+        for step in self.jobs["cells"]["steps"]:
+            with self.subTest(step=step.get("name")):
+                self.assertNotIn("timeout-minutes", step)
+
+    def test_the_image_artifact_is_kept_for_a_re_run_of_the_full_matrix_the_day_after(self):
+        # Ticket 4c.4 (#163), AC1 and AC2. A job that starts after the image artifact
+        # expired fails by design, and the artifact's retention is counted in whole days
+        # from its upload. On the amd64 class with one runner of the pair out, the `full`
+        # matrix at its slowest takes 10 shard jobs of 67.4 minutes and the `cells` job,
+        # 11.8 hours from the image: inside one day. The retention holds one day more, so
+        # that a re-run of the failed jobs started within a day of the image, even of every
+        # shard at that pace, still starts each job on an image that is kept. It is the
+        # smallest number of days that does: the repository is private, where an artifact's
+        # storage is counted by its size and the time it is kept (the image is 258 MB).
+        days = self.workflow["env"]["IMAGE_RETENTION_DAYS"]
+        first_pass = self.slowest_first_pass()
+        self.assertAlmostEqual(first_pass, 706.4)
+        day = 24 * 60
+        self.assertLessEqual(first_pass, day)
+        self.assertLessEqual(day + first_pass, days * day)
+        self.assertGreater(day + first_pass, (days - 1) * day)
+        self.assertEqual(days, 2)
+
+    def test_the_expiry_check_passes_a_re_run_the_day_after_at_the_workflows_retention(self):
+        # Ticket 4c.4 (#163), AC3. The check of each job that downloads the image, run with
+        # the workflow's own retention: a job of a re-run that starts a day and a slowest
+        # first pass after the image passes it, and names the retention; a job that starts
+        # when the retention is over fails with the expiry, as before.
+        days = self.workflow["env"]["IMAGE_RETENTION_DAYS"]
+        late = self.DAY + round(self.slowest_first_pass() * 60)
+        for job in ("shard", "cells"):
+            with self.subTest(job=job, age=late):
+                result, errors, made_at = self.image_age(job, late, IMAGE_RETENTION_DAYS=str(days))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(errors, [])
+                self.assertIn(f"made at {made_at} and kept {days} day(s)", result.stdout)
+                self.assertIn(f"is {late // 3600} hours old", result.stdout)
+            with self.subTest(job=job, age=days * self.DAY):
+                result, errors, made_at = self.image_age(
+                    job, days * self.DAY, IMAGE_RETENTION_DAYS=str(days)
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+                self.assertIn("has expired", errors[0])
+                self.assertIn(f"kept {days} day", errors[0])
+                self.assertIn("re-run all jobs", errors[0])
 
     def test_a_skipped_job_never_takes_the_check_name_of_a_job_that_ran(self):
         # Every label added to a pull request starts a run, and for any label but `matrix`
