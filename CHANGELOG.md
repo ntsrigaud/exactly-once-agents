@@ -1,5 +1,22 @@
 ## [Unreleased]
 
+### Added
+
+- **ADRs**: ADR 0007 (fix protocol: keyed calls, intent log and reconcile, server dedup, the re-submission rule) is accepted and amends ADR 0005: `dedup` on no longer answers 501 (#111)
+- **Effects**: `eoa.effects.key`, the logical-step idempotency key: a BLAKE2b digest of the five fields of ADR 0002, with a reader of those fields from a LangGraph node's config (#13)
+- **Services**: with `dedup` on, a keyed call is performed once and its duplicates get the stored reply byte for byte; 400 without a key, 409 for a key in flight, 422 for a reused key (#14)
+- **Effects**: the intent log (`effect_intents`, created at the agent host's start) and the `effectful` decorator: keys under `server`, keys and intents under `client` and `both` (#15)
+- **Effects**: the decorator reconciles an intent a dead worker left open (read back by key, resend with the key, or `unknown`), so each fix value leaves one charge and one email after a crash (#146)
+- **Harness**: the canonical reproduction also runs under `client`, `server` and `both`: one charge and one email in 10 of 10 runs each (#146)
+- **Harness**: a test shows the limit of fix `client` (ADR 0007): a request still in flight at read-back is a second charge, which `both` prevents (#146)
+
+### Changed
+
+- **Services**: `PUT /runs/{run_id}/variants` with `dedup` on answers 200, no longer 501, and each service creates its dedup table (`payments_dedup`, `email_dedup`) at its start (#14)
+- **Runtime**: a restarted worker resumes when its thread holds a checkpoint and submits the input again when it holds none, whatever the durability (#15)
+- **Runtime**: the `resume` field of the `restart` and `worker_start` events comes from the supervisor's read of the checkpointer, and is `null` when that read fails (#15)
+- **Gates**: the `unit` role runs `tests/property` and fails when that suite is missing (#13)
+
 ## [0.1.0] - 2026-12-23
 
 ### Highlights
