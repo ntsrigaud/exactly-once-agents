@@ -110,10 +110,10 @@ def test_ac2_readback_returns_the_committed_effect_of_a_key(dsn: str) -> None:
         assert service.read_back(run, "k-2") == []
 
 
-def test_ac2_dedup_on_is_refused_until_the_fix(dsn: str) -> None:
-    with client("payments") as service, pytest.raises(httpx.HTTPStatusError) as caught:
-        service.set_variants(run_id(), Variants(dedup="on"))
-    assert caught.value.response.status_code == 501
+def test_ac2_dedup_on_is_accepted_since_the_fix(dsn: str) -> None:
+    # The 501 stub of ADR 0005 is gone (ADR 0007, Section 4); `test_dedup.py` tests the dedup.
+    with client("payments") as service:
+        assert service.set_variants(run_id(), Variants(dedup="on")) == Variants(dedup="on")
 
 
 def test_the_in_process_helpers_share_the_service_ledgers(dsn: str) -> None:
