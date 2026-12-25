@@ -14,7 +14,7 @@
 
 - **Services**: `PUT /runs/{run_id}/variants` with `dedup` on answers 200, no longer 501, and each service creates its dedup table (`payments_dedup`, `email_dedup`) at its start (#14)
 - **Runtime**: a restarted worker resumes when its thread holds a checkpoint and submits the input again when it holds none, whatever the durability and the fix value, `none` included (#15)
-- **Runtime**: under `exit`, a run whose worker ended by an error now resumes at the failed node with the step's key; before, such a W1 run ended `run_failed` (#15)
+- **Runtime**: under `exit`, a run whose worker ended by an error now resumes at the failed node (under a fix, with the step's key; `none` sends no key); before, such a W1 run ended `run_failed` (#15)
 - **Runtime**: the `resume` field of the `restart` and `worker_start` events of a restart comes from the supervisor's read of the checkpointer, and is `null` when that read fails (#15)
 - **Gates**: the `unit` role runs `tests/property` and fails when that suite is missing (#13)
 

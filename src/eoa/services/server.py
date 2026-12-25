@@ -1,8 +1,9 @@
 """The process of a tool service: `python -m eoa.services.<name> [health]` (ADR 0005).
 
-With no argument it serves the service's app with uvicorn: it creates its ledger table in the
-Postgres database `EOA_PG_DSN` names, then listens on `EOA_SERVICE_HOST` (default 127.0.0.1)
-and `EOA_SERVICE_PORT` (default the service's port in `contract.SERVICE_PORTS`). With `health`
+With no argument it serves the service's app with uvicorn: it creates its two tables, the
+ledger table and the dedup table (ADR 0007, Section 4), when they do not exist in the Postgres
+database `EOA_PG_DSN` names, then listens on `EOA_SERVICE_HOST` (default 127.0.0.1) and
+`EOA_SERVICE_PORT` (default the service's port in `contract.SERVICE_PORTS`). With `health`
 it checks the service on that port of this host and exits 0 when it is healthy, 1 otherwise:
 the Compose healthcheck and `eoa.services.launch` run it.
 """

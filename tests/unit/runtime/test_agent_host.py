@@ -152,6 +152,42 @@ def test_a_run_whose_probe_fails_is_answered_with_its_status_and_gives_its_slot_
             assert client.health()["status"] == "ok"
 
 
+def test_ac1_a_programming_error_of_the_probe_ends_its_request_and_the_host_serves_on(
+    tmp_path: Path, fake_worker: Any, plan_env: Env
+) -> None:
+    """Ticket #153, AC1: a probe error that is no failure to reach Postgres is not hidden.
+
+    It is not turned into `resume` `null`: it leaves the supervisor, the request's connection
+    closes without a reply, and the run has no end event, so the harness stops on it instead
+    of measuring a run whose supervisor is broken. Nothing is left behind: the dead worker
+    was reaped (`no_child_remains`), the run's slot is given back (with one slot, the next
+    run is served), and the agent host answers its health check and the next runs.
+    """
+
+    def holds_checkpoint(run_id: str) -> bool:
+        if run_id == "h-bug":
+            raise TypeError("a bug of the probe")
+        return True
+
+    hosts = serve(
+        tmp_path, fake_worker, plan_env("kill,ok"), holds_checkpoint=holds_checkpoint, max_runs=1
+    )
+    for host in hosts:
+        with host.client() as client:
+            with pytest.raises(httpx.RemoteProtocolError):
+                client.run(run_config("h-bug"))
+            events = [json.loads(line) for line in client.events("h-bug").splitlines()]
+            assert [event["event"] for event in events] == ["run_start", "worker_start", "crash"]
+            assert client.health()["status"] == "ok"
+            # The slot is free again, and a probe that answers is still asked and obeyed.
+            reply = client.run(run_config("h-next"))
+            assert reply == {"run_id": "h-next", "status": "run_complete", "restarts": 1}
+            # The run that ended by the error was run: it is not run a second time.
+            with pytest.raises(httpx.HTTPStatusError) as refused:
+                client.run(run_config("h-bug"))
+            assert refused.value.response.status_code == 409
+
+
 def test_a_run_id_already_run_is_refused(host: Host) -> None:
     with host.client() as client:
         client.run(run_config("h-2"))
