@@ -1,7 +1,7 @@
 # 0007: The Fix Protocol: Keyed Calls, an Intent Log with Reconcile, and Server Dedup with a Stored Reply
 
 **Date**: 2026-12-24
-**Status**: Proposed — Amends [0005](./0005-frozen-harness-interfaces.md)
+**Status**: Accepted — Amends [0005](./0005-frozen-harness-interfaces.md)
 
 ## Context
 
@@ -26,6 +26,8 @@ What the code holds at the sprint tip this ADR is stated against (`e1aa523`: v0.
 - ADR 0005 cut the `late_commit` fault (L), says T1 "exists only with the fix and is not a matrix fault", and froze a verdict of six fields with no count of unknown outcomes.
 
 ADR 0005 says of its interfaces: "Changing any of them is a new ADR that amends this one." This ADR changes one of them, what a service does with `dedup` on, and adds the client half, which ADR 0005 does not cover.
+
+The maintainer accepted this decision on 2026-12-25 with the approving review of PR #144 (https://github.com/ntsrigaud/exactly-once-agents/pull/144#pullrequestreview-6502674245).
 
 ## Decision
 
