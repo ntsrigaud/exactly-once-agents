@@ -12,8 +12,8 @@ available. Each path runs here on an in-memory store and a stand-in for the serv
 - AC8 (the `client` limit): a request still in flight at read-back gives a second row under
   `client`, and one row when the service deduplicates.
 - AC11: a row read back with another `args_hash` raises `IntentMismatch`; a 404 means
-  read-back is not available; a failure inside reconcile is raised unchanged, and the intent
-  stays `intended`.
+  read-back is not available; a failure inside reconcile, a read-back reply the client cannot
+  parse included, is raised unchanged, and the intent stays `intended`.
 
 Every decorated call is made inside a node of a compiled graph, as in `test_intent_log.py`.
 The last test runs W1 through the worker's own binding (`worker.bind_tools`), which gives each
@@ -22,6 +22,7 @@ tool the read-back of its own service.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
 from typing import Any, TypedDict
 
@@ -36,6 +37,7 @@ from eoa.effects.intents import Intent
 from eoa.effects.key import logical_step_key
 from eoa.runtime import worker
 from eoa.runtime.crashpoints import CrashPointSaver
+from eoa.services.client import ServiceClient
 from eoa.services.contract import RunConfig
 from eoa.services.ledger import Effect, MemoryLedger, args_hash
 from eoa.workloads.w1 import CHARGE_EFFECT, EMAIL_EFFECT, TOOL_RETRY
@@ -338,6 +340,64 @@ def test_ac11_a_read_back_that_fails_is_raised_unchanged_and_the_intent_stays_in
     # No resend after a read-back that failed, under `both` either: the order is kept.
     assert (case.service.reads, case.service.keys) == ([(RUN, case.key)], [])
     assert left_intended(case)
+
+
+class RepliesWith(ServiceClient):
+    """The real client of a service that answers every request with HTTP 200 and one body."""
+
+    def __init__(self, body: bytes) -> None:
+        def reply(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, content=body, request=request)
+
+        self._http = httpx.Client(base_url="http://payments", transport=httpx.MockTransport(reply))
+
+
+def malformed_replies() -> dict[str, tuple[bytes, type[Exception]]]:
+    """Read-back replies the client cannot parse, each with the error its parsing ends by."""
+    row = MemoryLedger(CHARGE_EFFECT).record(RUN, CHARGE_ARGS, "a-key").to_json()
+
+    def effects(*rows: Mapping[str, Any]) -> bytes:
+        return json.dumps({"effects": list(rows)}).encode()
+
+    return {
+        "not JSON": (b"<html>bad gateway</html>", json.JSONDecodeError),
+        "no effects": (b"{}", KeyError),
+        "effects is no list": (b'{"effects": 7}', TypeError),
+        "a row without its fields": (effects({"effect_id": row["effect_id"]}), KeyError),
+        "a row with an unknown field": (effects({**row, "refunded": True}), TypeError),
+        "a row whose date is none": (effects({**row, "committed_at": "yesterday"}), ValueError),
+    }
+
+
+MALFORMED = malformed_replies()
+
+
+@pytest.mark.parametrize("switches", READ_BACK)
+@pytest.mark.parametrize("reply", sorted(MALFORMED))
+def test_ac11_a_read_back_reply_that_cannot_be_parsed_is_raised_and_the_intent_stays_intended(
+    reply: str, switches: Switches
+) -> None:
+    body, raised = MALFORMED[reply]
+    case = Reconciled(switches, dedup=switches.server_dedup)
+    answered = case.charge
+    # The same step and store, with the read-back of the real client: its parsing fails.
+    with RepliesWith(body) as client:
+        effectful = Effectful(switches, case.store, after_intent=case.hooked.append)
+        case.charge = effectful(CHARGE_EFFECT, client.read_back)(case.service.call)
+        with pytest.raises(raised) as caught:
+            case.run()
+    # The parsing's own error, not one the decorator made of it.
+    assert type(caught.value) is raised, repr(caught.value)
+    # No send after a reply that says nothing, under `both` either, and no transition.
+    assert case.service.keys == [], "a call was made"
+    assert case.service.ledger.effects(RUN) == []
+    assert left_intended(case) and case.hooked == []
+    # A later execution with the key reconciles again: it reads back, and then ends the step.
+    case.charge = answered
+    case.step.again(case.call)
+    (effect,) = case.service.ledger.effects(RUN)
+    assert (case.service.reads, case.service.keys) == ([(RUN, case.key)], [case.key])
+    assert (case.intent.state, case.results) == ("committed", [effect.effect_id])
 
 
 SEND_FAILURES = [
