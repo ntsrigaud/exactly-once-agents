@@ -145,18 +145,156 @@ def test_the_default_probe_asks_the_checkpointer_of_the_environment(
     psycopg needs libpq, which the unit tier lacks, so the runtime's Postgres module is a
     stub here; `tests/integration/test_crashpoints.py` asks the real one.
     """
-    asked: list[tuple[str, str]] = []
+    asked: list[tuple[str, str, dict[str, Any]]] = []
     postgres = types.ModuleType("eoa.runtime.postgres")
-    postgres.thread_holds_checkpoint = lambda dsn, run_id: (
-        asked.append((dsn, run_id)) or run_id == "held"
+    postgres.thread_holds_checkpoint = lambda dsn, run_id, **bounds: (
+        asked.append((dsn, run_id, bounds)) or run_id == "held"
     )
     monkeypatch.setitem(sys.modules, "eoa.runtime.postgres", postgres)
     probe = supervisor.checkpoint_probe({"EOA_PG_DSN": "postgresql://stubbed"})
     assert asked == [], "the probe asked before any restart"
     assert (probe("held"), probe("empty")) == (True, False)
-    assert asked == [("postgresql://stubbed", "held"), ("postgresql://stubbed", "empty")]
+    # The probe's connection is bounded: both bounds are passed by name, from the constants.
+    bounds = {
+        "connect_timeout_s": supervisor.PROBE_CONNECT_TIMEOUT_S,
+        "statement_timeout_s": supervisor.PROBE_STATEMENT_TIMEOUT_S,
+    }
+    assert asked == [
+        ("postgresql://stubbed", "held", bounds),
+        ("postgresql://stubbed", "empty", bounds),
+    ]
     with pytest.raises(RuntimeError, match="EOA_PG_DSN"):
         supervisor.checkpoint_probe({})("held")
+
+
+def test_the_bounds_of_the_probe_are_named_and_below_the_bound_of_a_worker() -> None:
+    """A Postgres that hangs holds a run's slot for a probe no longer than for a worker.
+
+    The probe runs between two workers, where `WORKER_TIMEOUT_S` covers nothing. libpq takes
+    `connect_timeout` in whole seconds, and no less than 2.
+    """
+    assert isinstance(supervisor.PROBE_CONNECT_TIMEOUT_S, int)
+    assert supervisor.PROBE_CONNECT_TIMEOUT_S == 5
+    assert supervisor.PROBE_STATEMENT_TIMEOUT_S == 10.0
+    one_probe = supervisor.PROBE_CONNECT_TIMEOUT_S + supervisor.PROBE_STATEMENT_TIMEOUT_S
+    assert one_probe < supervisor.WORKER_TIMEOUT_S
+
+
+def resumes(events: list[dict[str, Any]]) -> list[tuple[str, int, str | None]]:
+    """The `resume` of each `worker_start` and `restart` event, with its attempt."""
+    return [
+        (event["event"], event["attempt"], event["resume"])
+        for event in events
+        if event["event"] in ("worker_start", "restart")
+    ]
+
+
+def test_a_probe_that_fails_once_leaves_the_restart_to_the_worker_and_the_run_goes_on(
+    tmp_path: Path, fake_worker: Any, plan_env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A probe's error (Postgres away at a restart) neither ends the run nor leaves `supervise`.
+
+    The events of that restart carry `resume` `null`: the supervisor does not know what the
+    thread holds, and the worker decides by its own read. The next restart asks again.
+    """
+    answers: list[Any] = [ConnectionError("postgres is away"), True]
+
+    def holds_checkpoint(run_id: str) -> bool:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return bool(answer)
+
+    workers = supervisor.Workers()
+    run = config()
+    outcome, events = supervise(
+        tmp_path,
+        run,
+        fake_worker,
+        plan_env("kill,kill,ok"),
+        holds_checkpoint=holds_checkpoint,
+        workers=workers,
+    )
+    assert outcome.to_json() == {"run_id": run.run_id, "status": "run_complete", "restarts": 2}
+    assert names(events) == [
+        "run_start",
+        "worker_start",
+        "crash",
+        "restart",
+        "worker_start",
+        "crash",
+        "restart",
+        "worker_start",
+        "run_complete",
+    ]
+    assert resumes(events) == [
+        ("worker_start", 0, "start"),
+        ("restart", 1, None),
+        ("worker_start", 1, None),
+        ("restart", 2, "invoke_none"),
+        ("worker_start", 2, "invoke_none"),
+    ]
+    assert answers == [], "a restart did not ask what the thread holds"
+    # Every worker is reaped (`no_child_remains` too) and none is left in the live set.
+    assert workers._live == set() and workers._starting == set()
+    err = capsys.readouterr().err
+    assert err.endswith("\n") and len(err.splitlines()) == 1, err
+    assert err.startswith(f"supervisor: run {run.run_id}: ") and "attempt 1" in err, err
+    assert "ConnectionError('postgres is away')" in err, err
+
+
+def test_a_probe_that_always_fails_ends_the_run_at_the_restart_limit_as_before(
+    tmp_path: Path, fake_worker: Any, plan_env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With Postgres away for good the workers fail too: `run_failed`, reason `restart limit`.
+
+    As in v0.1.0, where the supervisor asked nothing: the run has its end event, the reply
+    has its status, and nothing is raised to the agent host.
+    """
+
+    def holds_checkpoint(run_id: str) -> bool:
+        raise OSError("no route to postgres")
+
+    workers = supervisor.Workers()
+    run = config()
+    outcome, events = supervise(
+        tmp_path,
+        run,
+        fake_worker,
+        plan_env("kill"),
+        holds_checkpoint=holds_checkpoint,
+        workers=workers,
+    )
+    assert outcome.to_json() == {"run_id": run.run_id, "status": "run_failed", "restarts": 3}
+    assert names(events).count("worker_start") == 4 and names(events).count("crash") == 4
+    assert resumes(events) == [
+        ("worker_start", 0, "start"),
+        *[(name, attempt, None) for attempt in (1, 2, 3) for name in ("restart", "worker_start")],
+    ]
+    assert (events[-1]["event"], events[-1]["reason"]) == ("run_failed", "restart limit")
+    assert workers._live == set() and workers._starting == set()
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 3, lines
+    assert all("OSError('no route to postgres')" in line for line in lines), lines
+    assert ["attempt 1" in lines[0], "attempt 2" in lines[1], "attempt 3" in lines[2]] == [True] * 3
+
+
+def test_a_probe_error_whose_line_cannot_be_written_still_does_not_leave_supervise(
+    tmp_path: Path, fake_worker: Any, plan_env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The line goes through `supervisor.report`: a closed standard error loses it only."""
+
+    def holds_checkpoint(run_id: str) -> bool:
+        raise OSError("no route to postgres")
+
+    refused = RefusesWrites(ValueError("I/O operation on closed file"))
+    monkeypatch.setattr(sys, "stderr", refused)
+    outcome, events = supervise(
+        tmp_path, config(), fake_worker, plan_env("kill,ok"), holds_checkpoint=holds_checkpoint
+    )
+    assert refused.asked == 1, "the supervisor did not try to write the probe's error"
+    assert (outcome.status, outcome.restarts) == ("run_complete", 1)
+    assert resumes(events)[1:] == [("restart", 1, None), ("worker_start", 1, None)]
 
 
 def test_the_supervisor_restarts_at_most_three_times(
