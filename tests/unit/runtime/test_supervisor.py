@@ -297,6 +297,128 @@ def test_a_probe_error_whose_line_cannot_be_written_still_does_not_leave_supervi
     assert resumes(events)[1:] == [("restart", 1, None), ("worker_start", 1, None)]
 
 
+def stand_in_psycopg(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
+    """A loaded `psycopg` with its `Error` and `OperationalError`: the unit tier has no libpq."""
+    psycopg = types.ModuleType("psycopg")
+    psycopg.Error = type("Error", (Exception,), {})
+    psycopg.OperationalError = type("OperationalError", (psycopg.Error,), {})
+    monkeypatch.setitem(sys.modules, "psycopg", psycopg)
+    return psycopg
+
+
+def raising(error: BaseException) -> supervisor.HoldsCheckpoint:
+    def holds_checkpoint(run_id: str) -> bool:
+        raise error
+
+    return holds_checkpoint
+
+
+@pytest.mark.parametrize(
+    "kind", ["OSError", "ConnectionRefusedError", "TimeoutError", "psycopg.OperationalError"]
+)
+def test_ac1_a_failure_to_reach_or_read_the_checkpointer_is_caught_and_answered_null(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], kind: str
+) -> None:
+    """Ticket #153, AC1: the errors `restart_resume` catches, and what it makes of each.
+
+    The socket's own errors (`OSError`) and every error psycopg raises (`psycopg.Error`: a
+    connect that fails or passes its bound, a statement the server ended, a connection lost).
+    """
+    psycopg = stand_in_psycopg(monkeypatch)
+    errors: dict[str, Exception] = {
+        "OSError": OSError("no route to postgres"),
+        "ConnectionRefusedError": ConnectionRefusedError("refused"),
+        "TimeoutError": TimeoutError("timed out"),
+        "psycopg.OperationalError": psycopg.OperationalError("connection timeout expired"),
+    }
+    error = errors[kind]
+    assert supervisor.restart_resume("r-1", 2, raising(error)) is None
+    err = capsys.readouterr().err
+    assert err.endswith("\n") and len(err.splitlines()) == 1, err
+    assert err.startswith("supervisor: run r-1: ") and "attempt 2" in err, err
+    assert repr(error) in err, err
+
+
+def test_ac1_the_errors_caught_name_psycopg_only_once_it_is_loaded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ticket #153, AC1: the supervisor never imports psycopg to know its errors.
+
+    An error of psycopg can only be raised once psycopg is loaded, so its class is read from
+    the loaded modules; without it, on a host without libpq, the socket's errors are left.
+    """
+    psycopg = stand_in_psycopg(monkeypatch)
+    assert supervisor.checkpointer_errors() == (OSError, psycopg.Error)
+    # As where the import of psycopg failed or was never asked: no entry, or an empty one.
+    monkeypatch.delitem(sys.modules, "psycopg")
+    assert supervisor.checkpointer_errors() == (OSError,)
+    monkeypatch.setitem(sys.modules, "psycopg", None)
+    assert supervisor.checkpointer_errors() == (OSError,)
+    # An `Error` of a module that is not the loaded psycopg is not one of them.
+    with pytest.raises(psycopg.Error):
+        supervisor.restart_resume("r-1", 1, raising(psycopg.Error("of another module")))
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        TypeError("thread_holds_checkpoint() got an unexpected keyword argument"),
+        AttributeError("'NoneType' object has no attribute 'get_tuple'"),
+        KeyError("thread_id"),
+        ValueError("not a checkpoint"),
+        RuntimeError("a bug of the probe"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+def test_ac1_an_error_of_the_probe_s_own_code_is_not_turned_into_resume_null(
+    capsys: pytest.CaptureFixture[str], error: Exception
+) -> None:
+    """Ticket #153, AC1: a programming error is raised unchanged, and nothing is reported."""
+    with pytest.raises(type(error)) as raised:
+        supervisor.restart_resume("r-1", 1, raising(error))
+    assert raised.value is error
+    assert capsys.readouterr().err == ""
+
+
+def test_ac1_a_probe_without_its_dsn_is_a_wiring_error_and_is_not_caught() -> None:
+    """Ticket #153, AC1: the agent host refuses to start without `EOA_PG_DSN`, so a probe that
+    has none was built wrongly: its `RuntimeError` is not a Postgres that is away."""
+    with pytest.raises(RuntimeError, match="EOA_PG_DSN"):
+        supervisor.restart_resume("r-1", 1, supervisor.checkpoint_probe({}))
+
+
+def test_ac1_a_programming_error_of_the_probe_leaves_supervise_with_nothing_running(
+    tmp_path: Path, fake_worker: Any, plan_env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Ticket #153, AC1: how the run of an uncaught probe error ends.
+
+    The error leaves `supervise` unchanged, after the dead worker was reaped and before any
+    other starts: the run's events stop at the `crash`, with no `restart` and no end event,
+    no worker is alive or in a start, and the fixture `no_child_remains` finds no child.
+    """
+    error = TypeError("a bug of the probe")
+    workers = supervisor.Workers()
+    run = config()
+    path = tmp_path / "events.jsonl"
+    with pytest.raises(TypeError) as raised:
+        supervisor.supervise(
+            run,
+            supervisor.Events(path, run.run_id),
+            tmp_path / "workers",
+            plan_env("kill,ok"),
+            argv=fake_worker,
+            workers=workers,
+            holds_checkpoint=raising(error),
+        )
+    assert raised.value is error
+    assert names(supervisor.read_events(path)) == ["run_start", "worker_start", "crash"]
+    assert workers._live == set() and workers._starting == set()
+    assert not workers.stopped
+    # Only attempt 0 ran: no worker was started after the error.
+    assert sorted(log.name for log in (tmp_path / "workers").iterdir()) == [f"{run.run_id}-0.log"]
+    assert capsys.readouterr().err == ""
+
+
 def test_the_supervisor_restarts_at_most_three_times(
     tmp_path: Path, fake_worker: Any, plan_env: Env
 ) -> None:
