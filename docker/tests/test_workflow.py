@@ -267,11 +267,13 @@ class EoaWorkflow(unittest.TestCase):
         return steps[0]
 
     def test_the_smoke_matrix_runs_in_allinone_on_the_gb10_after_the_integration_tier(self):
-        # Ticket 3.3, AC1 (#75): the harness's `smoke` matrix (experiments/matrix.yaml, five
-        # cells with an expectation each) runs on every PR under the all-in-one launcher,
+        # Ticket 3.3, AC1 (#75): the harness's `smoke` matrix (experiments/matrix.yaml, eight
+        # cells with an expectation each since ticket 4c.2, #17: five without a fix and one
+        # for each fix value) runs on every PR under the all-in-one launcher,
         # hardened as the integration tier and after it. The harness ends with 1 on a run off
         # its cell's expectation, so the step fails on it as long as nothing swallows the
-        # status; the step is bounded under five minutes.
+        # status; the step is bounded under five minutes. Its 15 runs without a fix took 26 s
+        # of the step on the GB10 (eoa CI run 51810631714).
         steps = self.allinone_steps("matrix smoke")
         self.assertEqual(len(steps), 1)
         smoke = steps[0]
@@ -305,6 +307,20 @@ class EoaWorkflow(unittest.TestCase):
         self.assertEqual(len(clusters), len(set(clusters)), clusters)
         self.assertRegex(run, r"\bEOA_ALLINONE_DIR=/tmp/eoa-allinone-smoke\b")
         self.assertRegex(run, r"\bEOA_HARNESS_ROOT=/tmp/eoa-harness-smoke\b")
+
+    def test_the_runs_of_the_smoke_matrix_fit_in_half_the_bound_of_their_step(self):
+        # Ticket 4c.2 (#17), AC2: the smoke matrix gained three cells with a fix, 24 runs in
+        # all, and whoever adds a cell meets this bound before the step's timeout does. On
+        # the GB10 the slowest run of the step took 1.77 s and the stack was up 5 s after the
+        # step began (eoa CI run 51810631714); a run with a fix took 1.67 s in the integration
+        # tier of the same job. At 4 s a run and 10 s for the stack, the matrix must fit in
+        # half the step's bound.
+        smoke = yaml.safe_load((ROOT / "experiments" / "matrix.yaml").read_text(encoding="utf-8"))
+        smoke = smoke["matrices"]["smoke"]
+        runs = smoke["runs"] * len(smoke["cells"])
+        self.assertEqual(runs, 24)
+        bound_s = self.allinone_steps("matrix smoke")[0]["timeout-minutes"] * 60
+        self.assertLessEqual(runs * 4 + 10, bound_s / 2)
 
     def test_the_image_id_is_read_from_buildah_and_checked_before_the_smoke_matrix(self):
         # The harness records EOA_IMAGE_ID as `sha256:` and 64 hexadecimal digits and refuses
