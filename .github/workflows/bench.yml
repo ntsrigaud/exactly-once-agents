@@ -1,0 +1,217 @@
+name: bench
+
+# The benchmark of the fix's per-call overhead in CI (ticket 4c.1, #16; plan Sections 3.2 and
+# 4.5): one job builds eoa-app at the commit with buildah, as matrix.yml's `build` job does,
+# runs `allinone bench` inside that image with `buildah run`, with the benchmark's own counts
+# (5 repetitions of 200 payments.charge calls for each fix value none, client, server and
+# both), and uploads the benchmark's directory as an artifact named with the commit and the
+# architecture: bench.csv, times.csv, method.json and versions.json.
+#
+# One way in: `workflow_dispatch`, with the runner class, at the tip of the branch it is
+# dispatched from. One dispatch per class gives the rows of the two architectures. GitHub
+# dispatches a workflow only when its file is on the default branch, or with the API naming a
+# branch that holds it.
+#
+# The job reads its runner from a repository variable (ADR 0004; template ADR 0044), with no
+# fallback to a GitHub-hosted runner: CI_RUNS_ON, the GB10, or AMD64_RUNS_ON, the x86_64 pair.
+# It runs in a fresh rootless Podman container, so the image builds and runs only with
+# `sudo buildah --isolation chroot --storage-driver vfs`, and no job runs Compose (ADR 0011).
+#
+# The input and the commit reach a script through `env:` only, never as text of the script,
+# and the job checks their form before anything uses them.
+on:
+  workflow_dispatch:
+    inputs:
+      class:
+        description: 'The runner class: arm64 (the GB10) or amd64 (the x86_64 pair)'
+        type: choice
+        options: [arm64, amd64]
+        default: arm64
+
+permissions:
+  contents: read
+
+# The runs of one group wait for each other, and a run that runs is never cancelled. A group
+# holds the dispatches of one branch and one class, of which a later one stands for an
+# earlier one that still waits: an `arm64` and an `amd64` dispatch share no runner and do not
+# wait for each other.
+concurrency:
+  group: bench-${{ github.ref }}-${{ inputs.class }}
+  cancel-in-progress: false
+
+env:
+  ARCH: ${{ inputs.class || 'arm64' }}
+  COMMIT: ${{ github.sha }}
+  IMAGE: localhost/eoa-app:${{ github.sha }}
+
+jobs:
+  # The bound of the job, 60 minutes, is the sum of its parts:
+  #   30  the build, the bound matrix.yml gives its `build` job, which builds the same image
+  #       the same way: on the x86_64 pair about 20 of them go to downloading the base image
+  #       and the packages before a layer is built;
+  #   20  the benchmark, the bound of its step (stated there);
+  #   10  the checkout, buildah, the image id, the working container, the copy and the upload.
+  bench:
+    runs-on: ${{ fromJSON(vars[inputs.class == 'amd64' && 'AMD64_RUNS_ON' || 'CI_RUNS_ON']) }}
+    timeout-minutes: 60
+    steps:
+      # Nothing below prints a value it refuses: an input is data, also in a log.
+      - name: Check the inputs
+        run: |
+          set -euo pipefail
+          if [[ ! "${COMMIT}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::the commit is not 40 hexadecimal digits"
+            exit 1
+          fi
+          case "${ARCH}-${RUNNER_ARCH}" in
+            arm64-ARM64|amd64-X64) ;;
+            *)
+              echo "::error::the class is neither arm64 on an ARM64 runner nor amd64 on an X64 runner"
+              exit 1 ;;
+          esac
+
+      - name: Check out the commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.COMMIT }}
+          persist-credentials: false
+
+      - name: Install buildah
+        run: |
+          set -euo pipefail
+          if ! command -v buildah > /dev/null; then
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends buildah
+          fi
+          sudo buildah version
+
+      - name: Build eoa-app
+        run: |
+          set -euo pipefail
+          sudo buildah build --isolation chroot --storage-driver vfs --layers=false --ignorefile docker/Dockerfile.dockerignore -f docker/Dockerfile -t "${IMAGE}" .
+
+      # The id the benchmark records in its versions.json, `sha256:` and 64 hexadecimal
+      # digits (docker/allinone.sh). buildah prints an image's id as the 64 digits alone, so
+      # the prefix is added to a value of exactly that form and to no other; any other output
+      # fails the step. The working container is this job's alone, so the cluster directory
+      # and the harness root are fresh.
+      - name: Read the image id
+        run: |
+          set -euo pipefail
+          printed="$(sudo buildah inspect --storage-driver vfs --type image --format '{{.FromImageID}}' "${IMAGE}")"
+          echo "buildah inspect printed the image id as: ${printed}"
+          image_id="${printed}"
+          if [[ "${printed}" =~ ^[0-9a-f]{64}$ ]]; then
+            image_id="sha256:${printed}"
+          fi
+          if [[ ! "${image_id}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::buildah inspect gave no image id of the form sha256: and 64 hexadecimal digits"
+            exit 1
+          fi
+          echo "EOA_IMAGE_ID=${image_id}" >> "${GITHUB_ENV}"
+          container="$(sudo buildah from --storage-driver vfs "${IMAGE}")"
+          echo "container=${container}" >> "${GITHUB_ENV}"
+
+      # The benchmark, as UID 10001, with no count: the counts are the benchmark's own, 5
+      # repetitions of 200 calls for each of the 4 fix values, 4000 timed calls. It ends with
+      # 1 when the measurement failed (a call failed, or a ledger does not hold one charge per
+      # timed call), with 2 when it could not be carried out and with 70 on an error of its
+      # own: each fails the job, and nothing is then copied or uploaded.
+      # The bound of the step, 20 minutes: a timed call is one super-step of a graph at
+      # durability sync, so a call and the checkpoint after it; at 150 ms for the two, far
+      # above what the integration tier's run of this role shows (the PR of #16 gives the
+      # times), 4000 calls take 10 minutes, and the stack's start and stop under 1 more.
+      - name: Run the benchmark in the all-in-one launcher with buildah run
+        id: run
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          EOA_RUN_PREFIX="$(date -u +%Y%m%dT%H%M%SZ)"
+          echo "EOA_RUN_PREFIX=${EOA_RUN_PREFIX}" >> "${GITHUB_ENV}"
+          sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- /usr/bin/env EOA_LAUNCHER=allinone-buildah-run EOA_HARNESS_ROOT=/tmp/eoa-harness EOA_GIT_SHA="${COMMIT}" EOA_IMAGE_ID="${EOA_IMAGE_ID}" EOA_RUN_PREFIX="${EOA_RUN_PREFIX}" /app/docker/entrypoint.sh allinone bench
+
+      # What the benchmark wrote leaves the working container proven complete, with no bind
+      # mount, as a shard's runs do in matrix.yml (ticket 3b.1, #102; #154): the archive is
+      # a file in the container whose SHA-256 is computed there, and `checked_out`, the one
+      # function through which a file leaves a working container in these workflows, uses
+      # what arrives on the runner only when its SHA-256 is the same, reading a short copy
+      # again within COPY_READS reads.
+      # The step runs only after a benchmark that succeeded. The copy must then be the
+      # benchmark's four files, each with content, and bench.csv its header and one row per
+      # fix value: anything else is no result, and fails the step before the upload.
+      - name: Copy the benchmark out of the container
+        env:
+          BENCH_DIR: /tmp/eoa-harness/experiments/bench
+          DEST: ${{ runner.temp }}/upload
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          in_container() {
+            sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- "$@"
+          }
+          checked_out() {
+            local inside outside size attempt
+            local -r COPY_READS=3
+            inside="$(in_container sha256sum "$1")"
+            inside="${inside%% *}"
+            if [[ ! "${inside}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::incomplete copy: sha256sum in the container printed no SHA-256 of $1: no byte of it is copied"
+              exit 1
+            fi
+            for (( attempt = 1; attempt <= COPY_READS; attempt++ )); do
+              in_container cat "$1" > "$2"
+              outside="$(sha256sum "$2")"
+              outside="${outside%% *}"
+              size="$(( $(wc -c < "$2") ))"
+              echo "$1 in the container: sha256 ${inside}"
+              echo "${2##*/} on the runner, read ${attempt} of ${COPY_READS}: sha256 ${outside}, ${size} bytes"
+              if [[ "${outside}" == "${inside}" ]]; then
+                if (( attempt > 1 )); then
+                  echo "::warning::short copy of $1 out of the container: read again, whole at read ${attempt} of ${COPY_READS}"
+                  echo "- **Warning**: short copy of \`$1\` out of the container: read again, whole at read ${attempt} of ${COPY_READS}" >> "${GITHUB_STEP_SUMMARY}"
+                fi
+                return 0
+              fi
+              if (( attempt < COPY_READS )); then
+                echo "short copy of $1 at read ${attempt} of ${COPY_READS}: it is read again"
+              fi
+            done
+            echo "::error::incomplete copy: $1 is sha256 ${inside} in the container and sha256 ${outside} on the runner, where ${size} bytes arrived: it is not used"
+            exit 1
+          }
+          archive="${BENCH_DIR%/*}/bench.tar"
+          work="${RUNNER_TEMP}/copy"
+          mkdir -p "${work}" "${DEST}"
+
+          in_container tar -C "${BENCH_DIR}" -cf "${archive}" "${EOA_RUN_PREFIX}"
+          checked_out "${archive}" "${work}/bench.tar"
+          tar -C "${DEST}" -xf "${work}/bench.tar"
+
+          copied="${DEST}/${EOA_RUN_PREFIX}"
+          for name in versions.json times.csv method.json bench.csv; do
+            if [[ ! -s "${copied}/${name}" ]]; then
+              echo "::error::the copy is not a benchmark: ${name} is missing or empty"
+              exit 1
+            fi
+          done
+          rows="$(( $(wc -l < "${copied}/bench.csv") ))"
+          if (( rows != 5 )); then
+            echo "::error::the copy is not a benchmark: bench.csv has ${rows} lines, not its header and one row per fix value"
+            exit 1
+          fi
+          ls -l "${copied}"
+          cat "${copied}/bench.csv"
+          {
+            echo "### bench ${ARCH} at ${COMMIT}"
+            echo
+            echo '```'
+            cat "${copied}/bench.csv"
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload the benchmark
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-${{ env.COMMIT }}-${{ env.ARCH }}
+          path: ${{ runner.temp }}/upload
+          if-no-files-found: error
