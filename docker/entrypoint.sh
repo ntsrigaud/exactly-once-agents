@@ -129,7 +129,7 @@ case "${role}" in
     cd "${app}"
     # The suites declared not yet present, the one place that excuses a missing suite (#68):
     # a ticket that adds one removes it here, and the role fails while both hold.
-    not_yet_present="tests/property"
+    not_yet_present=""
     status=0
     ran=no
     # One data file for every suite, outside /app (read-only in the image), removed at exit.
