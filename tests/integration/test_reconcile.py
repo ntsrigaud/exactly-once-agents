@@ -30,6 +30,12 @@ intent's commit (`--die`), or a shorter client timeout (`--timeout`, the `timeou
 `ServiceClient` already has). The supervisor takes that command through its `argv` argument.
 No production default changes, and nothing of it is reachable from a run of the matrix.
 
+**What was sent.** With `dedup` on a second call writes no ledger row, so one row does not
+show that one call was sent. AC2 and AC5 therefore give their workers a stand-in as the
+payments service (`InFront`, through `EOA_PAYMENTS_URL`), which forwards every request to the
+real service and notes it: the tests assert the calls and the read-backs the workers sent.
+AC10 uses the same stand-in, set to answer a call with a 500 after the service performed it.
+
 `make it` runs this module in the Compose stack's runner, `allinone it` beside the services and
 the agent host. It skips unless `langgraph` and `psycopg` are installed and `EOA_PG_DSN` names
 the Postgres database the services and the checkpointer use.
@@ -50,9 +56,11 @@ import time
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -127,24 +135,26 @@ def child_argv(config: RunConfig, attempt: int, *flags: str) -> list[str]:
     return [sys.executable, str(Path(__file__).resolve()), "child", *flags, run, str(attempt)]
 
 
-def run_process(argv: list[str]) -> subprocess.CompletedProcess[str]:
+def run_process(argv: list[str], **env: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         argv,
         capture_output=True,
         text=True,
         timeout=WORKER_TIMEOUT_S,
         check=False,
-        env=worker_env(),
+        env=worker_env(**env),
     )
 
 
-def run_worker(config: RunConfig, attempt: int) -> subprocess.CompletedProcess[str]:
-    """The unchanged worker, as the supervisor starts it."""
-    return run_process(supervisor.worker_argv(config, attempt))
+def run_worker(config: RunConfig, attempt: int, **env: str) -> subprocess.CompletedProcess[str]:
+    """The unchanged worker, as the supervisor starts it, with `env` added to its environment."""
+    return run_process(supervisor.worker_argv(config, attempt), **env)
 
 
-def run_child(config: RunConfig, attempt: int, *flags: str) -> subprocess.CompletedProcess[str]:
-    return run_process(child_argv(config, attempt, *flags))
+def run_child(
+    config: RunConfig, attempt: int, *flags: str, **env: str
+) -> subprocess.CompletedProcess[str]:
+    return run_process(child_argv(config, attempt, *flags), **env)
 
 
 def new_config(fix: str, durability: str, fault: str = "none") -> RunConfig:
@@ -221,6 +231,82 @@ def completed(process: subprocess.CompletedProcess[str], resume: str) -> dict[st
     return final
 
 
+class InFront:
+    """A stand-in in front of the payments service, which notes every request a worker sends.
+
+    It forwards each `POST` (a call) with its body and its key, and each `GET` (read-back)
+    with its query, to the real service, and notes the key and the status the service
+    answered: `calls` for the calls, `reads` for the read-backs. It answers what the service
+    answered; with `fails` it answers every call with HTTP 500 whatever the service said.
+
+    A worker reaches it through `EOA_PAYMENTS_URL` (`through`). What it notes is what was
+    sent, which the ledger cannot show with `dedup` on: there a second call writes no row.
+    """
+
+    def __init__(self, upstream: str, *, fails: bool = False) -> None:
+        self.calls: list[tuple[str | None, int]] = []
+        self.reads: list[tuple[str | None, int]] = []
+        calls, reads = self.calls, self.reads
+        target = upstream.rstrip("/")
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                key = self.headers.get(IDEMPOTENCY_HEADER)
+                headers = {"Content-Type": "application/json"}
+                if key is not None:
+                    headers[IDEMPOTENCY_HEADER] = key
+                reply = httpx.post(
+                    target + self.path, content=body, headers=headers, timeout=TIMEOUT_S
+                )
+                calls.append((key, reply.status_code))
+                if fails:
+                    lost = b'{"detail": "the stand-in loses the reply of a committed call"}'
+                    self.answer(500, lost)
+                else:
+                    self.answer(reply.status_code, reply.content)
+
+            def do_GET(self) -> None:
+                reply = httpx.get(target + self.path, timeout=TIMEOUT_S)
+                asked = parse_qs(urlsplit(self.path).query).get("key", [None])
+                reads.append((asked[0], reply.status_code))
+                self.answer(reply.status_code, reply.content)
+
+            def answer(self, status: int, body: bytes) -> None:
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args: Any) -> None:
+                """Write no access log: the test reads `calls` and `reads`."""
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        self._thread = threading.Thread(target=self._server.serve_forever)
+
+    def __enter__(self) -> InFront:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join()
+
+
+@pytest.fixture
+def in_front(dsn: str) -> Iterator[InFront]:
+    with InFront(contract.service_url("payments", os.environ)) as stand_in:
+        yield stand_in
+
+
+def through(stand_in: InFront) -> dict[str, str]:
+    """The environment that gives a worker the stand-in as its payments service."""
+    return {"EOA_PAYMENTS_URL": stand_in.url}
+
+
 def resume_after_kill(durability: str) -> str:
     """How attempt 1 enters the thread after a SIGKILL inside `charge` (ADR 0007, Section 3).
 
@@ -236,21 +322,25 @@ def resume_after_kill(durability: str) -> str:
 @pytest.mark.parametrize("durability", ["sync", "exit"])
 @pytest.mark.parametrize("fix", ["client", "both"])
 def test_ac2_an_effect_whose_intent_stayed_intended_is_read_back_and_not_called_again(
-    dsn: str, fix: str, durability: str
+    dsn: str, in_front: InFront, fix: str, durability: str
 ) -> None:
     config = new_config(fix, durability)
     set_variants(config.run_id, config.service_variants())
     charge_key, notify_key = keys_of(config.run_id)
     # Attempt 0 dies between the reply and the intent's commit: the effect is in the ledger.
-    died_at(run_child(config, 0, "--die", "reply"), AFTER_REPLY)
+    died_at(run_child(config, 0, "--die", "reply", **through(in_front)), AFTER_REPLY)
     (charge,), sends = ledgers(dsn, config.run_id)
     assert sends == [] and charge.idempotency_key == charge_key
     assert intent_states(dsn, config.run_id) == [(charge_key, "intended")]
+    assert (in_front.calls, in_front.reads) == ([(charge_key, 200)], [])
     # Attempt 1 is the unchanged worker: `charge` meets its intent and reconciles.
-    final = completed(run_worker(config, 1), resume_after_kill(durability))
+    final = completed(run_worker(config, 1, **through(in_front)), resume_after_kill(durability))
     charges, sends = ledgers(dsn, config.run_id)
     # With `dedup` off (`client`) every call writes a row: one row is no second call.
     assert charges == [charge] and len(sends) == 1
+    # With `dedup` on (`both`) a second call would write no row. What the two workers sent to
+    # the payments service says it: attempt 1 read back once and sent no call.
+    assert (in_front.calls, in_front.reads) == ([(charge_key, 200)], [(charge_key, 200)])
     assert final["charge_id"] == charge.effect_id
     rows = intent_rows(dsn, config.run_id)
     assert [(row["idempotency_key"], row["state"]) for row in rows] == [
@@ -340,6 +430,21 @@ def error_exits(events: list[dict[str, Any]]) -> list[int]:
     return [event["attempt"] for event in crashes]
 
 
+def seconds_to_crash(events: list[dict[str, Any]], attempt: int) -> float:
+    """From the attempt's `worker_start` to its `crash`, by the `ts` the supervisor wrote.
+
+    `ts` is `datetime.now(UTC).isoformat()` (`supervisor.utc_now`): the wall clock, to the
+    microsecond. `worker_start` is written once the worker's process has started and `crash`
+    once it is reaped, so the difference holds everything the worker waited for.
+    """
+    at = {
+        event["event"]: datetime.fromisoformat(event["ts"])
+        for event in events
+        if event["event"] in ("worker_start", "crash") and event["attempt"] == attempt
+    }
+    return (at["crash"] - at["worker_start"]).total_seconds()
+
+
 def resumes(events: list[dict[str, Any]]) -> list[tuple[int, str]]:
     return [
         (event["attempt"], event["resume"]) for event in events if event["event"] == "worker_start"
@@ -409,19 +514,23 @@ def test_ac12_a_known_key_with_other_arguments_fails_every_attempt_and_makes_no_
 @pytest.mark.parametrize("durability", ["sync", "exit"])
 @pytest.mark.parametrize("fix", ["client", "both"])
 def test_ac5_a_worker_killed_at_t1_is_followed_by_one_call_and_one_ledger_row(
-    dsn: str, fix: str, durability: str
+    dsn: str, in_front: InFront, fix: str, durability: str
 ) -> None:
     config = new_config(fix, durability)
     set_variants(config.run_id, config.service_variants())
     charge_key, notify_key = keys_of(config.run_id)
     # Attempt 0: the tools bound by the worker's own function, with `after_intent` set to die.
-    died_at(run_child(config, 0, "--die", "t1"), "T1")
-    # What is durable at T1: the intent, and no effect.
+    died_at(run_child(config, 0, "--die", "t1", **through(in_front)), "T1")
+    # What is durable at T1: the intent, and no effect. Nothing was sent.
     assert ledgers(dsn, config.run_id) == ([], [])
     (row,) = intent_rows(dsn, config.run_id)
     assert (row["idempotency_key"], row["state"], row["result"]) == (charge_key, "intended", None)
+    assert (in_front.calls, in_front.reads) == ([], [])
     # Attempt 1 is the unchanged worker: read-back answers with no row, and the call is sent.
-    final = completed(run_worker(config, 1), resume_after_kill(durability))
+    final = completed(run_worker(config, 1, **through(in_front)), resume_after_kill(durability))
+    # The tool was called once in the whole run, after one read-back. Under `both` the ledger
+    # alone would not show it, since the service would answer a second call with no new row.
+    assert (in_front.calls, in_front.reads) == ([(charge_key, 200)], [(charge_key, 200)])
     (charge,), (send,) = ledgers(dsn, config.run_id)
     assert (charge.idempotency_key, send.idempotency_key) == (charge_key, notify_key)
     assert (final["charge_id"], final["email_id"]) == (charge.effect_id, send.effect_id)
@@ -462,64 +571,20 @@ def test_ac6_a_lost_reply_with_a_fix_leaves_one_charge_and_one_email(
 # --- AC10: an error exit after the service committed ------------------------------------------
 
 
-class CommitsThenFails:
-    """A stand-in in front of the payments service: the call is performed, the reply is a 500.
-
-    It forwards each `POST` to the real service with its body and its key, notes the key and
-    the status the service answered, and answers HTTP 500 whatever that was. For the worker
-    it is an ordinary error, which `TOOL_RETRY` does not retry, after the service committed.
-    """
-
-    def __init__(self, upstream: str) -> None:
-        self.calls: list[tuple[str | None, int]] = []
-        calls = self.calls
-        target = upstream.rstrip("/")
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_POST(self) -> None:
-                body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
-                key = self.headers.get(IDEMPOTENCY_HEADER)
-                headers = {"Content-Type": "application/json"}
-                if key is not None:
-                    headers[IDEMPOTENCY_HEADER] = key
-                reply = httpx.post(
-                    target + self.path, content=body, headers=headers, timeout=TIMEOUT_S
-                )
-                calls.append((key, reply.status_code))
-                answer = b'{"detail": "the stand-in loses the reply of a committed call"}'
-                self.send_response(500)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(answer)))
-                self.end_headers()
-                self.wfile.write(answer)
-
-            def log_message(self, *args: Any) -> None:
-                """Write no access log: the test reads `calls`."""
-
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
-        self._thread = threading.Thread(target=self._server.serve_forever)
-
-    def __enter__(self) -> CommitsThenFails:
-        self._thread.start()
-        return self
-
-    def __exit__(self, *exc: object) -> None:
-        self._server.shutdown()
-        self._server.server_close()
-        self._thread.join()
-
-
 @pytest.fixture
-def commits_then_fails(dsn: str) -> Iterator[CommitsThenFails]:
-    with CommitsThenFails(contract.service_url("payments", os.environ)) as stand_in:
+def commits_then_fails(dsn: str) -> Iterator[InFront]:
+    """The call is performed, the reply is a 500: an ordinary error after the service committed.
+
+    For the worker it is an error `TOOL_RETRY` does not retry.
+    """
+    with InFront(contract.service_url("payments", os.environ), fails=True) as stand_in:
         yield stand_in
 
 
 @pytest.mark.parametrize("durability", ["sync", "exit"])
 @pytest.mark.parametrize("fix", ["server", "both"])
 def test_ac10_an_error_exit_after_the_service_committed_ends_with_one_charge_under_one_key(
-    dsn: str, tmp_path: Path, commits_then_fails: CommitsThenFails, fix: str, durability: str
+    dsn: str, tmp_path: Path, commits_then_fails: InFront, fix: str, durability: str
 ) -> None:
     config = new_config(fix, durability)
     set_variants(config.run_id, config.service_variants())
@@ -639,6 +704,20 @@ def test_ac8_a_request_in_flight_at_read_back_is_a_second_charge_under_client_an
     failed = error_exits(events)
     assert failed and failed[0] == 0, events
     assert "ReadTimeout" in attempt_log(tmp_path, config.run_id, 0)
+    # The first mark of such a run (ADR 0007, Section 3, How such a run is recognised): a
+    # `crash` with `exit` 1, `signal` null and `point` null (`error_exits`, above; `node` and
+    # `occurrence` null with it), whose `ts` is at least the client's timeout after the `ts`
+    # of the `worker_start` with the same `attempt`. The timeout here is `SHORT_TIMEOUT_S`.
+    (crashed,) = [e for e in events if e["event"] == "crash" and e["attempt"] == 0]
+    waited = seconds_to_crash(events, 0)
+    with capsys.disabled():
+        print(
+            f"client limit ({fix}, {durability}): the crash of attempt 0 is {waited:.3f} s"
+            f" after its worker_start, client timeout {SHORT_TIMEOUT_S} s"
+        )
+    if fix == "client":
+        assert (crashed["node"], crashed["occurrence"]) == (None, None), crashed
+        assert waited >= SHORT_TIMEOUT_S, (waited, events)
     assert outcome.status == "run_complete", (outcome, events)
     assert outcome.restarts == len(failed) <= supervisor.MAX_RESTARTS
     # Every attempt after the error exit resumed the step: one key in all of them.
