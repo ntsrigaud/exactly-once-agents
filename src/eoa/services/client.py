@@ -2,8 +2,10 @@
 
 `call` raises the `httpx` error of a failed call unchanged: an HTTP error status raises
 `httpx.HTTPStatusError`; the `lost_reply` fault, a reset connection after the commit, raises a
-connection-level `httpx.TransportError` (`httpx.ReadError` or `httpx.RemoteProtocolError`),
-never a timeout, which is the failure W1's retry policy retries.
+connection error (`httpx.ReadError` or `httpx.RemoteProtocolError`), never a timeout. A
+connection error is the one failure W1's retry policy (`w1.TOOL_RETRY`) retries. A client
+timeout (`httpx.TimeoutException`, after `TIMEOUT_S`) is not one and is not retried: it fails
+the node at once, as an HTTP error status does.
 """
 
 from __future__ import annotations
