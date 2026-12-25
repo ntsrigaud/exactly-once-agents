@@ -53,6 +53,101 @@ matrices:
       - sync/none/T5
       - sync/none/T6
 
+  # The measurement of the fix (Sprint 4c, ticket 4c.2): every durability mode, every fix value,
+  # every fault, the 72 cells of ADR 0007, Section 5. 2,160 runs. Its cells without a fix are
+  # baseline's, in baseline's order. No cell has an expectation, as in baseline: the matrix is
+  # the measurement, and a run that ends with run_failed still fails its shard.
+  #
+  # 48 shards of 45 runs, from the times measured on the two runner classes. The bound is the
+  # shard job's 45 minutes (.github/workflows/matrix.yml), which its steps share.
+  #   amd64 (two jobs at once): before its first run a shard job downloads and loads the image,
+  #     20.4 minutes in run 51751922004 and about 27 in run 51354658844, about 32 with the
+  #     slowest time seen of each step. A run took 3.44 s there without a fix (15 runs in
+  #     51.6 s); at 10 s a run, 45 runs are 7.5 minutes, and the job then ends at about 41
+  #     minutes. With the times of run 51751922004 it ends at about 24 minutes.
+  #   arm64 (two to four jobs at once): 3.9 minutes before the first run, 1.97 s a run without
+  #     a fix (15 runs in 29.6 s); at 5 s a run, 45 runs are 3.8 minutes: 8 minutes of the 45.
+  # Fewer shards leave less of the 45 minutes on amd64 (24 shards: 90 runs, 15 minutes at 10 s
+  # a run, for which a 27 minute download leaves no room); more shards pay the download more
+  # often and bring the whole run, about 9.4 hours on amd64 with 48, near the one day the
+  # image artifact is kept. A dispatch may give another count for one class.
+  full:
+    runs: 30
+    shards: 48
+    cells:
+      - exit/none/none
+      - exit/none/T2
+      - exit/none/T3
+      - exit/none/T4
+      - exit/none/T5
+      - exit/none/T6
+      - exit/client/none
+      - exit/client/T2
+      - exit/client/T3
+      - exit/client/T4
+      - exit/client/T5
+      - exit/client/T6
+      - exit/server/none
+      - exit/server/T2
+      - exit/server/T3
+      - exit/server/T4
+      - exit/server/T5
+      - exit/server/T6
+      - exit/both/none
+      - exit/both/T2
+      - exit/both/T3
+      - exit/both/T4
+      - exit/both/T5
+      - exit/both/T6
+      - async/none/none
+      - async/none/T2
+      - async/none/T3
+      - async/none/T4
+      - async/none/T5
+      - async/none/T6
+      - async/client/none
+      - async/client/T2
+      - async/client/T3
+      - async/client/T4
+      - async/client/T5
+      - async/client/T6
+      - async/server/none
+      - async/server/T2
+      - async/server/T3
+      - async/server/T4
+      - async/server/T5
+      - async/server/T6
+      - async/both/none
+      - async/both/T2
+      - async/both/T3
+      - async/both/T4
+      - async/both/T5
+      - async/both/T6
+      - sync/none/none
+      - sync/none/T2
+      - sync/none/T3
+      - sync/none/T4
+      - sync/none/T5
+      - sync/none/T6
+      - sync/client/none
+      - sync/client/T2
+      - sync/client/T3
+      - sync/client/T4
+      - sync/client/T5
+      - sync/client/T6
+      - sync/server/none
+      - sync/server/T2
+      - sync/server/T3
+      - sync/server/T4
+      - sync/server/T5
+      - sync/server/T6
+      - sync/both/none
+      - sync/both/T2
+      - sync/both/T3
+      - sync/both/T4
+      - sync/both/T5
+      - sync/both/T6
+
   # Five cells of baseline, 15 runs, in minutes: the end-to-end check of a change.
   smoke:
     runs: 3
