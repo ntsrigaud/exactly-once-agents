@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
+import logging
 import os
 import socket
 import threading
@@ -78,6 +80,8 @@ ROUNDS_BUDGET_S = 60.0
 # What an answer that waits for nothing may take.
 PROMPT_S = 2.0
 START_TIMEOUT_S = 10.0
+# #160: how often "a 500, then a request on the same client" is repeated.
+REPEATS = 200
 
 
 @pytest.fixture(scope="module")
@@ -633,6 +637,53 @@ def test_the_local_service_deduplicates_as_the_stack_does(dsn: str, local: Local
     assert local.points == []
 
 
+def test_the_server_closes_the_connection_after_the_500_of_an_uncaught_error(
+    dsn: str, local: Local, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """What the server does with a connection once it answered an uncaught error (#160 AC1).
+
+    Read from a plain socket, so that no client's pool stands between the test and the
+    connection. The 500 of an uncaught error does not say `Connection: close`, and the server
+    then closes the connection: the read after the reply's last byte ends the stream. Nothing
+    is raced: the read waits for the close. A refusal the endpoint raises itself, the 400 of a
+    missing key, leaves the connection open, and the next request on it is answered.
+
+    It stands before the other tests of a 500 so that its 500 is the first uncaught error the
+    local service logs in this process: the time it prints, from the reply's last byte to the
+    close, is then that of a first log, which is the one the failed job of #160 met.
+    """
+    run = new_run()
+    with http(local.url) as service:
+        set_variants(service, run, Variants(dedup="on"))
+    address = local.socket.getsockname()
+    with socket.create_connection(address, timeout=TIMEOUT_S) as conn:
+        for _ in range(2):
+            conn.sendall(effects_request(run, None, ARGS["payments"]))
+            status, headers = read_reply(conn)
+            assert status == 400, "a refusal of the endpoint: the connection stays open"
+            assert headers.get("connection", "").lower() != "close"
+    with socket.create_connection(address, timeout=TIMEOUT_S) as conn:
+        local.points.append("between")
+        conn.sendall(effects_request(run, new_key(), ARGS["payments"]))
+        status, headers = read_reply(conn)
+        assert status == 500
+        assert local.points == []
+        # The reply does not announce the close: a client keeps the connection for its next
+        # request.
+        assert headers.get("connection", "").lower() != "close"
+        # The server closes it all the same: the stream ends, within the socket's timeout.
+        replied = time.monotonic()
+        assert conn.recv(1) == b""
+        closed = time.monotonic()
+    assert ledger_rows(dsn, "payments", run) == []
+    # The record the PR carries: how long after the reply's last byte the close came.
+    with capsys.disabled():
+        print(
+            f"\nafter the first 500, the close came {(closed - replied) * 1000:.2f} ms"
+            " after the reply"
+        )
+
+
 @pytest.mark.parametrize("point", ["between", "commit"])
 def test_ac7_ac10_a_failed_transaction_is_a_500_that_leaves_neither_row(
     dsn: str, local: Local, point: str
@@ -642,12 +693,14 @@ def test_ac7_ac10_a_failed_transaction_is_a_500_that_leaves_neither_row(
         set_variants(service, run, Variants(dedup="on"))
         local.points.append(point)
         failed = post(service, run, key, ARGS["payments"])
-        assert failed.status_code == 500, failed.text
-        assert local.points == [], "the transaction reached the point and failed there"
-        # Neither the effect nor its stored reply.
-        assert ledger_rows(dsn, "payments", run) == []
-        assert dedup_rows(dsn, "payments", key) == []
-        # AC10: the same call, sent again with its key, is performed once.
+    assert failed.status_code == 500, failed.text
+    assert local.points == [], "the transaction reached the point and failed there"
+    # Neither the effect nor its stored reply.
+    assert ledger_rows(dsn, "payments", run) == []
+    assert dedup_rows(dsn, "payments", key) == []
+    # AC10: the same call, sent again with its key, is performed once. On a new connection
+    # (The connection after a 500, below).
+    with http(local.url) as service:
         again = post(service, run, key, ARGS["payments"])
         assert again.status_code == 200, again.text
         assert post(service, run, key, ARGS["payments"]).content == again.content
@@ -669,11 +722,13 @@ def test_ac10_the_primary_key_fails_a_second_first_call_and_its_ledger_row(
         stored = dedup_rows(dsn, "payments", key)
         local.points.append("blind")
         failed = post(service, run, key, ARGS["payments"])
-        assert failed.status_code == 500, failed.text
-        assert local.points == []
-        # Its ledger row went with the failed dedup row.
-        assert ledger_rows(dsn, "payments", run) == [Effect.from_json(first.json())]
-        assert dedup_rows(dsn, "payments", key) == stored
+    assert failed.status_code == 500, failed.text
+    assert local.points == []
+    # Its ledger row went with the failed dedup row.
+    assert ledger_rows(dsn, "payments", run) == [Effect.from_json(first.json())]
+    assert dedup_rows(dsn, "payments", key) == stored
+    # On a new connection (The connection after a 500, below).
+    with http(local.url) as service:
         assert post(service, run, key, ARGS["payments"]).content == first.content
 
 
@@ -690,12 +745,14 @@ def test_ac10_a_lock_wait_that_is_not_the_key_s_is_a_500_not_a_409(dsn: str, loc
                 waited = time.monotonic() - started
             finally:
                 holder.rollback()
-        assert failed.status_code == 500, failed.text
-        # The 500 is the bound of `lock_timeout` on the table, not an error that came at once:
-        # the call waited the bound out, and answered inside the client's timeout.
-        assert dedup.DEDUP_WAIT_S <= waited < TIMEOUT_S, waited
-        assert ledger_rows(dsn, "payments", run) == []
-        assert dedup_rows(dsn, "payments", key) == []
+    assert failed.status_code == 500, failed.text
+    # The 500 is the bound of `lock_timeout` on the table, not an error that came at once:
+    # the call waited the bound out, and answered inside the client's timeout.
+    assert dedup.DEDUP_WAIT_S <= waited < TIMEOUT_S, waited
+    assert ledger_rows(dsn, "payments", run) == []
+    assert dedup_rows(dsn, "payments", key) == []
+    # On a new connection (The connection after a 500, below).
+    with http(local.url) as service:
         again = post(service, run, key, ARGS["payments"])
         assert again.status_code == 200, again.text
     assert len(ledger_rows(dsn, "payments", run)) == 1
@@ -712,6 +769,182 @@ def test_ac10_a_connection_that_cannot_be_opened_is_a_500(dsn: str) -> None:
             headers={contract.IDEMPOTENCY_HEADER: new_key()},
         )
     assert reply.status_code == 500, reply.text
+
+
+# --- The connection after a 500 (#160) ----------------------------------------------------------
+
+
+def effects_request(run: str, key: str | None, args: Mapping[str, Any]) -> bytes:
+    """The bytes of one `POST /effects` on a kept-alive HTTP/1.1 connection."""
+    body = json.dumps({"run_id": run, "args": dict(args)}).encode("utf-8")
+    head = [
+        f"POST {contract.EFFECTS_PATH} HTTP/1.1",
+        "Host: 127.0.0.1",
+        "Content-Type: application/json",
+        f"Content-Length: {len(body)}",
+    ]
+    if key is not None:
+        head.append(f"{contract.IDEMPOTENCY_HEADER}: {key}")
+    return ("\r\n".join(head) + "\r\n\r\n").encode("ascii") + body
+
+
+def read_reply(conn: socket.socket) -> tuple[int, dict[str, str]]:
+    """The status and the headers of one reply, read to the last byte of its body and no further."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = conn.recv(65536)
+        assert chunk, f"the connection ended inside the reply's head: {data!r}"
+        data += chunk
+    head, _, body = data.partition(b"\r\n\r\n")
+    status_line, *lines = head.decode("latin-1").split("\r\n")
+    headers = {
+        name.strip().lower(): value.strip()
+        for name, _, value in (line.partition(":") for line in lines)
+    }
+    length = int(headers["content-length"])
+    while len(body) < length:
+        chunk = conn.recv(65536)
+        assert chunk, f"the connection ended inside the reply's body: {body!r}"
+        body += chunk
+    assert len(body) == length, f"bytes after the reply's body: {body!r}"
+    return int(status_line.split()[1]), headers
+
+
+class HeldLog(logging.Handler):
+    """Holds the server inside its log of an uncaught error until the test lets it go."""
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.ERROR)
+        self.reached = threading.Event()
+        # Not `release`: that name is the handler's own method, which `handle` calls.
+        self.let_go = threading.Event()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.reached.set()
+        self.let_go.wait(TIMEOUT_S)
+
+
+def test_a_request_sent_between_a_500_and_the_server_s_close_is_reset_and_not_performed(
+    dsn: str, local: Local, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The failure of #160, made to happen: the order is the test's, not a race's.
+
+    The server sends the 500 of an uncaught error, then logs the error, then closes the
+    connection. The test holds the server inside that log (`HeldLog`, on the logger the
+    server writes the error to), and while it is held the client, which has its 500 and has
+    seen no close, sends the next request on the same connection. Let go, the server closes
+    a connection that holds a request it never read: the client's request ends with the
+    connection error of the failed job, and the service performed nothing for it.
+    """
+    run, key = new_run(), new_key()
+    held = HeldLog()
+    log = logging.getLogger("uvicorn.error")
+    log.addHandler(held)
+    try:
+        with http(local.url) as service, ThreadPoolExecutor(max_workers=1) as pool:
+            set_variants(service, run, Variants(dedup="on"))
+            local.points.append("between")
+            failed = post(service, run, new_key(), ARGS["payments"])
+            # The 500 is with the client before the server has logged the error.
+            assert failed.status_code == 500, failed.text
+            assert held.reached.wait(TIMEOUT_S), "the server logged no error after its 500"
+            sent = pool.submit(post, service, run, key, ARGS["payments"])
+            time.sleep(0.5)
+            assert not sent.done(), "the server, held in its log, neither reads nor closes"
+            held.let_go.set()
+            with pytest.raises(httpx.TransportError) as caught:
+                sent.result(TIMEOUT_S)
+    finally:
+        held.let_go.set()
+        log.removeHandler(held)
+    # The record the PR carries: the error as the client raised it.
+    with capsys.disabled():
+        print(f"\nafter a 500, a request sent before the close: {caught.value!r}")
+    # One of the errors W1 retries, and not a timeout.
+    assert isinstance(caught.value, httpx.NetworkError | httpx.RemoteProtocolError)
+    assert not isinstance(caught.value, httpx.TimeoutException)
+    # The request was never read: neither the effect nor a stored reply.
+    assert ledger_rows(dsn, "payments", run) == []
+    assert dedup_rows(dsn, "payments", key) == []
+    # The same call, sent again with its key on a new connection, is performed once.
+    with http(local.url) as service:
+        again = post(service, run, key, ARGS["payments"])
+        assert again.status_code == 200, again.text
+    assert [row.idempotency_key for row in ledger_rows(dsn, "payments", run)] == [key]
+
+
+def test_a_request_after_a_500_on_a_new_connection_is_answered_every_time(
+    dsn: str, local: Local
+) -> None:
+    """What the tests of a 500 above do: the next request leaves on a connection of its own.
+
+    A new client has no connection the failed request could have closed, so nothing here
+    depends on when the server's close arrives. It is also what the worker does: a 500 ends
+    its process (`HTTPStatusError`, which `TOOL_RETRY` does not retry), and the restarted
+    worker opens its own clients.
+    """
+    run = new_run()
+    with http(local.url) as service:
+        set_variants(service, run, Variants(dedup="on"))
+    for _ in range(REPEATS):
+        with http(local.url) as service:
+            local.points.append("between")
+            failed = post(service, run, new_key(), ARGS["payments"])
+        assert failed.status_code == 500, failed.text
+        assert local.points == []
+        with http(local.url) as service:
+            again = post(service, run, new_key(), ARGS["payments"])
+        assert again.status_code == 200, again.text
+    assert len(ledger_rows(dsn, "payments", run)) == REPEATS
+
+
+def test_a_request_after_a_500_on_the_same_client_is_answered_or_was_never_performed(
+    dsn: str, local: Local, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The sequence that failed once in CI, repeated, with the reset taken as the worker takes it.
+
+    A request sent on the connection of the 500 either leaves before the client has seen the
+    server's close, and then meets a connection error, or leaves after it, on a connection the
+    client opened anew, and is answered. Which one is a race, so neither is asserted and the
+    count is printed. What is asserted is what a connection error leaves: it is one of the
+    errors W1 retries (`w1.CONNECTION_ERRORS`), the service performed nothing for the request,
+    and the same call sent again with its key, as `TOOL_RETRY` sends it under a fix value, is
+    answered and performed once. No error is passed over: each is counted and checked.
+    """
+    run = new_run()
+    reset_keys: list[str] = []
+    errors: set[str] = set()
+    with http(local.url) as service:
+        set_variants(service, run, Variants(dedup="on"))
+        for _ in range(REPEATS):
+            local.points.append("between")
+            failed = post(service, run, new_key(), ARGS["payments"])
+            assert failed.status_code == 500, failed.text
+            assert local.points == []
+            key = new_key()
+            try:
+                again = post(service, run, key, ARGS["payments"])
+            except httpx.TransportError as error:
+                reset_keys.append(key)
+                errors.add(repr(error))
+                assert isinstance(error, httpx.NetworkError | httpx.RemoteProtocolError)
+                assert not isinstance(error, httpx.TimeoutException)
+                # The request was not performed: no ledger row and no stored reply.
+                recorded = [row.idempotency_key for row in ledger_rows(dsn, "payments", run)]
+                assert key not in recorded
+                assert dedup_rows(dsn, "payments", key) == []
+                again = post(service, run, key, ARGS["payments"])
+            assert again.status_code == 200, again.text
+    # The record the PR carries: printed whatever the outcome.
+    with capsys.disabled():
+        print(
+            f"\nafter a 500, same client: {len(reset_keys)} of {REPEATS} requests met a"
+            f" connection error; errors: {sorted(errors)}"
+        )
+    rows = [row.idempotency_key for row in ledger_rows(dsn, "payments", run)]
+    assert len(rows) == REPEATS
+    for key in reset_keys:
+        assert rows.count(key) == 1
 
 
 # --- AC11: the budget, from the constants the service runs with -------------------------------
