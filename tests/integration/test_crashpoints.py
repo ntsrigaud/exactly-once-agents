@@ -183,9 +183,10 @@ def test_ac1_a_run_without_a_worker_fault_never_dies(dsn: str, fault: str) -> No
 
 def holds_checkpoint(dsn: str, run_id: str) -> bool:
     """The rule's test, asked of Postgres as the supervisor asks it before a restart."""
-    from eoa.runtime.postgres import thread_holds_checkpoint
+    from eoa.runtime import supervisor
 
-    return thread_holds_checkpoint(dsn, run_id)
+    # The supervisor's own probe, on its bounded connection.
+    return supervisor.checkpoint_probe({DSN_ENV: dsn})(run_id)
 
 
 @pytest.mark.parametrize("durability", ["async", "sync"])
