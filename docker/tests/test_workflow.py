@@ -4,7 +4,7 @@ ticket 3.3, AC1 (the smoke matrix); and of .github/workflows/matrix.yml: ticket 
 AC4 (`MatrixWorkflow`, below); and of the step that copies a shard's runs out of the working
 container in both workflows: ticket 3b.1 (#102), AC1 to AC3 (`CopyOutOfTheContainer`, below),
 with the other values that leave a working container on standard output (cells.csv, the run
-list, the numbers of the matrix).
+list, the numbers of the matrix), and the reads of a short copy again (#154).
 
 The project's own workflow (the template's ci.yml is template-owned and never edited) runs the
 native tier on the three runner classes (the static checks, then ruff and mypy, then the unit
@@ -938,13 +938,14 @@ class MatrixWorkflow(unittest.TestCase):
         self.assertIn("shard-1of3 and shard-2of3 and shard-3of3", errors[0])
         self.assertEqual(made, {})
 
-    def runs_check(self, runs, *, listed=None, cut="whole"):
+    def runs_check(self, runs, *, listed=None, cut="whole", **reader):
         """Run the `cells` step that checks the run directories of all shards against the
         runs of the matrix. `runs` is what the step before put side by side: {run
         directory: the text of its verdict.json, None for no file}. `listed` is what
         `eoa.harness list` prints in the image (default: those run directories), which is
         also the run count the build job read; `cut` is how the stand-in for `sudo` cuts
-        what leaves the container. Gives the step's result, its `::error::` lines, the
+        what leaves the container, and `reader` the rest of that stand-in's environment
+        (STAND_IN_WHOLE_FROM). Gives the step's result, its `::error::` lines, the
         commands it ran in the container and the commands that ran `python` there."""
         script = self.step("cells", r"eoa\.harness list\b")["run"]
         listed = sorted(runs) if listed is None else listed
@@ -965,6 +966,7 @@ class MatrixWorkflow(unittest.TestCase):
                 TOTAL_RUNS=str(len(listed)),
                 STAND_IN_LIST="".join(f"{run}\n" for run in listed),
                 STAND_IN_ROOT=str(root / "container"),
+                **reader,
             )
         errors = [line for line in result.stdout.splitlines() if line.startswith("::error::")]
         return result, errors, [call[len(BUILDAH_RUN) :] for call in calls], inside
@@ -1012,6 +1014,30 @@ class MatrixWorkflow(unittest.TestCase):
                 self.assertEqual(len(errors), 1, result.stdout + result.stderr)
                 self.assertIn("incomplete copy", errors[0])
                 self.assertFalse([each for each in commands if each.startswith("cat ")])
+
+    def test_a_short_run_list_of_the_matrix_is_read_again_within_the_stated_reads(self):
+        # #154, AC1: the `cells` job's run list leaves the container through the function
+        # of the copy steps, so a short copy of it is read again too: used once it is
+        # whole, with a warning that names the file and the reads, and refused, with the
+        # error of before, when every one of the stated reads is short.
+        reads = copy_reads(self.step("cells", r"eoa\.harness list\b")["run"])
+        result, errors, commands, _ = self.runs_check(
+            self.RUNS, cut="nothing", STAND_IN_WHOLE_FROM="2"
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(errors, [])
+        self.assertEqual(len([each for each in commands if each.startswith("cat ")]), 2)
+        self.assertIn("3 run directories, the runs of the matrix baseline", result.stdout)
+        warnings = [line for line in result.stdout.splitlines() if line.startswith("::warning::")]
+        self.assertEqual(len(warnings), 1, result.stdout)
+        self.assertIn("short copy of /tmp/eoa-runs.txt", warnings[0])
+        self.assertIn(f"whole at read 2 of {reads}", warnings[0])
+        result, errors, commands, _ = self.runs_check(self.RUNS, cut="nothing")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+        self.assertIn("incomplete copy: /tmp/eoa-runs.txt is sha256 ", errors[0])
+        self.assertIn(", where 0 bytes arrived: it is not used", errors[0])
+        self.assertEqual(len([each for each in commands if each.startswith("cat ")]), reads)
 
     def test_run_directories_that_are_not_the_runs_of_the_matrix_fail_the_cells_job(self):
         first, second, third = sorted(self.RUNS)
@@ -1069,10 +1095,11 @@ class MatrixWorkflow(unittest.TestCase):
         "w1,sync,none,T4,30,2,7\n"
     )
 
-    def aggregate(self, cut="whole"):
+    def aggregate(self, cut="whole", **reader):
         """Run the `cells` step that aggregates the runs and takes cells.csv out of the
         working container, where `eoa.checker aggregate` writes `CELLS_CSV`, with `cut` as
-        the stand-in for `sudo` cuts what leaves the container. Gives the step's result,
+        the stand-in for `sudo` cuts what leaves the container and `reader` the rest of
+        that stand-in's environment (STAND_IN_WHOLE_FROM). Gives the step's result,
         the cells.csv it left where the upload step reads it (None: no file) and the
         commands that ran `python` in the container."""
         script = self.step("cells", r"eoa\.checker aggregate\b")["run"]
@@ -1085,6 +1112,7 @@ class MatrixWorkflow(unittest.TestCase):
                 cut=cut,
                 STAND_IN_CELLS=self.CELLS_CSV,
                 STAND_IN_ROOT=str(root / "container"),
+                **reader,
             )
             published = root / "runner" / "cells" / "cells.csv"
             cells = published.read_text(encoding="utf-8") if published.exists() else None
@@ -1104,6 +1132,27 @@ class MatrixWorkflow(unittest.TestCase):
         self.assertEqual(len(digests), 2, result.stdout)
         self.assertEqual(len(set(digests)), 1, result.stdout)
         self.assertIn(self.CELLS_CSV, result.stdout)
+
+    def test_a_short_cells_csv_is_read_again_and_published_only_once_it_is_whole(self):
+        # #154, AC1: cells.csv leaves the container through the function of the copy steps.
+        # Cut after the fifth field of its last row, which the rows check would pass, it is
+        # read again and published whole, with a warning that names it and the reads; short
+        # at every one of the stated reads, it is not published.
+        reads = copy_reads(self.step("cells", r"eoa\.checker aggregate\b")["run"])
+        result, cells, _ = self.aggregate("field", STAND_IN_WHOLE_FROM=str(reads))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(cells, self.CELLS_CSV)
+        warnings = [line for line in result.stdout.splitlines() if line.startswith("::warning::")]
+        self.assertEqual(len(warnings), 1, result.stdout)
+        self.assertIn("short copy of /tmp/cells.csv", warnings[0])
+        self.assertIn(f"whole at read {reads} of {reads}", warnings[0])
+        result, cells, _ = self.aggregate("field")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIsNone(cells)
+        self.assertEqual(
+            re.findall(r"(?m)^cells\.csv on the runner, read ([0-9]+) of", result.stdout),
+            [str(read) for read in range(1, reads + 1)],
+        )
 
     def test_a_cells_csv_cut_short_fails_the_job_and_is_not_published(self):
         # A cells.csv cut after a whole row has a row too few, which the rows check sees;
@@ -1464,6 +1513,10 @@ class MatrixWorkflow(unittest.TestCase):
 #   line, field    a file that is no archive, cut at the end of its last line but one, or
 #                  after the fifth field of its last line
 #   inside         a file that is no archive, cut in the middle of its last line
+#   nothing        any file, of which no byte arrives (eoa CI run 51725093959, #154)
+# STAND_IN_WHOLE_FROM, when set, is the read of a file from which `cat` gives it whole: the
+# reads before it are cut as STAND_IN_CUT says. Unset, every read is cut. The reads of a file
+# are counted in STAND_IN_CALLS.
 # A step that writes what a command prints to a file of the container does so with
 # `sh -c ... to-file <file> <command>`: the stand-in puts that file under STAND_IN_ROOT too.
 #   number, word   what `python -c` prints, cut before its last digit, or before its last
@@ -1512,7 +1565,13 @@ elif command[0] == "cat":
     with open(root + command[1], "rb") as file:
         data = file.read()
     last = data.rstrip(b"\\n").rfind(b"\\n") + 1
-    if command[1].endswith(".tar"):
+    with open(os.environ["STAND_IN_CALLS"], encoding="utf-8") as calls:
+        reads = sum(line.rstrip("\\n").endswith(" -- cat " + command[1]) for line in calls)
+    if reads >= int(os.environ.get("STAND_IN_WHOLE_FROM", reads + 1)):
+        cut = "whole"
+    if cut == "nothing":
+        data = b""
+    elif command[1].endswith(".tar"):
         if cut == "byte":
             data = data[: len(data) // 2 + 7]
         elif cut == "member":
@@ -1577,8 +1636,9 @@ def run_step(script, root, *, cut="whole", **env):
 
     `root` is a directory of the test: the runner's RUNNER_TEMP is `root`/runner. `cut` is
     how the stand-in for `sudo` cuts what leaves the container, `env` the rest of the step's
-    environment. Gives the step's result, the commands it ran through `sudo` and the
-    commands that ran `python` in the container."""
+    environment. The job's summary, GITHUB_STEP_SUMMARY, is the file `root`/summary, which
+    is there only once the step wrote to it. Gives the step's result, the commands it ran
+    through `sudo` and the commands that ran `python` in the container."""
     tools = root / "bin"
     tools.mkdir()
     stand_ins = {"sudo": SUDO_STAND_IN, "python": PYTHON_STAND_IN}
@@ -1597,6 +1657,7 @@ def run_step(script, root, *, cut="whole", **env):
         env={
             "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
             "RUNNER_TEMP": str(root / "runner"),
+            "GITHUB_STEP_SUMMARY": str(root / "summary"),
             "container": "eoa-app-working-container",
             "STAND_IN_CALLS": str(logs["calls"]),
             "STAND_IN_INSIDE": str(logs["inside"]),
@@ -1611,7 +1672,31 @@ def run_step(script, root, *, cut="whole", **env):
     return result, calls, inside
 
 
-def copy_out(script, runs, *, listed=None, outcome="success", cut="whole", aggregate=True):
+def copy_reads(script):
+    """The stated number of times a step's `script` reads a file out of the working
+    container before it fails: the constant COPY_READS of its `checked_out`."""
+    stated = re.findall(r"(?m)^ *local -r COPY_READS=([0-9]+)$", checked_out(script) or "")
+    if len(stated) != 1:
+        raise AssertionError(f"no one COPY_READS in the step's checked_out: {stated}")
+    return int(stated[0])
+
+
+def reads_of(calls, name):
+    """How many of the `calls` a step ran through `sudo` read a file named `name` out of
+    the working container with `cat`."""
+    return len([call for call in calls if re.search(rf" -- cat \S*{re.escape(name)}$", call)])
+
+
+def copy_out(
+    script,
+    runs,
+    *,
+    listed=None,
+    outcome="success",
+    cut="whole",
+    aggregate=True,
+    whole_from=None,
+):
     """Run a copy step's own `script` with bash, against the stand-in for `sudo buildah run`.
 
     `runs` is what the shard left in the container: {run directory: whether it holds a
@@ -1619,10 +1704,13 @@ def copy_out(script, runs, *, listed=None, outcome="success", cut="whole", aggre
     aggregate beside them unless `aggregate` is false. `listed`
     is what `eoa.harness list` prints for the shard (default: the run directories), `outcome`
     the outcome of the step that ran the shard, `cut` how the stand-in cuts what leaves the
-    container. Gives the step's result, what it left in the destination ({name: the files of
+    container, at every read of a file, or, with `whole_from`, at the reads before that one.
+    Gives the step's result, what it left in the destination ({name: the files of
     a directory, None for a file}) and the commands it ran through `sudo`, then, each after
-    `inside: `, the commands that ran `python` in the container."""
+    `inside: `, the commands that ran `python` in the container, then, each after
+    `summary: `, the lines the step wrote to the job's summary."""
     listed = sorted(runs) if listed is None else listed
+    reader = {} if whole_from is None else {"STAND_IN_WHOLE_FROM": str(whole_from)}
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         source = root / "container" / "experiments" / "runs"
@@ -1648,12 +1736,19 @@ def copy_out(script, runs, *, listed=None, outcome="success", cut="whole", aggre
             EOA_RUN_PREFIX=PREFIX,
             RUN_OUTCOME=outcome,
             STAND_IN_LIST="".join(f"{run}\n" for run in listed),
+            **reader,
         )
         copied = {
             path.name: sorted(file.name for file in path.iterdir()) if path.is_dir() else None
             for path in destination.glob("*")
         }
-    return result, copied, calls + [f"inside: {call}" for call in inside]
+        written = root / "summary"
+        summary = written.read_text(encoding="utf-8").splitlines() if written.exists() else []
+    return (
+        result,
+        copied,
+        calls + [f"inside: {call}" for call in inside] + [f"summary: {line}" for line in summary],
+    )
 
 
 def checked_out(script):
@@ -1936,15 +2031,156 @@ class CopyOutOfTheContainer:
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("complete copy: 3 of 3 runs", result.stdout)
 
-    def test_the_step_hides_no_failed_copy(self):
-        # AC4: no retry loop, no swallowed status, no bind mount; the step runs whatever the
-        # outcome of the step that ran the shard, which reaches it through `env:`.
+    def warnings(self, result):
+        return [line for line in result.stdout.splitlines() if line.startswith("::warning::")]
+
+    def test_a_short_copy_is_read_again_and_used_once_it_is_whole(self):
+        # #154, AC1, AC3, AC4: in eoa CI run 51725093959 the archive left the container
+        # whole and no byte of the run list arrived, while the file in the container was
+        # intact. A copy whose digest is not the container's is read again, each read
+        # printed with both digests and the bytes that arrived, and is used once the
+        # digests are equal. The output says a file was read again, and a `::warning::`
+        # and a line of the job's summary each name the file and the reads.
+        script = self.copy_step()["run"]
+        reads = copy_reads(script)
+        for cut, whole_from, again in (
+            # No byte of either file at its first read.
+            ("nothing", 2, {"runs.tar": 2, "runs.txt": 2}),
+            # A short archive that tar would extract without an error is never extracted.
+            ("member", 2, {"runs.tar": 2, "runs.txt": 1}),
+            # The archive whole and the list short, as in that run, whole at the last read.
+            ("line", reads, {"runs.tar": 1, "runs.txt": reads}),
+        ):
+            with self.subTest(cut=cut, whole_from=whole_from):
+                result, copied, calls = copy_out(script, self.RUNS, cut=cut, whole_from=whole_from)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(copied, self.COPIED)
+                self.assertEqual(self.errors(result), [])
+                self.assertIn("complete copy: 3 of 3 runs", result.stdout)
+                warnings = self.warnings(result)
+                summary = [call[len("summary: ") :] for call in calls if call[:9] == "summary: "]
+                late = [name for name, count in again.items() if count > 1]
+                self.assertEqual(len(warnings), len(late), result.stdout)
+                self.assertEqual(len(summary), len(late), summary)
+                for (name, count), on_runner in zip(
+                    again.items(), ("runs.tar", "listed.txt"), strict=True
+                ):
+                    self.assertEqual(reads_of(calls, name), count, calls)
+                    printed = re.findall(
+                        rf"(?m)^{re.escape(on_runner)} on the runner, read ([0-9]+) of {reads}: "
+                        r"sha256 ([0-9a-f]{64}), ([0-9]+) bytes$",
+                        result.stdout,
+                    )
+                    self.assertEqual(
+                        [read for read, _, _ in printed],
+                        [str(read) for read in range(1, count + 1)],
+                        result.stdout,
+                    )
+                    inside = re.findall(
+                        rf"(?m)^\S+/{re.escape(name)} in the container: sha256 ([0-9a-f]{{64}})$",
+                        result.stdout,
+                    )
+                    # Each read is printed with both digests: only the last one's are equal.
+                    self.assertEqual(len(inside), count, result.stdout)
+                    self.assertEqual(len(set(inside)), 1, result.stdout)
+                    equal = [digest == inside[0] for _, digest, _ in printed]
+                    self.assertEqual(equal, [False] * (count - 1) + [True], result.stdout)
+                    if cut == "nothing":
+                        self.assertEqual(printed[0][2], "0", result.stdout)
+                    said = rf"short copy of \S+/{re.escape(name)} at read [0-9]+ of {reads}: "
+                    self.assertEqual(
+                        len(re.findall(said + "it is read again", result.stdout)), count - 1
+                    )
+                    for lines in (warnings, summary):
+                        named = [line for line in lines if f"/{name}" in line]
+                        self.assertEqual(len(named), int(count > 1), lines)
+                        for line in named:
+                            self.assertIn(f"whole at read {count} of {reads}", line)
+                            self.assertIn("short copy", line)
+
+    def test_a_copy_that_is_short_at_every_read_fails_after_the_stated_reads(self):
+        # #154, AC1, AC3: the reads are bounded by a stated number. When none gives the
+        # file of the container, the step fails with the error it gave before it read a
+        # file again, extracts nothing, and writes no warning: nothing was recovered.
+        script = self.copy_step()["run"]
+        reads = copy_reads(script)
+        for outcome in ("success", "failure"):
+            with self.subTest(outcome=outcome):
+                result, copied, calls = copy_out(script, self.RUNS, cut="nothing", outcome=outcome)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                errors = self.errors(result)
+                self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+                self.assertRegex(
+                    errors[0],
+                    r"^::error::incomplete copy: \S+/runs\.tar is sha256 [0-9a-f]{64} in the "
+                    r"container and sha256 [0-9a-f]{64} on the runner, where 0 bytes arrived: "
+                    r"it is not used$",
+                )
+                self.assertEqual(reads_of(calls, "runs.tar"), reads, calls)
+                self.assertEqual(reads_of(calls, "runs.txt"), 0, calls)
+                self.assertEqual(
+                    re.findall(r"(?m)^runs\.tar on the runner, read ([0-9]+) of", result.stdout),
+                    [str(read) for read in range(1, reads + 1)],
+                )
+                self.assertEqual(result.stdout.count("it is read again"), reads - 1)
+                self.assertEqual(self.warnings(result), [])
+                self.assertFalse([call for call in calls if call.startswith("summary: ")], calls)
+                self.assertEqual(copied, {})
+
+    def test_a_whole_copy_is_read_once_and_says_nothing_of_another_read(self):
+        # #154, AC3: a copy that is right at once is one read of each file, with no line
+        # about a second read, no warning and nothing in the job's summary.
+        script = self.copy_step()["run"]
+        result, copied, calls = copy_out(script, self.RUNS)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(copied, self.COPIED)
+        self.assertEqual((reads_of(calls, "runs.tar"), reads_of(calls, "runs.txt")), (1, 1))
+        self.assertEqual(
+            re.findall(r"(?m) on the runner, read ([0-9]+) of ([0-9]+): ", result.stdout),
+            [("1", str(copy_reads(script)))] * 2,
+        )
+        self.assertNotIn("read again", result.stdout)
+        self.assertNotIn("short copy", result.stdout)
+        self.assertEqual(self.warnings(result), [])
+        self.assertFalse([call for call in calls if call.startswith("summary: ")], calls)
+
+    def test_a_digest_the_container_does_not_give_is_asked_for_once(self):
+        # #154, AC2: another read cannot repair a digest that was not read in the
+        # container. The step fails at once, as it did: `sha256sum` runs once, no byte
+        # is copied, also when a later read of the file would be whole.
+        script = self.copy_step()["run"]
+        for cut in ("digest", "empty"):
+            with self.subTest(cut=cut):
+                result, copied, calls = copy_out(script, self.RUNS, cut=cut, whole_from=2)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                errors = self.errors(result)
+                self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+                self.assertRegex(
+                    errors[0],
+                    r"^::error::incomplete copy: sha256sum in the container printed no "
+                    r"SHA-256 of \S+/runs\.tar: no byte of it is copied$",
+                )
+                self.assertEqual(len([call for call in calls if " -- sha256sum " in call]), 1)
+                self.assertFalse([call for call in calls if " -- cat " in call], calls)
+                self.assertNotIn("read again", result.stdout)
+                self.assertEqual(copied, {})
+
+    def test_the_step_reads_again_within_a_stated_bound_and_hides_no_failed_copy(self):
+        # Ticket 3b.1, AC4, as #154 changes it: one loop reads a file again, bounded by the
+        # constant COPY_READS, a small number; no other loop tries anything twice. No
+        # swallowed status, no bind mount; the step runs whatever the outcome of the step
+        # that ran the shard, which reaches it through `env:`.
         step = self.copy_step()
         self.assertIn("set -euo pipefail", step["run"])
+        self.assertIn(copy_reads(step["run"]), (2, 3, 4, 5))
+        loops = r"(?m)^ *((?:for|while|until)\b[^\n]*\b(?:retry|attempt|tries)\b.*)$"
+        self.assertEqual(
+            re.findall(loops, step["run"]),
+            ["for (( attempt = 1; attempt <= COPY_READS; attempt++ )); do"],
+        )
         self.assertNotRegex(
             step["run"],
-            r"\b(for|while|until)\b[^\n]*\b(retry|attempt|tries)"
-            r"|\bretry\b|\|\|\s*(true|:)\b|set \+e",
+            r"\b(while|until)\b[^\n]*;\s*do\b|\bretry\b|\|\|\s*(true|:)\b|set \+e",
         )
         self.assertNotRegex(step["run"], r"buildah[^\n]*(--volume\b|--mount\b|\s-v\s)")
         self.assertNotIn("continue-on-error", step)
