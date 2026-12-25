@@ -176,6 +176,50 @@ class BenchEntries(unittest.TestCase):
             with self.subTest(constant=constant):
                 self.assertIn(f"\n{constant}\n", source)
 
+    def test_the_guide_names_bench_yml_with_its_input_and_its_artifact(self):
+        bench = yaml.safe_load((WORKFLOWS / "bench.yml").read_text(encoding="utf-8"))
+        # PyYAML reads the key `on` as True.
+        inputs = bench[True]["workflow_dispatch"]["inputs"]
+        self.assertEqual(set(bench[True]), {"workflow_dispatch"})
+        (upload,) = [
+            step
+            for step in bench["jobs"]["bench"]["steps"]
+            if step.get("uses", "").startswith("actions/upload-artifact@")
+        ]
+        self.assertEqual(upload["with"]["name"], "bench-${{ env.COMMIT }}-${{ env.ARCH }}")
+        # One item of the guide gives the workflow: its file, its one way in, its input with
+        # both classes, what it runs and the artifact's name.
+        lines = [
+            line
+            for line in section(self.guide, "The Benchmark").splitlines()
+            if "`.github/workflows/bench.yml`" in line
+        ]
+        self.assertEqual(len(lines), 1)
+        wanted = [f"`{name}`" for name in inputs]
+        wanted += [f"`{option}`" for option in inputs["class"]["options"]]
+        wanted += ["on a dispatch only", "`allinone bench`", "`bench-<commit>-<architecture>`"]
+        wanted += ["`checked_out`"]
+        self.assertEqual(lacking(lines[0], *wanted), [])
+
+
+class AdrCountsTheRoles(unittest.TestCase):
+    """ADR 0009 states how many roles the entrypoint takes (amended by ticket 4c.1, #16)."""
+
+    NUMBERS = ("eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen")
+
+    def test_the_latest_count_of_adr_0009_is_the_entrypoints(self):
+        entrypoint = (ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
+        listed = re.search(r"unknown role '\$\{role\}' \(([a-z, -]+)\)", entrypoint)
+        self.assertIsNotNone(listed)
+        roles = re.findall(r"[a-z][a-z-]*", listed.group(1))
+        cases = re.findall(r"(?m)^  ([a-z][a-z-]*)\)$", entrypoint)
+        self.assertEqual(sorted(roles), sorted(cases))
+        (path,) = sorted((ROOT / "docs" / "adr").glob("0009-*.md"))
+        counts = re.findall(r"takes (\w+) roles", path.read_text(encoding="utf-8"))
+        self.assertEqual(counts[-1], self.NUMBERS[len(roles) - 8], roles)
+        self.assertIn("bench", roles)
+        self.assertIn("`.github/workflows/bench.yml`", path.read_text(encoding="utf-8"))
+
 
 class UnitTestFileNames(unittest.TestCase):
     """The rule the guide states: one basename per test file across a suite."""
