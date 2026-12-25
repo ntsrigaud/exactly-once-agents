@@ -13,7 +13,7 @@ UTC), `run_id` and `event`:
 
 - `run_start`: the run's `RunConfig` fields.
 - `worker_start`: `attempt`, `resume` (`start`, `invoke_none` or `resubmit`: how the attempt
-  enters the thread, below), `pid`.
+  enters the thread, below; `null` when the supervisor could not read the thread), `pid`.
 - `crash`: `attempt`, `exit` (the exit status, negative for a signal), `signal` (its name or
   `null`), and the crash point the worker reported, `point`, `node` and `occurrence` (`null`
   without one).
@@ -28,11 +28,31 @@ re-submission rule): `invoke_none` when the thread holds a checkpoint, `resubmit
 none, whatever the durability. The supervisor writes its events before the worker decides, so it
 asks the same question itself, of the same checkpointer, with the worker's own test
 (`holds_checkpoint`, by default `checkpoint_probe`): once per restart, after the dead worker is
-reaped and before the next one starts. A thread has one worker at a time and the supervisor is
-the one that starts it, so nothing writes to the thread between that answer and the worker's
-own: the two agree, and the worker's last line says the mode it used. Attempt 0 is `start` and
-asks nothing. An error of the probe (Postgres not reachable) is raised to the caller: the
-supervisor does not write a `resume` it does not know.
+reaped and before the next one starts. Attempt 0 is `start` and asks nothing.
+
+The worker's own read decides what the worker does, and its last line says the mode it used.
+The events carry the supervisor's read. A thread has one worker at a time and the supervisor is
+the one that starts it, so the two reads agree in every cell of the matrix: once a thread holds
+a checkpoint both find it, and a thread nothing wrote to is empty for both. They can differ in
+one case, outside the matrix: a killed worker is reaped, but a statement it had already sent can
+still be committed by its Postgres backend after the reap. On a thread that held no checkpoint,
+the probe can then read none (`resubmit` in the events) and the worker, a moment later, the
+first one (`invoke_none`). The worker follows the rule; only the event is wrong.
+
+**An error of the probe** (Postgres not reachable at a restart, or its bounds reached) does not
+fail the run and is not raised to the caller. The supervisor does not write a `resume` it does
+not know: the restart's two events carry `resume` `null`, one line on standard error says what
+the error was (`report`), and the worker starts as usual and decides by its own read. A worker
+that cannot reach Postgres either exits with an error and is restarted, so with Postgres away
+for good the run ends `run_failed`, reason `restart limit`, as it did when the supervisor
+asked nothing (v0.1.0); with Postgres back, the run goes on. Either way the run has its end
+event and the agent host its reply (ADR 0005, Section 4).
+
+**The probe's bounds.** The probe runs between two workers, where `WORKER_TIMEOUT_S` covers
+nothing, so its connection has its own: `PROBE_CONNECT_TIMEOUT_S` for the connect and
+`PROBE_STATEMENT_TIMEOUT_S` for each statement of the read, which the server keeps
+(`statement_timeout`). A bound that is reached is an error of the probe, above. The probe is
+called under no lock of `Workers` and is no start in flight, so a stop does not wait for it.
 """
 
 from __future__ import annotations
@@ -63,6 +83,16 @@ WORKER_TIMEOUT_S = 60.0
 # a second wait, for the starts this one gave up on (`agent_host.LATE_START_WAIT_S`, where the
 # sum is stated; ticket #137).
 STOP_WAIT_S = 5.0
+# The bounds of the probe's connection (`checkpoint_probe`), which no other bound covers: the
+# probe runs in the supervisor, between two workers. The connect: libpq's `connect_timeout`, in
+# whole seconds, the value the services and the harness give their own connections. Each
+# statement of the read: the server's `statement_timeout`. From below, the read is the latest
+# checkpoint of one thread, by its key: milliseconds. From above, a probe holds its run's slot,
+# so a connect and a statement at their bounds stay well under what one worker may take
+# (`WORKER_TIMEOUT_S`). Neither bounds a connection that goes silent after the connect: the
+# server's timeout cannot end a statement whose server is out of reach, and TCP then decides.
+PROBE_CONNECT_TIMEOUT_S = 5
+PROBE_STATEMENT_TIMEOUT_S = 10.0
 
 WorkerArgv = Callable[[RunConfig, int], list[str]]
 HoldsCheckpoint = Callable[[str], bool]
@@ -73,6 +103,7 @@ def checkpoint_probe(env: Mapping[str, str]) -> HoldsCheckpoint:
     """The probe of the checkpointer the workers of `env` use: the database `EOA_PG_DSN` names.
 
     Nothing is read, and psycopg is not imported, until the probe is called: at a restart.
+    Its connection is bounded by `PROBE_CONNECT_TIMEOUT_S` and `PROBE_STATEMENT_TIMEOUT_S`.
     """
 
     def holds(run_id: str) -> bool:
@@ -85,7 +116,12 @@ def checkpoint_probe(env: Mapping[str, str]) -> HoldsCheckpoint:
         # psycopg needs libpq: imported only to ask, so the unit tests load this module without.
         from eoa.runtime.postgres import thread_holds_checkpoint
 
-        return thread_holds_checkpoint(dsn, run_id)
+        return thread_holds_checkpoint(
+            dsn,
+            run_id,
+            connect_timeout_s=PROBE_CONNECT_TIMEOUT_S,
+            statement_timeout_s=PROBE_STATEMENT_TIMEOUT_S,
+        )
 
     return holds
 
@@ -124,7 +160,7 @@ def worker_argv(config: RunConfig, attempt: int) -> list[str]:
 
 
 def report(line: str) -> None:
-    """Write `line` to standard error, for a stop that says what it gave up.
+    """Write `line` to standard error: what a stop gave up, or the error of a probe.
 
     A standard error that cannot be written to (closed: `ValueError`; its descriptor gone or
     its reader gone: `OSError`) loses the line and nothing else: the stop that reports goes on
@@ -322,6 +358,27 @@ def signal_name(status: int) -> str | None:
     return signal.Signals(-status).name if status < 0 else None
 
 
+def restart_resume(run_id: str, attempt: int, holds_checkpoint: HoldsCheckpoint) -> str | None:
+    """The `resume` of the events of the restart that starts `attempt`; `None` when unknown.
+
+    Any error of the probe is caught here, said on standard error in one line, and answered
+    with `None`: the supervisor asks only to write its events, and the worker asks again for
+    itself, so a probe that fails must not end a run the worker may still finish, nor leave it
+    without its end event (see the module docstring). Nothing is hidden by it: the events say
+    `null`, the line says why, and a Postgres that stays away fails the workers.
+    """
+    try:
+        held = holds_checkpoint(run_id)
+    except Exception as error:
+        report(
+            f"supervisor: run {run_id}: could not read what the thread holds before attempt "
+            f"{attempt}: {error!r}; its restart and worker_start events carry resume null, and "
+            "the worker decides by its own read"
+        )
+        return None
+    return resume_mode(attempt, held)
+
+
 def supervise(
     config: RunConfig,
     events: Events,
@@ -337,7 +394,8 @@ def supervise(
     """Run `config` to its end through its workers; every child is reaped on return.
 
     `holds_checkpoint` tells, at each restart, what the run's thread holds, for the `resume`
-    field of the restart's events; without one it is `checkpoint_probe(env)`.
+    field of the restart's events; without one it is `checkpoint_probe(env)`. When it raises,
+    that field is `null` and the run goes on (`restart_resume`).
     """
     run_id = config.run_id
     workers = workers or Workers()
@@ -346,7 +404,7 @@ def supervise(
     events.emit("run_start", **config.to_json())
     restarts = 0
     attempt = 0
-    resume = resume_mode(attempt, False)
+    resume: str | None = resume_mode(attempt, False)
     while True:
         log = log_dir / f"{run_id}-{attempt}.log"
         with log.open("wb") as out:
@@ -379,6 +437,7 @@ def supervise(
         restarts += 1
         attempt += 1
         # The dead worker is reaped and the next has not started: what the thread holds now is
-        # what the next worker will find. One answer for the restart's two events.
-        resume = resume_mode(attempt, holds_checkpoint(run_id))
+        # what the next worker will find. One answer for the restart's two events, or `None`
+        # for both when the question failed.
+        resume = restart_resume(run_id, attempt, holds_checkpoint)
         events.emit("restart", attempt=attempt, restarts=restarts, resume=resume)
