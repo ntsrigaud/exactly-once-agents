@@ -2288,8 +2288,23 @@ class MatrixCopyOut(CopyOutOfTheContainer, unittest.TestCase):
 
 def bench_dispatched(runner_class="arm64", ref="refs/heads/feat/sprint-4c-measure"):
     """The contexts of a dispatch of bench.yml on a branch whose tip is `HEAD`."""
-    github = {"event_name": "workflow_dispatch", "ref": ref, "sha": HEAD, "event": {}}
+    github = {
+        "event_name": "workflow_dispatch",
+        "ref": ref,
+        "sha": HEAD,
+        "event": {"label": None, "pull_request": None},
+    }
     return github, {"class_": runner_class}
+
+
+def bench_labeled(label="bench"):
+    """The contexts of a run of bench.yml that adding `label` to pull request 93 starts: its
+    head is `HEAD`, and GITHUB_SHA names the merge commit, `MERGE`. A label run has no input."""
+    github, _ = labeled(label)
+    return github, {"class_": None}
+
+
+BENCH_CLASSES = {"arm64": "CI_RUNS_ON", "amd64": "AMD64_RUNS_ON"}
 
 
 # What a benchmark leaves under its prefix (eoa.harness.bench.FILES).
@@ -2346,9 +2361,10 @@ def bench_copy(script, files, *, cut="whole", whole_from=None):
 class BenchWorkflow(unittest.TestCase):
     """Checks of .github/workflows/bench.yml: ticket 4c.1, AC7 (#16).
 
-    A dispatch with a runner class builds the image as matrix.yml does, runs `allinone bench`
-    with the benchmark's own counts, and uploads the benchmark's directory as an artifact
-    named with the commit and the architecture. No job runs Compose.
+    The label `bench` on a pull request builds the image at that PR's head as matrix.yml
+    does, on both runner classes, runs `allinone bench` with the benchmark's own counts, and
+    uploads the benchmark's directory as an artifact named with the commit and the
+    architecture; a dispatch does the same on the one class it is given. No job runs Compose.
     """
 
     @classmethod
@@ -2367,18 +2383,34 @@ class BenchWorkflow(unittest.TestCase):
         self.assertEqual(len(steps), 1, pattern)
         return steps[0]
 
-    def render(self, template, event):
-        github, inputs = event
-        env = {
-            name: render(str(value), github, inputs=inputs)
-            for name, value in self.workflow["env"].items()
-        }
-        return render(template, github, inputs=inputs, env=env, runner={"temp": "/tmp/runner"})
+    def classes(self, event):
+        """The classes the one job runs on for `event`: the entries of its job matrix, whose
+        list is one `fromJSON` of an expression that gives a JSON text."""
+        matrix = self.jobs["bench"]["strategy"]["matrix"]
+        self.assertEqual(list(matrix), ["arch"])
+        found = re.fullmatch(r"\$\{\{ fromJSON\((.+)\) \}\}", matrix["arch"])
+        self.assertIsNotNone(found, matrix["arch"])
+        return json.loads(_evaluate(found.group(1), event[0], inputs=event[1]))
 
-    def test_starts_on_a_dispatch_only_with_the_class_as_its_one_input(self):
-        # PyYAML reads the key `on` as True.
+    def render(self, template, event, arch=None):
+        """`template` as the job of the class `arch` reads it in a run of `event`: the
+        workflow's `env`, then the job's, which holds the class."""
+        github, inputs = event
+        contexts = {"inputs": inputs, "matrix": {"arch": arch}, "runner": {"temp": "/tmp/runner"}}
+        env = {}
+        for block in (self.workflow["env"], self.jobs["bench"].get("env", {})):
+            for name, value in block.items():
+                env[name] = render(str(value), github, env=dict(env), **contexts)
+        return render(template, github, env=env, **contexts)
+
+    def test_starts_on_a_label_and_on_a_dispatch_with_the_class_as_its_one_input(self):
+        # PyYAML reads the key `on` as True. The two ways in are matrix.yml's: a dispatch
+        # needs the file on the default branch, which bench.yml reaches with the release, so
+        # the benchmark of a sprint runs from a label on its pull request.
         triggers = self.workflow[True]
-        self.assertEqual(set(triggers), {"workflow_dispatch"})
+        self.assertEqual(set(triggers), {"pull_request", "workflow_dispatch"})
+        self.assertEqual(triggers["pull_request"], {"types": ["labeled"]})
+        self.assertEqual(triggers["pull_request"], self.matrix[True]["pull_request"])
         inputs = triggers["workflow_dispatch"]["inputs"]
         self.assertEqual(set(inputs), {"class"})
         self.assertEqual(inputs["class"]["type"], "choice")
@@ -2388,33 +2420,142 @@ class BenchWorkflow(unittest.TestCase):
         matrix_class = self.matrix[True]["workflow_dispatch"]["inputs"]["class"]
         self.assertEqual(inputs["class"], matrix_class)
 
-    def test_the_one_job_reads_its_runner_from_the_class_variables(self):
-        # `arm64` is CI_RUNS_ON, the GB10; `amd64` is AMD64_RUNS_ON. The expression is the
-        # one of matrix.yml's jobs, with no fallback to a GitHub-hosted runner.
+    def test_only_the_label_bench_starts_the_job(self):
+        # One job, with no `needs`: its condition alone decides whether a runner is used. It
+        # is matrix.yml's `build` condition with this workflow's label.
         self.assertEqual(list(self.jobs), ["bench"])
+        self.assertNotIn("needs", self.jobs["bench"])
+        condition = self.jobs["bench"]["if"]
+        self.assertEqual(
+            condition, self.matrix["jobs"]["build"]["if"].replace("'matrix'", "'bench'")
+        )
+        for event, runs in (
+            (bench_labeled("bench"), True),
+            (bench_labeled("bug"), False),
+            (bench_labeled("matrix"), False),
+            (bench_labeled("bench-later"), False),
+            (bench_labeled("Bench "), False),
+            (bench_dispatched("arm64"), True),
+            (bench_dispatched("amd64"), True),
+        ):
+            with self.subTest(label=str(event[0]["event"]["label"]), inputs=event[1]):
+                self.assertEqual(bool(_evaluate(condition, event[0], inputs=event[1])), runs)
+        # The condition reads no matrix value: GitHub evaluates such a condition before it
+        # expands the job matrix, so another label starts one skipped job and no runner.
+        self.assertNotIn("matrix.", condition)
+        self.assertNotRegex(condition, r"always\(\)|cancelled\(\)|failure\(\)")
+
+    def test_a_label_run_is_both_classes_and_a_dispatch_the_one_it_names(self):
+        # AC7: the label runs both classes; a dispatch runs its class, `arm64` when it
+        # names none. The list is never built from the input's text: each of its three
+        # values is a literal of the workflow.
+        self.assertEqual(self.classes(bench_labeled()), ["arm64", "amd64"])
+        self.assertEqual(self.classes(bench_dispatched("arm64")), ["arm64"])
+        self.assertEqual(self.classes(bench_dispatched("amd64")), ["amd64"])
+        self.assertEqual(self.classes(bench_dispatched(None)), ["arm64"])
+        self.assertEqual(self.classes(bench_dispatched("other")), ["arm64"])
+        self.assertNotIn("format(", self.jobs["bench"]["strategy"]["matrix"]["arch"])
+        # One class that fails does not cancel the other: each is a result of its own.
+        self.assertIs(self.jobs["bench"]["strategy"]["fail-fast"], False)
+
+    def test_each_class_reads_its_runner_from_its_variable(self):
+        # `arm64` is CI_RUNS_ON, the GB10; `amd64` is AMD64_RUNS_ON. The expression is the
+        # one of matrix.yml's jobs with the job matrix's class where a dispatch's input is,
+        # with no fallback to a GitHub-hosted runner.
         runs_on = self.jobs["bench"]["runs-on"]
-        self.assertEqual(runs_on, self.matrix["jobs"]["build"]["runs-on"])
+        self.assertEqual(
+            runs_on, self.matrix["jobs"]["build"]["runs-on"].replace("inputs.class", "matrix.arch")
+        )
         found = re.match(r"^\$\{\{ fromJSON\(vars\[(.+)\]\) \}\}$", runs_on)
         self.assertIsNotNone(found, runs_on)
-        for runner_class, variable in (("arm64", "CI_RUNS_ON"), ("amd64", "AMD64_RUNS_ON")):
-            with self.subTest(runner_class=runner_class):
-                github, inputs = bench_dispatched(runner_class)
-                self.assertEqual(_evaluate(found.group(1), github, inputs=inputs), variable)
+        for event in (bench_labeled(), bench_dispatched("arm64"), bench_dispatched("amd64")):
+            for runner_class in self.classes(event):
+                with self.subTest(event=event[0]["event_name"], runner_class=runner_class):
+                    self.assertEqual(
+                        _evaluate(found.group(1), event[0], matrix={"arch": runner_class}),
+                        BENCH_CLASSES[runner_class],
+                    )
+        variables = {
+            _evaluate(found.group(1), bench_labeled()[0], matrix={"arch": runner_class})
+            for runner_class in self.classes(bench_labeled())
+        }
+        self.assertEqual(variables, {"CI_RUNS_ON", "AMD64_RUNS_ON"})
         self.assertNotRegex(self.text, r"(ubuntu|macos|windows)-latest")
         self.assertEqual(
             set(re.findall(r"\b[A-Z0-9]+_RUNS_ON\b", self.text)), {"CI_RUNS_ON", "AMD64_RUNS_ON"}
         )
-        self.assertNotIn("strategy", self.jobs["bench"])
+
+    def test_a_skipped_job_never_takes_the_check_name_of_a_job_that_ran(self):
+        # As in matrix.yml: every label added to a pull request starts a run, and a PR's
+        # checks keep the latest check of each name. GitHub shows a skipped job's name as
+        # written, so the name is an expression that gives a class's name only where the
+        # job's own condition holds.
+        template = self.jobs["bench"]["name"]
+        ran = set()
+        for event in (bench_labeled(), bench_dispatched("arm64"), bench_dispatched("amd64")):
+            for runner_class in self.classes(event):
+                with self.subTest(event=event[0]["event_name"], runner_class=runner_class):
+                    self.assertEqual(self.render(template, event, runner_class), runner_class)
+                ran.add(self.render(template, event, runner_class))
+        self.assertEqual(ran, {"arm64", "amd64"})
+        ran |= {"bench", "bench (arm64)", "bench (amd64)"}
+        for label in ("bug", "matrix", "bench-later"):
+            with self.subTest(label=label):
+                shown = self.render(template, bench_labeled(label))
+                self.assertEqual(shown, "no bench label")
+                self.assertNotIn(shown, ran)
+        self.assertNotIn(template, ran)
+        # The expression is matrix.yml's form, and what a pull request lists for a skipped
+        # job: it is kept as short.
+        theirs = self.matrix["jobs"]["build"]["name"]
+        self.assertEqual(
+            template, theirs.replace("matrix", "bench").replace("'build'", "matrix.arch")
+        )
+        self.assertLessEqual(len(template), 110, template)
+        self.assertNotIn("event_name", template)
+
+    def test_the_commit_is_the_head_of_the_pull_request_on_a_label_run(self):
+        # AC7: the image built, the commit versions.json records and the artifact's name are
+        # the PR's head, not the merge commit GITHUB_SHA names on a pull request; on a
+        # dispatch, the tip of the branch. Both expressions are matrix.yml's.
+        for name in ("COMMIT", "IMAGE"):
+            with self.subTest(name=name):
+                self.assertEqual(self.workflow["env"][name], self.matrix["env"][name])
+        for event in (bench_labeled(), bench_dispatched("amd64")):
+            with self.subTest(event=event[0]["event_name"]):
+                self.assertEqual(self.render("${{ env.COMMIT }}", event, "amd64"), HEAD)
+                self.assertEqual(
+                    self.render("${{ env.IMAGE }}", event, "amd64"), f"localhost/eoa-app:{HEAD}"
+                )
+        self.assertNotIn(MERGE, self.render("${{ env.COMMIT }} ${{ env.IMAGE }}", bench_labeled()))
+        checkout = self.step(r"^actions/checkout@")
+        self.assertEqual(checkout["with"]["ref"], "${{ env.COMMIT }}")
+        self.assertIs(checkout["with"]["persist-credentials"], False)
+        # The benchmark is given that commit, and no step reads GITHUB_SHA.
+        self.assertIn('EOA_GIT_SHA="${COMMIT}"', self.step("^Run the benchmark")["run"])
+        self.assertNotIn("GITHUB_SHA", scripts(self.jobs["bench"]))
 
     def test_the_inputs_are_checked_before_they_are_used(self):
+        # The class is the job matrix's, in the job's `env`, and each class's job checks that
+        # its runner's architecture is the class's, as matrix.yml's `build` does.
         steps = self.jobs["bench"]["steps"]
         self.assertEqual(steps[0]["name"], "Check the inputs")
         check = steps[0]["run"]
         self.assertIn('[[ ! "${COMMIT}" =~ ^[0-9a-f]{40}$ ]]', check)
         self.assertIn('case "${ARCH}-${RUNNER_ARCH}" in', check)
         self.assertIn("arm64-ARM64|amd64-X64) ;;", check)
-        self.assertEqual(self.workflow["env"]["ARCH"], "${{ inputs.class || 'arm64' }}")
-        self.assertEqual(self.workflow["env"]["COMMIT"], "${{ github.sha }}")
+        theirs = self.matrix["jobs"]["build"]["steps"][0]["run"]
+        for line in check.splitlines():
+            with self.subTest(line=line):
+                self.assertIn(line, theirs.splitlines())
+        self.assertEqual(self.jobs["bench"]["env"], {"ARCH": "${{ matrix.arch }}"})
+        self.assertNotIn("ARCH", self.workflow["env"])
+        for event in (bench_labeled(), bench_dispatched("amd64")):
+            for runner_class in self.classes(event):
+                with self.subTest(event=event[0]["event_name"], runner_class=runner_class):
+                    self.assertEqual(
+                        self.render("${{ env.ARCH }}", event, runner_class), runner_class
+                    )
 
     def test_the_image_is_built_as_matrix_yml_builds_it(self):
         # The checkout, the install of buildah and the build are the steps of matrix.yml's
@@ -2423,7 +2564,6 @@ class BenchWorkflow(unittest.TestCase):
         for name in ("Check out the commit", "Install buildah", "Build eoa-app"):
             with self.subTest(step=name):
                 self.assertEqual(self.step(f"^{name}$"), theirs[name])
-        self.assertEqual(self.workflow["env"]["IMAGE"], "localhost/eoa-app:${{ github.sha }}")
         read = self.step("^Read the image id$")["run"]
         inspect = (
             "sudo buildah inspect --storage-driver vfs --type image "
@@ -2484,11 +2624,19 @@ class BenchWorkflow(unittest.TestCase):
     def test_the_benchmark_is_uploaded_named_with_the_commit_and_the_architecture(self):
         upload = self.step(r"^actions/upload-artifact@")
         self.assertEqual(upload["with"]["if-no-files-found"], "error")
+        # A labelled run uploads one artifact per class, each named with the PR's head; a
+        # dispatch uploads its class's.
+        named = {
+            self.render(upload["with"]["name"], bench_labeled(), runner_class)
+            for runner_class in self.classes(bench_labeled())
+        }
+        self.assertEqual(named, {f"bench-{HEAD}-arm64", f"bench-{HEAD}-amd64"})
         for runner_class in ("arm64", "amd64"):
             with self.subTest(runner_class=runner_class):
                 event = bench_dispatched(runner_class)
                 self.assertEqual(
-                    self.render(upload["with"]["name"], event), f"bench-{HEAD}-{runner_class}"
+                    self.render(upload["with"]["name"], event, runner_class),
+                    f"bench-{HEAD}-{runner_class}",
                 )
         copy = self.step("^Copy the benchmark out of the container$")
         self.assertEqual(upload["with"]["path"], copy["env"]["DEST"])
@@ -2624,6 +2772,39 @@ class BenchWorkflow(unittest.TestCase):
         self.assertEqual(groups[0], render(block["group"], again[0], inputs=again[1]))
         # No group of matrix.yml is one of these: a benchmark never waits for a matrix.
         self.assertTrue(all(group.startswith("bench-") for group in groups), groups)
+
+    def test_two_labelled_runs_of_one_pull_request_queue_and_none_is_cancelled(self):
+        # The labelled runs of one pull request hold one group, so a second waits for the
+        # first, and a run that runs is never cancelled. The label is part of the group, as
+        # in matrix.yml: a run that another label starts and skips neither waits for a
+        # benchmark nor takes the place of one that waits. A dispatch names a branch and a
+        # class, and is in neither.
+        block = self.workflow["concurrency"]
+        self.assertIs(block["cancel-in-progress"], False)
+
+        def of(event):
+            return render(block["group"], event[0], inputs=event[1])
+
+        self.assertEqual(of(bench_labeled()), "bench-93-bench")
+        self.assertEqual(len({of(bench_labeled()) for _ in range(3)}), 1)
+        groups = [
+            of(event)
+            for event in (
+                bench_labeled(),
+                bench_labeled("bug"),
+                bench_labeled("matrix"),
+                bench_dispatched("arm64"),
+                bench_dispatched("amd64"),
+            )
+        ]
+        self.assertEqual(len(set(groups)), len(groups), groups)
+        other = bench_labeled()
+        other[0]["event"]["pull_request"]["number"] = 94
+        self.assertEqual(of(other), "bench-94-bench")
+        # The two classes of a labelled run are jobs of one run: the group is the run's, so
+        # neither class waits for the other.
+        self.assertNotIn("concurrency", self.jobs["bench"])
+        self.assertNotIn("matrix.", block["group"])
 
 
 if __name__ == "__main__":
