@@ -48,6 +48,16 @@ for good the run ends `run_failed`, reason `restart limit`, as it did when the s
 asked nothing (v0.1.0); with Postgres back, the run goes on. Either way the run has its end
 event and the agent host its reply (ADR 0005, Section 4).
 
+That holds for the errors that say the checkpointer could not be reached or read
+(`checkpointer_errors`: the socket's `OSError` and psycopg's `Error`), and for no other. An
+error of the probe's own code, or of a probe built without `EOA_PG_DSN`, is raised unchanged
+by `restart_resume` and leaves `supervise`: it is a fault of this program, not a state of
+Postgres, and a `null` would let the run go on over it. It is raised between two workers, so
+every child is reaped and none is started; the run's events end at the `crash`, with no end
+event. In the agent host the request's thread ends by it: the run's slot is given back, the
+connection closes without a reply, which stops the harness on that run, and the agent host
+serves its other requests as before.
+
 **The probe's bounds.** The probe runs between two workers, where `WORKER_TIMEOUT_S` covers
 nothing, so its connection has its own: `PROBE_CONNECT_TIMEOUT_S` for the connect and
 `PROBE_STATEMENT_TIMEOUT_S` for each statement of the read, which the server keeps
@@ -358,18 +368,45 @@ def signal_name(status: int) -> str | None:
     return signal.Signals(-status).name if status < 0 else None
 
 
+def checkpointer_errors() -> tuple[type[BaseException], ...]:
+    """The errors of a probe that say the checkpointer could not be reached or read.
+
+    - `OSError`: the socket's own errors (refused, reset, no route, `TimeoutError`).
+    - `psycopg.Error`: every error psycopg raises, which are the database's and the
+      connection's: a connect that fails or passes its bound, a statement the server ended at
+      its bound (`QueryCanceled`), a connection lost, an address it cannot read, a table that
+      is not there.
+
+    psycopg needs libpq and this module loads without it, so psycopg is not imported here: its
+    `Error` is read from the modules already loaded. An error of psycopg can only be raised
+    once psycopg is loaded, so without it the socket's errors are all there is to catch.
+    """
+    database_error = getattr(sys.modules.get("psycopg"), "Error", None)
+    if isinstance(database_error, type) and issubclass(database_error, Exception):
+        return (OSError, database_error)
+    return (OSError,)
+
+
 def restart_resume(run_id: str, attempt: int, holds_checkpoint: HoldsCheckpoint) -> str | None:
     """The `resume` of the events of the restart that starts `attempt`; `None` when unknown.
 
-    Any error of the probe is caught here, said on standard error in one line, and answered
+    An error of the probe that says the checkpointer could not be reached or read
+    (`checkpointer_errors`) is caught here, said on standard error in one line, and answered
     with `None`: the supervisor asks only to write its events, and the worker asks again for
-    itself, so a probe that fails must not end a run the worker may still finish, nor leave it
-    without its end event (see the module docstring). Nothing is hidden by it: the events say
-    `null`, the line says why, and a Postgres that stays away fails the workers.
+    itself, so a Postgres that is away must not end a run the worker may still finish, nor
+    leave it without its end event (see the module docstring). Nothing is hidden by it: the
+    events say `null`, the line says why, and a Postgres that stays away fails the workers.
+
+    Any other error is raised unchanged: an error of the probe's own code (a `TypeError`), or
+    the `RuntimeError` of a probe built without `EOA_PG_DSN`, which the agent host refuses to
+    start without. It is no state of Postgres, the worker's read would not correct it, and a
+    `null` would hide it behind a run that goes on. The caller is `supervise`, between two
+    workers: the dead one is reaped and no other has started, so the error leaves nothing
+    running (see the module docstring for what the agent host makes of it).
     """
     try:
         held = holds_checkpoint(run_id)
-    except Exception as error:
+    except checkpointer_errors() as error:
         report(
             f"supervisor: run {run_id}: could not read what the thread holds before attempt "
             f"{attempt}: {error!r}; its restart and worker_start events carry resume null, and "
@@ -394,8 +431,9 @@ def supervise(
     """Run `config` to its end through its workers; every child is reaped on return.
 
     `holds_checkpoint` tells, at each restart, what the run's thread holds, for the `resume`
-    field of the restart's events; without one it is `checkpoint_probe(env)`. When it raises,
-    that field is `null` and the run goes on (`restart_resume`).
+    field of the restart's events; without one it is `checkpoint_probe(env)`. When it cannot
+    reach or read the checkpointer, that field is `null` and the run goes on; any other error
+    it raises is raised from here, with every child reaped (`restart_resume`).
     """
     run_id = config.run_id
     workers = workers or Workers()
