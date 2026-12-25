@@ -57,6 +57,8 @@ def serve(
         env,
         argv=fake_worker,
         services=healthy or (lambda: {"payments": "ok", "email": "ok"}),
+        # The fake worker saves nothing: what its thread holds at a restart is said here.
+        holds_checkpoint=lambda run_id: True,
     )
     server = agent_host.make_server("127.0.0.1", 0, host)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
