@@ -8,7 +8,8 @@ the running stack of the launcher, for each fix value `none`, `client`, `server`
 - `versions.json`: what a run's holds (`eoa.harness.run.versions`): the image's versions, the
   launcher, the host, its architecture and kernel, the commit and the image id;
 - `times.csv`: the raw per-call times, one row per call (`TIMES_COLUMNS`);
-- `method.json`: the percentile method, by its name and its definition, the counts, the clock;
+- `method.json`: the percentile method, by its name and its definition, the counts, the clock
+  and the order the blocks were run in (`order`: per repetition, its fix values as run);
 - `bench.csv`: one row per fix value and architecture, with the count of calls and the p50 and
   p99 of the per-call time in milliseconds (`CSV_COLUMNS`). An architecture is never pooled
   with another: one benchmark runs on one host, and its rows carry that host's architecture.
@@ -20,6 +21,21 @@ The clock (`time.perf_counter_ns`) is read just before and just after `tools.cha
 nothing else is inside: not the node, not the checkpoint. Before a repetition the services are
 given the variants a run of its fix value gives them (`RunConfig.service_variants`), so `dedup`
 and `readback` are on exactly as in such a run.
+
+**The order.** A block is one repetition of one fix value, `calls` calls. The blocks are
+interleaved by repetition (`schedule`): repetition r runs its four blocks, in the order of
+`FIXES` rotated left by r, and only then does repetition r + 1 start. So a drift over the
+benchmark (a cache that warms, tables that grow, another job on the machine) falls on every
+fix value and not on the ones a fixed order would run last. With 5 repetitions the orders are
+`none client server both`, `client server both none`, `server both none client`,
+`both none client server` and again `none client server both`: each fix value has each of the
+four positions once and the position it has in `FIXES` twice, so the rotation is even only for
+a multiple of four repetitions. The order is deterministic, and the one that was run is
+written to `method.json` and printed. What the order does not even out: the ledger and the
+checkpoint tables grow with every block, but a service's dedup table grows only under `server`
+and `both`, and the intent log only under `client` and `both`, so a later block of those fix
+values meets a larger table of its own; that growth is part of what the fix costs here and is
+in their rows. `times.csv` keeps the repetition and the call of every time, so it can be seen.
 
 **Where a call is made.** The decorator computes a call's key from the node execution that
 makes it, and raises `OutsideNodeError` anywhere else (`eoa.effects.effectful`). So a
@@ -141,6 +157,26 @@ def percentile(durations: Sequence[float], percent: float) -> float:
         raise ValueError(f"percent {percent!r} must be above 0 and at most 100")
     ordered = sorted(durations)
     return ordered[math.ceil(percent / 100 * len(ordered)) - 1]
+
+
+ORDER_DEFINITION = (
+    "repetition r runs one block of calls per fix value, in the order of the fix values"
+    " rotated left by r, before repetition r + 1 starts; order[r] is that order as it was run"
+)
+
+
+def schedule(repetitions: int) -> list[tuple[int, str]]:
+    """The blocks of a benchmark of `repetitions` repetitions, in the order they are run.
+
+    A block is `(repetition, fix)`. Repetition r is the fix values of `FIXES` rotated left by
+    r, so the blocks of a fix value are spread over the benchmark and its position within a
+    repetition changes from one repetition to the next (see the module docstring).
+    """
+    return [
+        (repetition, FIXES[(repetition + position) % len(FIXES)])
+        for repetition in range(repetitions)
+        for position in range(len(FIXES))
+    ]
 
 
 def bench_config(prefix: str, fix: str, repetition: int) -> RunConfig:
@@ -323,17 +359,25 @@ def run_bench(
     started = time.monotonic()
     summary: list[tuple[object, ...]] = []
     raw: list[tuple[object, ...]] = []
+    # The blocks, interleaved by repetition; `order` is filled as they run, so it is what ran.
+    timed: dict[tuple[str, int], list[float]] = {}
+    order: dict[int, list[str]] = {}
+    for repetition, fix in schedule(repetitions):
+        config = bench_config(prefix, fix, repetition)
+        try:
+            times, effects = repeat(config, calls)
+        except httpx.HTTPError as error:
+            raise BenchError(f"run {config.run_id}: a call failed: {error!r}") from error
+        if len(times) != calls:
+            raise BenchError(f"run {config.run_id}: {len(times)} calls were timed, not {calls}")
+        check_charges(config, calls, effects)
+        timed[fix, repetition] = list(times)
+        order.setdefault(repetition, []).append(fix)
+    # The rows of both files are in the order of the fix values, whatever ran first.
     for fix in FIXES:
         pooled: list[float] = []
         for repetition in range(repetitions):
-            config = bench_config(prefix, fix, repetition)
-            try:
-                times, effects = repeat(config, calls)
-            except httpx.HTTPError as error:
-                raise BenchError(f"run {config.run_id}: a call failed: {error!r}") from error
-            if len(times) != calls:
-                raise BenchError(f"run {config.run_id}: {len(times)} calls were timed, not {calls}")
-            check_charges(config, calls, effects)
+            times = timed[fix, repetition]
             pooled.extend(times)
             raw.extend((fix, arch, repetition, call, _ms(ms)) for call, ms in enumerate(times))
         p50, p99 = (percentile(pooled, percent) for percent in PERCENTILES)
@@ -344,6 +388,12 @@ def run_bench(
             file=out,
             flush=True,
         )
+    ran = [order[repetition] for repetition in sorted(order)]
+    print(
+        "bench order: " + "; ".join(f"r{r} {' '.join(fixes)}" for r, fixes in enumerate(ran)),
+        file=out,
+        flush=True,
+    )
     method = {
         "percentile": METHOD,
         "percentile_definition": METHOD_DEFINITION,
@@ -355,6 +405,8 @@ def run_bench(
         "fixes": list(FIXES),
         "calls": calls,
         "repetitions": repetitions,
+        "order": ran,
+        "order_definition": ORDER_DEFINITION,
         "durability": DURABILITY,
         "fault": "none",
     }
