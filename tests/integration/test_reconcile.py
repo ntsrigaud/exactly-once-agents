@@ -23,8 +23,9 @@ each attempt's log.
 
 **The workers.** The unchanged worker is `python -m eoa.runtime.worker`, as the supervisor
 starts it. Where a test needs what that command cannot give, the worker is this file run as a
-script (`child`, at the end): it runs `worker.run_attempt` with the worker's own binding of
-the tools and one thing more, named by its flags: switches no fix value gives (`--switches`),
+script (`child`, at the end): it runs the worker's own wiring, `worker.run_wired`, which
+`worker.main` runs too, with one thing more, named by its flags: switches no fix value gives
+(`--switches`),
 a death at T1 through the decorator's `after_intent` hook or between the reply and the
 intent's commit (`--die`), or a shorter client timeout (`--timeout`, the `timeout_s` argument
 `ServiceClient` already has). The supervisor takes that command through its `argv` argument.
@@ -82,6 +83,7 @@ if HAVE_DEPS:
     from eoa.services.client import TIMEOUT_S, ServiceClient
     from eoa.services.contract import IDEMPOTENCY_HEADER, RunConfig, Variants
     from eoa.services.ledger import Effect, args_hash
+    from eoa.workloads import w1
 
 DSN_ENV = "EOA_PG_DSN"
 SRC = Path(__file__).resolve().parents[2] / "src"
@@ -662,9 +664,13 @@ def test_ac8_a_request_in_flight_at_read_back_is_a_second_charge_under_client_an
     second `INSERT` was seen waiting, which is the resend.
 
     Under `client` the service has no `lock_timeout`: both requests then commit, two rows for
-    one key. Under `both` the transaction of the first request ends after `DEDUP_WAIT_S` with
-    nothing committed, and the key's lock lets one request at a time reach the `INSERT`: one
-    row, whichever attempt's request writes it.
+    one key. Under `both` the key's lock lets one request at a time reach the `INSERT`, so the
+    resend waits for that lock while the first request waits for the table. A second `INSERT`
+    can then be seen waiting only once the first transaction has ended, which it does after
+    `DEDUP_WAIT_S`, by its `lock_timeout` on the table, with nothing committed (a 500 to a
+    client that has given up). So under `both` the one row is never written by the request
+    of attempt 0: it is written by the resend of a later attempt, attempt 1 unless its client
+    times out as well, and an attempt after that one then reads the row back.
     """
     config = new_config(fix, durability)
     set_variants(config.run_id, config.service_variants())
@@ -765,8 +771,12 @@ def die_at_t1(key: str) -> None:
 def child(argv: Sequence[str]) -> int:
     """`test_reconcile.py child [flags] <run config JSON> <attempt>`: one attempt of the run.
 
-    What `worker.main` does, with what the flags add (see the module docstring). Without
-    `--switches` the tools are bound by `worker.bind_tools`, as the run's fix value says.
+    It is the worker's own wiring, `worker.run_wired`, which `worker.main` runs too: the two
+    clients, the checkpointer, the intent log, the attempt, the printed summary and the exit
+    status are the worker's. The flags give that wiring what they add (see the module
+    docstring): how a client is opened (`--timeout`), an intent log the fix value does not
+    turn on (`--switches`), and the binding of the tools. Without `--switches` the tools are
+    bound by `worker.bind_tools`, as the run's fix value says.
     """
     parser = argparse.ArgumentParser(prog="test_reconcile.py child")
     parser.add_argument("--switches", choices=sorted(SWITCHES))
@@ -776,39 +786,30 @@ def child(argv: Sequence[str]) -> int:
     parser.add_argument("attempt", type=int)
     args = parser.parse_args(argv)
     config = RunConfig.from_json(json.loads(args.config))
-    env = os.environ
-    dsn = env[DSN_ENV]
-    from eoa.runtime.postgres import open_intents, open_saver
-
     after_intent = die_at_t1 if args.die == "t1" else None
-    with (
-        ServiceClient(contract.service_url("payments", env), args.timeout) as charges,
-        ServiceClient(contract.service_url("email", env), args.timeout) as sends,
-        open_saver(dsn) as saver,
-        open_intents(dsn) as intents,
-    ):
+
+    def connect(base_url: str) -> ServiceClient:
+        return ServiceClient(base_url, args.timeout)
+
+    def bind(
+        run: RunConfig, charges: ServiceClient, sends: ServiceClient, intents: Any
+    ) -> w1.Tools:
         target: Any = DiesAfterReply(charges) if args.die == "reply" else charges
         if args.switches is None:
-            tools = worker.bind_tools(config, target, sends, intents, after_intent=after_intent)
-        else:
-            switches = Switches(**SWITCHES[args.switches])
-            effectful = Effectful(switches, intents, after_intent=after_intent)
-            tools = worker.keyed_tools(target, sends, effectful)
-        done = worker.run_attempt(config, args.attempt, saver, tools)
-    final = done.state
-    print(
-        json.dumps(
-            {
-                "run_id": final.get("run_id"),
-                "attempt": args.attempt,
-                "resume": done.resume,
-                "done": final.get("done"),
-                "charge_id": final.get("charge_id"),
-                "email_id": final.get("email_id"),
-            }
-        )
+            return worker.bind_tools(run, target, sends, intents, after_intent=after_intent)
+        switches = Switches(**SWITCHES[args.switches])
+        effectful = Effectful(switches, intents, after_intent=after_intent)
+        return worker.keyed_tools(target, sends, effectful)
+
+    return worker.run_wired(
+        config,
+        args.attempt,
+        os.environ,
+        connect=connect,
+        # The switches a flag gives say whether intents are written, not the run's fix value.
+        intent_log=SWITCHES[args.switches]["intent_log"] if args.switches else None,
+        bind=bind,
     )
-    return 0 if final.get("done") is True else 1
 
 
 if __name__ == "__main__":
