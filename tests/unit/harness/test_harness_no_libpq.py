@@ -112,6 +112,7 @@ def test_the_harness_has_its_modules() -> None:
     assert harness_modules() == [
         "eoa.harness",
         "eoa.harness.__main__",
+        "eoa.harness.bench",
         "eoa.harness.matrix",
         "eoa.harness.run",
         "eoa.harness.shard",
