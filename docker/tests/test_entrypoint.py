@@ -712,6 +712,62 @@ class MatrixRole(AppTree):
         self.assertEqual(calls, ["-m eoa.harness matrix smoke"])
 
 
+class BenchRole(AppTree):
+    """`bench [options]`: the benchmark of ticket 4c.1 (#16), `python -m eoa.harness.bench`.
+
+    `make bench` runs it in the Compose stack's runner; `allinone bench` runs it beside the
+    stack's processes (docker/allinone.sh). The benchmark itself refuses to run without
+    EOA_GIT_SHA and EOA_IMAGE_ID (tests/unit/harness/test_bench.py)."""
+
+    def setUp(self):
+        super().setUp()
+        self.stub_python(STUB)
+
+    def test_bench_alone_runs_the_benchmark_with_its_own_counts(self):
+        # No count is named here: the full counts are the benchmark's defaults.
+        result, calls = self.run_role("bench")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["-m eoa.harness.bench"])
+
+    def test_bench_forwards_its_arguments(self):
+        result, calls = self.run_role("bench", "--calls", "5", "--repetitions", "2", "--root", "/r")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["-m eoa.harness.bench --calls 5 --repetitions 2 --root /r"])
+
+    def test_bench_returns_the_benchmarks_status(self):
+        # 1: the measurement failed; 2: the benchmark could not be carried out; 70: an error
+        # of the benchmark itself.
+        for status in (1, 2, 70):
+            with self.subTest(status=status):
+                self.stub_python(f"#!/bin/sh\nexit {status}\n")
+                result, _ = self.run_role("bench")
+                self.assertEqual(result.returncode, status)
+
+    def test_the_roles_named_for_an_unknown_role_include_bench(self):
+        result, _ = self.run_role("no-such-role")
+        self.assertEqual(result.returncode, 64)
+        self.assertRegex(result.stderr, r"\(.*\bbench\b.*\)")
+
+    def test_the_header_describes_the_bench_role(self):
+        text = ENTRYPOINT.read_text(encoding="utf-8").split("set -euo pipefail")[0]
+        self.assertRegex(text, r"(?m)^#   bench \[--calls <n>\] \[--repetitions <n>\] \[--prefix ")
+        role = text.split("#   bench [")[1].split("#   matrix <name> ")[0]
+        role = re.sub(r"\s*\n#\s*", " ", role)
+        for wanted in (
+            "python -m eoa.harness.bench",
+            "5 repetitions of 200",
+            "none, client, server and both",
+            "experiments/bench/<prefix>/",
+            "EOA_GIT_SHA",
+            "EOA_IMAGE_ID",
+            "a prefix is used once",
+            "Ends with 1 when",
+            "with 70 on an error of the benchmark itself",
+        ):
+            with self.subTest(wanted=wanted):
+                self.assertIn(wanted, role)
+
+
 class ItRole(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

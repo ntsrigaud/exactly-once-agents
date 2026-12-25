@@ -304,6 +304,69 @@ class MatrixTargets(unittest.TestCase):
         self.assertRegex(text, r"remains\" \|\| exit 3; exit \$status")
 
 
+class BenchTarget(unittest.TestCase):
+    """`make bench` (ticket 4c.1, #16, AC1 and AC3): the benchmark of the fix's per-call
+    overhead in the runner of a stack of its own, by the rules of `make matrix`.
+    docker/tests/test_makefile.py runs it against a stub `docker`."""
+
+    def test_compose_commands_name_an_eoa_project_and_the_deploy_file(self):
+        lines = compose_lines(recipe("bench"))
+        self.assertTrue(lines)
+        for line in lines:
+            with self.subTest(line=line):
+                self.assertRegex(
+                    line, r"docker compose -p eoa-[a-z0-9][a-z0-9_-]* -f deploy/compose\.yaml "
+                )
+
+    def test_the_stack_is_the_benchmarks_own_named_after_the_session(self):
+        # Apart from the stack of `make it` and from every shard's of `make matrix`.
+        text = recipe("bench", "IT_ID=s42")
+        for line in compose_lines(text):
+            self.assertIn("-p eoa-bench-s42 ", line)
+        self.assertIn("label=com.docker.compose.project=eoa-bench-s42", text)
+
+    def test_bench_runs_the_bench_role_with_the_prefix_and_no_count(self):
+        # The counts are the benchmark's own, 5 repetitions of 200 calls: no variable of make
+        # names another, so `make bench` is always the whole benchmark.
+        text = recipe("bench", "RUN_PREFIX=p1", "CALLS=3", "REPETITIONS=1", "BENCH_CALLS=3")
+        run = ' exec -T runner /app/docker/entrypoint.sh bench --prefix "$prefix" || status=$?; '
+        self.assertIn(run, text)
+        self.assertNotIn("--calls", text)
+        self.assertNotIn("--repetitions", text)
+        self.assertIn('prefix="p1"; ', text)
+        self.assertIn('[ -n "$prefix" ] || prefix="$(date -u +%Y%m%dT%H%M%SZ)"; ', text)
+
+    def test_the_output_lands_under_experiments_bench_and_its_prefix(self):
+        text = recipe("bench")
+        self.assertIn('out="experiments/bench/$prefix"; ', text)
+        self.assertIn(
+            ' exec -T runner tar -C /tmp/eoa-harness/experiments/bench -cf - "$prefix" > ', text
+        )
+        # The summary moves last: a directory that holds a bench.csv holds the whole copy.
+        self.assertIn('mv "$stage/$prefix/bench.csv" "$out/bench.csv"', text)
+
+    def test_the_stack_is_built_started_checked_and_taken_down_whatever_the_outcome(self):
+        text = recipe("bench")
+        self.assertIn("docker build -f docker/Dockerfile -t eoa-app:", text)
+        self.assertRegex(text, r" up --detach --wait\b")
+        self.assertIn("docker image inspect --format '{{.Id}}' eoa-app:", text)
+        self.assertIn("docker inspect --format '{{.Image}}' $containers", text)
+        self.assertRegex(text, r"remains\" \|\| exit 3; exit \$status")
+
+    def test_the_recipe_never_ends_with_status_1_of_its_own(self):
+        # Status 1 is the benchmark's alone: a measurement that failed.
+        text = recipe("bench")
+        self.assertNotRegex(text, r"exit 1\b")
+        self.assertNotRegex(text, r"status=1\b")
+
+    def test_the_experiments_bench_directory_ignores_what_a_benchmark_leaves_in_it(self):
+        # The output of `make bench` is no file of the repository: the directory ignores its
+        # own content, so a benchmark leaves `git status` clean.
+        ignore = (ROOT / "experiments" / "bench" / ".gitignore").read_text(encoding="utf-8")
+        rules = [line for line in ignore.splitlines() if line and not line.startswith("#")]
+        self.assertEqual(rules, ["*", "!.gitignore"])
+
+
 def git_head():
     result = subprocess.run(
         ["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, check=False
@@ -314,7 +377,17 @@ def git_head():
 HEAD = git_head()
 STALE = "0123456789abcdef0123456789abcdef01234567"
 # Every target that builds or starts the image, which the commit names.
-NAMED_BY_THE_COMMIT = ("image", "image-check", "unit", "check", "it-up", "it", "matrix", "cell")
+NAMED_BY_THE_COMMIT = (
+    "image",
+    "image-check",
+    "unit",
+    "check",
+    "it-up",
+    "it",
+    "matrix",
+    "cell",
+    "bench",
+)
 
 
 def attempt(target, *variables, root=ROOT, **env):
