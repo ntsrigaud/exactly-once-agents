@@ -7,9 +7,13 @@ reads what is durable: the ledgers, and the thread's checkpoints and saved write
 
 - AC1: at T2, T4, T5 and T6, for occurrence 1 (`charge`) and 2 (`notify`), under each
   durability, the worker dies at that point and only there.
-- AC2: after a crash, attempt 1 resumes the thread: with `invoke(None, config)` under `async` and
-  `sync`; under `exit`, where the crash left no checkpoint and `invoke(None, config)` raises
-  `EmptyInputError`, by re-submitting the original input on the same thread.
+- AC2: after a crash, attempt 1 enters the thread by the worker's re-submission rule (ADR 0007,
+  Section 3; ticket 4.3, AC13), which reads what the thread holds and not the durability: with
+  `invoke(None, config)` when the thread holds a checkpoint, which a SIGKILL leaves under
+  `async` and `sync`; by re-submitting the original input when it holds none, which a SIGKILL
+  leaves under `exit`, where `invoke(None, config)` raises `EmptyInputError`. The rule's other
+  case, a thread that holds a checkpoint under `exit` after a worker that ended by an error,
+  is in `test_effects.py`.
 - AC4: every worker the test starts is reaped (`subprocess.run`), and none is left.
 
 `make it` runs this module in the Compose stack's runner, `allinone it` beside the services that
@@ -177,13 +181,22 @@ def test_ac1_a_run_without_a_worker_fault_never_dies(dsn: str, fault: str) -> No
 # --- AC2: the restarted worker resumes the thread ---------------------------------------------
 
 
+def holds_checkpoint(dsn: str, run_id: str) -> bool:
+    """The rule's test, asked of Postgres as the supervisor asks it before a restart."""
+    from eoa.runtime.postgres import thread_holds_checkpoint
+
+    return thread_holds_checkpoint(dsn, run_id)
+
+
 @pytest.mark.parametrize("durability", ["async", "sync"])
-def test_ac2_under_async_and_sync_attempt_1_resumes_with_invoke_none(
+def test_ac2_a_thread_that_holds_a_checkpoint_after_a_kill_is_resumed_with_invoke_none(
     dsn: str, durability: str
 ) -> None:
     config = new_config(durability, "T4")
     crash(dsn, config)
     assert checkpoint_steps(dsn, config.run_id) == [-1, 0, 1]
+    # The rule: the thread holds a checkpoint, so attempt 1 calls the graph with `None`.
+    assert holds_checkpoint(dsn, config.run_id)
     resumed = run_worker(config, 1)
     assert resumed.returncode == 0, resumed.stderr
     final = last_json(resumed.stdout)
@@ -192,10 +205,12 @@ def test_ac2_under_async_and_sync_attempt_1_resumes_with_invoke_none(
     assert effects(dsn, config.run_id) == (2, 1)
 
 
-def test_ac2_under_exit_attempt_1_resubmits_the_input_on_the_same_thread(dsn: str) -> None:
+def test_ac2_a_thread_left_empty_by_a_kill_under_exit_gets_the_input_again(dsn: str) -> None:
     config = new_config("exit", "T4")
     crash(dsn, config)
     assert checkpoint_steps(dsn, config.run_id) == []
+    # The rule: the thread holds no checkpoint, so attempt 1 submits the input again.
+    assert not holds_checkpoint(dsn, config.run_id)
     # What `invoke(None, config)` would do here (ADR 0002, F4).
     model = ScriptedChatModel(script=w1.script(worker.AMOUNT_CENTS, worker.EMAIL), seed=0)
     tools = w1.Tools(charge=lambda *args: 0, notify=lambda *args: 0)
