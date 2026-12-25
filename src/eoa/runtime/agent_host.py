@@ -94,10 +94,14 @@ class AgentHost:
         max_restarts: int = supervisor.MAX_RESTARTS,
         timeout_s: float = supervisor.WORKER_TIMEOUT_S,
         late_start_wait_s: float = LATE_START_WAIT_S,
+        holds_checkpoint: supervisor.HoldsCheckpoint | None = None,
     ) -> None:
         self.state_dir = state_dir
         self.env = dict(env)
         self.argv = argv
+        # What a run's thread holds at a restart, for the `resume` field of its events: the
+        # checkpointer of `env` unless a test gives its own (`supervisor.checkpoint_probe`).
+        self.holds_checkpoint = holds_checkpoint or supervisor.checkpoint_probe(self.env)
         self.services = services or (lambda: check_services(self.env))
         self.max_restarts = max_restarts
         self.timeout_s = timeout_s
@@ -168,6 +172,7 @@ class AgentHost:
                 max_restarts=self.max_restarts,
                 timeout_s=self.timeout_s,
                 workers=self._workers,
+                holds_checkpoint=self.holds_checkpoint,
             )
         return _json(200, outcome.to_json())
 
