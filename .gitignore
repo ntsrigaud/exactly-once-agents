@@ -29,3 +29,7 @@ docs/development-plan.pdf
 # Run directories and shard aggregates `make matrix` and `make cell` copy out of the runner
 # (ADR 0005, Section 5): evidence of one execution, published by the matrix workflow, not here.
 experiments/runs/
+
+# The example database Hypothesis writes when the property tests (`tests/property/`) run in a
+# checkout, outside the image.
+.hypothesis/
