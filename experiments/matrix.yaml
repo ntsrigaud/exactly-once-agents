@@ -86,7 +86,7 @@ matrices:
   # shards of 360 runs end at 91 minutes at the slowest and need a longer bound for 0.7 hour
   # less; 15 shards of 144 runs pay the download five times more: 4.0 hours for the fifteen
   # jobs, 13.9 at the slowest with one runner out. 48 shards of 45 runs, the count under the
-  # bound of 45 minutes, would take 9.4 hours, and 32.8 at the slowest with one runner out.
+  # bound of 45 minutes, would take 9.6 hours, and 31.1 at the slowest with one runner out.
   # A dispatch may give another count for one class.
   full:
     runs: 30
