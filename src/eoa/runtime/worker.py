@@ -30,7 +30,7 @@ import contextlib
 import json
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -220,18 +220,36 @@ def bind_tools(
     return keyed_tools(payments, email, Effectful(switches, intents, after_intent=after_intent))
 
 
-def main(argv: Sequence[str]) -> int:
-    """`python -m eoa.runtime.worker <run config JSON> <attempt>`: run the attempt to its end.
+Connect = Callable[[str], ServiceClient]
+"""`connect(base_url)`: the client of the service at `base_url`, a context manager."""
+Bind = Callable[[RunConfig, ServiceClient, ServiceClient, IntentStore | None], w1.Tools]
+"""`bind(config, payments, email, intents)`: the run's tools, as `bind_tools` gives them."""
 
-    It prints the final state's summary as one JSON line and exits 0; at its crash point it
-    dies by SIGKILL; any error exits non-zero. The supervisor restarts it either way.
+
+def run_wired(
+    config: RunConfig,
+    attempt: int,
+    env: Mapping[str, str],
+    *,
+    connect: Connect | None = None,
+    intent_log: bool | None = None,
+    bind: Bind | None = None,
+) -> int:
+    """Run the attempt to its end on the services and the Postgres `env` names: `main`'s wiring.
+
+    It opens the two service clients, the checkpointer and, when the log is on, the intent
+    log, binds the tools, runs the attempt (`run_attempt`), prints the final state's summary
+    as one JSON line and returns the exit status: 0 for a run that is done, 1 otherwise, 64
+    without `EOA_PG_DSN`.
+
+    `main` gives none of the three keyword arguments, and so runs what it always ran: each
+    client is `ServiceClient(base_url)`, the intent log is opened when the run's fix value
+    turns it on, and the tools are `bind_tools(config, payments, email, intents)`. They are
+    for a test's worker, which is then this wiring and not a copy of it: `connect` opens a
+    client another way (a shorter timeout), `intent_log` says whether the intent log is opened
+    whatever the fix value, and `bind` binds the tools (switches no fix value gives, the
+    `after_intent` hook). No run of the matrix reaches them.
     """
-    if len(argv) != 2:
-        print("usage: python -m eoa.runtime.worker <run config JSON> <attempt>", file=sys.stderr)
-        return 64
-    config = RunConfig.from_json(json.loads(argv[0]))
-    attempt = int(argv[1])
-    env = os.environ
     dsn = env.get("EOA_PG_DSN")
     if not dsn:
         print("worker: EOA_PG_DSN must name the checkpointer's Postgres database", file=sys.stderr)
@@ -239,18 +257,25 @@ def main(argv: Sequence[str]) -> int:
     # psycopg needs libpq: imported only to run, so the unit tests load this module without it.
     from eoa.runtime.postgres import open_intents, open_saver
 
+    connect = connect or ServiceClient
     with (
-        ServiceClient(service_url("payments", env)) as payments,
-        ServiceClient(service_url("email", env)) as email,
+        connect(service_url("payments", env)) as payments,
+        connect(service_url("email", env)) as email,
         open_saver(dsn) as saver,
         contextlib.ExitStack() as opened,
     ):
         # The intent table is reached only by a run whose fix value turns the log on: a `none`
         # or `server` run neither reads nor writes it.
         logged = config.fix != "none" and switches_of(config.fix).intent_log
+        if intent_log is not None:
+            logged = intent_log
         intents = opened.enter_context(open_intents(dsn)) if logged else None
-        # No `after_intent`: the hook is a test's (ADR 0007, Section 6).
-        done = run_attempt(config, attempt, saver, bind_tools(config, payments, email, intents))
+        # No `after_intent` from `main`: the hook is a test's (ADR 0007, Section 6).
+        if bind is None:
+            tools = bind_tools(config, payments, email, intents)
+        else:
+            tools = bind(config, payments, email, intents)
+        done = run_attempt(config, attempt, saver, tools)
     final = done.state
     print(
         json.dumps(
@@ -266,6 +291,20 @@ def main(argv: Sequence[str]) -> int:
         )
     )
     return 0 if final.get("done") is True else 1
+
+
+def main(argv: Sequence[str]) -> int:
+    """`python -m eoa.runtime.worker <run config JSON> <attempt>`: run the attempt to its end.
+
+    It prints the final state's summary as one JSON line and exits 0; at its crash point it
+    dies by SIGKILL; any error exits non-zero. The supervisor restarts it either way.
+    """
+    if len(argv) != 2:
+        print("usage: python -m eoa.runtime.worker <run config JSON> <attempt>", file=sys.stderr)
+        return 64
+    config = RunConfig.from_json(json.loads(argv[0]))
+    attempt = int(argv[1])
+    return run_wired(config, attempt, os.environ)
 
 
 if __name__ == "__main__":
