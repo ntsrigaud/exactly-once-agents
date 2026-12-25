@@ -50,6 +50,9 @@ def serve(
     fake_worker: Any,
     env: dict[str, str],
     healthy: Callable[[], dict[str, str]] | None = None,
+    *,
+    holds_checkpoint: supervisor.HoldsCheckpoint = lambda run_id: True,
+    max_runs: int = agent_host.MAX_RUNS,
 ) -> Iterator[Host]:
     state = tmp_path / "agent-host"
     host = agent_host.AgentHost(
@@ -57,8 +60,9 @@ def serve(
         env,
         argv=fake_worker,
         services=healthy or (lambda: {"payments": "ok", "email": "ok"}),
+        max_runs=max_runs,
         # The fake worker saves nothing: what its thread holds at a restart is said here.
-        holds_checkpoint=lambda run_id: True,
+        holds_checkpoint=holds_checkpoint,
     )
     server = agent_host.make_server("127.0.0.1", 0, host)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -117,6 +121,33 @@ def test_a_run_replies_with_the_frozen_fields_after_its_workers_are_reaped(host:
     # The agent host keeps the run's events in its own run directory (ADR 0005, Section 5).
     path = host.state / "experiments" / "runs" / "h-1" / "events.jsonl"
     assert [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] == events
+
+
+def test_a_run_whose_probe_fails_is_answered_with_its_status_and_gives_its_slot_back(
+    tmp_path: Path, fake_worker: Any, plan_env: Env
+) -> None:
+    """A probe's error at a restart does not close the connection without a reply.
+
+    ADR 0005: the reply's `status` is `run_complete` or `run_failed`. A harness that gets no
+    reply stops its whole shard. With one slot, the second run is served only once the first
+    gave the slot back.
+    """
+
+    def holds_checkpoint(run_id: str) -> bool:
+        raise ConnectionError("postgres is away")
+
+    hosts = serve(
+        tmp_path, fake_worker, plan_env("kill"), holds_checkpoint=holds_checkpoint, max_runs=1
+    )
+    for host in hosts:
+        with host.client() as client:
+            for run_id in ("h-probe-1", "h-probe-2"):
+                reply = client.run(run_config(run_id))
+                assert reply == {"run_id": run_id, "status": "run_failed", "restarts": 3}
+                events = [json.loads(line) for line in client.events(run_id).splitlines()]
+                assert (events[-1]["event"], events[-1]["reason"]) == ("run_failed", "restart limit")
+                assert {event["resume"] for event in events if event["event"] == "restart"} == {None}
+            assert client.health()["status"] == "ok"
 
 
 def test_a_run_id_already_run_is_refused(host: Host) -> None:
