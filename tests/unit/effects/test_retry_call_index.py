@@ -24,7 +24,7 @@ from langgraph.config import get_config
 from langgraph.graph import END, START, StateGraph
 from langgraph.runtime import get_runtime
 
-from eoa.effects import Effectful, Switches
+from eoa.effects import Effectful, MemoryIntentStore, Switches, UnknownOutcome
 from eoa.effects.key import StepFields, logical_step_key, step_fields
 from eoa.services.ledger import Effect, MemoryLedger
 from eoa.workloads.w1 import CHARGE_EFFECT, TOOL_RETRY
@@ -66,9 +66,9 @@ class FailingService:
         return self.ledger.record(run_id, args, key)
 
 
-def graph_with_tool_retry(service: FailingService) -> Any:
+def graph_with_tool_retry(service: FailingService, effectful: Effectful | None = None) -> Any:
     """`START -> charge -> END`, the node with W1's `TOOL_RETRY`, its call decorated."""
-    charge_call = Effectful(KEYED)(CHARGE_EFFECT)(service.call)
+    charge_call = (effectful or Effectful(KEYED))(CHARGE_EFFECT)(service.call)
 
     def charge(state: State) -> State:
         return {"effect_id": charge_call(state["run_id"], ARGS)}
@@ -103,6 +103,30 @@ def test_ac1_a_call_retried_by_tool_retry_has_index_0_and_the_key_of_the_failed_
     # The call that got through is the one effect, under that key.
     (effect,) = service.ledger.effects(run_id)
     assert (effect.idempotency_key, final["effect_id"]) == (key, effect.effect_id)
+
+
+def test_ac1_with_a_store_the_retried_call_meets_the_intent_of_the_failed_call() -> None:
+    """The retried call found the row the failed call wrote: it computed that call's key.
+
+    With the intent log on, the failed send leaves its intent `intended`. The retry by
+    `TOOL_RETRY` has index 0 again, so the same key, and meets that row; a count that went on
+    to 1 would write a second row and send a second call. What the decorator then does with
+    the row is reconcile, which is ticket 4.4's: until then it raises `UnknownOutcome` for
+    that key and makes no call.
+    """
+    run_id = "ac1-retry-store"
+    service = FailingService(failures=1)
+    store = MemoryIntentStore()
+    logged = Switches(intent_log=True, read_back=True, server_dedup=False)
+    graph = graph_with_tool_retry(service, Effectful(logged, store))
+    with pytest.raises(UnknownOutcome) as caught:
+        graph.invoke({"run_id": run_id}, {"configurable": {"thread_id": run_id}})
+    key = logical_step_key(run_id, 1, "charge", ("__pregel_pull", "charge"), 0)
+    # One send, by attempt 1; one row, under the key of index 0; attempt 2 met it.
+    assert [(call.node_attempt, call.key) for call in service.seen] == [(1, key)]
+    assert [(row.idempotency_key, row.state) for row in store.rows()] == [(key, "intended")]
+    assert caught.value.key == key
+    assert service.ledger.effects(run_id) == []
 
 
 def test_ac1_tool_retry_gives_up_after_its_three_attempts_all_with_one_key() -> None:
