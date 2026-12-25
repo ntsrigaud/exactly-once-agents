@@ -266,8 +266,14 @@ def live_repeat(env: Mapping[str, str]) -> Repeat:
     """A `Repeat` on the running stack of the launcher whose environment `env` is.
 
     Each repetition opens what a worker opens, as `worker.run_wired` does: the two service
-    clients, the checkpointer and, when the fix value turns the log on, the intent log. So a
-    repetition's first call is the first request of its client, as a worker's is.
+    clients, the checkpointer and, when the fix value turns the log on, the intent log. The
+    variants are then set through those same two clients (`ServiceClient.set_variants`, a
+    `PUT`), before the tools are bound and so before the clock is first read. A repetition's
+    first timed call is therefore not the first request of its client: the `PUT` was, and it
+    opened the client's HTTP connection, which `httpx.Client` keeps for the next request
+    unless the service closed it. That holds under all four fix values alike. The first timed
+    call is the client's first `POST` and, under `client` and `both`, the first statement on
+    the intent log's connection, which `open_intents` opens and sends nothing on.
     """
     dsn = env.get("EOA_PG_DSN")
     if not dsn:
