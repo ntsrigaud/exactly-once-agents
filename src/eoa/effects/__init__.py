@@ -2,13 +2,34 @@
 
 - `key`: the logical-step idempotency key, derived from the fields of ADR 0002, and the reader
   of those fields from the config a LangGraph node sees.
-- `effectful`: the decorator that gives each tool call its key (ADR 0007), with the call index
-  it counts per node execution.
+- `intents`: the intent log of ADR 0007, one row per logical step's call, with its two states
+  and two transitions, and the in-memory store of the unit tests.
+- `effectful`: the decorator that gives each tool call its key, with the call index it counts
+  per node execution, and that records the call in the intent log when the log is on.
+
+`IntentMismatch` and `UnknownOutcome` are the two errors ADR 0007 names.
 
 No module here imports psycopg when it loads: the native CI runners have no libpq
-(`tests/unit/test_eoa_no_libpq.py` walks this package with the rest of `src/eoa`).
+(`tests/unit/test_eoa_no_libpq.py` walks this package with the rest of `src/eoa`). The intent
+store on Postgres is in `eoa.runtime.postgres`.
 """
 
-from eoa.effects.effectful import Effectful, Switches
+from eoa.effects.effectful import (
+    AfterIntent,
+    Effectful,
+    IntentMismatch,
+    Switches,
+    UnknownOutcome,
+)
+from eoa.effects.intents import Intent, IntentStore, MemoryIntentStore
 
-__all__ = ["Effectful", "Switches"]
+__all__ = [
+    "AfterIntent",
+    "Effectful",
+    "Intent",
+    "IntentMismatch",
+    "IntentStore",
+    "MemoryIntentStore",
+    "Switches",
+    "UnknownOutcome",
+]
