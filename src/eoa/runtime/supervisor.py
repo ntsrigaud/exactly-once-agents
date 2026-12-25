@@ -12,7 +12,8 @@ and reaps every live worker and starts no more, and each run it stops fails.
 UTC), `run_id` and `event`:
 
 - `run_start`: the run's `RunConfig` fields.
-- `worker_start`: `attempt`, `resume` (`start`, `invoke_none` or `resubmit`), `pid`.
+- `worker_start`: `attempt`, `resume` (`start`, `invoke_none` or `resubmit`: how the attempt
+  enters the thread, below), `pid`.
 - `crash`: `attempt`, `exit` (the exit status, negative for a signal), `signal` (its name or
   `null`), and the crash point the worker reported, `point`, `node` and `occurrence` (`null`
   without one).
@@ -21,6 +22,17 @@ UTC), `run_id` and `event`:
 - `run_failed`: `restarts`, `reason` (`timeout`, `restart limit` or `stopped`).
 
 Each worker's stdout and stderr go to `<log_dir>/<run_id>-<attempt>.log`.
+
+**The `resume` field** says what the worker does (ADR 0007, Section 3, the worker's
+re-submission rule): `invoke_none` when the thread holds a checkpoint, `resubmit` when it holds
+none, whatever the durability. The supervisor writes its events before the worker decides, so it
+asks the same question itself, of the same checkpointer, with the worker's own test
+(`holds_checkpoint`, by default `checkpoint_probe`): once per restart, after the dead worker is
+reaped and before the next one starts. A thread has one worker at a time and the supervisor is
+the one that starts it, so nothing writes to the thread between that answer and the worker's
+own: the two agree, and the worker's last line says the mode it used. Attempt 0 is `start` and
+asks nothing. An error of the probe (Postgres not reachable) is raised to the caller: the
+supervisor does not write a `resume` it does not know.
 """
 
 from __future__ import annotations
@@ -53,6 +65,29 @@ WORKER_TIMEOUT_S = 60.0
 STOP_WAIT_S = 5.0
 
 WorkerArgv = Callable[[RunConfig, int], list[str]]
+HoldsCheckpoint = Callable[[str], bool]
+"""`holds_checkpoint(run_id)`: whether the run's thread holds a checkpoint now."""
+
+
+def checkpoint_probe(env: Mapping[str, str]) -> HoldsCheckpoint:
+    """The probe of the checkpointer the workers of `env` use: the database `EOA_PG_DSN` names.
+
+    Nothing is read, and psycopg is not imported, until the probe is called: at a restart.
+    """
+
+    def holds(run_id: str) -> bool:
+        dsn = env.get("EOA_PG_DSN")
+        if not dsn:
+            raise RuntimeError(
+                "supervisor: EOA_PG_DSN must name the checkpointer's Postgres database, to learn"
+                f" how the restarted worker of run {run_id} enters its thread"
+            )
+        # psycopg needs libpq: imported only to ask, so the unit tests load this module without.
+        from eoa.runtime.postgres import thread_holds_checkpoint
+
+        return thread_holds_checkpoint(dsn, run_id)
+
+    return holds
 
 
 def utc_now() -> str:
@@ -297,14 +332,21 @@ def supervise(
     max_restarts: int = MAX_RESTARTS,
     timeout_s: float = WORKER_TIMEOUT_S,
     workers: Workers | None = None,
+    holds_checkpoint: HoldsCheckpoint | None = None,
 ) -> Outcome:
-    """Run `config` to its end through its workers; every child is reaped on return."""
+    """Run `config` to its end through its workers; every child is reaped on return.
+
+    `holds_checkpoint` tells, at each restart, what the run's thread holds, for the `resume`
+    field of the restart's events; without one it is `checkpoint_probe(env)`.
+    """
     run_id = config.run_id
     workers = workers or Workers()
+    holds_checkpoint = holds_checkpoint or checkpoint_probe(env)
     log_dir.mkdir(parents=True, exist_ok=True)
     events.emit("run_start", **config.to_json())
     restarts = 0
     attempt = 0
+    resume = resume_mode(attempt, False)
     while True:
         log = log_dir / f"{run_id}-{attempt}.log"
         with log.open("wb") as out:
@@ -312,9 +354,7 @@ def supervise(
             if worker is None:
                 events.emit("run_failed", restarts=restarts, reason="stopped")
                 return Outcome(run_id, "run_failed", restarts)
-            events.emit(
-                "worker_start", attempt=attempt, resume=resume_mode(config, attempt), pid=worker.pid
-            )
+            events.emit("worker_start", attempt=attempt, resume=resume, pid=worker.pid)
             try:
                 status = worker.wait(timeout=timeout_s)
             except subprocess.TimeoutExpired:
@@ -338,6 +378,7 @@ def supervise(
             return Outcome(run_id, "run_failed", restarts)
         restarts += 1
         attempt += 1
-        events.emit(
-            "restart", attempt=attempt, restarts=restarts, resume=resume_mode(config, attempt)
-        )
+        # The dead worker is reaped and the next has not started: what the thread holds now is
+        # what the next worker will find. One answer for the restart's two events.
+        resume = resume_mode(attempt, holds_checkpoint(run_id))
+        events.emit("restart", attempt=attempt, restarts=restarts, resume=resume)
