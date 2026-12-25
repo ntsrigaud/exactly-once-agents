@@ -360,6 +360,114 @@ def rows_of(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(file))
 
 
+ROTATED = (
+    ["none", "client", "server", "both"],
+    ["client", "server", "both", "none"],
+    ["server", "both", "none", "client"],
+    ["both", "none", "client", "server"],
+    ["none", "client", "server", "both"],
+)
+"""The fix values of repetitions 0 to 4, in the order run: `FIXES` rotated left by the
+repetition, so repetition 4 has the order of repetition 0."""
+
+
+def blocks(repetitions: int) -> list[tuple[int, str]]:
+    return [(repetition, fix) for repetition in range(repetitions) for fix in ROTATED[repetition]]
+
+
+@pytest.mark.parametrize("repetitions", [1, 2, 5])
+def test_the_schedule_interleaves_the_fix_values_by_repetition(repetitions: int) -> None:
+    # A repetition is the four fix values, one block each, and the next repetition follows:
+    # no fix value has all its repetitions at the end of the benchmark.
+    assert bench.schedule(repetitions) == blocks(repetitions)
+
+
+def test_the_schedule_of_one_repetition_and_of_two_are_stated() -> None:
+    assert bench.schedule(1) == [(0, "none"), (0, "client"), (0, "server"), (0, "both")]
+    assert bench.schedule(2)[4:] == [(1, "client"), (1, "server"), (1, "both"), (1, "none")]
+
+
+@pytest.mark.parametrize("repetitions", [1, 2, 3, 5, 8])
+def test_the_schedule_gives_each_fix_value_each_repetition_once(repetitions: int) -> None:
+    made = bench.schedule(repetitions)
+    assert len(made) == len(set(made)) == len(FIXES) * repetitions
+    for fix in FIXES:
+        assert [r for r, each in made if each == fix] == list(range(repetitions))
+
+
+def test_the_positions_of_each_fix_value_in_five_repetitions_are_stated() -> None:
+    # Position 1 is the first block of a repetition. Four rotations and five repetitions:
+    # each fix value has every position once, and the position of repetition 0 twice.
+    positions = {
+        fix: [order.index(fix) + 1 for order in ROTATED[: bench.REPETITIONS]] for fix in FIXES
+    }
+    assert positions == {
+        "none": [1, 4, 3, 2, 1],
+        "client": [2, 1, 4, 3, 2],
+        "server": [3, 2, 1, 4, 3],
+        "both": [4, 3, 2, 1, 4],
+    }
+    assert bench.schedule(bench.REPETITIONS) == blocks(5)
+    # With a multiple of four repetitions every fix value has every position equally often.
+    eight = bench.schedule(8)
+    for fix in FIXES:
+        places = sorted(index % 4 for index, (_, each) in enumerate(eight) if each == fix)
+        assert places == [0, 0, 1, 1, 2, 2, 3, 3]
+
+
+@pytest.mark.parametrize("repetitions", [1, 2, 5])
+def test_the_order_written_and_printed_is_the_order_run(
+    repetitions: int, tmp_path: Path, env: dict[str, str], image_versions: Path
+) -> None:
+    repeat = Repeats()
+    out = io.StringIO()
+    directory = bench.run_bench(
+        "p1",
+        tmp_path,
+        recorded(env, image_versions),
+        repeat,
+        calls=2,
+        repetitions=repetitions,
+        out=out,
+    )
+    ran = [(config.seed, config.fix) for config, _ in repeat.made]
+    assert ran == blocks(repetitions)
+    # The sidecar that names the percentile method names the order: per repetition, the fix
+    # values in the order their blocks were run.
+    method = json.loads((directory / "method.json").read_text(encoding="utf-8"))
+    assert method["order"] == [list(ROTATED[r]) for r in range(repetitions)]
+    assert [(r, fix) for r, fixes in enumerate(method["order"]) for fix in fixes] == ran
+    assert "rotated" in method["order_definition"]
+    (line,) = [each for each in out.getvalue().splitlines() if each.startswith("bench order: ")]
+    assert line == "bench order: " + "; ".join(
+        f"r{r} {' '.join(ROTATED[r])}" for r in range(repetitions)
+    )
+    # Each fix value keeps its count whatever its place.
+    assert [row["count"] for row in rows_of(directory / "bench.csv")] == [str(2 * repetitions)] * 4
+
+
+def test_the_order_written_is_what_ran_and_not_the_schedule_restated(
+    tmp_path: Path,
+    env: dict[str, str],
+    image_versions: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Another schedule is run: the sidecar and the line name that one.
+    other = [(0, "both"), (0, "none"), (0, "server"), (0, "client")]
+    monkeypatch.setattr(bench, "schedule", lambda repetitions: other)
+    repeat = Repeats()
+    out = io.StringIO()
+    directory = bench.run_bench(
+        "p1", tmp_path, recorded(env, image_versions), repeat, calls=2, repetitions=1, out=out
+    )
+    assert [(config.seed, config.fix) for config, _ in repeat.made] == other
+    method = json.loads((directory / "method.json").read_text(encoding="utf-8"))
+    assert method["order"] == [["both", "none", "server", "client"]]
+    assert "bench order: r0 both none server client\n" in out.getvalue()
+    # The rows of both files stay in the order of the fix values, whatever was run first.
+    assert [row["fix"] for row in rows_of(directory / "bench.csv")] == list(FIXES)
+
+
 def test_ac1_the_csv_has_one_row_per_fix_value_with_count_p50_and_p99(
     tmp_path: Path, env: dict[str, str], image_versions: Path
 ) -> None:
@@ -369,9 +477,10 @@ def test_ac1_the_csv_has_one_row_per_fix_value_with_count_p50_and_p99(
         "p1", tmp_path, recorded(env, image_versions), repeat, calls=10, repetitions=3, out=out
     )
     assert directory == tmp_path / "experiments" / "bench" / "p1"
-    # 4 fix values times 3 repetitions, each of 10 calls, with no fault and its own seed.
-    assert [(config.fix, config.seed, calls) for config, calls in repeat.made] == [
-        (fix, repetition, 10) for fix in FIXES for repetition in range(3)
+    # 3 repetitions of the 4 fix values, each block of 10 calls, with no fault; a block's seed
+    # is its repetition.
+    assert [(config.seed, config.fix, calls) for config, calls in repeat.made] == [
+        (repetition, fix, 10) for repetition, fix in blocks(3)
     ]
     assert {config.fault for config, _ in repeat.made} == {"none"}
     arch = recorded(env, image_versions)["arch"]
@@ -549,11 +658,15 @@ def test_ac1_the_command_makes_five_repetitions_of_200_calls_for_each_fix_value(
 ) -> None:
     status, repeat = run_main(["--prefix", "p1"], cli_env)
     assert status == 0, capsys.readouterr().err
-    assert [(config.fix, config.seed, calls) for config, calls in repeat.made] == [
-        (fix, repetition, 200)
-        for fix in ("none", "client", "server", "both")
-        for repetition in range(5)
+    assert [(config.seed, config.fix, calls) for config, calls in repeat.made] == [
+        (repetition, fix, 200) for repetition, fix in blocks(5)
     ]
+    assert {fix: sum(1 for config, _ in repeat.made if config.fix == fix) for fix in FIXES} == {
+        "none": 5,
+        "client": 5,
+        "server": 5,
+        "both": 5,
+    }
     directory = tmp_path / "root" / "experiments" / "bench" / "p1"
     assert [(row["fix"], row["count"]) for row in rows_of(directory / "bench.csv")] == [
         ("none", "1000"),
