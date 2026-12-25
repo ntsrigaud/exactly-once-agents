@@ -58,22 +58,39 @@ matrices:
   # baseline's, in baseline's order. No cell has an expectation, as in baseline: the matrix is
   # the measurement, and a run that ends with run_failed still fails its shard.
   #
-  # 48 shards of 45 runs, from the times measured on the two runner classes. The bound is the
-  # shard job's 45 minutes (.github/workflows/matrix.yml), which its steps share.
-  #   amd64 (two jobs at once): before its first run a shard job downloads and loads the image,
-  #     20.4 minutes in run 51751922004 and about 27 in run 51354658844, about 32 with the
-  #     slowest time seen of each step. A run took 3.44 s there without a fix (15 runs in
-  #     51.6 s); at 10 s a run, 45 runs are 7.5 minutes, and the job then ends at about 41
-  #     minutes. With the times of run 51751922004 it ends at about 24 minutes.
+  # 10 shards of 216 runs (ticket 4c.4, #163), from the times measured on the two runner
+  # classes. The bound is the shard job's 90 minutes (.github/workflows/matrix.yml), which its
+  # steps share; docker/tests/test_workflow.py holds that bound against this count.
+  #   amd64 (taken as two jobs at once, the pair): before its first run a shard job downloads
+  #     and loads the image, 20.4 minutes in run 51751922004 and 27.0 in run 51354658844, 30.4
+  #     with the slowest time seen of each step (2.1, 25.6 for the download, 2.7). A run took
+  #     3.44 s there without a fix (15 runs in 51.6 s); 10 s a run is taken as the slowest mean
+  #     over a shard, and 1 minute for the copy and the upload.
+  #       A job: 20.4 + 12.4 + 1, about 34 minutes expected; 30.4 + 36 + 1 = 67.4 at the
+  #       slowest, which leaves 22.6 of the 90: the runs could then average 16 s.
+  #       The ten jobs: 2.8 hours expected and 5.6 at the slowest, two at once; 5.6 and 11.2
+  #       with one runner of the pair out. With `build` and `cells` the whole run is about
+  #       3.4 hours expected and 6.7 at the slowest, 6.2 and 12.3 with one runner out.
+  #     The image artifact is kept two days: one runner out and every job at its slowest, the
+  #     run ends 11.8 hours after the image, and a re-run of failed jobs started the day after
+  #     still finds it.
   #   arm64 (two to four jobs at once): 3.9 minutes before the first run, 1.97 s a run without
-  #     a fix (15 runs in 29.6 s); at 5 s a run, 45 runs are 3.8 minutes: 8 minutes of the 45.
-  # Fewer shards leave less of the 45 minutes on amd64 (24 shards: 90 runs, 15 minutes at 10 s
-  # a run, for which a 27 minute download leaves no room); more shards pay the download more
-  # often and bring the whole run, about 9.4 hours on amd64 with 48, near the one day the
-  # image artifact is kept. A dispatch may give another count for one class.
+  #     a fix (15 runs in 29.6 s), 5 s taken as the slowest mean. A job: 3.9 + 7.1 + 1, about
+  #     12 minutes expected, 22.9 at the slowest. The ten jobs: about 0.8 hour expected, 1.9
+  #     hours at the slowest with two at once.
+  # How the runs spread: a shard takes every tenth run of the list, and a cell is 30 runs in a
+  # row, so each shard holds exactly 3 runs of every cell, the seeds s, s + 10 and s + 20, and
+  # so every durability, fix value and fault equally. No cell is tied to a shard: a shard that
+  # is lost takes 3 of the 30 runs of each cell. Only a count that divides 30 spreads a cell
+  # evenly (12 would give a cell 3 runs in six shards and 2 in the six others). Of those, 6
+  # shards of 360 runs end at 91 minutes at the slowest and need a longer bound for 0.7 hour
+  # less; 15 shards of 144 runs pay the download five times more: 4.0 hours for the fifteen
+  # jobs, 13.9 at the slowest with one runner out. 48 shards of 45 runs, the count under the
+  # bound of 45 minutes, would take 9.4 hours, and 32.8 at the slowest with one runner out.
+  # A dispatch may give another count for one class.
   full:
     runs: 30
-    shards: 48
+    shards: 10
     cells:
       - exit/none/none
       - exit/none/T2
