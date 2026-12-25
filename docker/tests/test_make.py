@@ -726,8 +726,31 @@ class MatrixFile(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
 
-    def test_the_file_defines_baseline_and_smoke(self):
-        self.assertEqual(sorted(self.matrices), ["baseline", "smoke"])
+    FIXES = ("none", "client", "server", "both")
+    SMOKE_FIX_CELLS = ("async/client/T4", "async/server/T4", "async/both/T4")
+
+    def test_the_file_defines_baseline_full_and_smoke(self):
+        self.assertEqual(sorted(self.matrices), ["baseline", "full", "smoke"])
+
+    def test_full_is_every_durability_fix_and_fault_thirty_times(self):
+        # Ticket 4c.2 (#17), AC1: the 72 cells of ADR 0007, Section 5, with baseline as its
+        # cells without a fix, and no expectation: the matrix is the measurement.
+        full = self.matrices["full"]
+        self.assertEqual(
+            full["cells"],
+            [
+                f"{durability}/{fix}/{fault}"
+                for durability in self.DURABILITIES
+                for fix in self.FIXES
+                for fault in self.FAULTS
+            ],
+        )
+        self.assertEqual(len(full["cells"]), 72)
+        self.assertEqual((full["runs"], full["shards"]), (30, 48))
+        self.assertNotIn("expect", full)
+        self.assertEqual(
+            [cell for cell in full["cells"] if "/none/" in cell], self.matrices["baseline"]["cells"]
+        )
 
     def test_baseline_is_every_durability_and_fault_without_a_fix_thirty_times(self):
         baseline = self.matrices["baseline"]
@@ -743,20 +766,28 @@ class MatrixFile(unittest.TestCase):
         self.assertEqual(baseline["runs"], 30)
         self.assertNotIn("expect", baseline)
 
-    def test_smoke_is_five_cells_of_baseline_three_times(self):
+    def test_smoke_is_five_cells_of_baseline_and_one_per_fix_three_times(self):
+        # Ticket 4c.2 (#17), AC2: the five cells without a fix are unchanged, and each fix
+        # value has one cell, the crash at T4 under async.
         smoke = self.matrices["smoke"]
-        self.assertEqual(len(smoke["cells"]), 5)
-        self.assertEqual(len(set(smoke["cells"])), 5)
-        self.assertLessEqual(set(smoke["cells"]), set(self.matrices["baseline"]["cells"]))
+        self.assertEqual(len(smoke["cells"]), 8)
+        self.assertEqual(len(set(smoke["cells"])), 8)
+        self.assertLessEqual(set(smoke["cells"]), set(self.matrices["full"]["cells"]))
+        without_a_fix = [cell for cell in smoke["cells"] if "/none/" in cell]
+        self.assertEqual(len(without_a_fix), 5)
+        self.assertLessEqual(set(without_a_fix), set(self.matrices["baseline"]["cells"]))
+        self.assertEqual(smoke["cells"][5:], list(self.SMOKE_FIX_CELLS))
         self.assertEqual(smoke["runs"], 3)
         for cell in ("sync/none/none", "sync/none/T4"):
             self.assertIn(cell, smoke["cells"])
 
-    def test_smoke_expects_what_adr_0002_established(self):
+    def test_smoke_expects_what_adr_0002_and_adr_0007_established(self):
         # No duplicate without a fault, one duplicate charge in every run that crashes at T4
         # (ticket 3.2, AC6); the T5 expectations are those tests/integration/
         # test_w1_faults.py asserts; T3 is the duplicate plan Section 4.3 predicts, a charge
-        # sent again in the same worker, so without a restart.
+        # sent again in the same worker, so without a restart. With a fix, the crash at T4
+        # leaves one charge and one email (ADR 0007, Section 5): no duplicate, and the restart
+        # of the cell without a fix.
         expected = self.matrices["smoke"]["expect"]
         self.assertEqual(set(expected), set(self.matrices["smoke"]["cells"]))
         charges = {
@@ -770,6 +801,9 @@ class MatrixFile(unittest.TestCase):
                 "exit/none/T5": 1,
                 "async/none/T5": 0,
                 "async/none/T3": 1,
+                "async/client/T4": 0,
+                "async/server/T4": 0,
+                "async/both/T4": 0,
             },
         )
         for cell, stated in expected.items():
@@ -793,9 +827,10 @@ class MatrixFile(unittest.TestCase):
                 self.assertEqual(shown["total_runs"], matrix["runs"] * len(matrix["cells"]))
                 self.assertEqual(shown["expect"], matrix.get("expect", {}))
 
-    def test_the_matrices_have_540_and_15_runs(self):
+    def test_the_matrices_have_540_2160_and_24_runs(self):
         self.assertEqual(json.loads(self.harness("show", "baseline"))["total_runs"], 540)
-        self.assertEqual(json.loads(self.harness("show", "smoke"))["total_runs"], 15)
+        self.assertEqual(json.loads(self.harness("show", "full"))["total_runs"], 2160)
+        self.assertEqual(json.loads(self.harness("show", "smoke"))["total_runs"], 24)
 
     def test_the_shards_the_file_names_split_each_matrix_whole(self):
         for name, matrix in self.matrices.items():
