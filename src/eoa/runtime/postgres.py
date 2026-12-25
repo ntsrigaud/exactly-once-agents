@@ -14,6 +14,7 @@ from typing import Any
 
 from langgraph.checkpoint.postgres import PostgresSaver
 from psycopg import Connection, sql
+from psycopg.conninfo import make_conninfo
 from psycopg.rows import DictRow, dict_row
 from psycopg.types.json import Jsonb
 
@@ -51,13 +52,36 @@ def open_saver(dsn: str) -> Iterator[PostgresCrashSaver]:
         yield PostgresCrashSaver(conn)
 
 
-def thread_holds_checkpoint(dsn: str, run_id: str) -> bool:
+def bounded_conninfo(dsn: str, *, connect_timeout_s: int, statement_timeout_s: float) -> str:
+    """`dsn` with a bound on its connect and on each statement of its session.
+
+    `connect_timeout` is libpq's, in whole seconds. `statement_timeout` is set by the
+    connection's `options`, so the server keeps it and ends a statement that runs past it. An
+    `options` of `dsn` itself is replaced: the runtime's Postgres is the launcher's, whose
+    address carries none.
+    """
+    return make_conninfo(
+        dsn,
+        connect_timeout=connect_timeout_s,
+        options=f"-c statement_timeout={round(statement_timeout_s * 1000)}",
+    )
+
+
+def thread_holds_checkpoint(
+    dsn: str, run_id: str, *, connect_timeout_s: int, statement_timeout_s: float
+) -> bool:
     """Whether the run's thread holds a checkpoint now: the supervisor's question at a restart.
 
     It is the worker's own test (`worker.holds_checkpoint`), asked of the worker's own kind of
-    checkpointer, on a connection of its own that is closed before the next worker starts.
+    checkpointer, on a connection of its own that is closed before the next worker starts. The
+    caller is the supervisor, between two workers, where nothing else bounds the wait: the
+    connection has the two bounds of `bounded_conninfo`, and one that is reached raises
+    `psycopg.OperationalError`.
     """
-    with open_saver(dsn) as saver:
+    bounded = bounded_conninfo(
+        dsn, connect_timeout_s=connect_timeout_s, statement_timeout_s=statement_timeout_s
+    )
+    with open_saver(bounded) as saver:
         return holds_checkpoint(saver, run_id)
 
 
