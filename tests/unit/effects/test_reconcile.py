@@ -16,6 +16,8 @@ available. Each path runs here on an in-memory store and a stand-in for the serv
   stays `intended`.
 
 Every decorated call is made inside a node of a compiled graph, as in `test_intent_log.py`.
+The last test runs W1 through the worker's own binding (`worker.bind_tools`), which gives each
+tool the read-back of its own service.
 """
 
 from __future__ import annotations
@@ -32,11 +34,20 @@ from langgraph.types import RetryPolicy
 from eoa.effects import Effectful, IntentMismatch, MemoryIntentStore, Switches, UnknownOutcome
 from eoa.effects.intents import Intent
 from eoa.effects.key import logical_step_key
+from eoa.runtime import worker
+from eoa.runtime.crashpoints import CrashPointSaver
+from eoa.services.contract import RunConfig
 from eoa.services.ledger import Effect, MemoryLedger, args_hash
-from eoa.workloads.w1 import CHARGE_EFFECT, TOOL_RETRY
+from eoa.workloads.w1 import CHARGE_EFFECT, EMAIL_EFFECT, TOOL_RETRY
 
 RUN = "run-1"
 CHARGE_ARGS = {"amount_cents": 1250}
+# What W1's `notify` sends for the worker's input (`tests/unit/runtime/test_worker_binding.py`).
+EMAIL_ARGS = {
+    "to": "customer@example.test",
+    "subject": "Payment received",
+    "body": "We charged 1250 cents to your card.",
+}
 CLIENT = Switches(intent_log=True, read_back=True, server_dedup=False)
 BOTH = Switches(intent_log=True, read_back=True, server_dedup=True)
 # The two combinations no fix value gives (ADR 0007, Section 1, The decorator's switches).
@@ -90,8 +101,8 @@ class Service:
     `read_fail` ends every read-back.
     """
 
-    def __init__(self, *, dedup: bool = False) -> None:
-        self.ledger = MemoryLedger(CHARGE_EFFECT)
+    def __init__(self, *, dedup: bool = False, tool: str = CHARGE_EFFECT) -> None:
+        self.ledger = MemoryLedger(tool)
         self.dedup = dedup
         self.keys: list[str] = []
         self.reads: list[tuple[str, str]] = []
@@ -137,9 +148,8 @@ class Reconciled:
         self.attempts = 0
         # What a worker that died between its intent's commit and its reply leaves.
         self.store.intend(self.key, RUN, CHARGE_EFFECT, args_hash(args))
-        self.charge = Effectful(switches, self.store, after_intent=self.hooked.append)(
-            CHARGE_EFFECT, self.service.read_back
-        )(self.service.call)
+        effectful = Effectful(switches, self.store, after_intent=self.hooked.append)
+        self.charge = effectful(CHARGE_EFFECT, self.service.read_back)(self.service.call)
 
     def call(self) -> None:
         self.attempts += 1
@@ -450,3 +460,39 @@ def test_with_read_back_off_a_read_back_given_is_never_asked(switches: Switches)
             case.run()
     assert case.service.reads == []
     assert callable(Effectful(switches, MemoryIntentStore())(CHARGE_EFFECT)(case.service.call))
+
+
+# --- the worker's binding ---------------------------------------------------------------------
+
+
+class MemoryCrashSaver(CrashPointSaver, InMemorySaver):
+    """The in-memory checkpointer with the crash points' hooks, as the worker needs it."""
+
+
+@pytest.mark.parametrize("fix", ["client", "both"])
+def test_the_worker_gives_each_tool_the_read_back_of_its_own_service(fix: str) -> None:
+    """W1 through `worker.bind_tools`, with the intents of both calls left `intended`.
+
+    The dead worker's `charge` reached the payments service and its `notify` never reached
+    the email service: `charge` is read back and not called, `notify` is read back, has no
+    row, and is sent once with its key.
+    """
+    config = RunConfig(run_id=f"reconcile-{fix}", durability="sync", fault="none", fix=fix)
+    charge_key = logical_step_key(config.run_id, 2, "charge", ("__pregel_pull", "charge"), 0)
+    notify_key = logical_step_key(config.run_id, 3, "notify", ("__pregel_pull", "notify"), 0)
+    charge_args = {"amount_cents": worker.AMOUNT_CENTS}
+    payments = Service(dedup=fix == "both")
+    email = Service(dedup=fix == "both", tool=EMAIL_EFFECT)
+    store = MemoryIntentStore()
+    store.intend(charge_key, config.run_id, CHARGE_EFFECT, args_hash(charge_args))
+    charged = payments.ledger.record(config.run_id, charge_args, charge_key)
+    store.intend(notify_key, config.run_id, EMAIL_EFFECT, args_hash(EMAIL_ARGS))
+    tools = worker.bind_tools(config, payments, email, store)
+    final = worker.run(config, 0, MemoryCrashSaver(), tools)
+    assert final["done"] is True and final["charge_id"] == charged.effect_id
+    assert (payments.reads, payments.keys) == ([(config.run_id, charge_key)], [])
+    assert (email.reads, email.keys) == ([(config.run_id, notify_key)], [notify_key])
+    assert payments.ledger.effects(config.run_id) == [charged]
+    (sent,) = email.ledger.effects(config.run_id)
+    assert (sent.idempotency_key, final["email_id"]) == (notify_key, sent.effect_id)
+    assert [row.state for row in store.rows() if row.run_id == config.run_id] == ["committed"] * 2
