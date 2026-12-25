@@ -5,7 +5,9 @@
 - `intents`: the intent log of ADR 0007, one row per logical step's call, with its two states
   and two transitions, and the in-memory store of the unit tests.
 - `effectful`: the decorator that gives each tool call its key, with the call index it counts
-  per node execution, and that records the call in the intent log when the log is on.
+  per node execution, that records the call in the intent log when the log is on, and that
+  reconciles an intent an earlier execution left `intended`: read back by key, send again
+  with the same key, or `unknown` (ADR 0007, Section 3).
 
 `IntentMismatch` and `UnknownOutcome` are the two errors ADR 0007 names.
 
@@ -18,6 +20,7 @@ from eoa.effects.effectful import (
     AfterIntent,
     Effectful,
     IntentMismatch,
+    ReadBack,
     Switches,
     UnknownOutcome,
 )
@@ -30,6 +33,7 @@ __all__ = [
     "IntentMismatch",
     "IntentStore",
     "MemoryIntentStore",
+    "ReadBack",
     "Switches",
     "UnknownOutcome",
 ]
