@@ -22,6 +22,9 @@ const state = {
   shown: 0, // counts the runs put on the screen: an older run's answer is dropped
   listed: 0, // counts the reads of the list: an older read's answer is dropped
   session: 0, // counts the sessions that ended: an earlier session's answer is dropped
+  asks: 0, // counts the requests typed: a payment confirmed before the latest is an earlier one
+  known: new Set(), // the ids of the user's runs that the page has seen
+  earlier: new Set(), // those of them that were there before the latest request
 };
 
 // --- the API ------------------------------------------------------------------------------
@@ -198,7 +201,11 @@ function forget() {
   state.shown += 1;
   state.listed += 1;
   state.session += 1;
+  state.known = new Set();
+  state.earlier = new Set();
   hideProposal();
+  labelResult();
+  $("result-unread").hidden = true;
   $("result").hidden = true;
   $("refusal").hidden = true;
   $("request-text").value = "";
@@ -281,7 +288,15 @@ function hideProposal(which = state.proposal) {
   }
 }
 
+// Say it when the run on the screen is not what came of the latest request.
+function labelResult() {
+  $("result-earlier").hidden = !state.earlier.has(state.run);
+}
+
 async function ask() {
+  state.asks += 1;
+  state.earlier = new Set(state.known);
+  labelResult();
   hideProposal();
   $("refusal").hidden = true;
   $("request-status").textContent = "Reading your request. This takes a few seconds.";
@@ -307,6 +322,7 @@ async function confirmProposal() {
     fix: $("fix-none").checked ? "none" : "both",
     fault: $("fault-crash").checked ? "T4" : "none",
   };
+  const { asks } = state;
   let started;
   try {
     started = await api("POST", `/api/proposals/${proposal.proposal_id}/confirm`, chosen);
@@ -324,6 +340,9 @@ async function confirmProposal() {
     throw error;
   }
   hideProposal(proposal);
+  if (asks !== state.asks) {
+    state.earlier.add(started.run_id); // another request was typed while this one was confirmed
+  }
   watch(started.run_id, true);
 }
 
@@ -400,24 +419,30 @@ async function watch(runId, focus) {
     state.run = runId;
     $("result").hidden = true;
   }
+  state.known.add(runId);
+  labelResult();
+  $("result-unread").hidden = true;
   let unread = true;
   let wait = POLL_MS;
   while (mine === state.shown) {
+    let known = false; // whether this try read how the payment ended
     try {
       const run = await api("GET", `/api/runs/${runId}`);
       if (mine !== state.shown) {
         return;
       }
       showRun(run);
+      known = ended(run);
+      $("result-unread").hidden = true;
       if (unread && focus) {
+        unread = false; // once: a later try does not take the focus back from the user
         $("result-title").focus();
         await readPayments();
         if (mine !== state.shown) {
           return;
         }
       }
-      unread = false;
-      if (ended(run)) {
+      if (known) {
         await readPayments();
         return;
       }
@@ -427,10 +452,13 @@ async function watch(runId, focus) {
         return;
       }
       // No answer, or an error of the server's own: the payment goes on, so it is read again.
-      if (error.status !== 0 && error.status < 500) {
+      // An error of the page itself has no status, and is not hidden behind a new try.
+      if (!(error instanceof Refused) || (error.status !== 0 && error.status < 500)) {
+        $("result-unread").hidden = true;
         await explain(error);
         return;
       }
+      $("result-unread").hidden = known;
       wait = POLL_SLOW_MS;
     }
     await pause(wait);
@@ -452,6 +480,9 @@ async function readPayments() {
   const { runs } = await api("GET", "/api/runs");
   if (mine !== state.listed) {
     return; // a later read has the newer list
+  }
+  for (const run of runs) {
+    state.known.add(run.run_id);
   }
   const lines = runs.slice().reverse().map((run) => {
     const show = document.createElement("button");
