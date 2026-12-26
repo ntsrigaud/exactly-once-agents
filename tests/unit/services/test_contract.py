@@ -130,7 +130,7 @@ def test_a_verdict_refuses_a_negative_count_or_time(field: str) -> None:
         field: -1,
     }
     with pytest.raises(ValueError, match=field):
-        Verdict(**fields)  # type: ignore[arg-type]
+        Verdict(**fields)  # type: ignore[arg-type]  # one dict holds the values of every type
 
 
 def test_a_verdict_refuses_unknown_or_missing_fields() -> None:
@@ -210,7 +210,7 @@ def test_the_fix_selects_dedup_and_readback_on_both_services(
     fix: str, dedup: str, readback: str
 ) -> None:
     config = RunConfig(run_id="r-1", durability="sync", fault="none", fix=fix)
-    expected = Variants(dedup=dedup, readback=readback)  # type: ignore[arg-type]
+    expected = Variants(dedup=dedup, readback=readback)  # type: ignore[arg-type]  # str for Literal
     assert config.service_variants() == {"payments": expected, "email": expected}
 
 
@@ -302,7 +302,9 @@ def test_adr_0005_is_accepted_and_indexed() -> None:
     assert "\n**Status**: Accepted\n" in adr_0005()
     index = (ADR_DIR / "README.md").read_text(encoding="utf-8")
     row = next(line for line in index.splitlines() if line.startswith("| 0005 | ["))
-    assert "| Accepted |" in row
+    # The row's one form (`tests/unit/test_adr_index.py`, which derives the whole cell from
+    # the header): ADR 0007 amends this ADR, and its latest dated amendment closes the cell.
+    assert "| Accepted (amended by 0007; amended " in row
 
 
 def test_service_url_fails_without_an_address() -> None:

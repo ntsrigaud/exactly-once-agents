@@ -68,6 +68,15 @@ ASSERTED = {
     "async/none/T5": (0, 1, False),
     "async/none/T3": (1, 0, True),
 }
+# The cells with a fix of the committed smoke matrix (ticket 4c.2, #17 AC2), which this module's
+# shard does not run: eoa CI's smoke step does, on every run of the workflow, and
+# `test_duplicate_repro.py` runs the same crash at T4 under `async` with each fix value here.
+# ADR 0007, Section 5: one charge and one email, with the restart of the cell without a fix.
+WITH_A_FIX = {
+    "async/client/T4": (0, 1, False),
+    "async/server/T4": (0, 1, False),
+    "async/both/T4": (0, 1, False),
+}
 # The placeholders of this test where the launcher set neither (`allinone it` in CI).
 NO_COMMIT = "0" * 40
 NO_IMAGE = "sha256:" + "0" * 64
@@ -166,11 +175,13 @@ def test_the_shard_ran_every_run_and_met_every_expectation(
 
 
 def test_the_committed_smoke_matrix_expects_what_this_shard_showed(dsn: str) -> None:
-    # The matrix of this module is built in the test; its expectations are the image's own.
+    # The matrix of this module is built in the test; its expectations are the image's own,
+    # for the cells without a fix. The image's matrix also holds a cell for each fix value.
     smoke = read_matrix(cli.matrix_file({})).matrices["smoke"]
     assert {cell.label: expected for cell, expected in smoke.expect.items()} == {
-        label: expectation(*shown) for label, shown in ASSERTED.items()
+        label: expectation(*shown) for label, shown in (ASSERTED | WITH_A_FIX).items()
     }
+    assert [cell.label for cell in smoke.cells if cell.fix == "none"] == list(ASSERTED)
 
 
 def test_ac1_every_run_directory_holds_its_six_files(made: Made) -> None:
@@ -311,7 +322,7 @@ def test_ac4_the_image_carries_the_matrix_file_and_nothing_else_of_experiments(d
     default = cli.matrix_file({})
     assert default == Path(__file__).resolve().parents[2] / "experiments" / "matrix.yaml"
     assert sorted(path.name for path in default.parent.iterdir()) == ["matrix.yaml"]
-    assert sorted(read_matrix(default).matrices) == ["baseline", "smoke"]
+    assert sorted(read_matrix(default).matrices) == ["baseline", "full", "smoke"]
 
 
 def test_ac4_the_command_line_runs_a_cell_of_the_images_matrix_without_a_file(
@@ -442,7 +453,7 @@ def test_a_locked_read_stops_the_shard_as_any_run_that_cannot_be_made(
                 lock(holder)
                 return text
 
-            stack.events = events_then_lock  # type: ignore[method-assign]
+            stack.events = events_then_lock  # type: ignore[method-assign]  # the test wraps events
             return stack
 
         argv = ["matrix", "smoke", "--cell", CLEAN, "--prefix", prefix, "--root", str(tmp_path)]

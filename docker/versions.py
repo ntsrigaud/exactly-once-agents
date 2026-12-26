@@ -13,6 +13,7 @@ import os
 import platform
 import subprocess
 import sys
+from collections.abc import Mapping
 
 PYTHON_PACKAGES = (
     "langgraph",
@@ -28,7 +29,7 @@ class VersionsError(Exception):
     """A version the record needs could not be read."""
 
 
-def debian_packages(pg_major):
+def debian_packages(pg_major: str) -> tuple[str, ...]:
     return (
         f"postgresql-{pg_major}",
         f"postgresql-client-{pg_major}",
@@ -37,7 +38,7 @@ def debian_packages(pg_major):
     )
 
 
-def parse_dpkg(output):
+def parse_dpkg(output: str) -> dict[str, str]:
     """`dpkg-query -W -f '${Package} ${Version}\\n'` output as {package: version}."""
     found = {}
     for line in output.splitlines():
@@ -47,7 +48,14 @@ def parse_dpkg(output):
     return found
 
 
-def collect(dpkg_output, env, python_version, uv_version, debian_version, distributions):
+def collect(
+    dpkg_output: str,
+    env: Mapping[str, str],
+    python_version: str,
+    uv_version: str,
+    debian_version: str,
+    distributions: Mapping[str, str],
+) -> dict[str, object]:
     for key in ("EOA_BASE_IMAGE", "EOA_PG_MAJOR"):
         if not env.get(key):
             raise VersionsError(f"{key} is not set in the image environment")
@@ -72,7 +80,7 @@ def collect(dpkg_output, env, python_version, uv_version, debian_version, distri
     }
 
 
-def installed_distributions():
+def installed_distributions() -> dict[str, str]:
     found = {}
     for name in PYTHON_PACKAGES:
         try:
@@ -82,7 +90,7 @@ def installed_distributions():
     return found
 
 
-def main():
+def main() -> int:
     pg_major = os.environ.get("EOA_PG_MAJOR", "")
     dpkg = subprocess.run(
         ["dpkg-query", "-W", "-f", "${Package} ${Version}\n", *debian_packages(pg_major)],

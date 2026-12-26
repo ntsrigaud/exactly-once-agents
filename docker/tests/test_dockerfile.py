@@ -6,6 +6,7 @@ Run on any host with `make docker-test`; the image build itself is checked by
 
 import base64
 import hashlib
+import posixpath
 import re
 import unittest
 from pathlib import Path
@@ -25,7 +26,7 @@ PGDG_KEY_TARGET = "/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc"
 def primary_key_fingerprint(armored):
     """The v4 fingerprint of the first packet of an armored OpenPGP key (RFC 4880, 12.2)."""
     lines = armored.strip().splitlines()
-    body = lines[lines.index("") + 1:]
+    body = lines[lines.index("") + 1 :]
     data = base64.b64decode("".join(line for line in body if not line.startswith(("=", "-"))))
     tag = data[0]
     if tag & 0x40:
@@ -33,8 +34,8 @@ def primary_key_fingerprint(armored):
     if (tag >> 2) & 0x0F != 6:
         raise AssertionError("the first packet is not a public key")
     length_size = {0: 1, 1: 2, 2: 4}[tag & 0x03]
-    length = int.from_bytes(data[1:1 + length_size], "big")
-    packet = data[1 + length_size:1 + length_size + length]
+    length = int.from_bytes(data[1 : 1 + length_size], "big")
+    packet = data[1 + length_size : 1 + length_size + length]
     if packet[0] != 4:
         raise AssertionError(f"key version {packet[0]}, not 4")
     digest = hashlib.sha1(b"\x99" + length.to_bytes(2, "big") + packet, usedforsecurity=False)
@@ -160,15 +161,18 @@ class GateStages(unittest.TestCase):
         for role in ("check", "unit"):
             with self.subTest(role=role):
                 _, lines = self.stages[f"gate-{role}"]
-                self.assertEqual(lines, ["USER 10001:10001",
-                                         f"RUN --network=none /app/docker/entrypoint.sh {role}"])
+                self.assertEqual(
+                    lines,
+                    ["USER 10001:10001", f"RUN --network=none /app/docker/entrypoint.sh {role}"],
+                )
 
     def test_the_image_is_still_the_default_target(self):
         # `make image` and the buildah job of eoa CI build the last stage, never a gate.
         self.assertEqual(self.order[-1], "app")
         _, lines = self.stages["app"]
-        self.assertEqual(lines, ["USER 10001:10001", 'ENTRYPOINT ["/app/docker/entrypoint.sh"]',
-                                 'CMD ["hello"]'])
+        self.assertEqual(
+            lines, ["USER 10001:10001", 'ENTRYPOINT ["/app/docker/entrypoint.sh"]', 'CMD ["hello"]']
+        )
 
     def test_the_gate_stages_come_before_the_image(self):
         for role in ("check", "unit"):
@@ -177,13 +181,17 @@ class GateStages(unittest.TestCase):
 
 
 class BuildContext(unittest.TestCase):
-    """docker/Dockerfile.dockerignore: an allowlist that still carries what the image's tests read."""
+    """docker/Dockerfile.dockerignore: an allowlist that still carries what the image's tests
+    read."""
 
     @classmethod
     def setUpClass(cls):
         text = (ROOT / "docker" / "Dockerfile.dockerignore").read_text(encoding="utf-8")
-        cls.lines = [line.strip() for line in text.splitlines()
-                     if line.strip() and not line.lstrip().startswith("#")]
+        cls.lines = [
+            line.strip()
+            for line in text.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
 
     def test_context_is_an_allowlist(self):
         self.assertEqual(self.lines[0], "*")
@@ -205,14 +213,113 @@ class BuildContext(unittest.TestCase):
 
     def test_no_later_line_takes_the_matrix_file_out_again(self):
         # A later pattern wins: only the two bytecode patterns may follow the allowlist.
-        after = self.lines[self.lines.index("!experiments/matrix.yaml") + 1:]
-        self.assertEqual([line for line in after if not line.startswith("!")],
-                         ["**/__pycache__", "**/*.pyc"])
+        after = self.lines[self.lines.index("!experiments/matrix.yaml") + 1 :]
+        self.assertEqual(
+            [line for line in after if not line.startswith("!")], ["**/__pycache__", "**/*.pyc"]
+        )
 
-    def test_the_project_stage_copies_the_whole_context_to_app(self):
-        # The one COPY that brings the matrix file in, at the harness's default path.
+    def test_the_project_stage_copies_each_allowed_path_by_name(self):
+        # The image holds what the allowlist lets in and nothing else: the two root files first,
+        # for the locked environment, then one COPY per allowed path, to the same path under
+        # /app (the matrix file at the harness's default path). A path added to the allowlist
+        # without its COPY, or the reverse, fails here.
+        allowed = [line[1:] for line in self.lines if line.startswith("!")]
+        self.assertEqual(allowed[:2], ["pyproject.toml", "uv.lock*"])
         found, _ = stages(instructions(DOCKERFILE.read_text(encoding="utf-8")))
-        self.assertIn("COPY . /app/", found["project"][1])
+        by_name = [f"COPY {path} /app/{path}" for path in allowed[2:]]
+        self.assertEqual(
+            [line for line in found["project"][1] if sources_of(line)],
+            ["COPY pyproject.toml uv.lock ./", *by_name],
+        )
+
+
+def ignore_regex(pattern):
+    """A .dockerignore pattern as a regular expression: `*` and `?` stay within one path
+    component, `**` crosses them, `[...]` is a character class and a backslash escapes."""
+    out, index = "", 0
+    while index < len(pattern):
+        char = pattern[index]
+        if pattern.startswith("**/", index):
+            out, index = out + "(.*/)?", index + 2
+        elif pattern.startswith("**", index):
+            out, index = out + ".*", index + 1
+        elif char == "*":
+            out += "[^/]*"
+        elif char == "?":
+            out += "[^/]"
+        elif char == "[" and "]" in pattern[index:]:
+            end = pattern.index("]", index)
+            out, index = out + pattern[index : end + 1], end
+        elif char == "\\" and index + 1 < len(pattern):
+            out, index = out + re.escape(pattern[index + 1]), index + 1
+        else:
+            out += re.escape(char)
+        index += 1
+    return re.compile(out)
+
+
+def excluded(source, patterns):
+    """Whether the ignore file excludes a COPY source, as BuildKit's CopyIgnoredFile check
+    asks it: the source's own text (a glob is not expanded) or one of its parent directories
+    is matched, and the last pattern that matches decides."""
+    path = posixpath.normpath(source)
+    parts = path.split("/")
+    candidates = ["/".join(parts[:count]) for count in range(1, len(parts) + 1)]
+    out = False
+    for pattern in patterns:
+        keeps = pattern.startswith("!")
+        regex = ignore_regex(posixpath.normpath(pattern[1:] if keeps else pattern))
+        if any(regex.fullmatch(candidate) for candidate in candidates):
+            out = not keeps
+    return out
+
+
+def sources_of(instruction):
+    """The context paths a COPY or ADD instruction names: none when it copies from a stage."""
+    words = instruction.split()
+    if words[0] not in ("COPY", "ADD") or any(word.startswith("--from=") for word in words):
+        return []
+    return [word for word in words[1:] if not word.startswith("--")][:-1]
+
+
+class NoCopyOfAnIgnoredPath(unittest.TestCase):
+    """Ticket 4a.5 (#88), AC1: no COPY names a path the ignore file excludes, which BuildKit
+    reports as a `CopyIgnoredFile` warning on every build, whatever the target."""
+
+    @classmethod
+    def setUpClass(cls):
+        text = (ROOT / "docker" / "Dockerfile.dockerignore").read_text(encoding="utf-8")
+        cls.patterns = [
+            line.strip()
+            for line in text.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        ]
+        cls.instructions = instructions(DOCKERFILE.read_text(encoding="utf-8"))
+
+    def test_the_check_catches_the_two_forms_that_warned(self):
+        # `COPY . /app/` under an allowlist, and a glob that only its expansion is allowed.
+        allowlist = ["*", "!pyproject.toml", "!uv.lock", "!docker/", "!docs/adr/"]
+        self.assertTrue(excluded(".", allowlist))
+        self.assertTrue(excluded("uv.loc[k]", allowlist))
+        self.assertTrue(excluded("docs/", allowlist))
+        self.assertTrue(excluded("docker/__pycache__/", [*allowlist, "**/__pycache__"]))
+        for source in ("pyproject.toml", "uv.lock", "docker/", "docker/hello.py", "docs/adr/"):
+            with self.subTest(source=source):
+                self.assertFalse(excluded(source, allowlist))
+
+    def test_the_dockerfile_copies_from_the_context(self):
+        named = [source for line in self.instructions for source in sources_of(line)]
+        self.assertIn("pyproject.toml", named)
+        self.assertGreater(len(named), 3, named)
+
+    def test_no_copy_names_an_excluded_path(self):
+        for line in self.instructions:
+            for source in sources_of(line):
+                with self.subTest(instruction=line, source=source):
+                    self.assertFalse(
+                        excluded(source, self.patterns),
+                        f"CopyIgnoredFile: {source!r} is excluded by Dockerfile.dockerignore",
+                    )
 
 
 if __name__ == "__main__":

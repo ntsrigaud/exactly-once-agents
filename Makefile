@@ -17,7 +17,7 @@
 # =============================================================================
 
 .PHONY: help lint test docker-test lock image image-check unit check it-up it-down it \
-	matrix cell \
+	matrix cell bench \
 	gate-lint gate-test coverage coverage-threshold gate-check gate-unit \
 	native-check-elsewhere native-unit-elsewhere
 
@@ -45,13 +45,35 @@
 # Without a checkout (a source archive, a job without git) only the caller knows the commit:
 # EOA_GIT_SHA is then required, as 40 hexadecimal digits, and is the tag unless EOA_TAG is set.
 # The values are read with $(value), so make never expands what the environment holds.
-COMMIT_TARGETS := image image-check unit check it-up it matrix cell
-GIT_HEAD := $(shell git rev-parse HEAD 2>/dev/null)
+# A checkout is this directory only where it is the top of one: in a source tree unpacked
+# inside another checkout, git answers with the commit of the repository above, which is not
+# the tree's (#98). Such a tree is one without a checkout: the caller names the commit, and
+# the refusal names the checkout above (GIT_ABOVE), whose commit is never taken.
+# git is asked without the caller's GIT_DIR and GIT_WORK_TREE (GIT): with either exported, git
+# answers in any directory as at the top of the checkout the variable names, and a tree that is
+# no checkout would take that repository's commit (#98). So the tree is judged by what it
+# holds, a refusal names the variables that were there and not read (GIT_NOT_READ), and a
+# checkout reads its own commit whatever they name.
+COMMIT_TARGETS := image image-check unit check it-up it matrix cell bench
+GIT := env -u GIT_DIR -u GIT_WORK_TREE git
+GIT_NAMED := $(strip $(foreach name,GIT_DIR GIT_WORK_TREE,$(if $(findstring environment,$(origin $(name))),$(name))))
+GIT_NOT_READ :=
+ifneq ($(GIT_NAMED),)
+GIT_NOT_READ := ; git is asked without these of the environment, which name no checkout of this tree: $(GIT_NAMED)
+endif
+GIT_HEAD := $(shell $(GIT) rev-parse HEAD 2>/dev/null)
+GIT_ABOVE :=
+ifneq ($(GIT_HEAD),)
+ifneq ($(shell $(GIT) rev-parse --show-cdup 2>/dev/null),)
+GIT_ABOVE := $(shell $(GIT) rev-parse --show-toplevel 2>/dev/null)
+GIT_HEAD :=
+endif
+endif
 COMMIT_GIVEN := $(value EOA_GIT_SHA)
 TAG_GIVEN := $(value EOA_TAG)
 COMMIT_REFUSED :=
 ifneq ($(GIT_HEAD),)
-GIT_TAG := $(shell git rev-parse --short=12 HEAD 2>/dev/null)
+GIT_TAG := $(shell $(GIT) rev-parse --short=12 HEAD 2>/dev/null)
 ifneq ($(origin EOA_GIT_SHA),undefined)
 ifneq ($(COMMIT_GIVEN),$(GIT_HEAD))
 COMMIT_REFUSED := EOA_GIT_SHA=$(COMMIT_GIVEN) from the $(origin EOA_GIT_SHA) is not the commit of this checkout, $(GIT_HEAD): unset it, the Makefile reads the commit from the checkout
@@ -77,7 +99,11 @@ ifeq ($(COMMIT_LENGTH),40)
 override EOA_GIT_SHA := $(COMMIT_GIVEN)
 else
 override EOA_GIT_SHA :=
-COMMIT_REFUSED := there is no git checkout here to read the commit from: EOA_GIT_SHA must name it, as 40 hexadecimal digits
+ifeq ($(GIT_ABOVE),)
+COMMIT_REFUSED := there is no git checkout here to read the commit from: EOA_GIT_SHA must name it, as 40 hexadecimal digits$(GIT_NOT_READ)
+else
+COMMIT_REFUSED := this directory is not itself a git checkout: it lies inside the checkout $(GIT_ABOVE), whose commit is not this tree's and is not taken: EOA_GIT_SHA must name the commit, as 40 hexadecimal digits$(GIT_NOT_READ)
+endif
 endif
 EOA_TAG ?= $(EOA_GIT_SHA)
 endif
@@ -135,12 +161,13 @@ help:
 	@echo "  image        Build eoa-app:<commit> (EOA_TAG) from docker/Dockerfile"
 	@echo "  image-check  Build the image, print versions.json and run the all-in-one hello-world in it"
 	@echo "  unit         Build the image, then pytest tests/unit and tests/property inside it"
-	@echo "  check        Build the image, then ruff on src and tests and mypy on src/eoa inside it"
+	@echo "  check        Build the image, then ruff on src, tests and docker and mypy on src/eoa, docker/hello.py and docker/versions.py inside it"
 	@echo "  it-up        Build the image, start the stack eoa-it-<IT_ID> and wait until it is healthy"
 	@echo "  it           it-up, the integration run in the runner (PYTEST_ARGS=<args> to pytest), then it-down"
 	@echo "  it-down      Remove the stack with its volumes, then fail on any leftover"
-	@echo "  matrix       Run shard SHARD=i/n (default 1/1) of the matrix MATRIX=<name> (default baseline) of experiments/matrix.yaml on a stack of its own; its runs and aggregate land in experiments/runs/<prefix>/ (RUN_PREFIX, default the UTC time); a prefix is used once: what is under it already is never overwritten, and a shard that meets one of its names there ends with status 3 and keeps its copy in experiments/runs/<prefix>.unplaced-<i>of<n>.*"
+	@echo "  matrix       Run shard SHARD=i/n (default 1/1) of the matrix MATRIX=<name> (default baseline) of experiments/matrix.yaml on a stack of its own; its runs and aggregate land in experiments/runs/<prefix>/ (RUN_PREFIX, default the UTC time); a prefix is used once: what is under it already is never overwritten, and a shard that meets one of its names there ends with status 3 and keeps its copy in experiments/runs/<prefix>.unplaced-<i>of<n>.*; a project that already has containers, or a network or a volume, of a run still going or stopped, is refused before a stack starts with status 3 and the command that removes them, make it-down IT_PROJECT=<project>, and so is a prefix whose experiments/runs/<prefix>.lock a stopped run left; SIGHUP, SIGINT or SIGTERM take the stack down and end the recipe with status 129, 130 or 143"
 	@echo "  cell         Run one cell of the baseline matrix, CELL=<durability>/<fix>/<fault>, the same way, and print its aggregate row"
+	@echo "  bench        Measure the fix's per-call overhead on a stack of its own: 5 repetitions of 200 payments.charge calls for each fix value none, client, server and both, with no fault, through the tools the worker binds; bench.csv (a row per fix value and architecture: count, p50 and p99 in ms), times.csv (the raw times), method.json and versions.json land in experiments/bench/<prefix>/ (RUN_PREFIX, default the UTC time); a prefix is used once: one whose directory is there is refused with status 2 before a stack starts, and nothing under it is ever overwritten; a benchmark that fails ends with its status (1: a call failed, or the ledger lacks a charge) and nothing is copied; a project that already has containers, or a network or a volume, is refused before a stack starts with status 3 and the command that removes them, make it-down IT_PROJECT=<project>; SIGHUP, SIGINT or SIGTERM take the stack down and end the recipe with status 129, 130 or 143"
 
 lint:
 	python3 -m json.tool .agents/config.json > /dev/null
@@ -217,9 +244,9 @@ it: image
 # aggregated as one: the matrix's cells.csv is `python -m eoa.checker aggregate` over that one
 # directory, which holds the run directories of all its shards, since a shard holds only part
 # of a cell's runs. A shard whose aggregate is there already is refused before the stack starts.
-# A run directory without its verdict.json, which a shard that stopped midway leaves, is no
-# result: it is moved to RUNS_OUT/<prefix>.incomplete/, kept for the diagnosis and out of every
-# aggregate.
+# A run directory without its verdict.json, or with an empty one (a harness killed between
+# opening the file and writing it), which a shard that stopped midway leaves, is no result: it
+# is moved to RUNS_OUT/<prefix>.incomplete/, kept for the diagnosis and out of every aggregate.
 # A shard touches nothing but its own runs, and nothing under a prefix is ever overwritten. The
 # archive is unpacked into a fresh directory of this shard, RUNS_OUT/<prefix>.unplaced-<i>of<n>.*,
 # beside the execution's and on its file system, and only what is in there is classified. Each
@@ -231,14 +258,38 @@ it: image
 # the earlier where it was and this shard's in its .unplaced directory, each named on stderr.
 # The look and the moves are one turn, held as the directory RUNS_OUT/<prefix>.lock for the
 # milliseconds they take, so two copies under one prefix cannot both find a name free. A turn
-# not free within COPY_TURN_WAIT seconds (a stopped recipe left the directory: remove it by
-# hand) fails the copy the same way.
+# not free within COPY_TURN_WAIT seconds (another copy holds it, or a killed recipe left the
+# directory) fails the copy the same way, and names the `rmdir` that removes it. A turn that
+# a killed recipe left would so be met only after the whole shard ran: the recipe therefore
+# also looks for it before a stack starts, waits the same seconds for a copy that holds it
+# to give it back, and ends with 3 and the same `rmdir` when it is still there, before any
+# stack or run (#98). It does not take the turn then: the copy does, when it has runs to move.
+# Both waits count their looks against COPY_TURN_WAIT, and a value `[` cannot compare (empty, a
+# word, a fraction) would make them wait for as long as the turn is there: a COPY_TURN_WAIT
+# that is not digits only is therefore refused first of all, with status 2 and its value.
+# A stopped recipe (#98). SIGHUP, SIGINT and SIGTERM run `stopped`: it releases the turn when
+# this recipe holds it (`held`, set once the turn is taken and emptied before it is given
+# back, so the turn of another copy is never removed), removes the archive, names the shard's
+# own directory when it still holds runs, takes the stack down and ends with 128 plus the
+# signal's number. What it could not remove it names, with the command that does. A recipe
+# that no signal reaches (SIGKILL, a host that stops) leaves its stack and perhaps the turn:
+# so, before a stack starts, the project's containers are listed, and a project that has some
+# (a run of this shard that is still going, or one that was killed) is refused with the
+# `make it-down` that removes them, and nothing is started on it or taken down. A project
+# without a container may still hold a network or a volume (containers removed by hand, a
+# teardown that stopped midway), and a stack started on them would run on the volume of the
+# run before: so its networks and volumes are listed next, and one that has some is refused
+# the same way, each named.
 # Status of the recipe (make itself then ends with 2, and names this one): the harness's (1: a
 # run off its cell's expectation or ended run_failed, and nothing else; 2: the shard could not
-# be run; 70: an error of the harness itself), 2 for a prefix whose aggregate of this shard is
-# there already or a stack that does not run the image whose id its runner was given, or 3: the stack did not start, the runs could not be copied, something of the
-# stack remains, or a name of this shard is under the prefix already, which ends with 3
-# whatever the harness's own status was.
+# be run; 70: an error of the harness itself), 2 for a COPY_TURN_WAIT that is not a whole number
+# of seconds, a prefix whose aggregate of this shard is
+# there already or a stack that does not run the image whose id its runner was given, 3 (the
+# turn of the prefix is not free, the project has containers, networks or volumes already, the
+# stack did not start, the runs could not be copied,
+# something of the stack remains, or a name of this shard is under the prefix already, which
+# ends with 3 whatever the harness's own status was), or 129, 130 or 143 after SIGHUP, SIGINT
+# or SIGTERM.
 MATRIX ?= baseline
 SHARD ?= 1/1
 RUNS_OUT ?= experiments/runs
@@ -269,10 +320,11 @@ MATRIX_PLACE = place() { \
 	until mkdir "$$turn"; do \
 	waited=$$((waited + 1)); \
 	if [ $$waited -ge $(COPY_TURN_WAIT) ]; then \
-	echo "matrix: $$turn was not free within $(COPY_TURN_WAIT) s: another copy under this prefix holds it, or a stopped one left it and it is to be removed by hand" >&2; \
+	echo "matrix: $$turn was not free within $(COPY_TURN_WAIT) s: another copy under this prefix holds it, or a stopped one left it. If no make matrix or make cell runs under this prefix, remove it with: rmdir $$turn" >&2; \
 	return 1; fi; \
 	sleep 1; \
 	done; \
+	held="$$turn"; \
 	taken=0; \
 	for item in "$$stage"/*; do \
 	[ -e "$$item" ] || continue; \
@@ -284,29 +336,66 @@ MATRIX_PLACE = place() { \
 	done; \
 	if [ $$taken -ne 0 ]; then \
 	echo "matrix: a prefix is used once: nothing of shard $(SHARD) was moved under $$out, its copy is kept whole in $$stage; take another RUN_PREFIX" >&2; \
-	rmdir "$$turn"; return 4; fi; \
+	held=""; rmdir "$$turn"; return 4; fi; \
 	moved=0; \
 	for item in "$$stage"/*; do \
 	[ -e "$$item" ] || continue; \
 	name="$$(basename "$$item")"; dest="$$out"; \
-	if [ -d "$$item" ] && [ ! -f "$$item/verdict.json" ]; then \
+	if [ -d "$$item" ] && [ ! -s "$$item/verdict.json" ]; then \
 	dest="$$out.incomplete"; \
-	echo "matrix: $$name has no verdict.json: moved to $$dest, it is no result" >&2; \
+	echo "matrix: $$name has no verdict.json, or an empty one: moved to $$dest, it is no result" >&2; \
 	mkdir -p "$$dest" || moved=1; \
 	fi; \
 	mv "$$item" "$$dest/$$name" || moved=1; \
 	done; \
-	rmdir "$$turn" || moved=1; \
+	held=""; rmdir "$$turn" || moved=1; \
 	[ $$moved -eq 0 ] && rmdir "$$stage"; \
 	}; place
+# What a signal runs, `stopped <status> <signal>`, and the three signals that run it. The stack
+# is taken down in a subshell: a leftover ends that one, and the recipe goes on to its status.
+MATRIX_STOPPED = stopped() { trap '' HUP INT TERM; \
+	echo "matrix: stopped by SIG$$2: shard $(SHARD) releases what it holds and takes $(IT_PROJECT) down" >&2; \
+	if [ -n "$$held" ]; then \
+	rmdir "$$held" || echo "matrix: $$held was not released: remove it with: rmdir $$held" >&2; fi; \
+	[ -z "$$archive" ] || rm -f "$$archive"; \
+	if [ -n "$$stage" ] && [ -d "$$stage" ]; then \
+	echo "matrix: what shard $(SHARD) had unpacked and not yet moved under $$out is kept in $$stage" >&2; fi; \
+	( $(IT_DOWN) ) || echo "matrix: $(IT_PROJECT) was not taken down whole: take it down with: make it-down IT_PROJECT=$(IT_PROJECT)" >&2; \
+	exit $$1; }; \
+	trap 'stopped 129 HUP' HUP; trap 'stopped 130 INT' INT; trap 'stopped 143 TERM' TERM
 # No recursive $(MAKE), as in `it`. The archive is a temporary file, removed in every case.
 MATRIX_RECIPE = status=0; prefix="$(RUN_PREFIX)"; \
+	case "$(COPY_TURN_WAIT)" in ""|*[!0-9]*) \
+	echo "matrix: COPY_TURN_WAIT='$(COPY_TURN_WAIT)' is not a whole number of seconds (digits only): no stack is started" >&2; \
+	exit 2 ;; esac; \
 	[ -n "$$prefix" ] || prefix="$$(date -u +%Y%m%dT%H%M%SZ)"; \
 	out="$(RUNS_OUT)/$$prefix"; \
 	if [ -e "$$out/$$prefix-cells-$(SHARD_LABEL).csv" ]; then \
 	echo "matrix: $$out holds the aggregate of shard $(SHARD) already; a prefix names one execution: take another RUN_PREFIX" >&2; \
 	exit 2; fi; \
-	archive="$$(mktemp "$${TMPDIR:-/tmp}/eoa-runs.XXXXXX")" || exit 3; stage=""; \
+	turn="$$out.lock"; waited=0; \
+	while [ -e "$$turn" ]; do \
+	waited=$$((waited + 1)); \
+	if [ $$waited -ge $(COPY_TURN_WAIT) ]; then \
+	echo "matrix: $$turn is there before shard $(SHARD) starts, and was not given back within $(COPY_TURN_WAIT) s: a copy under this prefix holds it, or a stopped make matrix or make cell left it; no stack is started. If none runs under this prefix, remove it with: rmdir $$turn" >&2; \
+	exit 3; fi; \
+	sleep 1; \
+	done; \
+	there="$$(docker ps -a $(LEFTOVER_FILTER))" || { \
+	echo "matrix: the containers of $(IT_PROJECT) could not be listed: no stack is started" >&2; exit 3; }; \
+	if [ -n "$$there" ]; then \
+	echo "matrix: $(IT_PROJECT) has containers already: a run of shard $(SHARD) is still going, or a stopped one left them; nothing is started on them. If none runs, take it down with: make it-down IT_PROJECT=$(IT_PROJECT)" >&2; \
+	exit 3; fi; \
+	networks="$$(docker network ls $(LEFTOVER_FILTER))" && volumes="$$(docker volume ls $(LEFTOVER_FILTER))" || { \
+	echo "matrix: the networks and volumes of $(IT_PROJECT) could not be listed: no stack is started" >&2; exit 3; }; \
+	left=""; \
+	for each in $$networks; do left="$$left network $$each,"; done; \
+	for each in $$volumes; do left="$$left volume $$each,"; done; \
+	if [ -n "$$left" ]; then \
+	echo "matrix: $(IT_PROJECT) has no container but still has:$$left which a stopped run of shard $(SHARD) left; nothing is started on them. If none runs, remove them with: make it-down IT_PROJECT=$(IT_PROJECT)" >&2; \
+	exit 3; fi; \
+	archive=""; stage=""; held=""; $(MATRIX_STOPPED); \
+	archive="$$(mktemp "$${TMPDIR:-/tmp}/eoa-runs.XXXXXX")" || exit 3; \
 	{ $(IT_UP); } || status=3; \
 	if [ $$status -eq 0 ]; then { $(IT_SAME_IMAGE); } || status=2; fi; \
 	if [ $$status -eq 0 ]; then \
@@ -328,6 +417,113 @@ matrix: image
 
 cell: image
 	$(MATRIX_RECIPE)
+
+# The benchmark of the fix's per-call overhead on the Compose stack (ticket 4c.1, #16;
+# `python -m eoa.harness.bench`, the entrypoint's `bench` role): 5 repetitions of 200
+# payments.charge calls for each fix value, with no fault. The recipe names no count: the
+# counts are the benchmark's own, so `make bench` is always the whole benchmark. It follows
+# the rules of `matrix` above.
+# A stack of its own, eoa-bench-<IT_ID>, built from this tree and removed whatever the
+# outcome; the commit is the checkout's (COMMIT_TARGETS), and the stack must run the image
+# whose id its runner was given (IT_SAME_IMAGE).
+# One directory per execution, BENCH_OUT/<prefix>/, and a prefix is used once: a prefix whose
+# directory is there already is refused before a stack starts, with status 2. The benchmark
+# writes its files in the runner's tmpfs, under its own prefix; tar writes that directory to a
+# file of the host, which is unpacked into a fresh directory, BENCH_OUT/<prefix>.unplaced.*,
+# beside the execution's and on its file system. Only a copy that holds a bench.csv that is
+# not empty is a result (the benchmark writes that file last): its files then move under
+# BENCH_OUT/<prefix>/, which `mkdir` makes and so never finds there, bench.csv last. A
+# directory of that name made meanwhile is never written into: the recipe ends with 3 and
+# names where this benchmark's copy is kept whole.
+# Nothing is copied after a benchmark that failed: it wrote no bench.csv, and what it left in
+# the runner is no result. The recipe then ends with the benchmark's status.
+# Before a stack starts, the project's containers, then its networks and its volumes, are
+# listed, and a project that has some is refused with status 3 and the `make it-down` that
+# removes them, as for `matrix`. SIGHUP, SIGINT and SIGTERM run `stopped`: it removes the
+# archive, names the copy that was unpacked and not yet moved, takes the stack down and ends
+# with 128 plus the signal's number.
+# Status of the recipe: the benchmark's (1: the measurement failed, a call that failed or a
+# ledger without one charge per timed call, and nothing else; 2: it could not be carried out;
+# 70: an error of its own), 2 for a prefix used already or a stack that does not run the image
+# whose id its runner was given, 3 (the project has containers, networks or volumes already,
+# the stack did not start, the benchmark could not be copied, or something of the stack
+# remains), or 129, 130 or 143 after a signal.
+BENCH_OUT ?= experiments/bench
+BENCH_RUNS := /tmp/eoa-harness/experiments/bench
+bench: IT_PROJECT = eoa-bench-$(IT_ID)
+bench: LEFTOVER_STATUS = 3
+
+BENCH_RUN = $(COMPOSE) exec -T runner /app/docker/entrypoint.sh bench --prefix "$$prefix"
+# The benchmark's directory in the runner, unpacked into a fresh directory beside the execution's.
+BENCH_STAGE = $(COMPOSE) exec -T runner tar -C $(BENCH_RUNS) -cf - "$$prefix" > "$$archive" && \
+	mkdir -p "$(BENCH_OUT)" && \
+	stage="$$(mktemp -d "$(BENCH_OUT)/$$prefix.unplaced.XXXXXX")" && \
+	tar -C "$$stage" -xf "$$archive"
+# Move what was unpacked under the prefix: 0 when all of it is in place and the fresh
+# directory is gone, 4 when the prefix's directory was there already and nothing moved, 1
+# otherwise.
+BENCH_PLACE = place() { \
+	if [ -e "$$out" ]; then \
+	echo "bench: $$out is there already: it is not overwritten; a prefix is used once: this benchmark is kept whole in $$stage; take another RUN_PREFIX" >&2; \
+	return 4; fi; \
+	if [ ! -s "$$stage/$$prefix/bench.csv" ]; then \
+	echo "bench: the copy holds no bench.csv, or an empty one: it is no result" >&2; \
+	return 1; fi; \
+	mkdir "$$out" || return 1; \
+	for item in "$$stage/$$prefix"/*; do \
+	[ "$$(basename "$$item")" = bench.csv ] || mv "$$item" "$$out/" || return 1; \
+	done; \
+	mv "$$stage/$$prefix/bench.csv" "$$out/bench.csv" && rmdir "$$stage/$$prefix" "$$stage"; \
+	}; place
+BENCH_STOPPED = stopped() { trap '' HUP INT TERM; \
+	echo "bench: stopped by SIG$$2: the benchmark is not a result, and $(IT_PROJECT) is taken down" >&2; \
+	[ -z "$$archive" ] || rm -f "$$archive"; \
+	if [ -n "$$stage" ] && [ -d "$$stage" ]; then \
+	echo "bench: what was unpacked and not yet moved under $$out is kept in $$stage" >&2; fi; \
+	( $(IT_DOWN) ) || echo "bench: $(IT_PROJECT) was not taken down whole: take it down with: make it-down IT_PROJECT=$(IT_PROJECT)" >&2; \
+	exit $$1; }; \
+	trap 'stopped 129 HUP' HUP; trap 'stopped 130 INT' INT; trap 'stopped 143 TERM' TERM
+# No recursive $(MAKE), as in `it`. The archive is a temporary file, removed in every case.
+BENCH_RECIPE = status=0; prefix="$(RUN_PREFIX)"; \
+	[ -n "$$prefix" ] || prefix="$$(date -u +%Y%m%dT%H%M%SZ)"; \
+	out="$(BENCH_OUT)/$$prefix"; \
+	if [ -e "$$out" ]; then \
+	echo "bench: $$out is there already; a prefix is used once, and names one execution: take another RUN_PREFIX" >&2; \
+	exit 2; fi; \
+	there="$$(docker ps -a $(LEFTOVER_FILTER))" || { \
+	echo "bench: the containers of $(IT_PROJECT) could not be listed: no stack is started" >&2; exit 3; }; \
+	if [ -n "$$there" ]; then \
+	echo "bench: $(IT_PROJECT) has containers already: a benchmark is still going, or a stopped one left them; nothing is started on them. If none runs, take it down with: make it-down IT_PROJECT=$(IT_PROJECT)" >&2; \
+	exit 3; fi; \
+	networks="$$(docker network ls $(LEFTOVER_FILTER))" && volumes="$$(docker volume ls $(LEFTOVER_FILTER))" || { \
+	echo "bench: the networks and volumes of $(IT_PROJECT) could not be listed: no stack is started" >&2; exit 3; }; \
+	left=""; \
+	for each in $$networks; do left="$$left network $$each,"; done; \
+	for each in $$volumes; do left="$$left volume $$each,"; done; \
+	if [ -n "$$left" ]; then \
+	echo "bench: $(IT_PROJECT) has no container but still has:$$left which a stopped benchmark left; nothing is started on them. If none runs, remove them with: make it-down IT_PROJECT=$(IT_PROJECT)" >&2; \
+	exit 3; fi; \
+	archive=""; stage=""; $(BENCH_STOPPED); \
+	archive="$$(mktemp "$${TMPDIR:-/tmp}/eoa-bench.XXXXXX")" || exit 3; \
+	{ $(IT_UP); } || status=3; \
+	if [ $$status -eq 0 ]; then { $(IT_SAME_IMAGE); } || status=2; fi; \
+	if [ $$status -eq 0 ]; then \
+	$(BENCH_RUN) || status=$$?; \
+	if [ $$status -eq 0 ]; then \
+	placed=0; \
+	if { $(BENCH_STAGE); }; then $(BENCH_PLACE) || placed=$$?; else placed=1; fi; \
+	if [ $$placed -ne 0 ]; then \
+	echo "bench: the benchmark was not copied whole to $$out$${stage:+; what was unpacked is in $$stage}" >&2; \
+	status=3; fi; \
+	else \
+	echo "bench: the benchmark ended with status $$status: it wrote no bench.csv, and nothing is copied" >&2; \
+	fi; \
+	fi; \
+	rm -f "$$archive"; \
+	$(IT_DOWN) || exit 3; exit $$status
+
+bench: image
+	$(BENCH_RECIPE)
 
 # The configured gates (ADR 0010; .agents/config.json names them, ticket 2b.2): the template's
 # checks, then the project's own. On a host, the project's run as RUN steps of a gate stage of
@@ -351,10 +547,21 @@ endif
 GATE_BUILD = docker buildx build -f docker/Dockerfile --progress=plain --output type=cacheonly \
 	--no-cache-filter gate-$(1) --target gate-$(1) .
 
+# A gate stage needs BuildKit, which `docker buildx` drives: the cache-only output and
+# `RUN --network=none` are unknown to the legacy builder, whose own failure does not say so.
+# So each gate first asks for the plugin, and without it fails here, naming what is missing
+# (#88; docs/testing.md gives the versions the gates were run with). Docker's own error stays
+# on stderr above the message.
+GATE_BUILDKIT = docker buildx version > /dev/null || { \
+	echo "gate-$(1): the host gates need BuildKit with the buildx plugin, and \`docker buildx version\` failed: install or enable docker buildx (docs/testing.md, The Tiers)" >&2; \
+	exit 1; }
+
 gate-check:
+	@$(call GATE_BUILDKIT,check)
 	$(call GATE_BUILD,check)
 
 gate-unit:
+	@$(call GATE_BUILDKIT,unit)
 	$(call GATE_BUILD,unit)
 
 gate-lint: lint $(GATE_CHECK)

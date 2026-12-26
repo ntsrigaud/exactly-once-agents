@@ -7,6 +7,8 @@
 - `shard`: one shard of a matrix, run by run, then its aggregate (`eoa.checker aggregate`).
 - `python -m eoa.harness`: the command line the entrypoint's `matrix` role runs under either
   launcher.
+- `bench`: the benchmark of the fix's per-call overhead, `python -m eoa.harness.bench`, the
+  entrypoint's `bench` role (ticket 4c.1, #16); it runs no matrix.
 
 No module of this package imports psycopg when it loads: `stack` imports it inside the
 functions that reach Postgres, so the unit tests run on the native tier, which has no libpq

@@ -8,9 +8,12 @@ run of a cell with an expectation shows something else. The stack is `FakeStack`
 from __future__ import annotations
 
 import csv
+import errno
 import io
+import os
 import re
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -18,10 +21,14 @@ import pytest
 from harness_fakes import GIT_SHA, FakeStack
 
 from eoa.checker.aggregate import COLUMNS, aggregate
+from eoa.checker.files import InputError
 from eoa.harness import HarnessError
+from eoa.harness import shard as shard_module
 from eoa.harness.matrix import Cell, Expectation, Matrix, Shard
+from eoa.harness.run import Result
 from eoa.harness.shard import run_shard
 from eoa.services import contract
+from eoa.services.contract import RunConfig
 
 CLEAN = Cell.parse("sync/none/none")
 T4 = Cell.parse("sync/none/T4")
@@ -329,6 +336,203 @@ def test_a_run_that_cannot_be_made_stops_the_shard_without_an_aggregate(tmp_path
         shard_of(tmp_path, stack)
     assert len(stack.ran) == 1
     assert not list((tmp_path / contract.RUNS_ROOT).glob("*.csv"))
+
+
+def test_an_aggregate_that_cannot_be_written_stops_the_shard_naming_it(
+    tmp_path: Path, stack: FakeStack, disk_full: Callable[[str], None]
+) -> None:
+    # A full disk is no defect of the harness: the shard could not be run (#97).
+    disk_full("-cells-1of1.csv")
+    with pytest.raises(HarnessError) as caught:
+        shard_of(tmp_path, stack)
+    assert str(tmp_path / contract.RUNS_ROOT / "p1-cells-1of1.csv") in str(caught.value)
+    assert "cannot be written" in str(caught.value)
+    assert "cannot be read" not in str(caught.value)
+
+
+# --- Read or written: the shard names the failure that happened (#117, AC3) ---------------------
+
+# The system's refusal with the path it names, as at `open`, and without one, as at a `read` or
+# a `write` of a file that is open: the reason must not depend on the error naming a path.
+REFUSALS = [
+    lambda path: PermissionError(errno.EACCES, "Permission denied", str(path)),
+    lambda path: OSError(errno.EIO, "Input/output error"),
+]
+REFUSAL_IDS = ["with-its-path", "without-a-path"]
+
+
+@pytest.mark.parametrize("refusal", REFUSALS, ids=REFUSAL_IDS)
+def test_a_run_directory_that_cannot_be_read_stops_the_shard_saying_read(
+    tmp_path: Path,
+    stack: FakeStack,
+    monkeypatch: pytest.MonkeyPatch,
+    refusal: Callable[[Path], OSError],
+) -> None:
+    # The shard's runs are made; the checker then reads each run directory to aggregate them,
+    # and only it reads a `verdict.json`. Nothing was written, so nothing "cannot be written".
+    read_bytes = Path.read_bytes
+
+    def read_or_fail(self: Path) -> bytes:
+        if self.name == "verdict.json":
+            raise refusal(self)
+        return read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_or_fail)
+    with pytest.raises(HarnessError) as caught:
+        shard_of(tmp_path, stack)
+    message = str(caught.value)
+    assert "cannot be read" in message
+    assert "cannot be written" not in message
+    assert str(tmp_path / contract.RUNS_ROOT) in message
+    assert refusal(tmp_path).strerror in message
+    assert len(stack.ran) == 6
+    assert not list((tmp_path / contract.RUNS_ROOT).glob("*.csv"))
+
+
+@pytest.mark.parametrize("refusal", REFUSALS, ids=REFUSAL_IDS)
+def test_an_aggregate_that_cannot_be_written_is_not_one_that_cannot_be_read(
+    tmp_path: Path,
+    stack: FakeStack,
+    monkeypatch: pytest.MonkeyPatch,
+    refusal: Callable[[Path], OSError],
+) -> None:
+    opened = Path.open
+
+    def open_or_fail(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if "w" in mode and self.name == "p1-cells-1of1.csv":
+            raise refusal(self)
+        return opened(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_or_fail)
+    with pytest.raises(HarnessError) as caught:
+        shard_of(tmp_path, stack)
+    message = str(caught.value)
+    assert f"{tmp_path / contract.RUNS_ROOT / 'p1-cells-1of1.csv'} cannot be written" in message
+    assert "cannot be read" not in message
+    assert refusal(tmp_path).strerror in message
+
+
+def test_an_aggregate_that_cannot_be_read_back_stops_the_shard_saying_read(
+    tmp_path: Path, stack: FakeStack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The shard prints the aggregate from the file the checker wrote.
+    opened = Path.open
+
+    def open_or_fail(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if "w" not in mode and self.name == "p1-cells-1of1.csv":
+            raise OSError(errno.EIO, "Input/output error", str(self))
+        return opened(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_or_fail)
+    with pytest.raises(HarnessError) as caught:
+        shard_of(tmp_path, stack)
+    message = str(caught.value)
+    assert f"{tmp_path / contract.RUNS_ROOT / 'p1-cells-1of1.csv'} cannot be read" in message
+    assert "cannot be written" not in message
+
+
+def test_a_runs_directory_that_cannot_be_made_stops_the_shard_before_any_run(
+    tmp_path: Path, stack: FakeStack
+) -> None:
+    # The runs directory is a regular file: no user, root included, makes a directory under it.
+    (tmp_path / contract.RUNS_ROOT).parent.mkdir(parents=True)
+    (tmp_path / contract.RUNS_ROOT).write_text("", encoding="utf-8")
+    with pytest.raises(HarnessError, match="cannot be created") as caught:
+        shard_of(tmp_path, stack)
+    assert str(tmp_path / contract.RUNS_ROOT) in str(caught.value)
+    assert stack.calls == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root lists a directory without permission")
+def test_a_runs_directory_that_cannot_be_listed_stops_the_shard_before_any_run(
+    tmp_path: Path, stack: FakeStack
+) -> None:
+    runs = tmp_path / contract.RUNS_ROOT
+    runs.mkdir(parents=True)
+    runs.chmod(0o000)
+    try:
+        with pytest.raises(HarnessError, match="cannot be read") as caught:
+            shard_of(tmp_path, stack)
+    finally:
+        runs.chmod(0o755)
+    assert str(runs) in str(caught.value)
+    assert stack.calls == []
+
+
+# --- An empty verdict.json, which a full disk leaves, is no verdict (#117, AC4) -----------------
+
+
+def test_a_shard_a_full_disk_stops_at_a_verdict_leaves_that_run_without_one(
+    tmp_path: Path, stack: FakeStack, disk_fills_at_the_verdict: Callable[[], None]
+) -> None:
+    # The disk fills while the first run's verdict is written: the shard stops there, with no
+    # aggregate, and the run directory it leaves holds no `verdict.json`, not an empty one. So
+    # the host's copy, which takes a run directory without that file for an incomplete run
+    # (`<prefix>.incomplete/`, ADR 0005, Section 5), counts it as one.
+    disk_fills_at_the_verdict()
+    with pytest.raises(HarnessError, match="No space left on device"):
+        shard_of(tmp_path, stack)
+    assert run_dirs(tmp_path) == ["p1-w1-sync-none-none-s000"]
+    left = contract.run_dir(tmp_path, "p1-w1-sync-none-none-s000")
+    assert sorted(path.name for path in left.iterdir()) == sorted(
+        set(contract.RUN_DIR_FILES) - {"verdict.json"}
+    )
+    assert not list((tmp_path / contract.RUNS_ROOT).glob("*.csv"))
+
+
+def test_the_shards_aggregation_refuses_an_empty_verdict_and_counts_no_run(
+    tmp_path: Path, stack: FakeStack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # However an empty `verdict.json` came to be among the shard's runs (a harness killed
+    # between the open and the write), the aggregation never reads it as a run with a verdict:
+    # the checker refuses the file by name, the shard stops (status 2 at the command line) and
+    # no aggregate is written, so no cell's `runs` counts it.
+    emptied = "p1-w1-sync-none-T4-s001"
+    made = shard_module.run_one
+
+    def run_then_empty(config: RunConfig, *args: Any) -> Result:
+        result = made(config, *args)
+        if config.run_id == emptied:
+            (result.directory / "verdict.json").write_text("", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(shard_module, "run_one", run_then_empty)
+    with pytest.raises(HarnessError) as caught:
+        shard_of(tmp_path, stack)
+    path = contract.run_dir(tmp_path, emptied) / "verdict.json"
+    assert "the checker cannot aggregate" in str(caught.value)
+    assert f"{path} is not JSON" in str(caught.value)
+    assert len(stack.ran) == 6
+    assert not list((tmp_path / contract.RUNS_ROOT).glob("*.csv"))
+    # The checker's own command over the same directory: the same refusal, and no row.
+    with pytest.raises(InputError, match=r"s001/verdict\.json is not JSON"):
+        aggregate(tmp_path / contract.RUNS_ROOT)
+
+
+@pytest.mark.parametrize("defect", [ValueError("a defect"), KeyError("a defect")])
+def test_a_defect_of_the_checker_is_not_an_aggregate_the_checker_cannot_write(
+    tmp_path: Path, stack: FakeStack, monkeypatch: pytest.MonkeyPatch, defect: Exception
+) -> None:
+    # Only `InputError` is the checker's "this input is wrong"; any other `ValueError` of its
+    # logic reaches the command line's last handler, status 70 (#97, AC3 and AC5).
+    def write_cells(runs: Path, out: Path) -> None:
+        raise defect
+
+    monkeypatch.setattr(shard_module, "write_cells", write_cells)
+    with pytest.raises(type(defect)) as caught:
+        shard_of(tmp_path, stack)
+    assert caught.value is defect
+
+
+def test_runs_the_checker_refuses_are_an_aggregate_the_checker_cannot_write(
+    tmp_path: Path, stack: FakeStack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def write_cells(runs: Path, out: Path) -> None:
+        raise InputError(f"{runs} holds no run directory")
+
+    monkeypatch.setattr(shard_module, "write_cells", write_cells)
+    with pytest.raises(HarnessError, match=r"cannot aggregate .* holds no run directory"):
+        shard_of(tmp_path, stack)
 
 
 def test_more_shards_than_runs_stop_the_shard(tmp_path: Path, stack: FakeStack) -> None:

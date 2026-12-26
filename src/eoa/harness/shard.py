@@ -33,6 +33,14 @@ A run that cannot be made (`HarnessError`) stops the shard at once, without an a
 aggregate never covers fewer runs than the shard has. A step past its deadline
 (`eoa.harness.stack`) is such a run, and stopping is also what keeps the step it abandoned from
 meeting a later run: the harness makes none.
+
+A shard the system refuses to read or to write is a `HarnessError` too, and says which of the
+two happened: a runs directory that cannot be listed and run directories the checker cannot
+read "cannot be read", as does an aggregate that cannot be read back; a run directory or a file
+of one (`eoa.harness.run`) and an aggregate "cannot be written", each naming its path. Of the
+checker's errors while it aggregates, only
+its `InputError` (`eoa.checker.files`) is "the checker cannot aggregate": any other exception
+is a defect and is passed on as it is, which the command line ends with status 70.
 """
 
 from __future__ import annotations
@@ -42,7 +50,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, TextIO
 
-from eoa.checker.aggregate import write_cells
+from eoa.checker.aggregate import aggregate, write_cells
+from eoa.checker.files import InputError
 from eoa.harness import HarnessError
 from eoa.harness.matrix import LEDGER_TOOLS, Cell, Expectation, Matrix, Shard
 from eoa.harness.run import Result, Stack, run_one
@@ -90,6 +99,39 @@ def off_expectation(matrix: Matrix, result: Result) -> str | None:
     )
 
 
+def _aggregate(title: str, runs: Path, path: Path) -> str:
+    """Write the aggregate of the run directories under `runs` to `path`; the text written.
+
+    The system's refusal (`OSError`) is reported as what it was, a read or a write, whether or
+    not the error names a path: the run directories are read once before anything is written,
+    so a failure there is one of reading, and one of `write_cells` after it is one of writing
+    the aggregate (#117). The checker's writer reads them again; a shard holds few enough runs.
+    """
+    try:
+        try:
+            aggregate(runs)
+        except OSError as error:
+            raise HarnessError(
+                f"{title}: the run directories under {runs} cannot be read: {error}"
+            ) from error
+        try:
+            write_cells(runs, path)
+        except OSError as error:
+            raise HarnessError(
+                f"{title}: the aggregate {path} cannot be written: {error}"
+            ) from error
+    except InputError as error:
+        # The checker's "this input is wrong", and nothing else: any other error of the checker
+        # is a defect, which the command line reports as one (status 70).
+        raise HarnessError(f"{title}: the checker cannot aggregate {runs}: {error}") from error
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise HarnessError(
+            f"{title}: the aggregate {path} cannot be read back, once written: {error}"
+        ) from error
+
+
 def run_shard(
     matrix: Matrix,
     shard: Shard,
@@ -109,7 +151,12 @@ def run_shard(
     scope = f" cell {cell.label}" if cell is not None else ""
     title = f"matrix {matrix.name}{scope} shard {shard.index}/{shard.count}"
     runs = root / contract.RUNS_ROOT
-    present = sorted(path.name for path in runs.iterdir() if path.is_dir()) if runs.is_dir() else []
+    try:
+        present = (
+            sorted(path.name for path in runs.iterdir() if path.is_dir()) if runs.is_dir() else []
+        )
+    except OSError as error:
+        raise HarnessError(f"{title}: the runs directory {runs} cannot be read: {error}") from error
     if present:
         raise HarnessError(
             f"{runs} holds {len(present)} run directories already ({present[0]}, ...): the"
@@ -140,12 +187,9 @@ def run_shard(
         if result.status != "run_complete":
             failed.append(config)
     path = aggregate_path(root, prefix, shard)
-    try:
-        write_cells(runs, path)
-    except (ValueError, OSError) as error:
-        raise HarnessError(f"{title}: the checker cannot aggregate {runs}: {error}") from error
+    written = _aggregate(title, runs, path)
     print(f"aggregate {path}:", file=out)
-    print(path.read_text(encoding="utf-8"), end="", file=out)
+    print(written, end="", file=out)
     for reason in off:
         print(f"UNEXPECTED: {reason}", file=out)
     for config in failed:

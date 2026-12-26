@@ -14,6 +14,7 @@ bytes it parsed: the harness records it in each run's `versions.json` (`test_cli
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -24,7 +25,18 @@ from eoa.harness.matrix import MATRIX_FILE, Cell
 from eoa.services import contract
 
 FILE = cli.matrix_file({})
-SMOKE_CELLS = ("sync/none/none", "sync/none/T4", "exit/none/T5", "async/none/T5", "async/none/T3")
+# The five cells without a fix, as since ticket 3.2, then one cell with a crash fault for each
+# fix value (ticket 4c.2, #17 AC2): the crash at T4 under `async`, which duplicates the charge
+# without a fix (ADR 0007, Section 5: `async`, `T4`, 2/1) and gives 1/1 under every fix value.
+SMOKE_NONE_CELLS = (
+    "sync/none/none",
+    "sync/none/T4",
+    "exit/none/T5",
+    "async/none/T5",
+    "async/none/T3",
+)
+SMOKE_FIX_CELLS = ("async/client/T4", "async/server/T4", "async/both/T4")
+SMOKE_CELLS = SMOKE_NONE_CELLS + SMOKE_FIX_CELLS
 # Per cell: the duplicate charges, the restarts and the belief mismatch of every run. No cell
 # expects a duplicate email.
 SMOKE_EXPECTS = {
@@ -34,6 +46,12 @@ SMOKE_EXPECTS = {
     "async/none/T5": (0, 1, False),
     # Plan Section 4.3: the lost reply is retried in the same worker, a duplicate without a crash.
     "async/none/T3": (1, 0, True),
+    # ADR 0007, Section 5: every cell with a fix is one charge and one email, so no duplicate
+    # and no belief mismatch; "the fix removes the duplicate, not the crash", so the one restart
+    # of the cell's `none` cell stays.
+    "async/client/T4": (0, 1, False),
+    "async/server/T4": (0, 1, False),
+    "async/both/T4": (0, 1, False),
 }
 
 
@@ -42,8 +60,77 @@ def test_the_default_matrix_file_is_beside_src_and_exists() -> None:
     assert FILE.is_file(), f"{FILE} is missing: the image must carry experiments/matrix.yaml"
 
 
-def test_the_file_defines_baseline_and_smoke() -> None:
-    assert sorted(matrix.load(FILE)) == ["baseline", "smoke"]
+def test_the_file_defines_baseline_full_and_smoke() -> None:
+    assert sorted(matrix.load(FILE)) == ["baseline", "full", "smoke"]
+
+
+def test_full_is_every_cell_of_the_three_axes_30_runs_each_2160_runs() -> None:
+    # Ticket 4c.2, #17 AC1: durability x fix x fault as `contract` freezes them (ADR 0005), each
+    # cell once, in the order of the axes; ADR 0007, Section 5, states the outcome of each.
+    full = matrix.load(FILE)["full"]
+    axes = [
+        Cell(durability=durability, fix=fix, fault=fault)
+        for durability in contract.DURABILITIES
+        for fix in contract.FIXES
+        for fault in contract.FAULTS
+    ]
+    assert list(full.cells) == axes
+    assert (len(contract.DURABILITIES), len(contract.FIXES), len(contract.FAULTS)) == (3, 4, 6)
+    assert (len(full.cells), len(set(full.cells)), full.runs) == (72, 72, 30)
+    assert len(full.configs("p1")) == 2160
+    # As `baseline`: the matrix is the measurement, and no cell has an expectation.
+    assert full.expect == {}
+
+
+def test_full_holds_baseline_as_its_cells_without_a_fix() -> None:
+    matrices = matrix.load(FILE)
+    without_a_fix = [cell for cell in matrices["full"].cells if cell.fix == "none"]
+    assert without_a_fix == list(matrices["baseline"].cells)
+    assert matrices["full"].runs == matrices["baseline"].runs
+
+
+def test_full_runs_in_10_shards_of_216_runs() -> None:
+    # The count the matrix workflow takes from the file (ticket 4c.4, #163 AC2): 216 runs a
+    # shard, so that a shard job pays the image download, 20 to 27 minutes on the amd64 class,
+    # ten times and not 48, and still ends inside its 90 minutes there with every step at its
+    # slowest. The arithmetic is in the file; `docker/tests/test_workflow.py` holds the bound.
+    full = matrix.load(FILE)["full"]
+    assert full.shards == 10
+    sizes = {
+        len(matrix.Shard(index, full.shards).take(full.configs("p1")))
+        for index in range(1, full.shards + 1)
+    }
+    assert sizes == {216}
+
+
+def test_every_shard_of_full_holds_3_runs_of_every_cell() -> None:
+    # Ticket 4c.4, #163 AC2. With 48 shards a cell's 30 runs went to 30 different shards, one
+    # run each. With fewer shards than runs a cell's runs share shards: a shard takes every
+    # tenth run of the list, a cell is 30 runs in a row, and 10 divides 30, so each shard takes
+    # exactly 3 runs of every one of the 72 cells. No cell is tied to one shard: its runs are in
+    # all ten, and a shard that is lost takes 3 of the 30 runs of each cell, not a cell.
+    full = matrix.load(FILE)["full"]
+    assert full.runs % full.shards == 0
+    for index in range(1, full.shards + 1):
+        taken = matrix.Shard(index, full.shards).take(full.configs("p1"))
+        seeds: dict[tuple[str, str, str], list[int]] = {}
+        for config in taken:
+            seeds.setdefault((config.durability, config.fix, config.fault), []).append(config.seed)
+        assert set(seeds) == {(cell.durability, cell.fix, cell.fault) for cell in full.cells}
+        # The same three seeds of every cell: those of the shard's residue modulo 10.
+        assert set(map(tuple, seeds.values())) == {(index - 1, index + 9, index + 19)}
+        # So every shard holds every durability, every fix value and every fault equally.
+        assert {config.durability for config in taken} == set(contract.DURABILITIES)
+        assert {config.fix for config in taken} == set(contract.FIXES)
+        assert {config.fault for config in taken} == set(contract.FAULTS)
+
+
+def test_show_full_prints_72_cells_and_2160_runs(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["show", "full"], env={}) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert (shown["name"], shown["runs"], shown["shards"]) == ("full", 30, 10)
+    assert (len(shown["cells"]), shown["total_runs"]) == (72, 2160)
+    assert shown["expect"] == {}
 
 
 def test_baseline_is_18_cells_of_30_runs_540_runs_in_8_shards() -> None:
@@ -58,16 +145,39 @@ def test_baseline_is_18_cells_of_30_runs_540_runs_in_8_shards() -> None:
     assert baseline.expect == {}
 
 
-def test_smoke_is_its_five_named_cells_of_3_runs_15_runs() -> None:
+def test_smoke_is_its_eight_named_cells_of_3_runs_24_runs() -> None:
     matrices = matrix.load(FILE)
     smoke = matrices["smoke"]
     assert [cell.label for cell in smoke.cells] == list(SMOKE_CELLS)
     assert (smoke.runs, smoke.shards) == (3, 1)
-    assert len(smoke.configs("p1")) == 15
-    assert set(smoke.cells) <= set(matrices["baseline"].cells)
+    assert len(smoke.configs("p1")) == 24
+    assert set(smoke.cells) <= set(matrices["full"].cells)
 
 
-def test_smoke_expects_the_sprint_2_verdicts_and_the_duplicate_of_t3() -> None:
+def test_smoke_keeps_its_five_cells_without_a_fix_which_are_cells_of_baseline() -> None:
+    matrices = matrix.load(FILE)
+    without_a_fix = [cell for cell in matrices["smoke"].cells if cell.fix == "none"]
+    assert [cell.label for cell in without_a_fix] == list(SMOKE_NONE_CELLS)
+    assert set(without_a_fix) <= set(matrices["baseline"].cells)
+
+
+def test_smoke_has_a_cell_with_a_crash_fault_for_each_fix_value() -> None:
+    # Ticket 4c.2, #17 AC2: eoa CI proves each fix value on every PR, on a fault that crashes
+    # the worker and that duplicates the charge when the cell has no fix.
+    smoke = matrix.load(FILE)["smoke"]
+    with_a_fix = [cell for cell in smoke.cells if cell.fix != "none"]
+    assert [cell.label for cell in with_a_fix] == list(SMOKE_FIX_CELLS)
+    assert {cell.fix for cell in with_a_fix} == set(contract.FIXES) - {"none"}
+    for cell in with_a_fix:
+        assert cell.fault in contract.WORKER_CRASH_POINTS, cell.label
+        # The same crash without a fix is the duplicate the fix removes.
+        unfixed = smoke.expect[Cell(durability="sync", fix="none", fault=cell.fault)]
+        assert unfixed.duplicates["payments.charge"] == 1, cell.label
+        assert smoke.expect[cell].of_each_tool() == {"payments.charge": 0, "email.send": 0}
+        assert (smoke.expect[cell].restarts, smoke.expect[cell].belief_mismatch) == (1, False)
+
+
+def test_smoke_expects_the_sprint_2_verdicts_the_duplicate_of_t3_and_none_with_a_fix() -> None:
     smoke = matrix.load(FILE)["smoke"]
     assert {cell.label for cell in smoke.expect} == set(SMOKE_CELLS) == set(SMOKE_EXPECTS)
     for label, (charges, restarts, mismatch) in SMOKE_EXPECTS.items():

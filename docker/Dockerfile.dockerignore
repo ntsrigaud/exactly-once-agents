@@ -2,7 +2,10 @@
 # `-f docker/Dockerfile`; buildah is given it with `--ignorefile`.
 *
 !pyproject.toml
-!uv.lock
+# The text of the lock stage's COPY, which takes uv.lock when there is one (#88). A file beside
+# it named uv.lock<something> enters the context and that stage, never the image: the project
+# stage copies uv.lock by its name.
+!uv.lock*
 !docker/
 !src/
 !tests/

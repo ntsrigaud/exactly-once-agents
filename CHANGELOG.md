@@ -1,5 +1,66 @@
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-26
+
+### Highlights
+
+The fix: keyed calls, a client intent log with reconcile and server dedup remove the duplicate charge in every cell with a fix, measured on both architectures.
+
+- Under every fix value but `none`, each call to a tool service carries a logical-step idempotency key (ADR 0002).
+- With `dedup` on, the services perform a keyed call once and answer its duplicates with the stored reply.
+- Under `client` and `both`, an intent log records each call, and a call that meets its `intended` intent reconciles before it sends again.
+- The `full` matrix, 72 cells of 30 runs, ran on arm64 and amd64: no failed run, and no cell with a fix shows a duplicate or a missing effect.
+- `make bench` and the PR label `bench` measure the fix's per-call overhead: p50 and p99 of `payments.charge` under each fix value.
+
+**Not in this release**: exactly-once under `client` alone. A request still in flight at read-back can be a second charge, which `both` prevents (ADR 0007).
+
+### Added
+
+- **ADRs**: ADR 0007 (fix protocol: keyed calls, intent log and reconcile, server dedup, the re-submission rule) is accepted and amends ADR 0005: `dedup` on no longer answers 501 (#111)
+- **Effects**: `eoa.effects.key`, the logical-step idempotency key: a BLAKE2b digest of the five fields of ADR 0002, with a reader of those fields from a LangGraph node's config (#13)
+- **Services**: with `dedup` on, a keyed call is performed once and its duplicates get the stored reply byte for byte; 400 without a key, 409 for a key in flight, 422 for a reused key (#14)
+- **Effects**: the intent log (`effect_intents`, created at the agent host's start) and the `effectful` decorator: a key under every fix value but `none`, an intent under `client` and `both` (#15)
+- **Effects**: reconcile of an `intended` intent (row read back, else resend with the key on no row or server dedup, else `UnknownOutcome`); one charge at T1 and T3 under `client` and `both` (#146)
+- **Harness**: the canonical reproduction also runs under `client`, `server` and `both`: one charge and one email in 10 of 10 runs each (#146)
+- **Harness**: a test shows the limit of fix `client` (ADR 0007): a request still in flight at read-back is a second charge, which `both` prevents (#146)
+- **Harness**: `python -m eoa.harness.bench`, the entrypoint's `bench` role, times `payments.charge` under each fix value (5 repetitions of 200 calls) and writes `bench.csv` with p50 and p99 (#16)
+- **Make**: `make bench` runs the benchmark on a Compose stack of its own and lands its four files in `experiments/bench/<prefix>/`; a prefix is used once (#16)
+- **CI**: `bench.yml` runs the benchmark under all-in-one on the PR label `bench` (both architectures, at the PR's head) or a dispatch (one class) and uploads `bench-<commit>-<class>` (#16)
+- **Experiments**: `experiments/matrix.yaml` defines `full`: every durability, fix value and fault, 72 cells x 30 runs, 2,160 runs in 10 shards of 216 (#17, #163)
+- **Experiments**: `full` ran on arm64 and amd64 at `f36312e`: 72 cells of 30 runs, no failed run, and no cell with a fix shows a duplicate, a missing effect or a belief mismatch (#17, #124)
+
+### Changed
+
+- **Services**: `PUT /runs/{run_id}/variants` with `dedup` on answers 200, no longer 501, and each service creates its dedup table (`payments_dedup`, `email_dedup`) at its start (#14)
+- **Runtime**: a restarted worker resumes when its thread holds a checkpoint and submits the input again when it holds none, whatever the durability and the fix value, `none` included (#15)
+- **Runtime**: under `exit`, a run whose worker ended by an error now resumes at the failed node (under a fix, with the step's key; `none` sends no key); before, such a W1 run ended `run_failed` (#15)
+- **Runtime**: the `resume` field of the `restart` and `worker_start` events of a restart comes from the supervisor's read of the checkpointer, and is `null` when that read fails (#15)
+- **Gates**: the `unit` role runs `tests/property` and fails when that suite is missing (#13)
+- **Experiments**: `smoke` gains `async/client/T4`, `async/server/T4` and `async/both/T4`, each expecting no duplicate and one restart: 8 cells x 3 runs, 24 runs on every PR (#17)
+- **CI**: `matrix.yml` bounds a shard job at 90 minutes and the `cells.csv` job at 45, and keeps the image artifact two days (#163)
+- **ADRs**: ADR 0009 is amended: `bench` is the entrypoint's twelfth role, under both launchers (#16)
+- **ADRs**: ADRs 0007 and 0010 are amended to agree with the merged fix, and the ADR index gives every amended ADR one form, checked against each ADR's header (#152)
+- **Config**: `review_commands` lists `make gate-unit` and `make coverage-threshold`, and the testing guide names the lines a Reviewer runs for each gate (#90)
+- **Gates**: the `check` role lints and format-checks the Python under `docker/`, and mypy also checks `docker/hello.py` and `docker/versions.py`; the tests stay outside mypy (ADR 0010) (#87)
+- **Image**: the build prints no `CopyIgnoredFile` warning, and a host gate fails with a message naming BuildKit when `docker buildx` is missing; `docs/testing.md` states the need (#88)
+- **Docs**: `docs/testing.md` names the configured gates, the matrix targets and CI's two matrix entry points, pinned to the `Makefile` by a test; ADRs 0005, 0009 and 0011 amended to match (#96)
+- **Runtime**: the agent host no longer holds its worker lock while a worker process starts, so two runs can start their workers at once; a stop still leaves no worker alive (#72)
+- **Command policy**: the Compose exemption accepts `deploy/compose.yaml` only, no longer every `deploy/compose*.yaml`; ADR 0003 is amended (#89)
+- **Runtime**: `resume` is `null` only when the checkpointer cannot be reached or read; any other error of the supervisor's read ends the run's request without a reply (#153)
+
+### Fixed
+
+- **Integration tier**: the tests of a 500 send the request that follows it on a new connection, so the server's close after the 500 no longer resets it (#160)
+- **Checker**: a state effect id under 1 and a cell off the contract's axes end with status 2, a defect of the checker or the harness with 70, a root or file that cannot be written with 2 (#97)
+- **Matrix runner**: a stopped `make matrix` takes its stack down, a tree inside another checkout takes no commit of it, and `matrix.yml` names an expired image artifact (#98)
+- **Matrix runner**: `make matrix` refuses left networks, volumes, a stale lock and a non-numeric `COPY_TURN_WAIT` before a stack starts; CI fails on a negative image age or an empty verdict (#98)
+- **All-in-one**: the launcher starts only what a role needs: nothing for `versions`, `check` and `unit`, Postgres alone for `hello`, the whole stack for the others (#73)
+- **Harness**: a matrix reader defect ends 70, not 2; a root through a dead symlink, an unreadable run directory and an empty `verdict.json` left by a full disk each get their own reason (#117)
+- **Runtime**: `Workers.stop` waits at most 5 s for worker starts in flight, reports the starts not ended on standard error, and a start that ends later kills its own worker (#132)
+- **Runtime**: after a stop that gave up its wait, the agent host waits up to 4 s more for worker starts in flight and reports any left; Compose states its 10 s grace period (#137)
+- **Command policy**: the project denies a Compose file on standard input, and a lifecycle command with a quoted option value that holds a space, or an option word in quotes (ADR 0003) (#138, #141)
+- **CI**: a file that arrives short out of the CI working container is read again, at most 3 reads, with a warning in the job's summary, before the copy step fails (#154)
+
 ## [0.1.0] - 2026-12-23
 
 ### Highlights

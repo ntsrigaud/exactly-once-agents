@@ -15,6 +15,7 @@ accepted by the maintainer) are the ADR's own business: no test here reads them.
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -25,18 +26,10 @@ ROOT = Path(__file__).resolve().parents[3]
 IMAGE_FIELDS = ("base_image", "debian", "python", "uv", "debian_packages", "python_packages")
 
 
-PENDING = "pending the maintainer's approval"
-
-
 def adr() -> str:
     found = sorted((ROOT / "docs" / "adr").glob("0005-*.md"))
     assert len(found) == 1, found
     return found[0].read_text(encoding="utf-8")
-
-
-def accepted(text: str) -> str:
-    """`text` as it reads once the maintainer accepted the amendment: no pending mark."""
-    return re.sub(rf"[;,]? ?{re.escape(PENDING)}", "", text)
 
 
 def versions_fields(text: str) -> list[str]:
@@ -92,16 +85,151 @@ def test_the_adr_says_what_a_copy_leaves_on_the_host() -> None:
 
 def test_the_pins_hold_whatever_the_state_of_the_amendment() -> None:
     # The fields and the layout are pinned, not the words of the `**Amended**:` line or its
-    # state: the maintainer's acceptance edits that line, and must not turn this tier red.
-    text = accepted(adr())
-    assert PENDING not in text
-    assert versions_fields(text) == [*IMAGE_FIELDS, *VERSION_FIELDS]
-    assert names_the_sources_and_the_layout(text)
-    assert names_what_a_copy_leaves_on_the_host(text)
-    # Nor do they depend on the header lines at all.
+    # state: an edit of that line must not turn this tier red. The pins do not depend on the
+    # header lines at all.
+    text = adr()
     headers = ("**Date**:", "**Status**:", "**Amended**:", "**Amended by**:")
     without_headers = "\n".join(line for line in text.splitlines() if not line.startswith(headers))
     assert without_headers != text
     assert versions_fields(without_headers) == [*IMAGE_FIELDS, *VERSION_FIELDS]
     assert names_the_sources_and_the_layout(without_headers)
     assert names_what_a_copy_leaves_on_the_host(without_headers)
+
+
+def unused_helpers(source: str, checker: str | None = None) -> set[str]:
+    """The module-level helpers and constants of `source` that no test of it reaches.
+
+    A helper is a function that is no test, or a constant, assigned with or without an
+    annotation (`NAME = 1`, `NAME: int = 1`, `NAME: int`). It is used when a statement that
+    defines no helper (a test, most of all) loads its name, or when a used helper does: a load
+    inside the helper's own definition, or inside another helper nothing reaches, is no use.
+
+    `checker` names the function of `source` that looks for dead helpers, this one here. A
+    test that loads it is a test of the checker, not of the module's subject, and what only
+    such tests load is not used: the checker itself and the samples it is tested on are then
+    in the result, and nothing else should be.
+    """
+    loads: dict[str, set[str]] = {}
+    reached: set[str] = set()
+    for node in ast.parse(source).body:
+        names = {
+            inner.id
+            for inner in ast.walk(node)
+            if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Load)
+        }
+        if isinstance(node, ast.FunctionDef) and not node.name.startswith("test_"):
+            loads[node.name] = names
+        elif isinstance(node, ast.Assign) and all(isinstance(t, ast.Name) for t in node.targets):
+            loads.update({t.id: names for t in node.targets if isinstance(t, ast.Name)})
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            loads[node.target.id] = names
+        elif isinstance(node, ast.FunctionDef) and checker in names:
+            # A test of the checker itself: its loads keep nothing alive.
+            continue
+        else:
+            reached |= names
+    used: set[str] = set()
+    while found := (reached & loads.keys()) - used:
+        used |= found
+        reached = reached.union(*(loads[name] for name in found))
+    return loads.keys() - used
+
+
+DEAD_CODE = """
+USED = 1
+ONLY_THE_DEAD = 2
+
+def used():
+    return USED
+
+def alone():
+    return alone() + ONLY_THE_DEAD
+
+def ping():
+    return pong()
+
+def pong():
+    return ping()
+
+def never():
+    return 0
+
+def test_something():
+    assert used()
+"""
+
+
+def test_a_helper_no_test_reaches_is_dead() -> None:
+    # Used means reached from a test: a helper only itself calls, two that only call each
+    # other and a constant only a dead helper reads are dead, like one nothing names.
+    assert unused_helpers(DEAD_CODE) == {
+        "ONLY_THE_DEAD",
+        "alone",
+        "ping",
+        "pong",
+        "never",
+    }
+
+
+ANNOTATED = """
+USED: int = 1
+UNUSED: int = 2
+DECLARED: int
+
+def test_something():
+    assert USED
+"""
+
+
+def test_an_annotated_constant_no_test_reaches_is_dead() -> None:
+    # `NAME: int = 1` is a constant like `NAME = 1`, and so is a bare `NAME: int`: taken for a
+    # statement that reaches names, none was ever reported (#117, AC6).
+    assert unused_helpers(ANNOTATED) == {"UNUSED", "DECLARED"}
+
+
+OWN_TESTS = """
+SHARED = 1
+ONLY_THE_CHECK = 2
+
+def checker(source):
+    return set()
+
+def sample():
+    return ONLY_THE_CHECK
+
+def test_the_checker_finds_dead_code():
+    assert checker(sample()) == set() and SHARED
+
+def test_something():
+    assert SHARED
+"""
+
+
+def test_what_only_the_checkers_own_tests_load_is_not_used() -> None:
+    # A test that calls the checker is the checker's own: what only such tests load serves no
+    # test of the module's subject, so with the checker named it is not used (#117, AC6). The
+    # checker is then unused by that rule too, and so is the sample it is given.
+    assert unused_helpers(OWN_TESTS) == set()
+    assert unused_helpers(OWN_TESTS, checker="checker") == {
+        "checker",
+        "sample",
+        "ONLY_THE_CHECK",
+    }
+
+
+def test_this_module_keeps_no_dead_helper() -> None:
+    # The amendments are accepted (PR #94) and the ADR holds no pending mark, so a helper that
+    # strips one changes nothing: with it gone, "no test here reads them" (above) is what the
+    # code does. Every helper and constant that stays is used (#97, AC4).
+    source = Path(__file__).read_text(encoding="utf-8")
+    assert "\nPENDING = " not in source
+    assert "\ndef accepted(" not in source
+    assert unused_helpers(source) == set()
+    # And none is kept alive by the tests of the checker alone: apart from them, only the
+    # checker and the samples it is tested on are unused, and nothing about the ADR (#117).
+    assert unused_helpers(source, checker="unused_helpers") == {
+        "unused_helpers",
+        "DEAD_CODE",
+        "ANNOTATED",
+        "OWN_TESTS",
+    }

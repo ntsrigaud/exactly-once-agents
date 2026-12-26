@@ -108,7 +108,7 @@ def test_payments_refuses_an_amount_that_is_not_a_positive_integer(amount: objec
     assert svc.ledger.count("r-1") == 0
 
 
-# --- AC2: dedup (stub, off) ------------------------------------------------------------------
+# --- AC2: dedup off; dedup on is `test_dedup_app.py` (ticket 4.2) ----------------------------
 
 
 def test_dedup_off_records_a_repeated_call_with_the_same_key(service: Service) -> None:
@@ -119,12 +119,13 @@ def test_dedup_off_records_a_repeated_call_with_the_same_key(service: Service) -
     assert service.ledger.count("r-1") == 2
 
 
-def test_dedup_on_is_a_stub_that_refuses_the_run(service: Service) -> None:
+def test_dedup_on_is_set_like_any_other_variant(service: Service) -> None:
+    # The 501 stub of ADR 0005 is gone (ADR 0007, Section 4).
     reply = service.set_variants(dedup="on")
-    assert reply.status_code == 501, reply.text
-    assert "dedup" in reply.json()["detail"]
+    assert reply.status_code == 200, reply.text
+    assert reply.json() == contract.Variants(dedup="on").to_json()
     current = service.client.get(contract.VARIANTS_PATH.format(run_id="r-1"))
-    assert current.json() == contract.Variants().to_json()
+    assert current.json() == contract.Variants(dedup="on").to_json()
 
 
 # --- AC2: readback ---------------------------------------------------------------------------

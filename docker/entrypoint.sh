@@ -10,10 +10,32 @@
 #                       `health` checks it, `launch` runs a command beside it (allinone.sh)
 #   runner [cmd...]     with no command, wait (the Compose stack's runner, for `compose run`);
 #                       with one, run it
-#   allinone [role...]  Postgres as a process, then the given role (default: hello); see allinone.sh
+#   allinone [role...]  the given role (default: hello) beside the processes it needs: none for
+#                       versions, check and unit; Postgres alone, as a process, for hello; the
+#                       whole stack (Postgres, the tool services, the agent host) for every
+#                       other role; see allinone.sh
 #   hello               reach Postgres through libpq and print one JSON line (docker/hello.py)
 #   it                  hello, then the integration tests under tests/integration; fails without
 #                       EOA_PG_DSN or without those tests
+#   bench [--calls <n>] [--repetitions <n>] [--prefix <p>] [--root <dir>]
+#                       time payments.charge calls on the running stack, through the tools
+#                       the worker binds, for each fix value none, client, server and both:
+#                       the benchmark of the fix's per-call overhead, `python -m
+#                       eoa.harness.bench` (ticket 4c.1, #16). With no option it makes 5
+#                       repetitions of 200 calls for each fix value, and writes bench.csv (a
+#                       row per fix value and architecture: the count, p50 and p99 in
+#                       milliseconds), times.csv (the raw times), method.json and
+#                       versions.json under <root>/experiments/bench/<prefix>/ (the root:
+#                       EOA_HARNESS_ROOT, default /tmp/eoa-harness; the prefix:
+#                       EOA_RUN_PREFIX, default the UTC time). Needs EOA_GIT_SHA and
+#                       EOA_IMAGE_ID, which the caller sets as for `matrix` below, and the
+#                       stack's addresses (`make bench` in the Compose runner, `allinone
+#                       bench` beside the stack's processes). bench.csv is written last, so a
+#                       directory that holds one holds a whole benchmark; a prefix is used
+#                       once, and one whose directory exists is refused. Ends with 1 when
+#                       the measurement failed (a call failed, or the ledger does not hold
+#                       one charge per timed call), with 2 when the benchmark could not be
+#                       carried out, with 70 on an error of the benchmark itself
 #   matrix <name> [--shard i/n] [--cell <durability>/<fix>/<fault>] [--prefix <p>] [--file <f>]
 #                       run a shard of the matrix <name>, or of one of its cells, on the running
 #                       stack and write its aggregate beside its run directories: the harness,
@@ -33,8 +55,10 @@
 #                       it is a run the shard did not finish; and a prefix is used once,
 #                       nothing copied over what an earlier execution left (allinone.sh)
 #   versions            print /etc/eoa/versions.json
-#   check               ruff on src and tests, its format check on them (a file ruff would
-#                       reformat fails, ticket 2b.1), then mypy on src/eoa (pyproject.toml
+#   check               ruff on src, tests and docker (the Python under docker/, its tests
+#                       included, ticket 4a.4), its format check on them (a file ruff would
+#                       reformat fails, ticket 2b.1), then mypy on src/eoa, docker/hello.py and
+#                       docker/versions.py, never on the tests (ADR 0010; pyproject.toml
 #                       configures both); fails when any of the three fails
 #   unit [pytest args]  pytest on tests/unit, then on tests/property, one run per suite, so a
 #                       suite that collects no test fails (pytest exits 5); then the line and
@@ -105,6 +129,9 @@ case "${role}" in
     python "${here}/hello.py"
     exec python -m pytest "${tests_dir}" "$@"
     ;;
+  bench)
+    exec python -m eoa.harness.bench "$@"
+    ;;
   matrix)
     : "${1:?matrix needs the name of a matrix of experiments/matrix.yaml, then the options of the harness}"
     exec python -m eoa.harness matrix "$@"
@@ -115,8 +142,8 @@ case "${role}" in
   check)
     cd "${app}"
     status=0
-    python -m ruff check --no-cache src tests || status=1
-    python -m ruff format --check --no-cache src tests || status=1
+    python -m ruff check --no-cache src tests docker || status=1
+    python -m ruff format --check --no-cache src tests docker || status=1
     python -m mypy --cache-dir=/dev/null || status=1
     exit "${status}"
     ;;
@@ -124,7 +151,7 @@ case "${role}" in
     cd "${app}"
     # The suites declared not yet present, the one place that excuses a missing suite (#68):
     # a ticket that adds one removes it here, and the role fails while both hold.
-    not_yet_present="tests/property"
+    not_yet_present=""
     status=0
     ran=no
     # One data file for every suite, outside /app (read-only in the image), removed at exit.
@@ -161,7 +188,7 @@ case "${role}" in
     exit "${status}"
     ;;
   *)
-    echo "entrypoint: unknown role '${role}' (postgres, service, agent-host, runner, allinone, hello, it, matrix, versions, check, unit)" >&2
+    echo "entrypoint: unknown role '${role}' (postgres, service, agent-host, runner, allinone, hello, it, bench, matrix, versions, check, unit)" >&2
     exit 64
     ;;
 esac

@@ -48,21 +48,39 @@ on:
 permissions:
   contents: read
 
-# The runs of one pull request, or of one branch, wait for each other: none is cancelled. The
-# label is part of the group, so a run that another label starts and skips neither waits for
-# a matrix run nor takes the place of a waiting one. So are a dispatch's matrix and class: an
-# `arm64` and an `amd64` dispatch of one matrix share no runner and do not wait for each other.
+# The runs of one group wait for each other, and a run that runs is never cancelled. A group
+# holds one run that runs and one that waits: a third that enters it takes the place of the
+# one that waits, which GitHub cancels. So a group holds only runs of which a later one stands
+# for an earlier one: the runs of one pull request, or of one branch, with one label, or with
+# one matrix, class and shard count.
+# The label is part of the group, so a run that another label starts and skips neither waits
+# for a matrix run nor takes the place of a waiting one. So are a dispatch's matrix and class:
+# an `arm64` and an `amd64` dispatch of one matrix share no runner and do not wait for each
+# other. So is its shard count (#98): a dispatch with another count is another execution of
+# the matrix, which a third dispatch must not cancel while it waits. An empty count, the
+# matrix file's, is a count of its own.
 concurrency:
-  group: matrix-${{ github.event.pull_request.number || github.ref }}-${{ github.event.label.name || format('{0}-{1}', inputs.matrix, inputs.class) }}
+  group: matrix-${{ github.event.pull_request.number || github.ref }}-${{ github.event.label.name || format('{0}-{1}-{2}', inputs.matrix, inputs.class, inputs.shards) }}
   cancel-in-progress: false
 
 # On a pull request, the commit is the PR's head, not the merge commit GITHUB_SHA names.
+# IMAGE_RETENTION_DAYS is how long the image artifact is kept: the upload of `build` reads it,
+# and so does each later job, which fails with the expiry when it starts after it (#98).
+# Two days (ticket 4c.4, #163): GitHub counts an artifact's retention in whole days from its
+# upload. The `full` matrix on the amd64 class, with one runner of its pair out and every job
+# at its slowest (the `shard` job, below), ends 11.8 hours after the image: 10 shard jobs of
+# 67.4 minutes, one at a time, and the `cells` job. That is inside one day; the second day is
+# for a re-run of failed jobs started within a day of the image, which may take as long
+# again. Later than that, all jobs are re-run, which builds the image again. It is the
+# smallest number of days that holds this: the image is 258 MB, in a private repository,
+# where an artifact's storage is counted by its size and the time it is kept.
 env:
   MATRIX: ${{ inputs.matrix || 'baseline' }}
   ARCH: ${{ inputs.class || 'arm64' }}
   COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
   SHARDS_INPUT: ${{ inputs.shards }}
   IMAGE: localhost/eoa-app:${{ github.event.pull_request.head.sha || github.sha }}
+  IMAGE_RETENTION_DAYS: 2
 
 # A label other than `matrix` skips the jobs, and GitHub lists each skipped job among the
 # PR's checks, where the latest check of a name stands for that name: skipped as `build` or
@@ -71,9 +89,12 @@ env:
 # condition of `build` holds. GitHub shows the name of a skipped job as written, expression
 # and all, and would show the other name if it evaluated it: neither is a run's check. A
 # shard's job has no name of its own: it is `shard (n)` when it runs, `shard` when skipped.
+# The text of the expression is thus what a pull request lists for a skipped job, so it is
+# the shortest that follows the condition (#98): the jobs are skipped only for a label that
+# is there and is not `matrix`; a dispatch has no label, and takes the plain name.
 jobs:
   build:
-    name: ${{ (github.event_name == 'workflow_dispatch' || github.event.label.name == 'matrix') && 'build' || 'build (no matrix label)' }}
+    name: ${{ github.event.label.name != 'matrix' && github.event.label.name && 'no matrix label' || 'build' }}
     if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'matrix'
     runs-on: ${{ fromJSON(vars[inputs.class == 'amd64' && 'AMD64_RUNS_ON' || 'CI_RUNS_ON']) }}
     timeout-minutes: 30
@@ -85,6 +106,8 @@ jobs:
       cells: ${{ steps.plan.outputs.cells }}
       total_runs: ${{ steps.plan.outputs.total_runs }}
       prefix: ${{ steps.plan.outputs.prefix }}
+      image_made: ${{ steps.artifact.outputs.image_made }}
+      image_made_at: ${{ steps.artifact.outputs.image_made_at }}
     steps:
       # Nothing below prints a value it refuses: an input is data, also in a log.
       - name: Check the inputs
@@ -202,6 +225,20 @@ jobs:
           sudo chown "$(id -u):$(id -g)" "${RUNNER_TEMP}/eoa-app.tar"
           ls -l "${RUNNER_TEMP}/eoa-app.tar"
 
+      # The time from which the artifact's retention is counted, as seconds and as a UTC
+      # time to print, from one call of `date`. It is noted before the upload, so the age a
+      # later job computes is never less than the artifact's own, and no job passes its
+      # check of the age on an artifact that has gone. A re-run of a failed job reads these
+      # outputs of the first attempt of `build`, which is not run again.
+      - name: Note when the image artifact is made
+        id: artifact
+        run: |
+          set -euo pipefail
+          read -r image_made image_made_at <<< "$(date -u '+%s %Y-%m-%dT%H:%M:%SZ')"
+          echo "the image artifact is made at ${image_made_at}"
+          echo "image_made=${image_made}" >> "${GITHUB_OUTPUT}"
+          echo "image_made_at=${image_made_at}" >> "${GITHUB_OUTPUT}"
+
       # The archive's layers are compressed already; it is of use to this run's jobs only.
       - name: Upload the image
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -210,8 +247,21 @@ jobs:
           path: ${{ runner.temp }}/eoa-app.tar
           if-no-files-found: error
           compression-level: 0
-          retention-days: 1
+          retention-days: ${{ env.IMAGE_RETENTION_DAYS }}
 
+  # The bound of a shard job, which its steps share (ticket 4c.4, #163): the slowest job, a
+  # quarter more, rounded up to a quarter of an hour. The slowest job is that of the amd64
+  # class with the largest shards of experiments/matrix.yaml, the 216 runs of a shard of
+  # `full`, in minutes:
+  #   30.4  before the first run, the slowest seen of each step: set up and buildah 2.1, the
+  #         image download 25.6 (run 51354658844), the image load 2.7; the slowest job seen
+  #         took 26 min 57 s to its first run, and run 51751922004 took 20 min 24 s
+  #   36    the runs at 10 s a run as the mean over the shard; 3.44 s was measured there
+  #         without a fix, and no run with a fix was measured on that class
+  #    1    the copy out of the container and the upload
+  # 67.4 minutes, 84.3 with the quarter: 90. At the times measured the job ends at about 34
+  # minutes, and at about 12 on the arm64 class. docker/tests/test_workflow.py holds the rule
+  # for every matrix of the file, so a shard count that breaks it fails there first.
   shard:
     needs: build
     strategy:
@@ -219,13 +269,43 @@ jobs:
       matrix:
         shard: ${{ fromJSON(needs.build.outputs.shard_list) }}
     runs-on: ${{ fromJSON(vars[inputs.class == 'amd64' && 'AMD64_RUNS_ON' || 'CI_RUNS_ON']) }}
-    timeout-minutes: 45
+    timeout-minutes: 90
     env:
       SHARD: ${{ matrix.shard }}
       SHARDS: ${{ needs.build.outputs.shards }}
       EOA_IMAGE_ID: ${{ needs.build.outputs.image_id }}
       EOA_RUN_PREFIX: ${{ needs.build.outputs.prefix }}
     steps:
+      # The image artifact is kept IMAGE_RETENTION_DAYS, and a re-run of a failed shard does
+      # not run `build` again: later than that the download finds no artifact, and says no
+      # more (#98). So the job first compares the artifact's age, from the time `build` noted
+      # before its upload, with the retention, and fails with the expiry: when the image was
+      # made, how long it is kept, and that all jobs are to be re-run, which builds it again.
+      # The three values are checked for their form first, and none that is refused is
+      # printed. An age below zero (this runner's clock is behind the one that noted the
+      # time) is less than any retention and says nothing of the expiry: the job fails
+      # with that age, in seconds, and both times. The `cells` job runs the same script.
+      - name: Check that the image artifact has not expired
+        env:
+          IMAGE_MADE: ${{ needs.build.outputs.image_made }}
+          IMAGE_MADE_AT: ${{ needs.build.outputs.image_made_at }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${IMAGE_MADE}" =~ ^[1-9][0-9]{9}$ || ! "${IMAGE_MADE_AT}" =~ ^[0-9]{4}(-[0-9]{2}){2}T[0-9]{2}(:[0-9]{2}){2}Z$ || ! "${IMAGE_RETENTION_DAYS}" =~ ^[1-9][0-9]?$ ]]; then
+            echo "::error::the build job gave no time at which the image artifact was made, or the workflow no number of days it is kept: whether it has expired cannot be told"
+            exit 1
+          fi
+          age="$(( $(date -u +%s) - IMAGE_MADE ))"
+          if (( age < 0 )); then
+            echo "::error::the age of the image artifact of this run is negative, ${age} seconds: the build job made it at ${IMAGE_MADE_AT}, which is later than the clock of this job's runner, $(date -u +%Y-%m-%dT%H:%M:%SZ). The clocks of the two runners differ, so whether the artifact is still kept cannot be told: set the clocks, then re-run all jobs of the run"
+            exit 1
+          fi
+          if (( age >= IMAGE_RETENTION_DAYS * 86400 )); then
+            echo "::error::the image artifact of this run has expired: the build job made it at ${IMAGE_MADE_AT}, it is kept ${IMAGE_RETENTION_DAYS} day(s), and this job starts $(( age / 3600 )) hours after. A re-run of this job alone finds no image: re-run all jobs of the run, so that the build job makes the image again"
+            exit 1
+          fi
+          echo "the image artifact, made at ${IMAGE_MADE_AT} and kept ${IMAGE_RETENTION_DAYS} day(s), is $(( age / 3600 )) hours old"
+
       - name: Install buildah
         run: |
           set -euo pipefail
@@ -277,18 +357,26 @@ jobs:
       #      and its SHA-256 is computed there, on that file;
       #   2. its bytes still leave on the standard output of `buildah run ... cat`, into a
       #      file on the runner: what proves them is that this file's SHA-256 is the one
-      #      computed in the container. A difference fails the step with both digests,
-      #      before anything is extracted; the step never tries a copy twice. The digest
+      #      computed in the container. A file that arrives with another SHA-256 is a short
+      #      copy, and is not used. The file in the container is intact when that happens
+      #      (eoa CI run 51725093959, where no byte of the run list arrived; #154), so it
+      #      is read again, COPY_READS reads in all, each printed with both digests and the
+      #      bytes that arrived. A copy that is whole after a short one is used, with a
+      #      warning annotation and a line in the job's summary that name the file and the
+      #      reads; when every read is short the step fails with both digests, before
+      #      anything is extracted. Nothing else is tried twice. The digest
       #      leaves on standard output too: it must be 64 hexadecimal digits, which a cut
-      #      or empty line is not, before a byte is copied (`checked_out`, the one function
-      #      through which a file leaves a working container, here and in eoa CI);
+      #      or empty line is not, before a byte is copied, and it is asked for once: a
+      #      digest that cannot be read fails the step at once (`checked_out`, the one
+      #      function through which a file leaves a working container, here and in eoa CI);
       #   3. the run directories that hold a verdict.json must be the runs the shard was to
       #      make, which `python -m eoa.harness list` prints in the image, and the shard's
       #      aggregate must be there. The list is written to a file in the container and
       #      leaves it as the archive does: cut at the end of a line it would be a shorter
       #      list of whole run ids, which names fewer missing runs than there are.
       # It is copied and uploaded whatever the shard's outcome. A run directory without a
-      # verdict.json is a run the shard did not finish, no result: it is copied as it is,
+      # verdict.json, or with an empty one, is a run the shard did not finish, no result
+      # (it counts as a run without a verdict.json below): it is copied as it is,
       # and the `cells` job then publishes no cells.csv. After a shard that failed, missing
       # runs or a missing aggregate are what the shard left out, not the copy: the step
       # passes with a warning that names them. So the step fails on an incomplete copy, of
@@ -312,23 +400,34 @@ jobs:
             sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- "$@"
           }
           checked_out() {
-            local inside outside size
+            local inside outside size attempt
+            local -r COPY_READS=3
             inside="$(in_container sha256sum "$1")"
             inside="${inside%% *}"
             if [[ ! "${inside}" =~ ^[0-9a-f]{64}$ ]]; then
               echo "::error::incomplete copy: sha256sum in the container printed no SHA-256 of $1: no byte of it is copied"
               exit 1
             fi
-            in_container cat "$1" > "$2"
-            outside="$(sha256sum "$2")"
-            outside="${outside%% *}"
-            size="$(( $(wc -c < "$2") ))"
-            echo "$1 in the container: sha256 ${inside}"
-            echo "${2##*/} on the runner: sha256 ${outside}, ${size} bytes"
-            if [[ "${outside}" != "${inside}" ]]; then
-              echo "::error::incomplete copy: $1 is sha256 ${inside} in the container and sha256 ${outside} on the runner, where ${size} bytes arrived: it is not used"
-              exit 1
-            fi
+            for (( attempt = 1; attempt <= COPY_READS; attempt++ )); do
+              in_container cat "$1" > "$2"
+              outside="$(sha256sum "$2")"
+              outside="${outside%% *}"
+              size="$(( $(wc -c < "$2") ))"
+              echo "$1 in the container: sha256 ${inside}"
+              echo "${2##*/} on the runner, read ${attempt} of ${COPY_READS}: sha256 ${outside}, ${size} bytes"
+              if [[ "${outside}" == "${inside}" ]]; then
+                if (( attempt > 1 )); then
+                  echo "::warning::short copy of $1 out of the container: read again, whole at read ${attempt} of ${COPY_READS}"
+                  echo "- **Warning**: short copy of \`$1\` out of the container: read again, whole at read ${attempt} of ${COPY_READS}" >> "${GITHUB_STEP_SUMMARY}"
+                fi
+                return 0
+              fi
+              if (( attempt < COPY_READS )); then
+                echo "short copy of $1 at read ${attempt} of ${COPY_READS}: it is read again"
+              fi
+            done
+            echo "::error::incomplete copy: $1 is sha256 ${inside} in the container and sha256 ${outside} on the runner, where ${size} bytes arrived: it is not used"
+            exit 1
           }
           archive="${RUNS_DIR%/*}/runs.tar"
           listed="${RUNS_DIR%/*}/runs.txt"
@@ -344,16 +443,20 @@ jobs:
           in_container sh -c 'file="$1"; shift; exec "$@" > "${file}"' to-file "${listed}" python -m eoa.harness list "${MATRIX}" --shard "${SHARD}/${SHARDS}" --prefix "${EOA_RUN_PREFIX}"
           checked_out "${listed}" "${work}/listed.txt"
           sort "${work}/listed.txt" > "${work}/expected.txt"
+          # A made run holds a verdict.json that is not empty (#98): a harness killed
+          # between creating the file and writing it leaves an empty one, no result.
           for verdict in "${DEST}"/*/verdict.json; do
-            run="${verdict%/verdict.json}"
-            echo "${run##*/}"
+            if [[ -s "${verdict}" ]]; then
+              run="${verdict%/verdict.json}"
+              echo "${run##*/}"
+            fi
           done | sort > "${work}/made.txt"
           missing="$(comm -23 "${work}/expected.txt" "${work}/made.txt" | paste -s -d ' ' -)"
           unexpected="$(comm -13 "${work}/expected.txt" "${work}/made.txt" | paste -s -d ' ' -)"
           aggregate="${EOA_RUN_PREFIX}-cells-${SHARD}of${SHARDS}.csv"
-          found="$(( $(wc -l < "${work}/made.txt") )) of $(( $(wc -l < "${work}/expected.txt") )) runs of ${shard} hold a verdict.json"
+          found="$(( $(wc -l < "${work}/made.txt") )) of $(( $(wc -l < "${work}/expected.txt") )) runs of ${shard} hold a verdict.json that is not empty"
           if [[ -n "${unexpected}" ]]; then
-            echo "::error::the run directories with a verdict.json are not the runs of ${shard}: missing: ${missing:-none}; unexpected: ${unexpected}"
+            echo "::error::the run directories with a verdict.json that is not empty are not the runs of ${shard}: missing: ${missing:-none}; unexpected: ${unexpected}"
             exit 1
           fi
           left_out="missing: ${missing:-none}; the aggregate ${aggregate}: "
@@ -382,12 +485,17 @@ jobs:
   # Also after a failed shard: a shard that ends with 1 made and wrote all its runs, and
   # the cells.csv over them is what shows the failed run in its cell. The run stays red,
   # and after a shard that stopped midway the checks below publish nothing.
+  # Its bound follows the shard job's rule (ticket 4c.4, #163): the 30.4 minutes of the
+  # slowest download and load of the image seen on the amd64 class, and 2 for the run
+  # directories of the largest matrix (30 s were measured for 15 runs; 2,160 were not
+  # measured), 32.4 minutes, 40.5 with the quarter: 45. The slowest `cells` job seen took
+  # 21.6 minutes (run 51354658844).
   cells:
-    name: ${{ (github.event_name == 'workflow_dispatch' || github.event.label.name == 'matrix') && 'cells.csv' || 'cells.csv (no matrix label)' }}
+    name: ${{ github.event.label.name != 'matrix' && github.event.label.name && 'no matrix label' || 'cells.csv' }}
     needs: [build, shard]
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ${{ fromJSON(vars[inputs.class == 'amd64' && 'AMD64_RUNS_ON' || 'CI_RUNS_ON']) }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       RUNS: ${{ needs.build.outputs.runs }}
       CELLS: ${{ needs.build.outputs.cells }}
@@ -395,6 +503,29 @@ jobs:
       EOA_IMAGE_ID: ${{ needs.build.outputs.image_id }}
       EOA_RUN_PREFIX: ${{ needs.build.outputs.prefix }}
     steps:
+      # As in the shard job, whose script this is: a re-run of this job alone, later than
+      # the retention of the image artifact, fails here with the expiry.
+      - name: Check that the image artifact has not expired
+        env:
+          IMAGE_MADE: ${{ needs.build.outputs.image_made }}
+          IMAGE_MADE_AT: ${{ needs.build.outputs.image_made_at }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${IMAGE_MADE}" =~ ^[1-9][0-9]{9}$ || ! "${IMAGE_MADE_AT}" =~ ^[0-9]{4}(-[0-9]{2}){2}T[0-9]{2}(:[0-9]{2}){2}Z$ || ! "${IMAGE_RETENTION_DAYS}" =~ ^[1-9][0-9]?$ ]]; then
+            echo "::error::the build job gave no time at which the image artifact was made, or the workflow no number of days it is kept: whether it has expired cannot be told"
+            exit 1
+          fi
+          age="$(( $(date -u +%s) - IMAGE_MADE ))"
+          if (( age < 0 )); then
+            echo "::error::the age of the image artifact of this run is negative, ${age} seconds: the build job made it at ${IMAGE_MADE_AT}, which is later than the clock of this job's runner, $(date -u +%Y-%m-%dT%H:%M:%SZ). The clocks of the two runners differ, so whether the artifact is still kept cannot be told: set the clocks, then re-run all jobs of the run"
+            exit 1
+          fi
+          if (( age >= IMAGE_RETENTION_DAYS * 86400 )); then
+            echo "::error::the image artifact of this run has expired: the build job made it at ${IMAGE_MADE_AT}, it is kept ${IMAGE_RETENTION_DAYS} day(s), and this job starts $(( age / 3600 )) hours after. A re-run of this job alone finds no image: re-run all jobs of the run, so that the build job makes the image again"
+            exit 1
+          fi
+          echo "the image artifact, made at ${IMAGE_MADE_AT} and kept ${IMAGE_RETENTION_DAYS} day(s), is $(( age / 3600 )) hours old"
+
       - name: Install buildah
         run: |
           set -euo pipefail
@@ -469,16 +600,65 @@ jobs:
 
       # The run directories must be the runs the matrix defines, each once and no other:
       # `list` prints the run ids of the whole matrix under this execution's prefix.
-      # A list that standard output cut short cannot pass: cut at the end of a line it has
-      # fewer lines than the run count the build job read, and cut inside a line it holds
-      # a line that is no run directory, which `diff` shows.
+      # The list leaves the working container as every other file does (#98; `checked_out`
+      # is the function of the shard job's copy step): written to a file in the container,
+      # whose SHA-256 is computed there, and used only when the file that arrives on the
+      # runner has the same SHA-256. A list cut short, at the end of a line or inside one,
+      # is read again, COPY_READS reads in all (#154), and when every read is short it
+      # fails the step with both digests, before it is compared with anything.
+      # The run directories are those the step before put side by side, hidden ones too.
+      # Each must then hold a verdict.json that is not empty (#98): a run directory
+      # without one, or with an empty one, which a harness killed between opening the file
+      # and writing it leaves, is no result. `aggregate` ends with 2 on such a directory
+      # too; this step does not depend on that, and names each of them.
       - name: Check that the run directories are the runs of the matrix
         run: |
           set -euo pipefail
           export LC_ALL=C
-          sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- python -m eoa.harness list "${MATRIX}" --prefix "${EOA_RUN_PREFIX}" | sort > "${RUNNER_TEMP}/expected.txt"
-          find "${RUNNER_TEMP}/runs" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort > "${RUNNER_TEMP}/made.txt"
-          expected="$(wc -l < "${RUNNER_TEMP}/expected.txt")"
+          shopt -s nullglob dotglob
+          in_container() {
+            sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- "$@"
+          }
+          checked_out() {
+            local inside outside size attempt
+            local -r COPY_READS=3
+            inside="$(in_container sha256sum "$1")"
+            inside="${inside%% *}"
+            if [[ ! "${inside}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::incomplete copy: sha256sum in the container printed no SHA-256 of $1: no byte of it is copied"
+              exit 1
+            fi
+            for (( attempt = 1; attempt <= COPY_READS; attempt++ )); do
+              in_container cat "$1" > "$2"
+              outside="$(sha256sum "$2")"
+              outside="${outside%% *}"
+              size="$(( $(wc -c < "$2") ))"
+              echo "$1 in the container: sha256 ${inside}"
+              echo "${2##*/} on the runner, read ${attempt} of ${COPY_READS}: sha256 ${outside}, ${size} bytes"
+              if [[ "${outside}" == "${inside}" ]]; then
+                if (( attempt > 1 )); then
+                  echo "::warning::short copy of $1 out of the container: read again, whole at read ${attempt} of ${COPY_READS}"
+                  echo "- **Warning**: short copy of \`$1\` out of the container: read again, whole at read ${attempt} of ${COPY_READS}" >> "${GITHUB_STEP_SUMMARY}"
+                fi
+                return 0
+              fi
+              if (( attempt < COPY_READS )); then
+                echo "short copy of $1 at read ${attempt} of ${COPY_READS}: it is read again"
+              fi
+            done
+            echo "::error::incomplete copy: $1 is sha256 ${inside} in the container and sha256 ${outside} on the runner, where ${size} bytes arrived: it is not used"
+            exit 1
+          }
+          listed=/tmp/eoa-runs.txt
+          mkdir -p "${RUNNER_TEMP}/copy"
+          in_container sh -c 'file="$1"; shift; exec "$@" > "${file}"' to-file "${listed}" python -m eoa.harness list "${MATRIX}" --prefix "${EOA_RUN_PREFIX}"
+          checked_out "${listed}" "${RUNNER_TEMP}/copy/listed.txt"
+          sort "${RUNNER_TEMP}/copy/listed.txt" > "${RUNNER_TEMP}/expected.txt"
+          for run in "${RUNNER_TEMP}/runs"/*/; do
+            run="${run%/}"
+            echo "${run##*/}"
+          done | sort > "${RUNNER_TEMP}/made.txt"
+          expected="$(( $(wc -l < "${RUNNER_TEMP}/expected.txt") ))"
           if [[ "${expected}" -ne "${TOTAL_RUNS}" ]]; then
             echo "::error::the matrix lists ${expected} runs, the build job read ${TOTAL_RUNS}"
             exit 1
@@ -487,7 +667,14 @@ jobs:
             echo "::error::the run directories of the shards are not the runs of the matrix: no cells.csv"
             exit 1
           fi
-          echo "${expected} run directories, the runs of the matrix ${MATRIX}"
+          without="$(while read -r run; do
+            [[ -s "${RUNNER_TEMP}/runs/${run}/verdict.json" ]] || echo "${run}"
+          done < "${RUNNER_TEMP}/made.txt" | paste -s -d ' ' -)"
+          if [[ -n "${without}" ]]; then
+            echo "::error::run directories of the matrix hold no verdict.json, or an empty one, and are no result: ${without}: no cells.csv"
+            exit 1
+          fi
+          echo "${expected} run directories, the runs of the matrix ${MATRIX}, each with its verdict.json"
 
       # `aggregate` reads the directories under the runs directory and no file beside them,
       # so the shards' own aggregates take no part; it ends with 2 on a run directory
@@ -497,8 +684,9 @@ jobs:
       # its SHA-256 is computed in the container, on the file `aggregate` wrote, and the
       # file that arrives on the runner must have the same SHA-256. Only then is it moved
       # to where the upload step reads it: a cells.csv cut after a whole row, or after the
-      # fifth field of its last row, which the rows check below would pass, fails the step
-      # with both digests and leaves nothing to upload.
+      # fifth field of its last row, which the rows check below would pass, is read again,
+      # COPY_READS reads in all (#154); when every read is short it fails the step with
+      # both digests and leaves nothing to upload.
       - name: Aggregate the runs of all shards
         run: |
           set -euo pipefail
@@ -506,23 +694,34 @@ jobs:
             sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- "$@"
           }
           checked_out() {
-            local inside outside size
+            local inside outside size attempt
+            local -r COPY_READS=3
             inside="$(in_container sha256sum "$1")"
             inside="${inside%% *}"
             if [[ ! "${inside}" =~ ^[0-9a-f]{64}$ ]]; then
               echo "::error::incomplete copy: sha256sum in the container printed no SHA-256 of $1: no byte of it is copied"
               exit 1
             fi
-            in_container cat "$1" > "$2"
-            outside="$(sha256sum "$2")"
-            outside="${outside%% *}"
-            size="$(( $(wc -c < "$2") ))"
-            echo "$1 in the container: sha256 ${inside}"
-            echo "${2##*/} on the runner: sha256 ${outside}, ${size} bytes"
-            if [[ "${outside}" != "${inside}" ]]; then
-              echo "::error::incomplete copy: $1 is sha256 ${inside} in the container and sha256 ${outside} on the runner, where ${size} bytes arrived: it is not used"
-              exit 1
-            fi
+            for (( attempt = 1; attempt <= COPY_READS; attempt++ )); do
+              in_container cat "$1" > "$2"
+              outside="$(sha256sum "$2")"
+              outside="${outside%% *}"
+              size="$(( $(wc -c < "$2") ))"
+              echo "$1 in the container: sha256 ${inside}"
+              echo "${2##*/} on the runner, read ${attempt} of ${COPY_READS}: sha256 ${outside}, ${size} bytes"
+              if [[ "${outside}" == "${inside}" ]]; then
+                if (( attempt > 1 )); then
+                  echo "::warning::short copy of $1 out of the container: read again, whole at read ${attempt} of ${COPY_READS}"
+                  echo "- **Warning**: short copy of \`$1\` out of the container: read again, whole at read ${attempt} of ${COPY_READS}" >> "${GITHUB_STEP_SUMMARY}"
+                fi
+                return 0
+              fi
+              if (( attempt < COPY_READS )); then
+                echo "short copy of $1 at read ${attempt} of ${COPY_READS}: it is read again"
+              fi
+            done
+            echo "::error::incomplete copy: $1 is sha256 ${inside} in the container and sha256 ${outside} on the runner, where ${size} bytes arrived: it is not used"
+            exit 1
           }
           sudo buildah copy --storage-driver vfs --chown 10001:10001 "${container}" "${RUNNER_TEMP}/runs" /tmp/eoa-cells/runs
           sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001 "${container}" -- python -m eoa.checker aggregate /tmp/eoa-cells/runs /tmp/cells.csv

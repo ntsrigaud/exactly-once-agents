@@ -13,9 +13,10 @@ import sys
 import psycopg
 
 
-def main():
+def main() -> int:
     with psycopg.connect(connect_timeout=5) as connection:
-        server, user = connection.execute("SELECT version(), current_user").fetchone()
+        # A SELECT without FROM returns exactly one row.
+        server, user = connection.execute("SELECT version(), current_user").fetchall()[0]
         # Read while the connection is open: a closed one has no parameters.
         server_version = connection.info.parameter_status("server_version")
     print(

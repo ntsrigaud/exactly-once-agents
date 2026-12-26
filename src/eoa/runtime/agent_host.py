@@ -2,8 +2,9 @@
 
 `python -m eoa.runtime.agent_host` serves the HTTP API of `eoa.runtime.client` on
 `EOA_AGENT_HOST_HOST` (default 127.0.0.1) and `EOA_AGENT_HOST_PORT` (default `PORT`). It first
-creates the checkpointer's tables in the Postgres database `EOA_PG_DSN` names, once, so the
-workers never race to create them. Each run request runs in its own thread: the supervisor
+creates the checkpointer's tables and the intent table of the fix (ADR 0007) in the Postgres
+database `EOA_PG_DSN` names, once, so the workers never race to create them, and a second
+start changes nothing. Each run request runs in its own thread: the supervisor
 (`eoa.runtime.supervisor`) starts and restarts the run's workers as children of this process,
 and the reply goes out only once every one of them is reaped. At most `MAX_RUNS` runs (or
 `EOA_AGENT_HOST_RUNS`) run at once; a further request waits for a slot. A crash point kills only
@@ -12,7 +13,10 @@ its own worker: the agent host and the other runs go on.
 The agent host keeps its state under `EOA_AGENT_HOST_DIR` (default `/tmp/eoa-agent-host`): each
 run's `events.jsonl` in its run directory (`contract.run_dir`) and the workers' logs under
 `workers/`. It signals only its own children, from Python. On SIGTERM it kills and reaps the
-workers of the runs in flight before it exits, so none outlives it.
+workers of the runs in flight before it exits. None outlives it, unless a worker's start
+(its `Popen`) has not ended `supervisor.STOP_WAIT_S` plus `LATE_START_WAIT_S` (9 s) after the
+SIGTERM: the agent host then says so on standard error and exits, and that worker can outlive
+it. What stops it would have killed it 1 s later, with every worker still alive then orphaned.
 
 `python -m eoa.runtime.agent_host health` checks the agent host on this host (the Compose
 healthcheck); `python -m eoa.runtime.agent_host launch <command...>` runs a command beside it
@@ -43,6 +47,17 @@ MAX_RUNS = 4
 STATE_DIR = "/tmp/eoa-agent-host"
 SERVICE_HEALTH_TIMEOUT_S = 2.0
 HEALTH_TIMEOUT_S = 5.0
+# The second wait of a stop (ticket #137): how long `AgentHost.stop` waits, after a
+# `Workers.stop` that gave up its own wait (`supervisor.STOP_WAIT_S`), for the starts still in
+# flight to end, each by killing and reaping its own worker. What stops the agent host sends
+# SIGTERM, then SIGKILL `launch.STOP_TIMEOUT_S` (10 s) later, as does Compose
+# (`stop_grace_period` of the `agent-host` service): the two waits take at most 5 s + 4 s, and
+# `STOP_REST_S` is left for the rest of the stop, which is short: between the waits, a SIGKILL
+# and a reap per live worker, at most `MAX_RUNS`; after them one line, `server_close`, and the
+# interpreter's exit. A test holds the sum equal to the launcher's bound, and another holds
+# both against the Compose file, so none of the four changes alone.
+LATE_START_WAIT_S = 4.0
+STOP_REST_S = 1.0
 
 __all__ = ["PORT", "AgentHost", "main", "make_server"]
 
@@ -79,21 +94,50 @@ class AgentHost:
         max_runs: int = MAX_RUNS,
         max_restarts: int = supervisor.MAX_RESTARTS,
         timeout_s: float = supervisor.WORKER_TIMEOUT_S,
+        late_start_wait_s: float = LATE_START_WAIT_S,
+        holds_checkpoint: supervisor.HoldsCheckpoint | None = None,
     ) -> None:
         self.state_dir = state_dir
         self.env = dict(env)
         self.argv = argv
+        # What a run's thread holds at a restart, for the `resume` field of its events: the
+        # checkpointer of `env` unless a test gives its own (`supervisor.checkpoint_probe`).
+        self.holds_checkpoint = holds_checkpoint or supervisor.checkpoint_probe(self.env)
         self.services = services or (lambda: check_services(self.env))
         self.max_restarts = max_restarts
         self.timeout_s = timeout_s
+        self.late_start_wait_s = late_start_wait_s
         self._slots = threading.BoundedSemaphore(max_runs)
         self._lock = threading.Lock()
         self._started: set[str] = set()
         self._workers = supervisor.Workers()
 
     def stop(self) -> None:
-        """Kill and reap the workers of every run in flight; later runs start none (AC4)."""
+        """Kill and reap the workers of every run in flight; later runs start none (AC4).
+
+        Two waits, both bounded (ticket #137). `Workers.stop` waits at most
+        `supervisor.STOP_WAIT_S` for the starts in flight, then kills and reaps the live
+        workers. When it gave that wait up, a start that ends later kills and reaps its own
+        worker, on its request thread, a daemon thread that ends with the process: so this
+        stop then waits at most `late_start_wait_s` more for those starts to end, and its
+        caller exits only after that. With no start left, the usual case, the second wait
+        takes no time.
+
+        At the second bound it writes one line to standard error and returns. A worker of a
+        start it names can then outlive the agent host: its `Popen` has not returned, so there
+        is no pid to signal and no call to cancel, and the thread that would kill the worker
+        ends when the process does. Waiting longer would not help either: what stops the agent
+        host kills it `STOP_REST_S` later, and under Compose the worker dies with the
+        container.
+        """
         self._workers.stop()
+        left = self._workers.wait_for_late_starts(self.late_start_wait_s)
+        if left:
+            supervisor.report(
+                f"agent-host: stop gave up its second wait after {self.late_start_wait_s:g} s "
+                f"for the starts in flight; starts not ended: {left}; their workers can "
+                "outlive the agent host"
+            )
 
     def events_path(self, run_id: str) -> Path:
         return run_dir(self.state_dir, run_id) / "events.jsonl"
@@ -129,6 +173,7 @@ class AgentHost:
                 max_restarts=self.max_restarts,
                 timeout_s=self.timeout_s,
                 workers=self._workers,
+                holds_checkpoint=self.holds_checkpoint,
             )
         return _json(200, outcome.to_json())
 
@@ -190,9 +235,12 @@ def serve(env: Mapping[str, str], *, argv: supervisor.WorkerArgv = supervisor.wo
     if not dsn:
         raise SystemExit("agent-host: EOA_PG_DSN must name the checkpointer's Postgres database")
     # psycopg needs libpq: imported only to serve, so `health` and the unit tests run without it.
-    from eoa.runtime.postgres import setup
+    from eoa.runtime.postgres import ensure_intent_table, setup
 
     setup(dsn)
+    # The intent log of the fix (ADR 0007, Section 2), created the same way and in the same
+    # place: once, before any run is served, whatever the fix values of the runs to come.
+    ensure_intent_table(dsn)
     host = env.get("EOA_AGENT_HOST_HOST") or "127.0.0.1"
     state = Path(env.get("EOA_AGENT_HOST_DIR") or STATE_DIR)
     agent = AgentHost(
@@ -206,10 +254,15 @@ def serve(env: Mapping[str, str], *, argv: supervisor.WorkerArgv = supervisor.wo
     try:
         server.serve_forever()
     finally:
-        # The request threads are daemon threads: their workers die and are reaped here, not
-        # orphaned when this process exits.
-        agent.stop()
-        server.server_close()
+        # The request threads are daemon threads, which end with this process: their workers
+        # die and are reaped here, not orphaned when it exits. A worker whose start has not
+        # ended when the stop has spent both its waits is the exception, and the stop has
+        # said so on standard error (`AgentHost.stop`). The server is closed however the stop
+        # ends.
+        try:
+            agent.stop()
+        finally:
+            server.server_close()
 
 
 def health_check(url: str) -> int:

@@ -82,9 +82,9 @@ class AllowedFormsTest(ProjectPolicyTestCase):
     def test_compose_run(self):
         self.assert_allowed(f"{COMPOSE} run --rm runner pytest")
 
-    def test_compose_with_long_options_and_two_deploy_files(self):
+    def test_compose_with_long_options(self):
         self.assert_allowed("docker compose --project-name=eoa-it-s1 --file deploy/compose.yaml "
-                            "-f deploy/compose.dev.yaml up -d")
+                            "up -d")
 
     def test_compose_after_cd_and_with_a_quoted_project(self):
         self.assert_allowed(f"cd /tmp && docker compose -p 'eoa-mx-3' -f ./deploy/compose.yaml down")
@@ -236,6 +236,1103 @@ class StillDeniedTest(ProjectPolicyTestCase):
 
     def test_push_to_dev(self):
         self.assertEqual(self.decide("git push origin HEAD:dev"), "ask")
+
+
+class ComposeFileTest(ProjectPolicyTestCase):
+    """Ticket #89: a Compose command is exempt only when every `-f` or `--file` it names is
+    `deploy/compose.yaml`, the one Compose file this project keeps (ADR 0003, amended on
+    2026-12-24). The word is compared as written, with no normalisation and no look at the
+    disk: `deploy/compose.yaml` or `./deploy/compose.yaml`, and no other spelling. Every other
+    word leaves the command to the template's rule, which denies it, one test per form."""
+
+    REPOSITORY = POLICY_DIR.parents[1]
+
+    def test_the_file_as_written(self):
+        self.assert_allowed("docker compose -p eoa-probe -f deploy/compose.yaml up -d")
+
+    def test_the_file_with_a_leading_dot_slash(self):
+        self.assert_allowed("docker compose -p eoa-probe -f ./deploy/compose.yaml up -d")
+
+    def test_the_file_with_an_attached_long_option(self):
+        self.assert_allowed("docker compose -p eoa-probe --file=deploy/compose.yaml up -d")
+
+    def test_the_file_in_quotes(self):
+        self.assert_allowed("docker compose -p eoa-probe -f 'deploy/compose.yaml' up -d")
+
+    def test_the_file_named_twice(self):
+        self.assert_allowed("docker compose -p eoa-probe -f deploy/compose.yaml "
+                            "--file ./deploy/compose.yaml up -d")
+
+    def test_every_exempt_file_exists(self):
+        for name in sorted(self.project.COMPOSE_FILES):
+            with self.subTest(name=name):
+                self.assertTrue((self.REPOSITORY / name).is_file(), f"{name} is not a file")
+
+    def test_the_dropped_developer_override(self):
+        self.assert_denied("docker compose -p eoa-probe -f deploy/compose.dev.yaml up -d")
+
+    def test_the_dropped_developer_override_after_the_file(self):
+        self.assert_denied("docker compose --project-name=eoa-it-s1 --file deploy/compose.yaml "
+                           "-f deploy/compose.dev.yaml up -d")
+
+    def test_the_dropped_developer_override_with_an_attached_long_option(self):
+        self.assert_denied("docker compose -p eoa-probe --file=deploy/compose.dev.yaml up -d")
+
+    def test_an_override_file_under_deploy(self):
+        self.assert_denied("docker compose -p eoa-probe -f deploy/compose.yaml "
+                           "-f deploy/compose.override.yaml up -d")
+
+    def test_another_compose_file_under_deploy(self):
+        self.assert_denied("docker compose -p eoa-probe -f deploy/compose-link.yaml up -d")
+
+    def test_the_yml_spelling(self):
+        self.assert_denied("docker compose -p eoa-probe -f deploy/compose.yml up -d")
+
+    def test_another_letter_case(self):
+        self.assert_denied("docker compose -p eoa-probe -f deploy/Compose.yaml up -d")
+
+    def test_a_longer_name(self):
+        self.assert_denied("docker compose -p eoa-probe -f deploy/compose.yaml.bak up -d")
+
+    def test_an_absolute_path_to_the_file(self):
+        self.assert_denied(f"docker compose -p eoa-probe "
+                           f"-f {self.REPOSITORY / 'deploy' / 'compose.yaml'} up -d")
+
+    def test_a_parent_segment(self):
+        self.assert_denied("docker compose -p eoa-probe -f deploy/../deploy/compose.yaml up -d")
+
+    def test_a_dot_segment(self):
+        self.assert_denied("docker compose -p eoa-probe -f deploy/./compose.yaml up -d")
+
+    def test_a_doubled_dot_slash(self):
+        self.assert_denied("docker compose -p eoa-probe -f ././deploy/compose.yaml up -d")
+
+    def test_a_doubled_slash(self):
+        self.assert_denied("docker compose -p eoa-probe -f deploy//compose.yaml up -d")
+
+    def test_a_trailing_slash(self):
+        self.assert_denied("docker compose -p eoa-probe -f deploy/compose.yaml/ up -d")
+
+    def test_a_variable_in_the_path(self):
+        self.assert_denied('docker compose -p eoa-probe -f "$PWD/deploy/compose.yaml" up -d')
+
+    def test_a_shell_pattern(self):
+        self.assert_denied("docker compose -p eoa-probe -f deploy/compose*.yaml up -d")
+
+
+class ComposeFileOnStdinTest(ProjectPolicyTestCase):
+    """Ticket #138: a Compose command that names standard input as its file is denied,
+    whatever its verb, project name and option order (ADR 0003, amended on 2026-12-24). The
+    template's `compose-lifecycle` rule does not read a bare `-` among the options before the
+    verb (ntsrigaud/skills#1796), so each form of the two tables below is allowed with the
+    project rule `compose-file-on-stdin` taken out. `LIFECYCLE_FORMS` is where the template's
+    fix shows: when the installed template denies them all itself,
+    `test_the_template_still_allows_the_lifecycle_forms` fails and the project rule goes.
+    `OTHER_VERB_FORMS` is the project's own decision, which a fixed template still allows:
+    `test_the_other_verb_forms_are_denied_by_the_project_rule_alone` pins what removing the
+    rule gives back."""
+
+    RULE = "compose-file-on-stdin"
+    # Verbs the template's `compose-lifecycle` rule denies once it reads the options: the
+    # template allows each form today, and its fix denies each without this project's rule.
+    LIFECYCLE_FORMS = (
+        "docker compose -f - up -d",
+        "docker compose -p other -f - up -d",
+        "docker compose -p eoa-probe -f - up -d",
+        "docker-compose -f - down",
+        "docker compose --file - up",
+        "docker compose -f - -p other down",
+        "docker compose --profile gpu --env-file .env -p other -f - up -d",
+        "docker compose --project-name=other --file - up -d",
+        "docker compose --dry-run -f - up",
+        "docker compose -f '-' up -d",
+        "docker compose -p eoa-probe -f deploy/compose.yaml -f - up -d",
+        "docker compose -f - pause",
+    )
+    # Verbs the template allows with any file (`ps`, `logs`, `config`, `exec`,
+    # `run --no-deps`): its fix does not deny these, so their deny is this project's alone.
+    OTHER_VERB_FORMS = (
+        "docker compose -f - run --no-deps app sh",
+        "docker compose -f - exec app sh",
+        "docker compose -f - ps",
+        "docker compose -f - logs",
+        "docker compose -f - config",
+        "docker compose -p eoa-probe -f - config",
+    )
+
+    def reason(self, command):
+        return policy.evaluate(command, policy.load_config(), project=self.project).reason
+
+    def without_the_rule(self):
+        """The project policy with the stdin rule taken out, as the removal check reads it."""
+        import types
+        rules = [rule for rule in self.project.RULES if rule.id != self.RULE]
+        return types.SimpleNamespace(RULES=rules, exempt=self.project.exempt)
+
+    def test_the_project_has_the_rule(self):
+        self.assertIn(self.RULE, [rule.id for rule in self.project.RULES])
+
+    def test_the_template_still_allows_the_lifecycle_forms(self):
+        project = self.without_the_rule()
+        allowed = [command for command in self.LIFECYCLE_FORMS
+                   if policy.evaluate(command, policy.load_config(),
+                                      project=project).action == "allow"]
+        self.assertTrue(
+            allowed,
+            "The installed template denies every form of LIFECYCLE_FORMS without the project "
+            f"rule {self.RULE}: the template's fix (ntsrigaud/skills#1796) is installed. "
+            "Remove the rule and this class's tests of it by an amendment of ADR 0003 (the "
+            "passage of ticket #138, 'The rule is temporary'); the forms of OTHER_VERB_FORMS "
+            "are then allowed again, unless that amendment keeps their deny.")
+
+    def test_the_other_verb_forms_are_denied_by_the_project_rule_alone(self):
+        project = self.without_the_rule()
+        for command in self.OTHER_VERB_FORMS:
+            with self.subTest(command=command):
+                self.assertEqual(
+                    policy.evaluate(command, policy.load_config(), project=project).action,
+                    "allow",
+                    "The template denies this form itself now: its deny is no longer this "
+                    "project's own decision. Say so in ADR 0003 (the passage of ticket #138, "
+                    "'The rule is temporary') and take the form out of OTHER_VERB_FORMS.")
+                self.assert_denied(command)
+
+    def test_the_two_tables_share_no_form(self):
+        self.assertFalse(set(self.LIFECYCLE_FORMS) & set(self.OTHER_VERB_FORMS))
+
+    def test_short_option_and_up(self):
+        self.assert_denied("docker compose -f - up -d")
+
+    def test_another_project(self):
+        self.assert_denied("docker compose -p other -f - up -d")
+
+    def test_an_eoa_project(self):
+        self.assert_denied("docker compose -p eoa-probe -f - up -d")
+
+    def test_legacy_binary_and_down(self):
+        self.assert_denied("docker-compose -f - down")
+
+    def test_long_option(self):
+        self.assert_denied("docker compose --file - up")
+
+    def test_the_file_before_the_project(self):
+        self.assert_denied("docker compose -f - -p other down")
+
+    def test_among_profile_and_env_file(self):
+        self.assert_denied("docker compose --profile gpu --env-file .env -p other -f - up -d")
+
+    def test_after_an_attached_project_name(self):
+        self.assert_denied("docker compose --project-name=other --file - up -d")
+
+    def test_after_a_flag(self):
+        self.assert_denied("docker compose --dry-run -f - up")
+
+    def test_a_quoted_dash(self):
+        self.assert_denied("docker compose -f '-' up -d")
+
+    def test_after_a_quoted_project_name(self):
+        self.assert_denied("docker compose -p 'a b' -f - up -d")
+
+    def test_after_a_project_name_with_an_apostrophe(self):
+        self.assert_denied('docker compose -p "it\'s" -f - up -d')
+
+    def test_beside_the_project_file(self):
+        self.assert_denied("docker compose -p eoa-probe -f deploy/compose.yaml -f - up -d")
+
+    def test_a_short_option_cluster(self):
+        self.assert_denied("docker compose -vf - up")
+
+    def test_the_attached_forms_stay_denied(self):
+        self.assert_denied("docker compose -f- up -d")
+        self.assert_denied("docker compose --file=- up -d")
+        self.assert_denied("docker compose -f=- up -d")
+
+    def test_the_attached_forms_with_a_read_verb(self):
+        self.assert_denied("docker compose -f- config")
+        self.assert_denied("docker compose --file=- ps")
+        self.assert_denied("docker compose -p eoa-probe -f=- logs")
+        self.assert_denied("docker compose -f=- config")
+        self.assert_denied("docker compose -f=- ps")
+
+    def test_after_a_short_option_with_an_equals_sign(self):
+        # `-f=<value>` and `-p=<value>` take no next word, and the options go on after them.
+        self.assert_denied("docker compose -p=x -f=- down")
+        self.assert_denied("docker compose -p=x -f - down")
+        self.assert_denied("docker compose -f=- -p=x up -d")
+        self.assert_denied("docker compose -f=x.yml -f - up -d")
+        self.assert_denied("docker compose -p=eoa-it-1 -f=deploy/compose.yaml -f - up -d")
+        self.assert_denied("docker compose -p=eoa-it-1 -f=deploy/compose.yaml -f=- run --rm app")
+
+    def test_after_a_quoted_option_word(self):
+        self.assert_denied("docker compose --file='a b.yml' -f - up -d")
+        self.assert_denied("docker compose -f'a b.yml' -f - up -d")
+        self.assert_denied("docker compose -p'a b' -f - up -d")
+        self.assert_denied("docker compose --project-name=\"it's\" -f - up -d")
+
+    def test_after_a_double_dash(self):
+        self.assert_denied("docker compose -- -f - up -d")
+        self.assert_denied("docker compose -- - up -d")
+
+    def test_after_a_negative_number(self):
+        self.assert_denied("docker compose --parallel -1 -f - up -d")
+        self.assert_denied("docker compose -f - --parallel -1 up -d")
+        self.assert_denied("docker compose -1 - up -d")
+
+    # A word the rule must not take for the verb (PR #139, review of 0590acf). Compose's verb
+    # is found by cobra (`Command.Traverse`), which skips the word after `--`, after a long
+    # option without `=` it does not know as a flag, and after a two-character short option,
+    # and goes on looking. `y` is then a skipped word, the options go on, and the verb is
+    # further right: the rule reads on, as for any option with a value.
+
+    def test_a_word_after_a_double_dash_is_not_the_verb(self):
+        self.assert_denied("docker compose -p other -- y -p - down")
+        self.assert_denied("docker compose -- y -f - up -d")
+        self.assert_denied("docker compose -- y -- -f - down")
+
+    def test_a_word_after_a_dash_and_digits_is_not_the_verb(self):
+        self.assert_denied("docker compose --parallel -1 y -f - up -d")
+        self.assert_denied("docker compose -1 y -f - up -d")
+
+    def test_a_word_after_a_flag_is_not_the_verb(self):
+        # No flag is known to the rule: whether each is a flag of the installed Compose, and
+        # known to cobra when it looks for the verb, is not something the rule can check.
+        for flag in ("--all-resources", "--compatibility", "--dry-run", "--verbose",
+                     "--version", "--help", "--no-ansi", "-v", "-h"):
+            self.assert_denied(f"docker compose {flag} y -f - up -d")
+            self.assert_denied(f"docker compose -p other {flag} y -p - down")
+
+    def test_pause(self):
+        self.assert_denied("docker compose -f - pause")
+
+    def test_run_without_deps(self):
+        self.assert_denied("docker compose -f - run --no-deps app sh")
+
+    def test_exec(self):
+        self.assert_denied("docker compose -f - exec app sh")
+
+    def test_read_verb_ps(self):
+        self.assert_denied("docker compose -f - ps")
+
+    def test_read_verb_logs(self):
+        self.assert_denied("docker compose -f - logs")
+
+    def test_read_verb_config(self):
+        self.assert_denied("docker compose -f - config")
+
+    def test_read_verb_on_an_eoa_project(self):
+        self.assert_denied("docker compose -p eoa-probe -f - config")
+
+    def test_behind_a_pipe(self):
+        self.assert_denied("cat x.yml | docker compose -f - up -d")
+
+    def test_behind_a_pipe_with_a_project(self):
+        self.assert_denied("cat x.yml | docker compose -p other -f - down")
+
+    def test_with_a_here_document(self):
+        self.assert_denied("docker compose -f - up -d <<EOF\nservices: {}\nEOF")
+
+    def test_with_a_here_string(self):
+        self.assert_denied("docker compose -f - up -d <<< 'services: {}'")
+
+    def test_with_an_input_redirection(self):
+        self.assert_denied("docker compose -f - up -d < x.yml")
+
+    def test_through_sudo(self):
+        self.assert_denied("sudo docker compose -f - up -d")
+        self.assert_denied("sudo -E docker-compose -f - down")
+
+    def test_through_env(self):
+        self.assert_denied("env docker compose -f - up -d")
+        self.assert_denied("env X=1 docker compose -f - up -d")
+
+    def test_through_a_shell_string(self):
+        self.assert_denied("sh -c 'docker compose -f - up -d'")
+
+    def test_after_cd(self):
+        self.assert_denied("cd /tmp && docker compose -f - up -d")
+
+    def test_with_the_program_path_and_a_docker_global_option(self):
+        self.assert_denied("/usr/bin/docker compose -f - up -d")
+        self.assert_denied("docker --debug compose -f - up -d")
+
+    def test_a_bare_dash_as_another_option_value(self):
+        # The template's rule does not read these either: a bare `-` anywhere among the
+        # options before the verb hides the verb from it.
+        self.assert_denied("docker compose --project-directory - down")
+        self.assert_denied("docker compose --profile - up -d")
+        self.assert_denied("docker compose --env-file - up -d")
+        self.assert_denied("docker compose -p - down")
+        self.assert_denied("docker compose - up -d")
+
+    def test_the_reason_names_standard_input_and_the_adr(self):
+        for command in ("docker compose -f - up -d", "docker-compose --file - down",
+                        "docker compose -p eoa-probe -f - config"):
+            with self.subTest(command=command):
+                reason = self.reason(command)
+                self.assertIn("standard input", reason)
+                self.assertIn("ADR 0003", reason)
+
+    def test_the_rule_reads_no_dash_after_the_verb(self):
+        # The pattern alone, on segments as the policy writes them: the options before the
+        # verb end at the first word that is neither an option nor an option's value.
+        import re
+        pattern = re.compile(next(rule.pattern for rule in self.project.RULES
+                                  if rule.id == self.RULE))
+        for segment in ("docker compose exec -T postgres psql -f -",
+                        "docker compose -p other -f x.yml exec -T postgres psql -f -",
+                        "docker compose --file=x.yml -p other run --rm -T app -",
+                        "docker compose -pother -fx.yml run --rm -T app -",
+                        "docker compose -p 'a b' exec -T app cat -",
+                        "docker compose -p=other -f=x.yml run --rm -T app -",
+                        "docker compose -f=x.yml exec -T app -",
+                        "docker compose -p=other exec -T app -",
+                        "docker compose -f= exec -T app -",
+                        "docker compose '--file=a b.yml' exec -T app -",
+                        "docker compose '--project-name=it'\"'\"'s' exec -T app -",
+                        "docker compose '-fa b.yml' exec -T app -",
+                        "docker compose '-f=a b.yml' exec -T app -",
+                        "docker compose '-pa b' run --rm -T app -",
+                        "docker compose '-p'\"'\"'x' exec -T app -",
+                        "docker compose up -f -",
+                        "docker compose logs -f",
+                        "docker run --rm -i eoa-app -",
+                        "docker build -f - ."):
+            with self.subTest(segment=segment):
+                self.assertIsNone(pattern.search(segment))
+        for segment in ("docker compose -f - up", "docker-compose --file - down",
+                        "docker compose -f- ps", "docker compose --file=- ps",
+                        "docker compose -p other -f - exec -T postgres psql",
+                        "docker compose -p 'a b' -f - up",
+                        "docker compose -f=- up", "docker compose -p=x -f=- down",
+                        "docker compose -p=x -f - down",
+                        "docker compose '--file=a b.yml' -f - up",
+                        "docker compose '-pa b' -f - up",
+                        "docker compose -- -f - up", "docker compose -- - up",
+                        "docker compose --parallel -1 -f - up", "docker compose -1 - up",
+                        "docker compose --unknown value -f - up",
+                        "docker compose -- y -f - up", "docker compose -1 y -f - up",
+                        "docker compose --dry-run y -f - up", "docker compose -v y -f - up",
+                        # Never written by the policy, which leaves `-p` bare: a two-character
+                        # word is not an option with its value attached, even in quotes.
+                        "docker compose '-p' y -f - up",
+                        # The over-denied shapes of `ComposeDashNotAFileTest`.
+                        "docker compose --dry-run exec -T app -",
+                        "docker compose -- exec -T app -",
+                        "docker compose --parallel -1 exec -T app -"):
+            with self.subTest(segment=segment):
+                self.assertIsNotNone(pattern.search(segment))
+
+
+class ComposeDashNotAFileTest(ProjectPolicyTestCase):
+    """Ticket #138, AC2: a `-` that is not a value among the options before the verb keeps its
+    decision, one test per form: after the verb it belongs to the verb or to the command run
+    in the container. `COMPOSE_FILE=-` is left to the template's rules, which this pins."""
+
+    OWN = "docker compose -p eoa-it-1 -f deploy/compose.yaml"
+
+    def test_exec_with_a_file_option_of_the_container_command(self):
+        self.assert_allowed(f"{self.OWN} exec -T postgres psql -f -")
+
+    def test_exec_behind_a_pipe(self):
+        self.assert_allowed(f"cat dump.sql | {self.OWN} exec -T postgres psql -f -")
+
+    def test_exec_with_attached_long_options(self):
+        self.assert_allowed("docker compose --project-name=eoa-it-1 --file=deploy/compose.yaml "
+                            "exec -T postgres psql -f -")
+
+    def test_exec_after_a_profile(self):
+        self.assert_allowed("docker compose --profile gpu -p eoa-it-1 -f deploy/compose.yaml "
+                            "exec -T postgres psql -f -")
+
+    def test_exec_with_an_attached_short_project(self):
+        self.assert_allowed("docker compose -peoa-it-1 -f deploy/compose.yaml "
+                            "exec -T postgres psql -f -")
+
+    def test_exec_with_a_quoted_project(self):
+        self.assert_allowed("docker compose -p 'eoa-mx-3' -f ./deploy/compose.yaml "
+                            "exec -T runner cat -")
+
+    def test_exec_without_global_options(self):
+        self.assert_allowed("docker compose exec -T postgres psql -f -")
+
+    def test_logs_follow(self):
+        self.assert_allowed(f"{self.OWN} logs -f")
+        self.assert_allowed(f"{self.OWN} logs -f payments")
+        self.assert_allowed("docker compose logs -f")
+
+    def test_run_with_a_dash_argument(self):
+        self.assert_allowed(f"{self.OWN} run --rm -T app -")
+        self.assert_allowed(f"{self.OWN} run --rm --no-deps -T app -")
+
+    def test_run_with_a_dash_argument_and_attached_long_options(self):
+        self.assert_allowed("docker compose --project-name=eoa-it-1 --file=deploy/compose.yaml "
+                            "run --rm -T app -")
+
+    def test_run_without_deps_and_without_global_options(self):
+        self.assert_allowed("docker compose run --no-deps --rm -T app -")
+
+    # The verb right after an option word that holds its own value (PR #139, review of
+    # cc5d7bb): the rule must not read the verb as that option's value, or a `-` after the
+    # verb falls at an option position. Each form is allowed on `dev`.
+
+    def test_run_after_short_options_with_an_equals_sign(self):
+        self.assert_allowed("docker compose -p=eoa-it-1 -f=deploy/compose.yaml run --rm -T app -")
+        self.assert_allowed("docker compose -f=deploy/compose.yaml -p=eoa-it-1 run --rm -T app -")
+
+    def test_run_after_a_file_with_an_equals_sign(self):
+        self.assert_allowed("docker compose -p eoa-it-1 -f=deploy/compose.yaml run --rm -T app -")
+
+    def test_run_after_a_project_with_an_equals_sign(self):
+        self.assert_allowed("docker compose -f deploy/compose.yaml -p=eoa-it-1 run --rm -T app -")
+        self.assert_allowed("docker compose -p=eoa-it-1 -f deploy/compose.yaml run --rm -T app -")
+
+    def test_exec_after_short_options_with_an_equals_sign(self):
+        self.assert_allowed("docker compose -p=eoa-it-1 -f=deploy/compose.yaml "
+                            "exec -T postgres psql -f -")
+        self.assert_allowed("docker compose -p=eoa-it-1 -f=deploy/compose.yaml exec -T app -")
+        self.assert_allowed("docker compose -f=x.yml exec -T app -")
+        self.assert_allowed("docker compose -p=other -f=x.yml run --no-deps --rm -T app -")
+
+    def test_after_an_option_word_the_segment_writes_in_quotes(self):
+        # A value holding a space or a quote: the policy writes the whole word in quotes.
+        self.assert_allowed("docker compose --file='a b.yml' exec -T app -")
+        self.assert_allowed("docker compose --file='a b.yml' run --no-deps --rm -T app -")
+        self.assert_allowed("docker compose -f'a b.yml' exec -T app -")
+        self.assert_allowed("docker compose -f='a b.yml' exec -T app -")
+        self.assert_allowed("docker compose -p'a b' exec -T app -")
+        self.assert_allowed("docker compose --project-name=\"it's\" exec -T app -")
+        self.assert_allowed("docker compose --profile='a b' exec -T app -")
+
+    def test_after_an_option_word_the_command_writes_in_quotes(self):
+        # Quotes the word does not need are gone from the segment: the word is read bare.
+        self.assert_allowed("docker compose '--profile=gpu' exec -T app -")
+        self.assert_allowed("docker compose -p eoa-it-1 '--file=deploy/compose.yaml' "
+                            "run --rm -T app -")
+
+    def test_the_shapes_the_rule_still_denies_by_mistake(self):
+        # Known over-denies, each allowed on `dev` (ADR 0003, the passage of ticket #138, which
+        # lists these four spellings): the rule does not know whether the word before the verb
+        # takes the next word, so it reads the verb as a value, and the `-` after `-T app` at
+        # an option position. No command of the `Makefile`, the docs or the tests has these
+        # shapes. A test here changes with the rule.
+        # 1. An option without a value, a flag Compose documents or not.
+        self.assert_denied("docker compose --dry-run exec -T app -")
+        self.assert_denied("docker compose -v exec -T app -")
+        self.assert_denied("docker compose --frobnicate exec -T app -")
+        # 2. `--`.
+        self.assert_denied("docker compose -- exec -T app -")
+        self.assert_denied("docker compose -- run --no-deps --rm -T app -")
+        self.assert_denied("docker compose -p eoa-it-1 -f deploy/compose.yaml -- exec -T app -")
+        # 3. An option value that starts with `-`, a number or not.
+        self.assert_denied("docker compose --parallel -1 exec -T app -")
+        self.assert_denied("docker compose --parallel -1 run --no-deps --rm -T app -")
+        self.assert_denied("docker compose -p eoa-it-1 -f deploy/compose.yaml --parallel -1 "
+                           "exec -T app -")
+        self.assert_denied("docker compose --profile -x exec -T app -")
+        self.assert_denied("docker compose --env-file -odd.env exec -T app -")
+        # 4. A cluster of short options with a value attached.
+        self.assert_denied("docker compose -vf=x.yml exec -T app -")
+        self.assert_denied("docker compose -vfx.yml exec -T app -")
+
+    def test_the_same_shapes_without_a_dash_at_an_option_position(self):
+        self.assert_allowed("docker compose --dry-run exec -T app cat -")
+        self.assert_allowed("docker compose --frobnicate exec -T app cat -")
+        self.assert_allowed("docker compose -- exec -T app cat -")
+        self.assert_allowed("docker compose --parallel -1 exec -T postgres psql -f -")
+        self.assert_allowed("docker compose --profile -x exec -T postgres psql -f -")
+        self.assert_allowed("docker compose -vf=x.yml exec -T app cat -")
+
+    def test_docker_commands_that_read_standard_input(self):
+        self.assert_allowed("docker run --rm -i eoa-app -")
+        self.assert_allowed("docker build -t eoa-app:dev -f - .")
+        self.assert_allowed("docker exec -i eoa-dev-postgres-1 psql -f -")
+
+    def test_compose_file_variable_with_a_lifecycle_verb(self):
+        self.assert_denied("COMPOSE_FILE=- docker compose up -d")
+        self.assert_denied("COMPOSE_FILE=- docker compose -p eoa-probe up -d")
+
+    def test_compose_file_variable_with_a_read_verb(self):
+        self.assert_allowed("COMPOSE_FILE=- docker compose ps")
+
+    def test_the_standard_input_device_path_with_a_lifecycle_verb(self):
+        self.assert_denied("docker compose -f /dev/stdin up -d")
+        self.assert_denied("docker compose -p eoa-probe -f /dev/stdin up -d")
+
+    def test_the_standard_input_device_path_with_a_read_verb(self):
+        # As on `dev`: the template allows a read verb with any file, and the rule reads
+        # only the `-` spellings.
+        self.assert_allowed("docker compose -f /dev/stdin config")
+
+
+class ComposeQuotedOptionValueTest(ProjectPolicyTestCase):
+    """Ticket #141: a Compose lifecycle command is denied when a word among its options before
+    the verb holds a space as the shell reads it (single or double quotes, `$'...'`, a
+    backslash before the space), an option's value or an option and its value in one quoted
+    word, or is an option word the policy writes in quotes for any other reason (a character
+    outside `A-Za-z0-9_@%+=:,./-`: `(`, `$`, `'`, `;`, `&`, `*`, `~`, a backquote, a non-ASCII
+    letter), whatever the project name and the option order (ADR 0003, amended on 2026-12-24).
+    The template's `compose-lifecycle` rule reads an option word as a run of characters
+    without a space that starts with `-`, and a value as such a run right after an option
+    word (ntsrigaud/skills#1803), so each form of `LIFECYCLE_FORMS` is allowed with
+    the project rule `compose-quoted-option-value` taken out. When the installed template
+    denies them all itself, `test_the_template_still_allows_the_lifecycle_forms` fails and the
+    project rule goes. The rule names the template's verbs and no other, so it has no table
+    of other verbs: a read verb after such a word keeps its decision."""
+
+    RULE = "compose-quoted-option-value"
+    STDIN_RULE = "compose-file-on-stdin"
+    OWN = "docker compose -p eoa-it-1 -f deploy/compose.yaml"
+    VERBS = ("down", "stop", "restart", "build", "kill", "rm", "up", "create", "start", "pause",
+             "unpause", "scale", "watch")
+    # The nine commands of the ticket's Context list and the Lead's `eoa x`, then other
+    # spellings and orders. The template allows each form today, and its fix denies each
+    # without this project's rule.
+    LIFECYCLE_FORMS = (
+        "docker compose -p 'a b' down",
+        'docker compose -p "a b" down',
+        'docker compose -p "$X Y" down',
+        "docker compose -p $'a b' down",
+        "docker compose -p a\\ b down",
+        "docker-compose -p 'a b' stop",
+        "docker compose -f 'my file.yml' up -d",
+        "docker compose '--profile=a b' down",
+        "docker compose '-f -' up -d",
+        "docker compose -p 'eoa x' -f deploy/compose.yaml down",
+        "docker compose -f deploy/compose.yaml -p 'eoa x' down",
+        "docker compose -p eoa-it-1 -f deploy/compose.yaml --profile 'a b' up -d",
+        "docker compose --profile 'a b' -p eoa-it-1 -f deploy/compose.yaml down",
+        "docker compose -f x.yml -p 'a b' down",
+        "docker compose --profile gpu --env-file 'my env' -p other up -d",
+        "docker compose --project-name 'a b' down",
+        "docker compose --project-name='a b' down",
+        "docker compose -p'a b' down",
+        "docker compose -f'a b.yml' up -d",
+        "docker compose -f='a b.yml' up -d",
+        "docker compose --dry-run -p 'a b' down",
+        "docker compose -p 'a b' --dry-run down",
+        "docker compose -p '-a b' down",
+        "docker compose -p 'a  b c' down",
+        "docker compose -p $'a\\tb' down",
+        'docker compose -p "it\'s mine" down',
+        "docker compose -p 'a b' -p 'c d' down",
+        "docker compose -p 'a b' run app sh",
+        "docker compose -p 'a b' run --rm app",
+        "docker-compose --file 'my file.yml' -p other kill",
+        # The wider class (the ticket's `Widened` note, the review of PR #143): an option
+        # word the policy writes in quotes for another reason than a space. The six commands
+        # of the note first, then the other option names, characters, verbs and orders.
+        'docker compose --file="x(1)/compose.yaml" down',
+        'docker-compose --project-directory="x(1)" stop',
+        'docker compose -f="x(1).yml" up -d',
+        'docker compose --file="$HOME/other/compose.yaml" down',
+        'docker compose --project-name="it\'s" down',
+        "docker compose --file=café.yml down",
+        'docker-compose --file="x(1)/compose.yaml" down',
+        'docker-compose --file="$HOME/other/compose.yaml" rm -f',
+        'docker compose --env-file="x(1).env" restart',
+        'docker compose --profile="a;b" kill',
+        'docker compose -p="a&b" rm -f',
+        "docker compose --file='x*.yml' build",
+        "docker compose --file='~other/compose.yaml' create",
+        "docker compose '--file=x`y.yml' start",
+        "docker compose -pé pause",
+        'docker compose -f"x(1).yml" unpause',
+        'docker compose --project-directory="x#1" scale app=2',
+        "docker compose --file='x(1).yml' watch",
+        'docker compose --file="x(1).yml" run app sh',
+        'docker compose -p other --file="x(1).yml" down',
+        'docker compose -f x.yml --project-name="it\'s" stop',
+        'docker compose -p eoa-it-1 -f deploy/compose.yaml --profile="a(b)" up -d',
+        'docker compose --file="x(1).yml" --project-name="it\'s" down',
+        'docker compose --file="x(1).yml" -p other down',
+        'docker compose --file="x(1).yml" --dry-run down',
+        'docker compose --file="x(1).yml" -- down',
+        'docker compose --file="x(1).yml" --parallel -1 down',
+        # A quoted option word without `=`: the next word is its value or not, the rule
+        # reads on either way.
+        "docker compose '--ansi(1)' never up -d",
+        "docker compose '--ansi(1)' up -d",
+        "docker compose -p other '--ansi(1)' never stop",
+    )
+
+    def reason(self, command):
+        return policy.evaluate(command, policy.load_config(), project=self.project).reason
+
+    def without(self, *rule_ids):
+        """The project policy with the named rules taken out, as the removal check reads it."""
+        import types
+        rules = [rule for rule in self.project.RULES if rule.id not in rule_ids]
+        return types.SimpleNamespace(RULES=rules, exempt=self.project.exempt)
+
+    def pattern(self, rule_id):
+        import re
+        return re.compile(next(rule.pattern for rule in self.project.RULES
+                               if rule.id == rule_id))
+
+    def test_the_project_has_the_rule(self):
+        self.assertIn(self.RULE, [rule.id for rule in self.project.RULES])
+
+    def test_the_lifecycle_forms(self):
+        for command in self.LIFECYCLE_FORMS:
+            self.assert_denied(command)
+
+    def test_the_lifecycle_forms_are_denied_by_the_project_rule_alone(self):
+        project = self.without(self.RULE)
+        for command in self.LIFECYCLE_FORMS:
+            with self.subTest(command=command):
+                self.assertEqual(
+                    policy.evaluate(command, policy.load_config(), project=project).action,
+                    "allow")
+
+    def test_the_template_still_allows_the_lifecycle_forms(self):
+        project = self.without(self.RULE)
+        allowed = [command for command in self.LIFECYCLE_FORMS
+                   if policy.evaluate(command, policy.load_config(),
+                                      project=project).action == "allow"]
+        self.assertTrue(
+            allowed,
+            "The installed template denies every form of LIFECYCLE_FORMS without the project "
+            f"rule {self.RULE}, the words with a space and the option words in quotes for "
+            "another reason: the template's fix (ntsrigaud/skills#1803) is installed. "
+            "Remove the rule and this class's tests of it by an amendment of ADR 0003 (the "
+            "passage of ticket #141, 'The rule is temporary').")
+
+    def test_the_rule_names_the_verbs_of_the_template_rule(self):
+        template = next(rule.pattern for rule in policy.SHARED_RULES
+                        if rule.id == "compose-lifecycle")
+        self.assertEqual(self.project.COMPOSE_LIFECYCLE_VERBS, "|".join(self.VERBS))
+        self.assertIn(f"({self.project.COMPOSE_LIFECYCLE_VERBS}|{policy._RUN_WITHOUT_DEPS})"
+                      r"(\s|$)", template)
+
+    def test_every_verb_of_the_template_rule(self):
+        for verb in self.VERBS:
+            self.assert_denied(f"docker compose -p 'a b' {verb}")
+            self.assert_denied(f"docker-compose '--profile=a b' {verb} app")
+
+    def test_run_without_its_no_deps_option(self):
+        self.assert_denied("docker compose -p 'a b' run app sh")
+        self.assert_denied("docker compose -p 'a b' run --rm -T app sh")
+        # A `--no-deps` after the service is the argument of the command run in it.
+        self.assert_denied("docker compose -p 'a b' run app --no-deps")
+
+    def test_a_newline_or_a_tab_in_the_value(self):
+        self.assert_denied("docker compose -p 'a\nb' down")
+        self.assert_denied("docker compose -p 'a\tb' down")
+
+    def test_behind_a_pipe_a_cd_and_the_runners(self):
+        self.assert_denied("cat x.yml | docker compose -p 'a b' down")
+        self.assert_denied("cd /tmp && docker compose -p 'a b' down")
+        self.assert_denied("sudo docker compose -p 'a b' down")
+        self.assert_denied('sudo docker compose -p "$X Y" down')
+        self.assert_denied('env X=1 docker-compose -p "$X Y" stop')
+        self.assert_denied("sh -c 'docker compose -p \"a b\" down'")
+        self.assert_denied("/usr/bin/docker compose -p 'a b' down")
+        self.assert_denied("docker --debug compose -p 'a b' down")
+        self.assert_denied("EOA_TAG=x docker compose -p 'a b' down")
+
+    def test_the_reason_names_the_quoted_value_and_the_adr(self):
+        for command in ("docker compose -p 'a b' down", "docker-compose -p 'a b' stop",
+                        "docker compose '--profile=a b' down",
+                        "docker compose -p 'eoa x' -f deploy/compose.yaml down"):
+            with self.subTest(command=command):
+                reason = self.reason(command)
+                self.assertIn("quoted value", reason)
+                self.assertIn("ADR 0003", reason)
+
+    # The wider class: an option word in quotes for another reason than a space.
+
+    def test_the_six_commands_of_the_widened_note(self):
+        # Each is in `LIFECYCLE_FORMS` too, so the removal check reads it (AC5).
+        for command in ('docker compose --file="x(1)/compose.yaml" down',
+                        'docker-compose --project-directory="x(1)" stop',
+                        'docker compose -f="x(1).yml" up -d',
+                        'docker compose --file="$HOME/other/compose.yaml" down',
+                        'docker compose --project-name="it\'s" down',
+                        "docker compose --file=café.yml down"):
+            self.assertIn(command, self.LIFECYCLE_FORMS)
+            self.assert_denied(command)
+
+    def test_every_verb_after_a_quoted_option_word(self):
+        for verb in self.VERBS:
+            self.assert_denied(f'docker compose --file="x(1).yml" {verb}')
+            self.assert_denied(f'docker-compose -p other --project-name="it\'s" {verb} app')
+        self.assert_denied('docker compose --file="x(1).yml" run --rm -T app sh')
+        self.assert_denied('docker compose --file="x(1).yml" run app --no-deps')
+
+    def test_every_character_that_puts_the_option_word_in_quotes(self):
+        # Each word is written as `shlex.quote` writes it, so the shell expands nothing.
+        import shlex
+        not_denied = []
+        for value in ("x(1)", "a;b", "a&b", "a|b", "a<b", "a>b", "x*", "x?", "[x]", "{a,b}",
+                      "~other", "a#b", "a!b", "a^b", "it's", 'a"b', "a\\b", "a`b", "$HOME/x",
+                      "${X}", "café", "é"):
+            for option in ("--file=", "--project-name=", "--project-directory=", "--env-file=",
+                           "--profile=", "-f=", "-p=", "-f", "-p"):
+                word = shlex.quote(option + value)
+                self.assertTrue(word.startswith("'-"), word)
+                for command in (f"docker compose {word} down",
+                                f"docker-compose -p other {word} stop"):
+                    not_denied += [(command, agent) for agent in (None, "implementer")
+                                   if self.decide(command, agent) != "deny"]
+        self.assertEqual(not_denied, [])
+
+    def test_a_quoted_option_word_behind_a_pipe_a_cd_and_the_runners(self):
+        self.assert_denied('cat x.yml | docker compose --file="x(1).yml" down')
+        self.assert_denied('cd /tmp && docker compose --file="x(1).yml" down')
+        self.assert_denied('sudo docker compose --file="x(1).yml" down')
+        self.assert_denied('sudo docker compose --file="$HOME/other/compose.yaml" down')
+        self.assert_denied('env X=1 docker-compose --file="$HOME/other/compose.yaml" stop')
+        self.assert_denied("sh -c 'docker compose --file=\"x(1).yml\" down'")
+        self.assert_denied('/usr/bin/docker compose --file="x(1).yml" down')
+        self.assert_denied('docker --debug compose --file="x(1).yml" down')
+        self.assert_denied('EOA_TAG=x docker compose --file="x(1).yml" down')
+
+    def test_the_reason_names_the_quoted_option_word_and_the_adr(self):
+        for command in ('docker compose --file="x(1)/compose.yaml" down',
+                        'docker-compose --project-directory="x(1)" stop',
+                        "docker compose --file=café.yml down"):
+            with self.subTest(command=command):
+                reason = self.reason(command)
+                self.assertIn("quoted value", reason)
+                self.assertIn("in one quoted word", reason)
+                self.assertIn("ADR 0003", reason)
+
+    def test_the_reason_is_true_of_a_word_nobody_quoted(self):
+        # The second review of PR #143: the reason must hold for a word nobody quoted, for
+        # a quoted option word without a value, and for a space behind a backslash too. It
+        # names the two classes by what the word holds, and says what to write instead.
+        for command in ("docker compose --file=café.yml down",
+                        "docker compose -pé pause",
+                        "docker compose '--ansi(1)' up -d",
+                        "docker compose -p a\\ b down",
+                        "docker compose -p 'a b' down",
+                        'docker compose --file="x(1)/compose.yaml" down'):
+            with self.subTest(command=command):
+                reason = self.reason(command)
+                self.assertIn("a word that holds whitespace", reason)
+                self.assertIn("quoted value", reason)
+                self.assertIn("quoted or not", reason)
+                self.assertIn("cannot read such a word as written", reason)
+                self.assertIn("plain separate words", reason)
+                self.assertIn("ask the maintainer", reason)
+                self.assertIn("ADR 0003", reason)
+
+    def test_a_quoted_option_word_the_template_reads_as_a_value_stays_denied(self):
+        # After an option word without a value of its own, the template's rule reads the
+        # quoted option word as that option's value and reaches the verb: denied on `dev`,
+        # with or without the project rule, and still. So are the separated spellings, and
+        # a word whose quotes the policy drops.
+        project = self.without(self.RULE)
+        for command in ('docker compose --dry-run --file="x(1).yml" down',
+                        'docker compose -- --file="x(1).yml" down',
+                        'docker compose --parallel -1 --file="x(1).yml" down',
+                        'docker compose --profile=gpu --file="x(1).yml" down',
+                        'docker compose -f "x(1).yml" down',
+                        'docker compose -p "$X" down',
+                        'docker compose -p "x;y" down',
+                        'docker compose -p "a&b" down',
+                        "docker compose -p café down",
+                        'docker compose --file="x.yml" down',
+                        "docker compose '--file=x.yml' down"):
+            with self.subTest(command=command):
+                self.assertEqual(
+                    policy.evaluate(command, policy.load_config(), project=project).action,
+                    "deny")
+                self.assert_denied(command)
+
+    def test_an_unquoted_expansion_attached_to_an_option(self):
+        # `ask` on `dev`, never allowed. The word is an option word in quotes in the segment,
+        # so the rule denies it now.
+        project = self.without(self.RULE)
+        for command in ("docker compose -p$X down",
+                        "docker compose --file=$HOME/other/compose.yaml down"):
+            with self.subTest(command=command):
+                self.assertEqual(
+                    policy.evaluate(command, policy.load_config(), project=project).action,
+                    "ask")
+                self.assert_denied(command)
+
+    def test_an_expansion_where_compose_looks_for_the_command(self):
+        # Not this rule's: the word is no option word as written. The policy asks the
+        # maintainer, and denies it to a subagent, on `dev` and still; never allowed.
+        for command in ("docker compose $X down",
+                        'docker compose "$X" down',
+                        "docker compose -p x $OPTS down",
+                        'docker compose -p x "$OPTS" stop',
+                        "docker compose $(echo -p x) down",
+                        'docker compose "$X Y" down'):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide(command), "ask")
+                self.assertEqual(self.decide(command, "implementer"), "deny")
+
+    def test_a_read_verb_after_a_quoted_option_word_keeps_its_decision(self):
+        self.assert_allowed('docker compose --file="x(1).yml" ps')
+        self.assert_allowed('docker compose --file="x(1)/compose.yaml" logs -f')
+        self.assert_allowed('docker compose --project-name="it\'s" config')
+        self.assert_allowed('docker compose --project-name="it\'s" exec -T app -')
+        self.assert_allowed("docker compose --file=café.yml exec app sh")
+        self.assert_allowed('docker compose -f="x(1).yml" run --no-deps --rm app sh')
+        self.assert_allowed('docker compose --file="$HOME/other/compose.yaml" ps')
+        self.assert_allowed('docker compose --file="x(1).yml" exec app stop')
+        self.assert_allowed('docker compose -p other --file="x(1).yml" ps start')
+
+    def test_a_quoted_option_word_after_the_verb_keeps_its_decision(self):
+        self.assert_allowed(f'{self.OWN} run --rm --env="A=b(1)" runner pytest')
+        self.assert_allowed(f'{self.OWN} exec -T --user="u(1)" app sh')
+        self.assert_allowed(f'{self.OWN} up -d --scale="a(b)=2"')
+        self.assert_allowed('docker compose exec --env="A=$B" app stop')
+
+    def test_a_quoted_word_without_a_space_where_compose_looks_for_the_command(self):
+        # As the word with a space there: no option word, and no command of Compose.
+        self.assert_allowed("docker compose 'x(1)' down")
+        self.assert_allowed("docker compose -p x 'y(1)' down")
+        self.assert_allowed("docker compose -p x café stop")
+
+    # AC4: the rule of ticket #138 beside this one.
+
+    def test_the_two_rules_together_deny_a_command_with_both_shapes(self):
+        command = "docker compose -p 'a b' -f - up -d"
+        self.assert_denied(command)
+        for rule_id in (self.RULE, self.STDIN_RULE):
+            with self.subTest(rule=rule_id):
+                self.assertIsNotNone(self.pattern(rule_id).search(command))
+                self.assertEqual(
+                    policy.evaluate(command, policy.load_config(),
+                                    project=self.without(rule_id)).action, "deny")
+        self.assertEqual(
+            policy.evaluate(command, policy.load_config(),
+                            project=self.without(self.RULE, self.STDIN_RULE)).action, "allow")
+
+    def test_both_shapes_in_other_orders(self):
+        self.assert_denied("docker compose -f - -p 'a b' down")
+        self.assert_denied("docker compose '--profile=a b' --file - up")
+        self.assert_denied("docker-compose -p 'a b' -f- stop")
+
+    # AC2: what the project and the template decide already keeps its decision.
+
+    def test_a_quoted_value_without_a_space_stays_the_projects_own(self):
+        self.assert_allowed("docker compose -p 'eoa-x' -f deploy/compose.yaml down")
+        self.assert_allowed("docker compose -p eoa-x -f deploy/compose.yaml down")
+        self.assert_allowed("docker compose -p \"eoa-x\" -f 'deploy/compose.yaml' up -d")
+        self.assert_allowed("docker compose '--project-name=eoa-x' '--file=deploy/compose.yaml' "
+                            "stop")
+
+    def test_what_the_template_denies_already_stays_denied(self):
+        self.assert_denied("docker compose -p 'x' down")
+        self.assert_denied("docker compose 'down'")
+        self.assert_denied("docker compose do\\wn")
+        self.assert_denied('docker compose -p x "down"')
+        self.assert_denied("docker compose -p 'a$b' down")
+
+    # AC3: a read verb, and a quoted argument after the verb.
+
+    def test_a_read_verb_after_a_quoted_value_keeps_its_decision(self):
+        # Allowed on `dev`, and still: the template allows these verbs with any project and
+        # file, and `ComposeDashNotAFileTest` pins `--file='a b.yml' exec -T app -` allowed.
+        self.assert_allowed("docker compose -p 'a b' ps")
+        self.assert_allowed("docker compose -p 'a b' logs -f")
+        self.assert_allowed("docker compose -f 'my file.yml' config")
+        self.assert_allowed("docker compose '--profile=a b' exec app sh")
+        self.assert_allowed("docker compose -p 'a b' run --no-deps --rm app sh")
+        self.assert_allowed("docker compose --file='a b.yml' run --rm --no-deps -T app sh")
+
+    def test_a_lifecycle_word_after_a_read_verb_is_not_read(self):
+        self.assert_allowed("docker compose -p 'a b' exec app stop")
+        self.assert_allowed("docker compose -p 'a b' logs up")
+        self.assert_allowed("docker compose -p 'a b' ps start")
+        self.assert_allowed("docker compose -f 'my file.yml' -p other exec -T app rm -rf /tmp/x")
+
+    def test_a_quoted_argument_after_the_verb_stays_allowed(self):
+        self.assert_allowed("docker compose exec app sh -c 'echo hi'")
+        self.assert_allowed("docker compose -p eoa-x -f deploy/compose.yaml exec app sh -c "
+                            "'echo a b'")
+        self.assert_allowed(f"{self.OWN} exec -T postgres psql -c 'select 1'")
+        self.assert_allowed(f"{self.OWN} exec -T runner sh -c 'docker compose -v; echo down'")
+        self.assert_allowed(f"{self.OWN} run --rm -e 'A=b c' runner pytest")
+        self.assert_allowed(f"{self.OWN} run --rm runner sh -c 'echo a b'")
+        self.assert_allowed(f"{self.OWN} stop 'a b'")
+        self.assert_allowed(f"{self.OWN} up -d --wait 'my service'")
+        self.assert_allowed("docker compose run --no-deps --rm -e 'A=b c' app sh -c 'echo a b'")
+
+    def test_a_quoted_word_where_compose_looks_for_the_command(self):
+        # Allowed on `dev`, and still: after the program, after an option's value, or after an
+        # option word that holds its own value, the word is where Compose looks for its
+        # command, and `a b` is none (ADR 0003, the passage of ticket #138). The rule reads
+        # a word with a space only as an option word or an option's value.
+        self.assert_allowed("docker compose 'a b' down")
+        self.assert_allowed("docker compose -p x 'a b' down")
+        self.assert_allowed("docker compose -p=x 'a b' down")
+        self.assert_allowed("docker compose --profile=gpu 'a b' stop")
+
+    def test_the_shapes_the_rule_denies_by_mistake(self):
+        # Known over-denies, each allowed on `dev` (ADR 0003, the passage of ticket #141, which
+        # lists these commands in this order). The rule does not know whether an option word
+        # takes the next word, so it reads that word as a value and reads on. No command of
+        # the `Makefile`, the docs or the tests has these shapes. A test here changes with
+        # the rule.
+        over_denied = (
+            # 1. The word with a space after an option without a value: Compose looks for
+            #    its command there and finds none.
+            "docker compose --dry-run 'a b' down",
+            "docker compose --verbose 'a b' stop",
+            "docker compose -p other --frobnicate 'a b' up -d",
+            # 2. A read verb read as the value of the option word before it, after a quoted
+            #    value: a lifecycle verb's name at an option position after it is read as
+            #    the verb.
+            "docker compose -p 'a b' --dry-run ps start",
+            "docker compose -p 'a b' -- logs up",
+            "docker compose -p 'a b' --parallel -1 exec -T app stop",
+            "docker compose -f 'my file.yml' -vf=x.yml exec -T app rm",
+            # 3. The same, with the space in an option value of the read verb.
+            "docker compose --dry-run exec -T 'a b' stop",
+            "docker compose -- exec -e 'A=b c' build",
+            "docker compose --parallel -1 exec -u 'a b' down",
+            "docker compose --profile -x logs --since 'a b' start",
+            # 4. Shapes 2 and 3 with an option word in quotes for another reason than a
+            #    space.
+            'docker compose --file="x(1).yml" --dry-run ps start',
+            'docker compose --project-name="it\'s" -- logs up',
+            'docker compose --dry-run exec -e"A=b(1)" app stop',
+            'docker compose -- exec --user="u(1)" build',
+            # 5. Shape 2 with a word that is no read verb in its place.
+            'docker compose -p "a b" --dry-run foo down',
+            'docker compose --file="x(1).yml" --dry-run foo down',
+        )
+        project = self.without(self.RULE)
+        for command in over_denied:
+            self.assert_denied(command)
+            with self.subTest(command=command, project="without the rule"):
+                self.assertEqual(
+                    policy.evaluate(command, policy.load_config(), project=project).action,
+                    "allow")
+
+    def test_the_same_shapes_without_a_space_are_the_templates_own_denies(self):
+        # The template's rule reads the verb as a value the same way: shapes 2 and 3 above
+        # without the quoted word are denied on `dev`, with or without the project rule.
+        project = self.without(self.RULE)
+        for command in ("docker compose -p other --dry-run ps start",
+                        "docker compose --dry-run exec -T app stop",
+                        "docker compose -- exec -e A=b build"):
+            with self.subTest(command=command):
+                self.assertEqual(
+                    policy.evaluate(command, policy.load_config(), project=project).action,
+                    "deny")
+                self.assert_denied(command)
+
+    def test_the_same_shapes_without_a_lifecycle_word_at_an_option_position(self):
+        self.assert_allowed("docker compose --dry-run 'a b' ps")
+        self.assert_allowed("docker compose -p 'a b' --dry-run ps app")
+        self.assert_allowed("docker compose -p 'a b' -- logs --tail 5 app")
+        self.assert_allowed("docker compose -p 'a b' --parallel -1 exec -T app cat stop")
+        self.assert_allowed("docker compose --dry-run exec -T 'a b' cat")
+        self.assert_allowed("docker compose -- exec -e 'A=b c' app build")
+
+    def test_where_the_rule_reads(self):
+        # The pattern alone, on segments as the policy writes them (`shlex.quote`).
+        pattern = self.pattern(self.RULE)
+        for segment in ("docker compose -p 'a b' down",
+                        "docker-compose -p 'a b' stop",
+                        "docker compose -p '$X Y' down",
+                        "docker compose -f 'my file.yml' up -d",
+                        "docker compose '--profile=a b' down",
+                        "docker compose '-f -' up -d",
+                        "docker compose '-pa b' down",
+                        "docker compose -p 'it'\"'\"'s mine' down",
+                        "docker compose -p 'a\nb' down",
+                        "docker compose -p x -f 'a b' --profile y down",
+                        "docker compose -p 'a b' -f - up",
+                        "docker compose --profile '-a b' down",
+                        "docker compose -p 'a b' run app",
+                        "docker compose '--file=x(1)/compose.yaml' down",
+                        "docker-compose '--project-directory=x(1)' stop",
+                        "docker compose '-f=x(1).yml' up -d",
+                        "docker compose '--file=$HOME/other/compose.yaml' down",
+                        "docker compose '--project-name=it'\"'\"'s' down",
+                        "docker compose '--file=café.yml' down",
+                        "docker compose '-p$X' down",
+                        "docker compose -p x '--file=x(1).yml' down",
+                        "docker compose --dry-run '--file=x(1).yml' down",
+                        "docker compose '--file=x(1).yml' -p 'y(1)' down",
+                        "docker compose '--ansi(1)' never up",
+                        "docker compose '--ansi(1)' up",
+                        "docker compose '-v(1)' ps start",
+                        "docker compose '--file=x(1).yml' run app"):
+            with self.subTest(segment=segment):
+                self.assertIsNotNone(pattern.search(segment))
+        for segment in ("docker compose -p x down",
+                        "docker compose -p eoa-x -f deploy/compose.yaml down",
+                        "docker compose -p eoa-x -f deploy/compose.yaml stop 'a b'",
+                        "docker compose -p 'a$b' down",
+                        "docker compose -p 'it'\"'\"'s' down",
+                        "docker compose -p 'a$b' -f x.yml down 'c d'",
+                        "docker compose -p 'a b' ps",
+                        "docker compose -p 'a b' exec app down",
+                        "docker compose -p 'a b' run --no-deps app",
+                        "docker compose 'a b' down",
+                        "docker compose -p x 'a b' down",
+                        "docker compose -p=x 'a b' down",
+                        "docker compose up -d 'a b'",
+                        "docker compose -p 'a b' downtown",
+                        "docker compose '--file=x(1).yml' ps",
+                        "docker compose '--file=x(1).yml' exec app down",
+                        "docker compose '--project-name=it'\"'\"'s' exec -T app -",
+                        "docker compose '--file=x(1).yml' run --no-deps app",
+                        "docker compose '--file=x(1).yml' never down",
+                        "docker compose -p 'x(1)' down",
+                        "docker compose -p 'x(1)' --profile 'a$b' down",
+                        "docker compose 'x(1)' down",
+                        "docker compose -p x 'y(1)' down",
+                        "docker compose up -d '--scale=a(b)=2'",
+                        "docker compose -p eoa-x -f deploy/compose.yaml stop '--x(1)'",
+                        "docker compose '--file=x(1).yml' downtown",
+                        "docker run --rm '--env=A=b(1)' eoa-app down",
+                        "docker run --rm -e 'A=b c' eoa-app down",
+                        "docker stop 'a b'"):
+            with self.subTest(segment=segment):
+                self.assertIsNone(pattern.search(segment))
+
+
+class MakefileFormsTest(ProjectPolicyTestCase):
+    """Ticket #89: the Compose commands the `Makefile` writes (`make it`, `make it-up`,
+    `make it-down`, `make matrix`, `make cell`) stay allowed, one test per form: every one is
+    `$(COMPOSE)`, which names an `eoa-` project and `deploy/compose.yaml`."""
+
+    IT = "EOA_GIT_SHA=6b2aa2a EOA_TAG=6b2aa2a docker compose -p eoa-it-local -f deploy/compose.yaml"
+    MX = ("EOA_GIT_SHA=6b2aa2a EOA_TAG=6b2aa2a docker compose -p eoa-mx-local-1of4 "
+          "-f deploy/compose.yaml")
+
+    def test_the_makefile_writes_one_compose_form(self):
+        lines = (POLICY_DIR.parents[1] / "Makefile").read_text().splitlines()
+        self.assertEqual([line for line in lines if "docker compose" in line],
+                         ["COMPOSE = EOA_GIT_SHA=$(EOA_GIT_SHA) EOA_TAG=$(EOA_TAG) "
+                          "docker compose -p $(IT_PROJECT) -f deploy/compose.yaml"])
+
+    def test_it_up(self):
+        self.assert_allowed(f'EOA_IMAGE_ID="$image_id" {self.IT} up --detach --wait '
+                            "--wait-timeout 180")
+
+    def test_matrix_up(self):
+        self.assert_allowed(f'EOA_IMAGE_ID="$image_id" {self.MX} up --detach --wait '
+                            "--wait-timeout 180")
+
+    def test_it_down(self):
+        self.assert_allowed(f"{self.IT} down --volumes --remove-orphans")
+
+    def test_matrix_down(self):
+        self.assert_allowed(f"{self.MX} down --volumes --remove-orphans")
+
+    def test_same_image_listing(self):
+        self.assert_allowed(f"{self.IT} ps --all --quiet")
+
+    def test_it_exec(self):
+        self.assert_allowed(f"{self.IT} exec -T runner /app/docker/entrypoint.sh it")
+
+    def test_matrix_exec(self):
+        self.assert_allowed(f"{self.MX} exec -T runner /app/docker/entrypoint.sh matrix smoke "
+                            '--shard 1/4 --prefix "$prefix"')
+
+    def test_matrix_stage(self):
+        self.assert_allowed(f"{self.MX} exec -T runner tar -C /runs -cf - .")
 
 
 class HostMountTest(ProjectPolicyTestCase):
@@ -446,7 +1543,7 @@ class RelativeVolumeDeniedTest(ProjectPolicyTestCase):
     named volumes only, after review of PR #35, round 4, finding 1): a relative source
     resolves against the shell's working directory, which a `cd`, `pushd` or `env -C` before
     the command moves anywhere, and the policy cannot track it. One test per form; the bind
-    mounts the experiments need are declared in `deploy/compose*.yaml`."""
+    mounts the experiments need are declared in `deploy/compose.yaml`."""
 
     def test_docker_run_with_the_working_directory_slash(self):
         self.assert_denied(f"{RUN} -v ./:/x eoa-app")

@@ -13,13 +13,15 @@ It returns nothing when they agree. The intervals follow from the counts, and th
 between hosts by nature, so neither is compared. Every line it returns is a difference the
 report must explain.
 
-A file that is not such an aggregate raises `ValueError` naming it, so a damaged artifact is
-never reported as a difference between the architectures, nor as their agreement: an empty or
-damaged file (`eoa.checker.files`), a header that lacks a compared column or names a column
-twice, a row with a value too few or too many (a truncated file; the error gives its line and
-values), a cell listed twice, a count that is not a decimal integer as the aggregate writes
-one (`30`: no sign, no space, no leading zero), and a file without any cell. This module
-imports no psycopg.
+A file that is not such an aggregate raises `InputError` (a `ValueError`, `eoa.checker.files`)
+naming it, so a damaged artifact is never reported as a difference between the architectures,
+nor as their agreement: an empty or damaged file, a header that lacks a compared column or
+names a column twice, a row with a value too few or too many (a truncated file; the error gives
+its line and values), a cell off the axes of the contract (`AXES`: the aggregate writes the
+values of a `RunConfig` only, and two files that hold the same unknown cell would otherwise
+agree), a cell listed twice, a count that is not a decimal integer as the aggregate writes one
+(`30`: no sign, no space, no leading zero), and a file without any cell. This module imports no
+psycopg.
 """
 
 from __future__ import annotations
@@ -27,7 +29,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from eoa.checker.aggregate import CELL_COLUMNS, Cell, cell_label, cell_order
-from eoa.checker.files import decimal, read_table
+from eoa.checker.files import InputError, decimal, read_table
+from eoa.services.contract import DURABILITIES, FAULTS, FIXES, WORKLOADS
 
 COUNT_COLUMNS = (
     "runs",
@@ -37,6 +40,8 @@ COUNT_COLUMNS = (
     "belief_mismatch_runs",
     "duplicates",
 )
+# The values a cell takes in each of its columns: those of the contract, never a copy.
+AXES = dict(zip(CELL_COLUMNS, (WORKLOADS, DURABILITIES, FIXES, FAULTS), strict=True))
 
 
 def read_cells(path: Path) -> dict[Cell, tuple[int, ...]]:
@@ -44,19 +49,25 @@ def read_cells(path: Path) -> dict[Cell, tuple[int, ...]]:
     header, rows = read_table(path)
     absent = [name for name in (*CELL_COLUMNS, *COUNT_COLUMNS) if name not in header]
     if absent:
-        raise ValueError(f"{path} is not an aggregate: it lacks the column {', '.join(absent)}")
+        raise InputError(f"{path} is not an aggregate: it lacks the column {', '.join(absent)}")
     if not rows:
-        raise ValueError(f"{path} holds no cell: an aggregate has a row for each cell it covers")
+        raise InputError(f"{path} holds no cell: an aggregate has a row for each cell it covers")
     cells: dict[Cell, tuple[int, ...]] = {}
     for line, row in rows:
+        for name, axis in AXES.items():
+            if row[name] not in axis:
+                raise InputError(
+                    f"{path} line {line}: {name} {row[name]!r} is not one of {axis}, the values"
+                    " the contract gives it"
+                )
         cell: Cell = (row["workload"], row["durability"], row["fix"], row["fault"])
         if cell in cells:
-            raise ValueError(f"{path} lists the cell {cell_label(cell)} more than once")
+            raise InputError(f"{path} lists the cell {cell_label(cell)} more than once")
         counts: list[int] = []
         for name in COUNT_COLUMNS:
             count = decimal(row[name])
             if count is None:
-                raise ValueError(
+                raise InputError(
                     f"{path} line {line}, cell {cell_label(cell)}: {name} {row[name]!r} is not a"
                     " count as the aggregate writes one"
                 )

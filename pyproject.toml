@@ -1,6 +1,6 @@
 [project]
 name = "exactly-once-agents"
-version = "0.1.0"
+version = "0.2.0"
 description = "Exactly-once tool calls for LLM agent runtimes: a crash-fault harness and a fix"
 requires-python = "==3.12.*"
 dependencies = [
@@ -60,9 +60,10 @@ precision = 2
 show_missing = true
 skip_covered = true
 
-# The native tier (ticket 2.4): `docker/entrypoint.sh check` runs `ruff check src tests`, then
-# `ruff format --check src tests` (ticket 2b.1, ADR 0010), then `mypy` on the files below;
-# `make check` runs it inside eoa-app, the native CI jobs on the runner.
+# The native tier (ticket 2.4): `docker/entrypoint.sh check` runs `ruff check src tests docker`,
+# then `ruff format --check src tests docker` (ticket 2b.1, ADR 0010; the Python under docker/
+# since ticket 4a.4, #87), then `mypy` on the files below; `make check` runs it inside eoa-app,
+# the native CI jobs on the runner.
 [tool.ruff]
 target-version = "py312"
 line-length = 100
@@ -80,7 +81,9 @@ known-first-party = ["eoa"]
 
 [tool.mypy]
 python_version = "3.12"
-files = ["src/eoa"]
+# eoa and the two launcher helpers under docker/ (ticket 4a.4, #87). The tests stay out, tests/
+# and docker/tests/: ADR 0010's amendment of 2026-12-23 gives what was measured.
+files = ["src/eoa", "docker/hello.py", "docker/versions.py"]
 mypy_path = "src"
 # strict: untyped definitions and calls, missing type parameters, implicit Any returns, unused
 # ignores; a missing import or a module without types is an error (no ignore_missing_imports).
