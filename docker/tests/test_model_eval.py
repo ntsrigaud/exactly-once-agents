@@ -622,13 +622,18 @@ class TheRecording(unittest.TestCase):
 
 
 class TheRecordedRun(unittest.TestCase):
-    """`docs/app/recorded-run.md`: the script's form, filled from what the maintainer ran."""
+    """`docs/app/recorded-run.md`: the script's form, filled on the maintainer's machine."""
 
     def setUp(self):
         self.text = (ROOT / "docs" / "app" / "recorded-run.md").read_text(encoding="utf-8")
 
     def test_the_document_has_the_form_the_script_prints(self):
         self.assertEqual(record_run.render(record_run.read(self.text)), self.text)
+
+    def test_it_says_where_the_run_was_made_and_not_by_whom(self):
+        for text in (record_run.FORM, self.text):
+            self.assertIn("printed this page; it was run on the maintainer's machine (", text)
+            self.assertNotIn("the maintainer ran it", text)
 
     def test_the_form_names_every_value_that_is_not_recorded(self):
         empty = record_run.read(record_run.render(record_run.EMPTY))
@@ -641,8 +646,8 @@ class TheRecordedRun(unittest.TestCase):
         missing = record_run.missing(values)
         if missing:
             self.skipTest(
-                "docs/app/recorded-run.md is not filled: the maintainer has not made the recorded"
-                f" run (docs/testing.md, The Recorded Run). Still to be recorded: {missing}"
+                "docs/app/recorded-run.md is not filled: its run is not committed yet"
+                f" (docs/testing.md, The Recorded Run). Still to be recorded: {missing}"
             )
         self.assertEqual(record_run.problems(values), [])
 
