@@ -350,7 +350,10 @@ class TheMakeTargets(unittest.TestCase):
         bin_dir = Path(tmp.name) / "bin"
         bin_dir.mkdir()
         docker = bin_dir / "docker"
-        docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$STUB_LOG"\n', encoding="utf-8")
+        docker.write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$*" >> "$STUB_LOG"\n[ "$*" != "${STUB_FAIL:-}" ]\n',
+            encoding="utf-8",
+        )
         docker.chmod(0o755)
         kept = {key: value for key, value in os.environ.items() if not key.startswith("EOA_")}
         self.env = {
@@ -373,6 +376,15 @@ class TheMakeTargets(unittest.TestCase):
         calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
         return result, calls
 
+    def test_without_buildx_nothing_is_built_and_the_plugin_is_named(self):
+        self.env["STUB_FAIL"] = "buildx version"
+        result, calls = self.make("llm-image", COMPLETE)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls, ["buildx version"])
+        self.assertRegex(
+            result.stderr, r"(?m)^llm-image: .*BuildKit.*`docker buildx version` failed.*README\.md"
+        )
+
     def test_a_placeholder_stops_the_build_before_any_docker_command(self):
         result, calls = self.make("llm-image", {**COMPLETE, "MODEL_SHA256": pins.PLACEHOLDER})
         self.assertNotEqual(result.returncode, 0)
@@ -383,7 +395,8 @@ class TheMakeTargets(unittest.TestCase):
     def test_with_every_pin_it_builds_eoa_llm_from_docker_llm_alone(self):
         result, calls = self.make("llm-image", COMPLETE)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual(len(calls), 2, calls)
+        self.assertEqual(calls.pop(0), "buildx version")
         machine = os.uname().machine
         words = calls[0].split()
         self.assertEqual(words[0], "build")
