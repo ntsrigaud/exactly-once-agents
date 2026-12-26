@@ -1,7 +1,7 @@
 """What stands before every route (ADR 0012, Sections 3 and 6), as one ASGI middleware.
 
-`Guard` does four things for every HTTP request, whatever route it reaches, so a route added
-later (ticket 5.5) has them without a line of its own:
+`Guard` does five things for every HTTP request, whatever route it reaches, so every route has
+them without a line of its own. It lets no websocket through: the application has none.
 
 1. **The `Host` allowlist.** A request whose `Host` is not an entry of `EOA_APP_HOSTS` is
    refused with 400 `bad_host`. `GET /health` alone is exempt, by that method and that exact
@@ -10,9 +10,11 @@ later (ticket 5.5) has them without a line of its own:
    `forgery_check_failed`, before it reaches a route, unless its `Content-Type` is
    `application/json`, its `Origin`, when it has one, names the request's `Host`, and, when it
    carries a session cookie, its `X-EOA-CSRF` header is that session's forgery value.
-3. **The reply headers**: the content security policy, `nosniff`, `no-referrer`, and
+3. **The size of a body**: above `BODY_MAX` bytes a request is refused with 413 `too_large`, by
+   its `Content-Length` before any of it is read, or as soon as what was read is above it.
+4. **The reply headers**: the content security policy, `nosniff`, `no-referrer`, and
    `Cache-Control: no-store` on every `/api/` reply.
-4. **The one handler of an unhandled exception.** It logs the exception's class and the
+5. **The one handler of an unhandled exception.** It logs the exception's class and the
    route's name and nothing else, answers 500 `internal`, and does not raise it again, so
    neither the framework nor uvicorn prints a traceback, whose last line is the message.
 """
@@ -25,7 +27,7 @@ from collections.abc import Mapping
 from urllib.parse import urlsplit
 
 from starlette.datastructures import MutableHeaders
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -38,6 +40,9 @@ HEALTH_PATH = "/health"
 STATE_CHANGING = ("POST", "PUT", "PATCH", "DELETE")
 JSON_TYPE = "application/json"
 API_PREFIX = "/api/"
+# The largest body, in bytes. The largest request the page sends is a text of 500 characters,
+# 6000 bytes when each is written as two JSON escapes.
+BODY_MAX = 16384
 
 HEADERS: tuple[tuple[str, str], ...] = (
     (
@@ -102,6 +107,47 @@ def _route_name(scope: Scope) -> str:
     return str(getattr(endpoint, "__name__", "no route"))
 
 
+class _TooLargeError(Exception):
+    """A body went past `BODY_MAX` bytes while it was read."""
+
+
+def _length_refused(request: Request) -> bool:
+    """Whether the request names a body above the limit, or a length that is no number."""
+    for value in request.headers.getlist("content-length"):
+        # Ten digits hold any length worth reading: a longer number is above the limit.
+        if not (value.isascii() and value.isdigit() and len(value) <= 10):
+            return True
+        if int(value) > BODY_MAX:
+            return True
+    return False
+
+
+async def _whole_body(receive: Receive) -> Receive:
+    """Read the request's body, at most `BODY_MAX` bytes of it, and return the `receive` that
+    gives it to the application. The limit is thus applied before any route runs, whatever
+    length the request named, and no more than one message above it is ever held."""
+    body = bytearray()
+    more = True
+    while more:
+        message = await receive()
+        if message["type"] == "http.disconnect":
+            raise ClientDisconnect
+        body += message.get("body", b"")
+        if len(body) > BODY_MAX:
+            raise _TooLargeError
+        more = message.get("more_body", False)
+    given = False
+
+    async def replay() -> Message:
+        nonlocal given
+        if given:
+            return await receive()
+        given = True
+        return {"type": "http.request", "body": bytes(body), "more_body": False}
+
+    return replay
+
+
 class Guard:
     """The middleware of the module's docstring, around the application `app`."""
 
@@ -131,8 +177,13 @@ class Guard:
         return None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
+        if scope["type"] == "lifespan":
             await self.app(scope, receive, send)
+            return
+        if scope["type"] != "http":
+            # A websocket: the application has none, and a browser sends one without the checks
+            # of a fetch. Closed before it is accepted, it is answered as a refused handshake.
+            await send({"type": "websocket.close", "code": 1008})
             return
         request = Request(scope)
         started = False
@@ -150,6 +201,15 @@ class Guard:
 
         try:
             refused = self.refusal(request)
+            if refused is None and _length_refused(request):
+                refused = 413, "too_large"
+            if refused is None and request.method in STATE_CHANGING:
+                try:
+                    receive = await _whole_body(receive)
+                except _TooLargeError:
+                    refused = 413, "too_large"
+                except ClientDisconnect:
+                    return
             if refused is None:
                 await self.app(scope, receive, reply)
             else:
