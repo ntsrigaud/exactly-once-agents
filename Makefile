@@ -209,7 +209,7 @@ lock:
 # shell exports and before what Docker is configured with.
 image:
 	@$(call NEED_BUILDX,image: the image build needs,$(README_START),3)
-	DOCKER_BUILDKIT=1 docker build-f docker/Dockerfile -t eoa-app:$(EOA_TAG) .
+	DOCKER_BUILDKIT=1 docker build -f docker/Dockerfile -t eoa-app:$(EOA_TAG) .
 
 image-check: image
 	docker run --rm --read-only --tmpfs /tmp --cap-drop ALL eoa-app:$(EOA_TAG) versions
