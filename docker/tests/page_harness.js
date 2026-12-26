@@ -814,9 +814,14 @@ const SCENARIOS = {
 
   async a_lost_payment_given_up_is_said_beside_a_new_proposal_until_the_user_has_looked() {
     replies["GET /api/runs"] = NO_RUNS;
+    await withProposal();
+    assert.equal($("proposal-uncharged").hidden, false);
     await losesConfirmation();
+    assert.equal($("proposal").hidden, false);
+    assert.equal($("proposal-uncharged").hidden, true, "the page says that nothing was charged");
     const reads = asked("GET /api/runs").length;
     await asksForAnother();
+    assert.equal($("proposal-uncharged").hidden, false, "it is said of the new proposal alone");
     assert.ok(asked("GET /api/runs").length > reads, "the list was not read again");
     assert.match(warned(), /\$12\.50.*may have started/);
     assert.doesNotMatch(warned(), /this proposal again/, "the proposal there is another one");
