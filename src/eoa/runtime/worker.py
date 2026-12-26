@@ -46,15 +46,30 @@ from eoa.services.contract import FIXES, TOOLS, WORKER_CRASH_POINTS, RunConfig, 
 from eoa.services.ledger import Effect
 from eoa.workloads import w1
 
-# The run's input: what W1's scripted model charges and whom it emails.
+# The input of a run whose `RunConfig` carries none, which is every run of the matrix: what
+# W1's scripted model charges and whom it emails.
 AMOUNT_CENTS = 1250
 EMAIL = "customer@example.test"
 STREAM_MODES: list[StreamMode] = ["tasks", "checkpoints"]
 
 
+def run_input(config: RunConfig) -> tuple[int, str]:
+    """The amount in cents and the recipient of the run: its own input, or the two constants.
+
+    A `RunConfig` carries both fields or neither (ADR 0005, amended 2026-12-26), and the
+    supervisor gives every attempt of a run the same one. So every attempt builds the same
+    script and submits the same input, and a call sent again goes out under its key with the
+    arguments it had: a key does not hold them, and other arguments would be refused.
+    """
+    if config.amount_cents is None or config.recipient is None:
+        return AMOUNT_CENTS, EMAIL
+    return config.amount_cents, config.recipient
+
+
 def graph_input(config: RunConfig) -> w1.State:
     """The original input of the run's thread."""
-    return {"run_id": config.run_id, "amount_cents": AMOUNT_CENTS, "email": EMAIL}
+    amount_cents, recipient = run_input(config)
+    return {"run_id": config.run_id, "amount_cents": amount_cents, "email": recipient}
 
 
 def thread_config(run_id: str) -> RunnableConfig:
@@ -117,7 +132,8 @@ def run_attempt(
     points = CrashPoints(fault, config.occurrence, armed=attempt == 0, die=die)
     placement = Placement(points, config.durability)
     saver.placement = placement
-    model = ScriptedChatModel(script=w1.script(AMOUNT_CENTS, EMAIL), seed=config.seed)
+    # The one model of the worker, with or without an input: the scripted one (ADR 0006).
+    model = ScriptedChatModel(script=w1.script(*run_input(config)), seed=config.seed)
     graph = w1.build(model, tools, crashpoint=placement.node_hook).compile(checkpointer=saver)
     thread = thread_config(config.run_id)
     for stream_mode, payload in graph.stream(
@@ -297,7 +313,9 @@ def main(argv: Sequence[str]) -> int:
     """`python -m eoa.runtime.worker <run config JSON> <attempt>`: run the attempt to its end.
 
     It prints the final state's summary as one JSON line and exits 0; at its crash point it
-    dies by SIGKILL; any error exits non-zero. The supervisor restarts it either way.
+    dies by SIGKILL; any error exits non-zero. The supervisor restarts it either way. The
+    run config is the whole `RunConfig`, its input included when it has one; the summary
+    names neither the amount nor the recipient.
     """
     if len(argv) != 2:
         print("usage: python -m eoa.runtime.worker <run config JSON> <attempt>", file=sys.stderr)
