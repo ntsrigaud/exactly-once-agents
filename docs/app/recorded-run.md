@@ -2,7 +2,7 @@
 
 One request, typed in plain words, went through the whole application on the Compose stack twice: the real model read it, the rules of [ADR 0012](../adr/0012-application-accounts-consent-and-live-model.md) checked what it proposed, the proposal was confirmed, and the agent was crashed just after the card was charged. With the fix off the card is charged twice. With the fix on it is charged once.
 
-`experiments/model/record_run.py` made the recording and printed this page; the maintainer ran it ([docs/testing.md](../testing.md), The Recorded Run). A value that reads `TO_BE_RECORDED` has not been recorded, and nothing is claimed for it. The user, the payment and the address are made up: `example.org` is reserved for examples. No real card was charged and no email was sent.
+`experiments/model/record_run.py` made the recording and printed this page; it was run on the maintainer's machine ([docs/testing.md](../testing.md), The Recorded Run). A value that reads `TO_BE_RECORDED` has not been recorded, and nothing is claimed for it. The user, the payment and the address are made up: `example.org` is reserved for examples. No real card was charged and no email was sent.
 
 ## What Ran
 
