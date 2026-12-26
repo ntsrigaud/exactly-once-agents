@@ -108,7 +108,14 @@ def serve(env: Mapping[str, str]) -> None:
     logging.basicConfig(level=logging.INFO, format=LOG_FORMAT, stream=sys.stderr)
     # httpx logs each request's URL at INFO; a run's id is no secret, but nothing is needed.
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    app = application(found)
+    try:
+        app = application(found)
+    except Exception as error:
+        # A driver's exception is named by its class, never by its message (Section 6).
+        raise SystemExit(
+            f"app: the tables could not be prepared on Postgres ({type(error).__name__}):"
+            " check EOA_PG_DSN and PGPASSWORD, and Postgres's log"
+        ) from None
     logging.getLogger("eoa.app").info("serving on %s:%d", found.bind_host, found.bind_port)
     uvicorn.Server(config(app, found.bind_host, found.bind_port)).run()
 
