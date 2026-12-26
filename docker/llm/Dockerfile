@@ -74,13 +74,14 @@ LABEL org.opencontainers.image.title="eoa-llm" \
 # server starts as that user on a read-only root is the maintainer's first check of the image.
 USER 10001:10001
 EXPOSE 8080
-# `--jinja -c 4096 -t 4` and no GPU: as the spike ran it (ADR 0012, The pins). The other flags
-# are llama.cpp's as recalled, not read from the pinned build, which no agent could pull:
-# `--model`, `--host` and `--port`; `--no-slots`, recalled to turn off the route that shows a
-# slot's prompt; and `--cache-ram 0`, recalled to turn off a cache of past prompts in memory
-# (ADR 0012, Section 5). Neither is claimed to leave nothing behind: `make llm-retention`
-# reports what is served. The maintainer looks for each flag in the pinned server's `--help`
-# before the build (docs/testing.md, The Model Service); one the server does not know is
-# expected to stop it at its start. The model's path names the file of pins.env
+# `--jinja -c 4096 -t 4` and no GPU: as the spike ran it (ADR 0012, The pins). Every flag below
+# exists in the pinned build: read in llama.cpp's `common/arg.cpp` at commit 4d2408eae (#168,
+# comment of 2026-12-26). Two are there for ADR 0012, Section 5: `--no-slots`, against the route
+# that shows the slots, and `--cache-ram 0`, which disables the prompt cache in RAM (8192 MiB by
+# default). They do not turn everything off: `--cache-prompt` stays enabled by default, so a
+# slot may keep its last prompt in memory and reuse it. `make llm-retention` reports what the
+# server serves of a past request (docs/testing.md, The Model Service). The health route is
+# `GET /health` (`tools/server/server.cpp`), which the server image's own HEALTHCHECK asks on
+# port 8080, the port below. The model's path names the file of pins.env
 # (docker/tests/test_llm_image.py holds the two equal).
 CMD ["--model", "/models/qwen2.5-3b-instruct-q4_k_m.gguf", "--host", "0.0.0.0", "--port", "8080", "--jinja", "-c", "4096", "-t", "4", "--no-slots", "--cache-ram", "0"]
