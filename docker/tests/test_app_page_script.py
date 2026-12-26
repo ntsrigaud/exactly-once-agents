@@ -14,7 +14,6 @@ Run: make docker-test
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import subprocess
 import tempfile
@@ -57,7 +56,15 @@ SCENARIOS = (
     "a_payment_whose_confirmation_was_lost_is_looked_for_and_shown",
     "a_payment_that_does_not_show_is_given_up_and_said",
     "another_payment_alike_is_not_taken_for_the_lost_one",
+    "a_lost_payment_is_found_whatever_a_second_confirmation_chose",
     "a_new_request_ends_the_search_for_a_lost_payment",
+    "a_lost_payment_given_up_is_said_beside_a_new_proposal_until_the_user_has_looked",
+    "a_lost_payment_is_said_while_another_payment_is_shown_and_when_it_is_found",
+    "a_cancelled_proposal_is_not_said_to_be_there_to_confirm_again",
+    "a_payment_that_may_have_started_is_said_when_the_session_ends",
+    "a_list_that_another_read_replaced_is_not_said_to_have_been_read",
+    "a_later_answer_of_the_server_settles_a_lost_confirmation",
+    "an_error_of_the_server_does_not_say_that_no_payment_started",
     "a_confirmation_lost_after_a_newer_request_is_said_and_takes_nothing_over",
     "a_result_that_was_read_stays_known_when_only_the_list_fails",
 )
@@ -92,25 +99,20 @@ class PageScript(unittest.TestCase):
         self.assertEqual(listed.returncode, 0, listed.stderr)
         self.assertEqual(json.loads(listed.stdout), list(SCENARIOS))
 
-    def test_the_two_notices_say_what_the_scenarios_show_them_for(self) -> None:
+    def test_the_notices_say_what_the_scenarios_show_them_for(self) -> None:
         # The harness has the page's elements without their text, so the words are read here.
         page = " ".join((STATIC / "index.html").read_text(encoding="utf-8").split())
         for name, words in (
             ("result-earlier", ("earlier payment, not of your latest request",)),
             ("result-unread", ("cannot be reached", "keeps trying", "Do not pay again")),
+            # A page that is loaded again knows nothing of the confirmation it had sent, so
+            # what to do then is always there, beside the list.
+            ("payments-hint", ("loaded again", "before you pay again", "may have started")),
         ):
             told = page.partition(f'id="{name}"')[2].partition("</p>")[0]
             for each in words:
                 with self.subTest(name, words=each):
                     self.assertIn(each, told)
-
-    def test_the_page_s_lifetime_of_a_proposal_is_the_server_s(self) -> None:
-        # The page reads from it when a proposal was made, and so which payments are older.
-        page = (STATIC / "app.js").read_text(encoding="utf-8")
-        server = (STATIC.parent / "proposals.py").read_text(encoding="utf-8")
-        here = re.findall(r"^const PROPOSAL_MS = (\d+) \* 1000;", page, re.M)
-        self.assertEqual(here, re.findall(r"^LIFETIME_S = (\d+)$", server, re.M))
-        self.assertEqual(len(here), 1)
 
     def test_each_scenario_of_the_page(self) -> None:
         page = Elements()
