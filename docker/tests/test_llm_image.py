@@ -482,17 +482,15 @@ class TheGuide(unittest.TestCase):
 
     def test_the_steps_are_in_order_and_hold_only_what_needs_a_build(self):
         self.assertEqual(len(self.blocks), 5)
-        for block, wanted in zip(
-            self.blocks,
-            (
-                ("make llm-image", "make image"),
-                ("docker network create --internal", ":8080/health"),
-                ("/health", "make llm-eval", "docker stats --no-stream"),
-                ("make llm-retention", "docker logs eoa-llm-check", "grep -c"),
-                ("experiments/model/results/",),
-            ),
-        ):
-            places = [block.find(each) for each in wanted]
+        expected = (
+            ("make llm-image", "make image"),
+            ("docker network create --internal", ":8080/health"),
+            ("/health", "make llm-eval", "docker stats --no-stream"),
+            ("make llm-retention", "docker logs eoa-llm-check", "grep -c"),
+            ("experiments/model/results/",),
+        )
+        for number, wanted in enumerate(expected):
+            places = [self.blocks[number].find(each) for each in wanted]
             with self.subTest(wanted=wanted):
                 self.assertNotIn(-1, places)
                 self.assertEqual(places, sorted(places))
