@@ -26,6 +26,15 @@ NOT_ENDED = ("started", "interrupted")
 ENDED = ("run_complete", "run_failed")
 STATES = (*NOT_ENDED, *ENDED)
 
+# How many runs of all users may be not ended at once: the agent host runs 4 (`EOA_AGENT_HOST_RUNS`,
+# which the application's stack does not set). A confirmation above it is refused.
+MAX_NOT_ENDED = 4
+
+# Why a confirmation is refused (`ConfirmRefusedError`), each also the code the route answers.
+NOT_FOUND = "not_found"
+NOT_CONFIRMABLE = "not_confirmable"
+BUSY = "busy"
+
 # The eight tables of the services, the intent log and the checkpointer, each with the column
 # that names the run: what the deletion of an account removes for every run of the user.
 RUN_TABLES: tuple[tuple[str, str], ...] = (
@@ -53,6 +62,32 @@ class Session:
     user_id: int
     username: str
     expires_at: datetime
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """What the user is shown and may confirm: read back from the row that was written."""
+
+    proposal_id: str
+    amount_cents: int
+    recipient: str
+    expires_at: datetime
+
+
+@dataclass(frozen=True)
+class Confirmed:
+    """What a confirmed proposal holds, and so what its one run is given."""
+
+    amount_cents: int
+    recipient: str
+
+
+class ConfirmRefusedError(Exception):
+    """A confirmation that changed nothing: `code` is `not_found`, `not_confirmable` or `busy`."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
 
 
 @dataclass(frozen=True)
@@ -87,6 +122,10 @@ class Store(Protocol):
         """Create the four tables when they do not exist."""
         ...
 
+    def ready(self) -> bool:
+        """Whether the store answers."""
+        ...
+
     def register(self, username: str, password_hash: str, consent_version: str) -> bool:
         """Write the account with its consent; `False`, and nothing written, when the
         username is taken. It never raises for a taken username."""
@@ -96,8 +135,9 @@ class Store(Protocol):
 
     def account_of(self, user_id: int) -> Account | None: ...
 
-    def open_session(self, user_id: int, token_hash: str, lifetime_s: float) -> datetime:
-        """Delete the expired sessions, write this one, and return when it expires."""
+    def open_session(self, user_id: int, token_hash: str, lifetime_s: float) -> datetime | None:
+        """Delete the expired sessions, write this one, and return when it expires; `None`, and
+        nothing written, when the account was deleted meanwhile."""
         ...
 
     def session(self, token_hash: str) -> Session | None:
@@ -105,6 +145,41 @@ class Store(Protocol):
         ...
 
     def close_session(self, token_hash: str) -> None: ...
+
+    def propose(
+        self,
+        user_id: int,
+        proposal_id: str,
+        amount_cents: int,
+        recipient: str,
+        lifetime_s: float,
+    ) -> Proposal | None:
+        """Delete the user's expired proposals that no run was started from, write this one as
+        `proposed`, and return it as the row holds it; `None`, and nothing written, when the
+        account was deleted meanwhile."""
+        ...
+
+    def confirm(
+        self, user_id: int, proposal_id: str, run_id: str, fix: str, fault: str
+    ) -> Confirmed:
+        """Mark the user's proposal `confirmed` and write its run as `started`, in one step
+        that no other confirmation and no deletion can interleave with, and return what the
+        proposal holds.
+
+        A `ConfirmRefusedError`, and nothing written, when the proposal is unknown or another
+        user's (`not_found`), is not `proposed` any more or has expired (`not_confirmable`), or
+        when `MAX_NOT_ENDED` runs of all users are not ended (`busy`).
+        """
+        ...
+
+    def interrupt(self, run_id: str) -> bool:
+        """Mark a run `interrupted` when it is `started`; `True` when this call wrote it."""
+        ...
+
+    def interrupt_started(self) -> int:
+        """Mark every run that is `started` `interrupted`, as the application starts: the wait
+        for its answer ended with the process before. How many it wrote."""
+        ...
 
     def runs(self, user_id: int) -> list[Run]:
         """The user's runs, oldest first, and no other user's."""
@@ -115,7 +190,9 @@ class Store(Protocol):
         ...
 
     def ledger(self, run_id: str) -> list[Entry]:
-        """The run's ledger entries, payments first, each service's oldest first."""
+        """The run's ledger entries, payments first, each service's oldest first.
+
+        It takes no user: its caller has read the run with its user first (`run`)."""
         ...
 
     def not_ended(self, user_id: int | None = None) -> list[str]:
@@ -127,7 +204,8 @@ class Store(Protocol):
         """Write the run's end, `run_complete` or `run_failed`, with the time it is recorded.
 
         Only a run that is not ended is written, so of two writers the second changes
-        nothing; `True` when this call wrote it.
+        nothing; `True` when this call wrote it. It takes no user: its callers hold the id of a
+        run they started themselves, one `not_ended` named, or one read with its user.
         """
         ...
 
@@ -149,6 +227,15 @@ class _User:
     consented_at: datetime
 
 
+@dataclass(frozen=True)
+class _Proposal:
+    user_id: int
+    amount_cents: int
+    recipient: str
+    state: str
+    expires_at: datetime
+
+
 def _now() -> datetime:
     return datetime.now(UTC)
 
@@ -157,13 +244,14 @@ class MemoryStore:
     """A store held in memory, for the unit tests.
 
     `clock` is its time, which a test moves. The rows are public, so a test reads what was
-    stored and seeds what ticket 5.5's routes will write: `add_run`, `add_entry`, `add_row`.
+    stored and seeds what other parts write: `add_run`, `add_entry`, `add_row`.
     """
 
     def __init__(self, clock: Callable[[], datetime] = _now) -> None:
         self.clock = clock
         self.users: dict[int, _User] = {}
         self.sessions: dict[str, tuple[int, datetime]] = {}
+        self.proposals: dict[str, _Proposal] = {}
         self.run_rows: dict[str, tuple[int, Run]] = {}
         self.entries: list[tuple[str, Entry]] = []
         # The eight tables of `RUN_TABLES`: each row as the run it belongs to and its text.
@@ -173,6 +261,9 @@ class MemoryStore:
 
     def ensure(self) -> None:
         return None
+
+    def ready(self) -> bool:
+        return True
 
     def register(self, username: str, password_hash: str, consent_version: str) -> bool:
         with self._lock:
@@ -196,8 +287,10 @@ class MemoryStore:
             user = self.users.get(user_id)
             return None if user is None else Account(user.user_id, user.password_hash)
 
-    def open_session(self, user_id: int, token_hash: str, lifetime_s: float) -> datetime:
+    def open_session(self, user_id: int, token_hash: str, lifetime_s: float) -> datetime | None:
         with self._lock:
+            if user_id not in self.users:
+                return None
             now = self.clock()
             self.sessions = {
                 key: (owner, expires)
@@ -218,6 +311,68 @@ class MemoryStore:
     def close_session(self, token_hash: str) -> None:
         with self._lock:
             self.sessions.pop(token_hash, None)
+
+    def propose(
+        self,
+        user_id: int,
+        proposal_id: str,
+        amount_cents: int,
+        recipient: str,
+        lifetime_s: float,
+    ) -> Proposal | None:
+        with self._lock:
+            if user_id not in self.users:
+                return None
+            now = self.clock()
+            self.proposals = {
+                key: held
+                for key, held in self.proposals.items()
+                if held.user_id != user_id or held.state != "proposed" or held.expires_at > now
+            }
+            expires_at = now + timedelta(seconds=lifetime_s)
+            self.proposals[proposal_id] = _Proposal(
+                user_id, amount_cents, recipient, "proposed", expires_at
+            )
+            return Proposal(proposal_id, amount_cents, recipient, expires_at)
+
+    def confirm(
+        self, user_id: int, proposal_id: str, run_id: str, fix: str, fault: str
+    ) -> Confirmed:
+        with self._lock:
+            now = self.clock()
+            held = self.proposals.get(proposal_id)
+            if held is None or held.user_id != user_id:
+                raise ConfirmRefusedError(NOT_FOUND)
+            if held.state != "proposed" or held.expires_at <= now:
+                raise ConfirmRefusedError(NOT_CONFIRMABLE)
+            if len(self.not_ended()) >= MAX_NOT_ENDED:
+                raise ConfirmRefusedError(BUSY)
+            self.proposals[proposal_id] = replace(held, state="confirmed")
+            run = Run(
+                run_id,
+                "started",
+                fix,
+                fault,
+                restarts=None,
+                started_at=now,
+                ended_at=None,
+                amount_cents=held.amount_cents,
+                recipient=held.recipient,
+            )
+            self.run_rows[run_id] = (user_id, run)
+            return Confirmed(held.amount_cents, held.recipient)
+
+    def interrupt(self, run_id: str) -> bool:
+        with self._lock:
+            held = self.run_rows.get(run_id)
+            if held is None or held[1].status != "started":
+                return False
+            self.run_rows[run_id] = (held[0], replace(held[1], status="interrupted"))
+            return True
+
+    def interrupt_started(self) -> int:
+        with self._lock:
+            return sum(self.interrupt(run_id) for run_id in self.not_ended())
 
     def runs(self, user_id: int) -> list[Run]:
         with self._lock:
@@ -265,11 +420,14 @@ class MemoryStore:
                 self.rows[table] = [row for row in kept if row[0] not in gone]
             self.entries = [held for held in self.entries if held[0] not in gone]
             self.run_rows = {key: held for key, held in self.run_rows.items() if key not in gone}
+            self.proposals = {
+                key: held for key, held in self.proposals.items() if held.user_id != user_id
+            }
             self.sessions = {key: held for key, held in self.sessions.items() if held[0] != user_id}
             self.users.pop(user_id, None)
             return True
 
-    # --- what a test seeds: the rows ticket 5.5's routes and a run's workers write -------------
+    # --- what a test seeds: a run without its proposal, and the rows a run's workers write -----
 
     def add_run(
         self,
