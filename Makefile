@@ -24,7 +24,8 @@
 	app-up app-down
 
 # eoa-app and its Compose stack (ADR 0009). Every Compose command names an `eoa-` project and
-# deploy/compose.yaml, the one form the command policy exempts (ADR 0003). The image is tagged
+# deploy/compose.yaml, the one form the command policy exempts (ADR 0003), but for the two
+# targets of the application at the end, which the maintainer runs. The image is tagged
 # with the commit; IT_ID names the stack, so stacks of several sessions run side by side.
 # EOA_GIT_SHA, the whole commit, goes to the stack's runner, where the harness records it in
 # each run's versions.json (ticket 3.2). IT_PROJECT is the stack of the target that runs:
@@ -645,7 +646,7 @@ app-up: image llm-image
 	printf 'EOA_PG_PASSWORD=%s\n' "$$password" > "$$new" && mv "$$new" "$(APP_ENV)"; fi
 	@env -u EOA_PG_PASSWORD EOA_TAG=$(EOA_TAG) EOA_APP_PORT=$(EOA_APP_PORT) \
 	$(APP_COMPOSE) --env-file "$(APP_ENV)" $(APP_FILE) up --detach --wait --wait-timeout 300 || { \
-	echo "app-up: $(IT_PROJECT) did not become healthy, and is left as it is. Read why with: docker compose -p $(IT_PROJECT) logs" >&2; \
+	echo "app-up: $(IT_PROJECT) did not become healthy, and is left as it is. Read why with: $(APP_COMPOSE) logs" >&2; \
 	echo "app-up: then remove it with: make app-down IT_ID=$(IT_ID)" >&2; exit 1; }
 	@echo "app: open http://127.0.0.1:$(EOA_APP_PORT) in a browser"
 	@echo "app: stop and remove it with: make app-down IT_ID=$(IT_ID)"
