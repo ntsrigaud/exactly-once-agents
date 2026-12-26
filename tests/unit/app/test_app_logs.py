@@ -66,8 +66,25 @@ def scenario(api: Api, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     ]
     assert statuses == [200, 200, 200, 404, 404, 200, 401, 409, 403, 400]
 
+    # A request, its proposal, its confirmation and the refusals (#169).
+    proposed = api.propose(alice, f"Charge 87.65 dollars, receipt to {ADDRESS}")
+    proposal_id = proposed.json()["proposal_id"]
+    statuses = [
+        proposed.status_code,
+        api.propose(alice, f"Refund 87.65 and 3 dollars to {ADDRESS}").status_code,
+        api.propose(alice, f"{ADDRESS} \ud83d").status_code,
+        api.confirm(bob, proposal_id).status_code,
+        api.confirm(alice, ADDRESS).status_code,
+        api.confirm(alice, proposal_id, {"fix": ADDRESS}).status_code,
+        api.confirm(alice, proposal_id).status_code,
+        api.confirm(alice, proposal_id).status_code,
+    ]
+    assert statuses == [200, 200, 422, 404, 404, 422, 202, 409]
+    secrets += ["87.65", "8765", "Refund"]
+
     api.events.ended("app-logged-1")
     api.events.ended("app-logged-2", "run_failed")
+    api.events.ended(api.started[0].run_id)
     monkeypatch.setattr(web, "DELETE_QUIET_S", 0.0)
     deleted = api.request("DELETE", "/api/account", user=alice, body={"password": PASSWORD})
     assert deleted.status_code == 204
@@ -94,6 +111,7 @@ def test_the_captured_logs_hold_no_username_password_token_or_address(
     for line in ("register: an account was created", "login: user 1", "delete: user 1"):
         assert line in output
     assert "lookup: run app-logged-2 is not shown ended (ConnectError)" in output
+    assert f"confirm: user 1 started run {api.started[0].run_id}" in output
     for secret in secrets:
         assert secret, "every searched value is a real one"
         writers = {record.name for record in caplog.records if secret in record.getMessage()}
