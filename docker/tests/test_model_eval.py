@@ -1,5 +1,5 @@
 """The fixture of 55 requests and its commands (tickets 5.4, #168, AC5 and AC6, and 5.6, #170,
-AC9 and AC10): `experiments/model/`.
+AC3, AC9 and AC10): `experiments/model/`, and the document its recording fills.
 
 The evaluation and the retention check are run here against a stand-in for the model
 service's HTTP interface, an `http.server` on 127.0.0.1, so no test needs the weights or the
@@ -28,6 +28,7 @@ MODEL = ROOT / "experiments" / "model"
 sys.path[:0] = [str(MODEL), str(ROOT / "src")]
 
 import evaluate  # noqa: E402
+import record_run  # noqa: E402
 import retention  # noqa: E402
 
 from eoa.model import validate  # noqa: E402
@@ -376,6 +377,263 @@ class Retention(Commands):
         self.assertEqual(status, 2)
         self.assertIn("did not answer", err)
         self.assertFalse(self.out.exists())
+
+
+SHA = "0123456789ab" + "c" * 28
+IMAGES = {"eoa-app": "sha256:" + "a" * 64, "eoa-llm": "sha256:" + "b" * 64}
+AT = "2026-12-26T18:00:00+00:00"
+
+
+class StandInStack:
+    """The application's API, and the `git` and `docker` commands the recording runs. The API
+    refuses what the real one refuses: a change without the JSON type, the session's cookie or
+    its forgery value, and a registration without the consent's version."""
+
+    def __init__(self, proposal=None, charges=None, statuses=("started", "run_complete")):
+        stack = self
+        self.proposal, self.statuses = proposal or {}, statuses
+        self.charges = charges or {"none": 2, "both": 1}
+        self.requests, self.commands, self.runs, self.reads = [], [], {}, {}
+        self.password = None
+        self.dirty, self.tag, self.weights = "", SHA[:12], record_run.pinned("MODEL_SHA256")
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def answer(self, status, body, cookie=None):
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                if cookie:
+                    self.send_header("Set-Cookie", f"{cookie}; HttpOnly; Path=/; SameSite=strict")
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                stack.requests.append(("GET", self.path, None))
+                self.answer(*stack.get(self.path, self.headers))
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                stack.requests.append(("POST", self.path, body))
+                self.answer(*stack.post(self.path, self.headers, body))
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    __enter__, __exit__ = StubServer.__enter__, StubServer.__exit__
+
+    def get(self, path, headers):
+        if path == "/api/consent":
+            return 200, {"version": "7", "text": "the text"}
+        if headers.get("Cookie") != "eoa_session=token":
+            return 401, {"error": "unauthenticated"}
+        run_id = path.removeprefix("/api/runs/")
+        fix = self.runs[run_id]
+        self.reads[run_id] = self.reads.get(run_id, 0) + 1
+        status = self.statuses[min(self.reads[run_id], len(self.statuses)) - 1]
+        entries = [("payments", "payments.charge")] * self.charges[fix] + [("email", "email.send")]
+        ledger = [
+            {"service": service, "effect_id": at, "tool": tool, "committed_at": AT}
+            for at, (service, tool) in enumerate(entries, 1)
+        ]
+        return 200, {"run_id": run_id, "status": status, "fix": fix, "ledger": ledger}
+
+    def post(self, path, headers, body):
+        if headers.get("Content-Type") != "application/json":
+            return 403, {"error": "forgery_check_failed"}
+        if path == "/api/register":
+            self.password = body["password"]
+            found = 201 if body["consent_version"] == "7" else 422
+            return found, {"status": "registered"}
+        if path == "/api/login":
+            session = {"username": body["username"], "csrf": "forgery", "expires_at": AT}
+            return 200, session, "eoa_session=token"
+        if (headers.get("Cookie"), headers.get("X-EOA-CSRF")) != ("eoa_session=token", "forgery"):
+            return 403, {"error": "forgery_check_failed"}
+        if path == "/api/proposals":
+            found = {"amount_cents": 1250, "recipient": "customer@example.org", "expires_at": AT}
+            return 200, self.proposal or {"proposal_id": f"p{len(self.runs)}", **found}
+        run_id = f"app-{len(self.runs)}"
+        self.runs[run_id] = body["fix"]
+        return 202, {"run_id": run_id}
+
+    def command(self, *words):
+        """What `git` or `docker` would print."""
+        self.commands.append(words)
+        if words[:2] == ("git", "rev-parse"):
+            return SHA
+        if words[:2] == ("git", "status"):
+            return self.dirty
+        if words[:2] == ("docker", "exec"):
+            return self.events(words[-1].split("/")[-2])
+        if words[:2] == ("docker", "info"):
+            return "Docker Desktop, linux/aarch64, 12 CPUs, 8322834432 bytes of memory"
+        assert words[:3] == ("docker", "inspect", "--format"), words
+        name = "eoa-llm" if words[-1] == "eoa-app-local-llm-1" else "eoa-app"
+        if "Labels" in words[3]:
+            return self.weights if "sha256" in words[3] else "qwen.gguf"
+        return f"{name}:{self.tag} {IMAGES[name]}"
+
+    def events(self, run_id):
+        fix = self.runs[run_id]
+        found = [
+            {"event": "run_start", "fault": "T4", "fix": fix},
+            {"event": "worker_start", "attempt": 0, "resume": "start"},
+            {"event": "crash", "attempt": 0, "point": "T4"},
+            {"event": "restart", "attempt": 1, "restarts": 1},
+            {"event": "run_complete", "restarts": 1},
+        ]
+        return "\n".join(json.dumps({"ts": AT, "run_id": run_id, **each}) for each in found) + "\n"
+
+
+class TheRecording(unittest.TestCase):
+    """#170, AC3: `record_run.py`, which the maintainer runs beside the application."""
+
+    def record(self, stack):
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(record_run, "command", stack.command),
+            mock.patch.object(record_run, "POLL_S", 0.0),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            try:
+                status = record_run.main(["--url", stack.url])
+            except SystemExit as stopped:
+                status = stopped.code
+        return status, out.getvalue(), err.getvalue()
+
+    def test_it_records_both_payments_in_the_form_of_the_document(self):
+        with StandInStack() as stack:
+            status, out, err = self.record(stack)
+        self.assertEqual((status, err.count("NOT")), (0, 0), err)
+        values = record_run.read(out)
+        self.assertEqual(record_run.missing(values), [])
+        self.assertEqual(record_run.problems(values), [])
+        self.assertEqual(values["commit"], SHA)
+        self.assertEqual(values["app_image"], IMAGES["eoa-app"])
+        self.assertEqual(values["llm_image"], IMAGES["eoa-llm"])
+        self.assertEqual(values["none_request"], record_run.REQUEST)
+        self.assertIn("1250 cents", values["none_proposal"])
+        self.assertEqual(values["none_ledger"].count("payments.charge"), 2)
+        self.assertEqual(values["both_ledger"].count("payments.charge"), 1)
+        self.assertIn('"event": "crash"', values["both_events"])
+
+    def test_it_asks_and_confirms_as_the_page_does_and_waits_for_the_end(self):
+        with StandInStack(statuses=("started", "interrupted", "started", "run_complete")) as stack:
+            self.record(stack)
+        sent = [(path, body) for method, path, body in stack.requests if method == "POST"]
+        self.assertEqual(sent[2], ("/api/proposals", {"text": record_run.REQUEST}))
+        self.assertEqual(sent[3], ("/api/proposals/p0/confirm", {"fix": "none", "fault": "T4"}))
+        self.assertEqual(sent[5], ("/api/proposals/p1/confirm", {"fix": "both", "fault": "T4"}))
+        self.assertEqual(stack.reads, {"app-0": 4, "app-1": 4})
+
+    def test_the_password_is_new_each_time_and_never_printed(self):
+        seen = set()
+        for _ in range(2):
+            with StandInStack() as stack:
+                _, out, err = self.record(stack)
+            self.assertGreaterEqual(len(stack.password), 24)
+            self.assertNotIn(stack.password, out + err)
+            seen.add(stack.password)
+        self.assertEqual(len(seen), 2)
+
+    def test_a_refusal_of_the_model_ends_with_its_code_and_records_nothing(self):
+        with StandInStack(proposal={"refusal": "declined", "reason": "A sentence."}) as stack:
+            status, out, err = self.record(stack)
+        self.assertEqual((status, out), (2, ""))
+        self.assertIn("declined", err)
+        self.assertEqual(stack.runs, {}, "nothing was confirmed")
+
+    def test_a_proposal_that_is_not_the_request_is_not_confirmed(self):
+        wrong = {"proposal_id": "p0", "amount_cents": 125, "recipient": "customer@example.org"}
+        with StandInStack(proposal={**wrong, "expires_at": AT}) as stack:
+            status, out, _ = self.record(stack)
+        self.assertEqual((status, out, stack.runs), (2, "", {}))
+
+    def test_a_result_that_is_not_the_expected_one_is_printed_and_ends_with_status_1(self):
+        with StandInStack(charges={"none": 1, "both": 1}) as stack:
+            status, out, err = self.record(stack)
+        self.assertEqual(status, 1)
+        self.assertEqual(record_run.read(out)["none_ledger"].count("payments.charge"), 1)
+        self.assertIn("NOT AS EXPECTED: none_ledger", err)
+
+    def test_a_run_that_does_not_end_is_given_up(self):
+        with (
+            StandInStack(statuses=("started",)) as stack,
+            mock.patch.object(record_run, "RUN_WAIT_S", 0.05),
+        ):
+            status, out, err = self.record(stack)
+        self.assertEqual((status, out), (2, ""))
+        self.assertIn("app-0 did not end", err)
+
+    def test_another_commit_s_images_or_a_changed_tree_are_not_recorded(self):
+        for change, words in (
+            ({"tag": "ffffffffffff"}, "eoa-app:ffffffffffff"),
+            ({"dirty": " M src/eoa/app/web.py"}, "src/eoa/app/web.py"),
+        ):
+            with self.subTest(change), StandInStack() as stack:
+                vars(stack).update(change)
+                status, out, err = self.record(stack)
+                self.assertEqual((status, out, stack.requests), (2, "", []))
+                self.assertIn(words, err)
+
+    def test_an_application_that_does_not_answer_is_no_recording(self):
+        with StandInStack() as stack:
+            pass
+        status, out, err = self.record(stack)
+        self.assertEqual((status, out), (2, ""))
+        self.assertIn("did not answer", err)
+
+    def test_the_events_are_read_where_the_agent_host_keeps_them(self):
+        host = (ROOT / "src/eoa/runtime/agent_host.py").read_text(encoding="utf-8")
+        contract = (ROOT / "src/eoa/services/contract.py").read_text(encoding="utf-8")
+        (state,) = re.findall(r'^STATE_DIR = "(.*)"$', host, re.M)
+        (runs,) = re.findall(r'^RUNS_ROOT = "(.*)"$', contract, re.M)
+        self.assertEqual(record_run.RUNS, f"{state}/{runs}")
+        self.assertIn('return run_dir(self.state_dir, run_id) / "events.jsonl"', host)
+        with StandInStack() as stack:
+            self.record(stack)
+        self.assertIn(
+            (
+                "docker",
+                "exec",
+                "eoa-app-local-agent-host-1",
+                "cat",
+                "/tmp/eoa-agent-host/experiments/runs/app-0/events.jsonl",
+            ),
+            stack.commands,
+        )
+
+
+class TheRecordedRun(unittest.TestCase):
+    """`docs/app/recorded-run.md`: the script's form, filled from what the maintainer ran."""
+
+    def setUp(self):
+        self.text = (ROOT / "docs" / "app" / "recorded-run.md").read_text(encoding="utf-8")
+
+    def test_the_document_has_the_form_the_script_prints(self):
+        self.assertEqual(record_run.render(record_run.read(self.text)), self.text)
+
+    def test_the_form_names_every_value_that_is_not_recorded(self):
+        empty = record_run.read(record_run.render(record_run.EMPTY))
+        self.assertEqual(record_run.missing(empty), list(record_run.EMPTY))
+        with self.assertRaises(ValueError):
+            record_run.read("# Another document\n")
+
+    def test_every_value_is_recorded_and_shows_two_charges_then_one(self):
+        values = record_run.read(self.text)
+        missing = record_run.missing(values)
+        if missing:
+            self.skipTest(
+                "docs/app/recorded-run.md is not filled: the maintainer has not made the recorded"
+                f" run (docs/testing.md, The Recorded Run). Still to be recorded: {missing}"
+            )
+        self.assertEqual(record_run.problems(values), [])
 
 
 if __name__ == "__main__":
