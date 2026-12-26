@@ -2,12 +2,15 @@
 
 The `Host` allowlist with its one exemption, the three forgery checks of a state-changing
 request, the reply headers, and the one handler of an unhandled exception. The requests go to
-the application `create_app` builds; the routes a test adds to it are added as ticket 5.5 will
-add its own, so they show what a later route gets from the guard.
+the application `create_app` builds; the routes a test adds to it show what a later route gets
+from the guard. Ticket 5.5 (#169, AC10) adds the size of a body, the websocket scope, and that
+the guard is outermost over every route of the whole application.
 """
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import socket
 import threading
@@ -17,8 +20,11 @@ import httpx
 import pytest
 import uvicorn
 from app_fakes import HOST, Api
+from fastapi import WebSocket
+from starlette.types import ASGIApp, Message
+from starlette.websockets import WebSocketDisconnect
 
-from eoa.app import guard, server, sessions
+from eoa.app import guard, proposals, server, sessions
 
 MARKER = "marker-7f3a-in-the-message"
 FORGERY = {"error": "forgery_check_failed"}
@@ -77,10 +83,21 @@ def test_a_host_without_a_port_is_compared_as_if_it_ended_with_80() -> None:
 
 @pytest.mark.parametrize("path", ["/health", "/health?x=1"])
 def test_get_health_is_not_refused_for_its_host(api: Api, path: str) -> None:
-    # The route is ticket 5.5's: here the answer is 404, and never 400 `bad_host`.
     reply = api.request("GET", path, headers={"Host": "evil.example"})
-    assert reply.status_code == 404
-    assert reply.json() == {"error": "not_found"}
+    assert (reply.status_code, reply.json()) == (200, {"status": "ok"})
+    # It reads no cookie and sets none: the body says the same to whoever asks.
+    alice = api.user("alice")
+    again = api.request("GET", path, user=alice, headers={"Host": "evil.example"})
+    assert again.content == reply.content
+    assert "set-cookie" not in again.headers
+
+
+def test_get_health_is_503_when_the_store_does_not_answer(
+    api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(api.store, "ready", lambda: False)
+    reply = api.request("GET", "/health")
+    assert (reply.status_code, reply.json()) == (503, {"error": "unavailable"})
 
 
 @pytest.mark.parametrize("method", ["HEAD", "POST", "PUT", "DELETE"])
@@ -201,6 +218,147 @@ def test_the_api_answers_no_preflight_and_sends_no_cors_header(api: Api) -> None
     reply = api.request("OPTIONS", "/api/login", headers=preflight)
     assert reply.status_code == 405
     assert not [name for name in reply.headers if name.lower().startswith("access-control-")]
+
+
+# --- The size of a body (#169, AC10) ------------------------------------------------------------
+
+TOO_LARGE = {"error": "too_large"}
+
+
+def asgi_request(
+    app: ASGIApp, chunks: list[bytes], headers: dict[str, str], method: str = "POST"
+) -> tuple[int, bytes, int]:
+    """One request given to `app` chunk by chunk: the status, the reply, the chunks read."""
+    sent: list[Message] = []
+    read = 0
+
+    async def receive() -> Message:
+        nonlocal read
+        if read == len(chunks):
+            return {"type": "http.disconnect"}
+        read += 1
+        more = read < len(chunks)
+        return {"type": "http.request", "body": chunks[read - 1], "more_body": more}
+
+    async def send(message: Message) -> None:
+        sent.append(message)
+
+    given = {"host": HOST, "content-type": "application/json", **headers}
+    scope = {
+        "type": "http",
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": "/api/login",
+        "raw_path": b"/api/login",
+        "query_string": b"",
+        "headers": [(name.encode(), value.encode()) for name, value in given.items()],
+    }
+    asyncio.run(app(scope, receive, send))
+    body = b"".join(message.get("body", b"") for message in sent)
+    return sent[0]["status"], body, read
+
+
+def test_a_body_whose_length_is_above_the_limit_is_refused_before_it_is_read(api: Api) -> None:
+    chunks = [b"x" * guard.BODY_MAX, b"x"]
+    length = {"content-length": str(guard.BODY_MAX + 1)}
+    status, body, read = asgi_request(api.app, chunks, length)
+    assert (status, json.loads(body), read) == (413, TOO_LARGE, 0)
+
+
+def test_a_body_that_names_no_length_is_refused_once_it_is_above_the_limit(api: Api) -> None:
+    chunk = b"x" * (guard.BODY_MAX // 4)
+    status, body, read = asgi_request(api.app, [chunk] * 100, {"transfer-encoding": "chunked"})
+    assert (status, json.loads(body)) == (413, TOO_LARGE)
+    assert read == 5, "the rest of the body is not read"
+
+
+def test_a_body_that_lies_about_its_length_is_held_to_the_limit_too(api: Api) -> None:
+    chunk = b"x" * (guard.BODY_MAX // 4)
+    status, _, read = asgi_request(api.app, [chunk] * 100, {"content-length": "10"})
+    assert (status, read) == (413, 5)
+
+
+def test_a_body_at_the_limit_reaches_its_route_whole(api: Api) -> None:
+    alice = api.user("alice")
+    head = json.dumps({"username": alice.username, "password": alice.password})[:-1]
+    padded = head + " " * (guard.BODY_MAX - len(head) - 1) + "}"
+    assert len(padded) == guard.BODY_MAX
+    half = guard.BODY_MAX // 2
+    chunks = [padded[:half].encode(), b"", padded[half:].encode()]
+    length = {"content-length": str(guard.BODY_MAX)}
+    status, body, read = asgi_request(api.app, chunks, length)
+    assert (status, read) == (200, 3)
+    assert json.loads(body)["username"] == "alice"
+
+
+def test_the_limit_holds_the_largest_request_the_application_takes() -> None:
+    # 500 characters of a request's text, each written as two escapes of 6 characters.
+    largest = json.dumps({"text": "\U0001f600" * proposals.TEXT_MAX})
+    assert len(largest) < guard.BODY_MAX == 16384
+
+
+def test_a_length_that_is_no_number_is_refused(api: Api) -> None:
+    for value in ("-1", "ten", "1e9", "\u00b2"):
+        headers = {"content-length": value}
+        status, body, read = asgi_request(api.app, [b"{}"], headers)
+        assert (status, json.loads(body), read) == (413, TOO_LARGE, 0), value
+
+
+def test_the_checks_before_a_body_come_first(api: Api) -> None:
+    big = {"content-length": str(guard.BODY_MAX + 1)}
+    assert asgi_request(api.app, [b"x"], {**big, "host": "evil.example"})[0] == 400
+    assert asgi_request(api.app, [b"x"], {**big, "content-type": "text/plain"})[0] == 403
+    # The body of a request that takes none is refused by its length as well.
+    assert asgi_request(api.app, [b"x"], big, method="GET")[0] == 413
+
+
+# --- The guard is outermost, and takes HTTP alone (#169, AC10) ----------------------------------
+
+
+def paths(api: Api) -> list[tuple[str, str]]:
+    """Every route of the whole application, as a method and a path to ask for."""
+    found = []
+    for route in api.app.routes:
+        path = getattr(route, "path", "")
+        for method in sorted(getattr(route, "methods", None) or []):
+            found.append((method, path.format(run_id="app-1", proposal_id="0" * 32)))
+    return found
+
+
+def test_the_guard_is_the_one_and_outermost_middleware_of_the_whole_application(api: Api) -> None:
+    assert [held.cls for held in api.app.user_middleware] == [guard.Guard]
+    asked = paths(api)
+    for route in (
+        ("GET", "/health"),
+        ("POST", "/api/proposals"),
+        ("POST", f"/api/proposals/{'0' * 32}/confirm"),
+        ("GET", "/api/runs"),
+    ):
+        assert route in asked
+    for method, path in asked:
+        reply = api.request(method, path, headers={"Host": "evil.example"})
+        expected = 200 if (method, path) == ("GET", "/health") else 400
+        assert reply.status_code == expected, (method, path)
+        assert reply.headers["x-content-type-options"] == "nosniff", (method, path)
+
+
+def test_a_websocket_is_refused_and_reaches_no_route(api: Api) -> None:
+    reached: list[str] = []
+
+    @api.app.websocket("/ws")
+    async def socket_route(websocket: WebSocket) -> None:
+        reached.append("ws")
+        await websocket.accept()
+
+    for path in ("/ws", "/api/session", "/"):
+        with (
+            pytest.raises(WebSocketDisconnect) as refused,
+            api.client.websocket_connect(path, headers={"Host": HOST}),
+        ):
+            pass
+        assert refused.value.code == 1008
+    assert reached == []
 
 
 # --- The reply headers ------------------------------------------------------------------------
