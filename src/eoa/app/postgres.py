@@ -141,7 +141,7 @@ INTERRUPT_STARTED = "UPDATE app_runs SET status = 'interrupted' WHERE status = '
 INTERRUPT_RUN = INTERRUPT_STARTED + " AND run_id = %s"
 RUNS = (
     "SELECT r.run_id, r.status, r.fix, r.fault, r.restarts, r.started_at, r.ended_at,"
-    " p.amount_cents, p.recipient FROM app_runs r"
+    " p.amount_cents, p.recipient, r.proposal_id FROM app_runs r"
     " JOIN app_proposals p ON p.proposal_id = r.proposal_id"
     " WHERE r.user_id = %s"
 )
