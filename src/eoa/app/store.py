@@ -1,0 +1,304 @@
+"""What the web application keeps, and where (ADR 0012, Sections 3 and 5).
+
+`Store` is the operations the routes need on the application's four tables, `app_users`,
+`app_sessions`, `app_proposals` and `app_runs`, and on the eight tables that hold something of
+a run (`RUN_TABLES`). `eoa.app.postgres.PostgresStore` is the application's store;
+`MemoryStore` holds the same rows in memory for the unit tests, as `MemoryLedger` does for a
+tool service. This module imports no psycopg, so it loads where libpq is absent.
+"""
+
+from __future__ import annotations
+
+import itertools
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from typing import Protocol
+
+from eoa.effects.intents import INTENT_TABLE
+from eoa.services.contract import LEDGER_TABLES, SERVICES, TOOLS
+from eoa.services.dedup import DEDUP_TABLES
+
+# A run's states in `app_runs` (ADR 0012, Section 2). A run is ended in the last two, and not
+# ended, "in flight", in the first two.
+NOT_ENDED = ("started", "interrupted")
+ENDED = ("run_complete", "run_failed")
+STATES = (*NOT_ENDED, *ENDED)
+
+# The eight tables of the services, the intent log and the checkpointer, each with the column
+# that names the run: what the deletion of an account removes for every run of the user.
+RUN_TABLES: tuple[tuple[str, str], ...] = (
+    *((LEDGER_TABLES[name], "run_id") for name in SERVICES),
+    *((DEDUP_TABLES[name], "run_id") for name in SERVICES),
+    (INTENT_TABLE, "run_id"),
+    ("checkpoints", "thread_id"),
+    ("checkpoint_blobs", "thread_id"),
+    ("checkpoint_writes", "thread_id"),
+)
+
+
+@dataclass(frozen=True)
+class Account:
+    """What a login or a deletion verifies a password against."""
+
+    user_id: int
+    password_hash: str
+
+
+@dataclass(frozen=True)
+class Session:
+    """A session that is known and has not expired, with the user it names."""
+
+    user_id: int
+    username: str
+    expires_at: datetime
+
+
+@dataclass(frozen=True)
+class Run:
+    """One row of `app_runs`, with the amount and the recipient of its confirmed proposal."""
+
+    run_id: str
+    status: str
+    fix: str
+    fault: str
+    restarts: int | None
+    started_at: datetime
+    ended_at: datetime | None
+    amount_cents: int
+    recipient: str
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One ledger row of a run, as the page shows it: no hash and no key."""
+
+    service: str
+    effect_id: int
+    tool: str
+    committed_at: datetime
+
+
+class Store(Protocol):
+    """The application's operations on its tables. Every value is a bound parameter."""
+
+    def ensure(self) -> None:
+        """Create the four tables when they do not exist."""
+        ...
+
+    def register(self, username: str, password_hash: str, consent_version: str) -> bool:
+        """Write the account with its consent; `False`, and nothing written, when the
+        username is taken. It never raises for a taken username."""
+        ...
+
+    def account(self, username: str) -> Account | None: ...
+
+    def account_of(self, user_id: int) -> Account | None: ...
+
+    def open_session(self, user_id: int, token_hash: str, lifetime_s: float) -> datetime:
+        """Delete the expired sessions, write this one, and return when it expires."""
+        ...
+
+    def session(self, token_hash: str) -> Session | None:
+        """The session of `token_hash`; `None` when it is unknown or has expired."""
+        ...
+
+    def close_session(self, token_hash: str) -> None: ...
+
+    def runs(self, user_id: int) -> list[Run]:
+        """The user's runs, oldest first, and no other user's."""
+        ...
+
+    def run(self, user_id: int, run_id: str) -> Run | None:
+        """The run, when it is the user's; `None` for another user's as for one unknown."""
+        ...
+
+    def ledger(self, run_id: str) -> list[Entry]:
+        """The run's ledger entries, payments first, each service's oldest first."""
+        ...
+
+    def not_ended(self, user_id: int | None = None) -> list[str]:
+        """The ids of the runs that are `started` or `interrupted`: the user's, or with
+        `None` those of every user."""
+        ...
+
+    def end_run(self, run_id: str, status: str, restarts: int | None) -> bool:
+        """Write the run's end, `run_complete` or `run_failed`, with the time it is recorded.
+
+        Only a run that is not ended is written, so of two writers the second changes
+        nothing; `True` when this call wrote it.
+        """
+        ...
+
+    def delete_account(self, user_id: int, quiet_s: float) -> bool:
+        """Delete the account with everything stored for its runs, in one transaction.
+
+        `False`, and nothing deleted, when a run of the user is not ended or ended less than
+        `quiet_s` seconds ago.
+        """
+        ...
+
+
+@dataclass(frozen=True)
+class _User:
+    user_id: int
+    username: str
+    password_hash: str
+    consent_version: str
+    consented_at: datetime
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+class MemoryStore:
+    """A store held in memory, for the unit tests.
+
+    `clock` is its time, which a test moves. The rows are public, so a test reads what was
+    stored and seeds what ticket 5.5's routes will write: `add_run`, `add_entry`, `add_row`.
+    """
+
+    def __init__(self, clock: Callable[[], datetime] = _now) -> None:
+        self.clock = clock
+        self.users: dict[int, _User] = {}
+        self.sessions: dict[str, tuple[int, datetime]] = {}
+        self.run_rows: dict[str, tuple[int, Run]] = {}
+        self.entries: list[tuple[str, Entry]] = []
+        # The eight tables of `RUN_TABLES`: each row as the run it belongs to and its text.
+        self.rows: dict[str, list[tuple[str, str]]] = {table: [] for table, _ in RUN_TABLES}
+        self._ids = itertools.count(1)
+        self._lock = threading.RLock()
+
+    def ensure(self) -> None:
+        return None
+
+    def register(self, username: str, password_hash: str, consent_version: str) -> bool:
+        with self._lock:
+            if any(user.username == username for user in self.users.values()):
+                return False
+            user_id = next(self._ids)
+            self.users[user_id] = _User(
+                user_id, username, password_hash, consent_version, self.clock()
+            )
+            return True
+
+    def account(self, username: str) -> Account | None:
+        with self._lock:
+            for user in self.users.values():
+                if user.username == username:
+                    return Account(user.user_id, user.password_hash)
+            return None
+
+    def account_of(self, user_id: int) -> Account | None:
+        with self._lock:
+            user = self.users.get(user_id)
+            return None if user is None else Account(user.user_id, user.password_hash)
+
+    def open_session(self, user_id: int, token_hash: str, lifetime_s: float) -> datetime:
+        with self._lock:
+            now = self.clock()
+            self.sessions = {
+                key: (owner, expires)
+                for key, (owner, expires) in self.sessions.items()
+                if expires > now
+            }
+            expires_at = now + timedelta(seconds=lifetime_s)
+            self.sessions[token_hash] = (user_id, expires_at)
+            return expires_at
+
+    def session(self, token_hash: str) -> Session | None:
+        with self._lock:
+            held = self.sessions.get(token_hash)
+            if held is None or held[1] <= self.clock():
+                return None
+            return Session(held[0], self.users[held[0]].username, held[1])
+
+    def close_session(self, token_hash: str) -> None:
+        with self._lock:
+            self.sessions.pop(token_hash, None)
+
+    def runs(self, user_id: int) -> list[Run]:
+        with self._lock:
+            mine = [run for owner, run in self.run_rows.values() if owner == user_id]
+        return sorted(mine, key=lambda run: (run.started_at, run.run_id))
+
+    def run(self, user_id: int, run_id: str) -> Run | None:
+        with self._lock:
+            held = self.run_rows.get(run_id)
+            return held[1] if held is not None and held[0] == user_id else None
+
+    def ledger(self, run_id: str) -> list[Entry]:
+        with self._lock:
+            mine = [entry for owner, entry in self.entries if owner == run_id]
+        return sorted(mine, key=lambda entry: (SERVICES.index(entry.service), entry.effect_id))
+
+    def not_ended(self, user_id: int | None = None) -> list[str]:
+        with self._lock:
+            return [
+                run.run_id
+                for owner, run in self.run_rows.values()
+                if run.status in NOT_ENDED and user_id in (None, owner)
+            ]
+
+    def end_run(self, run_id: str, status: str, restarts: int | None) -> bool:
+        if status not in ENDED:
+            raise ValueError(f"status {status!r} is not one of {ENDED}")
+        with self._lock:
+            held = self.run_rows.get(run_id)
+            if held is None or held[1].status not in NOT_ENDED:
+                return False
+            ended = replace(held[1], status=status, restarts=restarts, ended_at=self.clock())
+            self.run_rows[run_id] = (held[0], ended)
+            return True
+
+    def delete_account(self, user_id: int, quiet_s: float) -> bool:
+        with self._lock:
+            mine = [run for owner, run in self.run_rows.values() if owner == user_id]
+            quiet_since = self.clock() - timedelta(seconds=quiet_s)
+            for run in mine:
+                if run.status not in ENDED or run.ended_at is None or run.ended_at > quiet_since:
+                    return False
+            gone = {run.run_id for run in mine}
+            for table, kept in self.rows.items():
+                self.rows[table] = [row for row in kept if row[0] not in gone]
+            self.entries = [held for held in self.entries if held[0] not in gone]
+            self.run_rows = {key: held for key, held in self.run_rows.items() if key not in gone}
+            self.sessions = {key: held for key, held in self.sessions.items() if held[0] != user_id}
+            self.users.pop(user_id, None)
+            return True
+
+    # --- what a test seeds: the rows ticket 5.5's routes and a run's workers write -------------
+
+    def add_run(
+        self,
+        user_id: int,
+        run_id: str,
+        *,
+        amount_cents: int = 1250,
+        recipient: str = "customer@example.test",
+        status: str = "started",
+        fix: str = "both",
+        fault: str = "none",
+        ended_at: datetime | None = None,
+    ) -> Run:
+        """A confirmed proposal of the user and its run, in `status`."""
+        if status not in STATES:
+            raise ValueError(f"status {status!r} is not one of {STATES}")
+        run = Run(run_id, status, fix, fault, None, self.clock(), ended_at, amount_cents, recipient)
+        with self._lock:
+            self.run_rows[run_id] = (user_id, run)
+        return run
+
+    def add_entry(self, service: str, run_id: str) -> Entry:
+        """One ledger row of the run on `service`."""
+        with self._lock:
+            entry = Entry(service, next(self._ids), TOOLS[service], self.clock())
+            self.entries.append((run_id, entry))
+        return entry
+
+    def add_row(self, table: str, run_id: str, text: str) -> None:
+        """One row of a table of `RUN_TABLES` that belongs to the run."""
+        with self._lock:
+            self.rows[table].append((run_id, text))
