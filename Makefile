@@ -204,10 +204,12 @@ lock:
 
 # Both Dockerfiles are built with BuildKit: the legacy builder, which Docker uses when the buildx
 # plugin is missing, stops at the first `RUN --network=none`, many minutes later. So each image
-# target asks for the plugin first (NEED_BUILDX, below), as the gates do.
+# target asks for the plugin first (NEED_BUILDX, below), as the gates do. That the plugin is there
+# does not say that `docker build` uses it: DOCKER_BUILDKIT=1 does, and goes before a value the
+# shell exports and before what Docker is configured with.
 image:
 	@$(call NEED_BUILDX,image: the image build needs,$(README_START),3)
-	docker build -f docker/Dockerfile -t eoa-app:$(EOA_TAG) .
+	DOCKER_BUILDKIT=1 docker build-f docker/Dockerfile -t eoa-app:$(EOA_TAG) .
 
 image-check: image
 	docker run --rm --read-only --tmpfs /tmp --cap-drop ALL eoa-app:$(EOA_TAG) versions
@@ -620,7 +622,7 @@ llm-image:
 	@python3 docker/llm/pins.py build-args > /dev/null
 	@$(call NEED_BUILDX,llm-image: the image build needs,$(README_START),3)
 	arguments="$$(python3 docker/llm/pins.py build-args)" && \
-	docker build $$arguments -f docker/llm/Dockerfile -t eoa-llm:$(EOA_TAG) docker/llm
+	DOCKER_BUILDKIT=1 docker build $$arguments -f docker/llm/Dockerfile -t eoa-llm:$(EOA_TAG) docker/llm
 
 llm-eval:
 	python3 experiments/model/evaluate.py
