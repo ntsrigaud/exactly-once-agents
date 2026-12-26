@@ -305,9 +305,16 @@ const SCENARIOS = {
 
   async busy_keeps_the_proposal() {
     await withProposal();
-    replies[CONFIRM] = [503, { error: "busy" }];
-    await $("confirm-form").fire("submit");
+    assert.equal($("proposal-uncharged").hidden, false);
+    const start = later(CONFIRM);
+    $("confirm-form").fire("submit");
+    assert.equal($("proposal-uncharged").hidden, true, "the run may start before the answer comes");
     await settled();
+    assert.equal($("proposal-uncharged").hidden, true);
+    assert.equal(warned(), "", "the answer may still come");
+    start.answer([503, { error: "busy" }]);
+    await settled();
+    assert.equal($("proposal-uncharged").hidden, false, "the server said that nothing was started");
     assert.match($("message").textContent, /Nothing was started/);
     assert.equal($("message").hidden, false);
     assert.equal($("proposal").hidden, false);
@@ -497,6 +504,7 @@ const SCENARIOS = {
     await settled();
     replies["POST /api/proposals"] = [200, proposal({ proposal_id: "p2", amount_cents: 2000 })];
     await withProposal();
+    assert.equal($("proposal-uncharged").hidden, false, "it is said of the new proposal alone");
     start.answer([202, { run_id: "app-1" }]);
     await settled();
     assert.equal($("proposal").hidden, false);
@@ -732,7 +740,9 @@ const SCENARIOS = {
       assert.ok(reads - before >= 5 && reads - before <= 30, `${reads - before} reads`);
       assert.match(warned(), words);
       assert.match(warned(), /may have started/);
-      assert.match(warned(), /cannot charge you a second time/);
+      // Not that it cannot charge twice: with the fix off and the crash, one payment does.
+      assert.match(warned(), /Confirming this proposal again cannot start a second payment\./);
+      assert.doesNotMatch(warned(), /cannot charge/);
       assert.equal($("unanswered-seen").hidden, true, "it is closed while its proposal is there");
       assert.equal($("proposal").hidden, false);
       assert.equal($("confirm-button").disabled, false);
@@ -959,6 +969,8 @@ const SCENARIOS = {
       await $("confirm-form").fire("submit");
       await settled();
       assert.match(warned(), left);
+      // A refusal of the second confirmation says nothing of the first, whose answer was lost.
+      assert.ok($("proposal").hidden || $("proposal-uncharged").hidden, "called uncharged");
       await logsOut();
     }
   },
