@@ -15,7 +15,7 @@ An amount must be written once, in digits, in dollars or cents: `$12.50`, `1,250
 
 ## Start the Application
 
-It needs a Linux machine or a Mac with Docker, `make`, `git` and `python3`, at least 4 CPUs and about 8 GB of memory for Docker, and no GPU. It also needs free disk space where Docker keeps its images: the model's weights alone are 2.1 GB, and the rest of the two images comes on top of that. It has been run on arm64 only; nobody has tried it on x86_64 yet.
+It needs a Linux machine or a Mac with Docker, `make`, `git` and `python3`, at least 4 CPUs and about 8 GB of memory for Docker, and no GPU. It also needs free disk space where Docker keeps its images: the model's weights alone are 2.1 GB, and the rest of the two images comes on top of that. The whole application has been run on arm64 only. On x86_64 the model service alone has been tried, on a laptop with an Intel Core i5-6300U: it gave the same counts of right answers and refusals as on arm64, but a reply took up to 53 seconds, and the application waits for one at most 60. On a machine that slow, a request can end with "The assistant took too long to answer. Please try again." Nothing is charged then.
 
 Docker needs two plugins, which some installations leave out: the Buildx plugin, without which the images cannot be built, and the Compose plugin (v2). Your user must also be allowed to use Docker. Each of these two commands prints a version when its plugin is there:
 
