@@ -7,6 +7,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import threading
+from collections.abc import Mapping
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -16,6 +17,8 @@ from eoa.app import health, postgres, server
 from eoa.app.starts import Starter
 from eoa.app.store import MemoryStore
 from eoa.model.live import LiveChatModel
+from eoa.runtime.client import AgentHostClient
+from eoa.services.client import ServiceClient
 
 SRC = Path(__file__).resolve().parents[3] / "src"
 DSN = "postgresql://postgres@postgres:5432/postgres"
@@ -172,6 +175,50 @@ def test_the_health_check_s_program_asks_the_container_s_own_port(status: int, c
     # Nobody listens there any more.
     assert health.main({"EOA_APP_BIND_PORT": str(port)}) == 1
     assert health.PORT == server.PORT
+
+
+def test_no_proxy_of_the_environment_carries_a_request_off_the_stack(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run's config holds the recipient (ADR 0012, Section 6): the clients of the agent host
+    and of the services reach them directly, as the model's adapter reaches the model."""
+    asked: list[str] = []
+
+    class Peer(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            asked.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *args: object) -> None:
+            return None
+
+    class Proxy(Peer):
+        def do_GET(self) -> None:
+            asked.append(f"through the proxy: {self.path}")
+            self.send_error(502)
+
+    def serves(env: Mapping[str, str]) -> None:
+        with ServiceClient(url) as service, AgentHostClient(url) as host:
+            service.health()
+            host.events("app-1")
+
+    monkeypatch.setattr(server, "serve", serves)
+    with HTTPServer(("127.0.0.1", 0), Peer) as peer, HTTPServer(("127.0.0.1", 0), Proxy) as proxy:
+        url = f"http://127.0.0.1:{peer.server_address[1]}"
+        for name in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
+            monkeypatch.setenv(name, f"http://127.0.0.1:{proxy.server_address[1]}")
+        for name in ("no_proxy", "NO_PROXY"):
+            monkeypatch.setenv(name, "elsewhere.example")
+        for each in (peer, proxy):
+            threading.Thread(target=each.serve_forever, daemon=True).start()
+        try:
+            assert server.main([]) == 0
+        finally:
+            peer.shutdown()
+            proxy.shutdown()
+    assert asked == ["/health", "/runs/app-1/events"]
 
 
 def run_module(*argv: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
