@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Exactly-once payments</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="top-inner">
+      <h1>Exactly-once payments</h1>
+      <p class="top-user" id="who" hidden>Signed in as <strong id="who-name"></strong>
+        <button type="button" class="plain" id="logout">Log out</button></p>
+    </div>
+  </header>
+
+  <main>
+    <p class="intro">Type a payment request, check what was understood, and confirm it. Then crash the agent on purpose and count the charges. No real card is charged and no real email is sent.</p>
+    <p class="notice notice-bad" id="message" role="alert" hidden></p>
+
+    <div id="signed-out" hidden>
+      <div class="columns">
+        <section class="card" aria-labelledby="login-title">
+          <h2 id="login-title">Log in</h2>
+          <form id="login-form">
+            <label for="login-username">Username</label>
+            <input id="login-username" name="username" autocomplete="username" required>
+            <label for="login-password">Password</label>
+            <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+            <button type="submit" id="login-button">Log in</button>
+          </form>
+        </section>
+
+        <section class="card" aria-labelledby="register-title">
+          <h2 id="register-title">Create an account</h2>
+          <form id="register-form">
+            <label for="register-username">Username</label>
+            <input id="register-username" name="username" autocomplete="username" aria-describedby="username-rule" required>
+            <p class="hint" id="username-rule">3 to 32 characters: lower-case letters, digits, hyphens and underscores. The first is a letter or a digit.</p>
+            <label for="register-password">Password</label>
+            <input id="register-password" name="password" type="password" autocomplete="new-password" aria-describedby="password-rule" required>
+            <p class="hint" id="password-rule">12 to 128 characters. It cannot be recovered.</p>
+            <h3 id="consent-title">What is stored</h3>
+            <div class="consent" id="consent-text" tabindex="0" role="region" aria-labelledby="consent-title"></div>
+            <p class="check">
+              <input id="register-consent" name="consent" type="checkbox" required>
+              <label for="register-consent">I have read this and I agree</label>
+            </p>
+            <button type="submit" id="register-button">Create the account</button>
+          </form>
+        </section>
+      </div>
+    </div>
+
+    <div id="signed-in" hidden>
+      <section class="card" aria-labelledby="request-title">
+        <h2 id="request-title"><span class="step">1</span> Ask</h2>
+        <form id="request-form">
+          <label for="request-text">Your payment request, with one amount and one email address</label>
+          <textarea id="request-text" name="text" rows="2" maxlength="500" required></textarea>
+          <div class="actions">
+            <button type="submit" id="request-button">Read my request</button>
+            <button type="button" class="plain" id="example">Use an example</button>
+            <span class="hint" id="request-status" role="status"></span>
+          </div>
+        </form>
+        <div class="notice notice-wait" id="refusal" role="status" hidden>
+          <strong>No payment was proposed.</strong> <span id="refusal-reason"></span>
+        </div>
+      </section>
+
+      <section class="card" id="proposal" aria-labelledby="proposal-title" hidden>
+        <h2 id="proposal-title" tabindex="-1"><span class="step">2</span> Confirm</h2>
+        <p>Nothing has been charged yet. This is exactly what will be charged and sent.</p>
+        <dl class="facts">
+          <div><dt>Amount</dt><dd class="amount" id="proposal-amount"></dd></div>
+          <div><dt>Receipt goes to</dt><dd class="address" id="proposal-recipient"></dd></div>
+          <div><dt>Can be confirmed until</dt><dd id="proposal-expiry"></dd></div>
+        </dl>
+        <form id="confirm-form">
+          <fieldset>
+            <legend>Demonstration</legend>
+            <p class="check">
+              <input id="fix-both" name="fix" type="radio" value="both" checked>
+              <label for="fix-both"><strong>Fix on</strong>: a payment that is tried again is charged once</label>
+            </p>
+            <p class="check">
+              <input id="fix-none" name="fix" type="radio" value="none">
+              <label for="fix-none"><strong>Fix off</strong>: a payment that is tried again is charged again</label>
+            </p>
+            <p class="check separate">
+              <input id="fault-crash" name="fault" type="checkbox">
+              <label for="fault-crash"><strong>Crash the agent</strong> just after the card is charged, before it has noted that</label>
+            </p>
+          </fieldset>
+          <div class="actions">
+            <button type="submit" id="confirm-button">Confirm</button>
+            <button type="button" class="plain" id="cancel">Cancel</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="card" id="result" aria-labelledby="result-title" hidden>
+        <h2 id="result-title" tabindex="-1"><span class="step">3</span> Result</h2>
+        <div class="outcome" id="outcome" aria-live="polite">
+          <p class="outcome-title" id="outcome-title"></p>
+          <p id="outcome-text"></p>
+        </div>
+        <div class="tiles">
+          <p class="tile" id="charges-tile"><span class="tile-count" id="charges-count"></span> <span id="charges-label"></span></p>
+          <p class="tile" id="emails-tile"><span class="tile-count" id="emails-count"></span> <span id="emails-label"></span></p>
+        </div>
+        <p class="hint" id="result-details"></p>
+        <h3>Ledger: what the two services recorded for this payment</h3>
+        <div class="scroll">
+          <table>
+            <thead><tr><th scope="col">Service</th><th scope="col">Effect</th><th scope="col">Entry</th><th scope="col">Recorded at</th></tr></thead>
+            <tbody id="ledger"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card" id="compare" aria-labelledby="compare-title">
+        <h2 id="compare-title">The same crash, without and with the fix</h2>
+        <div class="columns">
+          <div class="side" id="compare-none">
+            <h3>Fix off</h3>
+            <p class="side-count" id="compare-none-count"></p>
+            <p id="compare-none-text"></p>
+          </div>
+          <div class="side" id="compare-both">
+            <h3>Fix on</h3>
+            <p class="side-count" id="compare-both-count"></p>
+            <p id="compare-both-text"></p>
+          </div>
+        </div>
+        <p class="hint">Each side shows your latest payment with a crash.</p>
+      </section>
+
+      <section class="card" aria-labelledby="payments-title">
+        <h2 id="payments-title">Your payments</h2>
+        <p class="hint" id="payments-none">None yet.</p>
+        <div class="scroll" id="payments-table" hidden>
+          <table>
+            <thead><tr><th scope="col">Started at</th><th scope="col">Amount</th><th scope="col">Receipt to</th><th scope="col">Fix</th><th scope="col">Crash</th><th scope="col">Status</th><th scope="col">Ledger</th></tr></thead>
+            <tbody id="payments"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="delete-title">
+        <details>
+          <summary><h2 id="delete-title">Delete my account</h2></summary>
+          <p>This removes your account, your sessions, your proposals, your payments and everything recorded for them. It cannot be undone.</p>
+          <form id="delete-form">
+            <label for="delete-password">Your password, again</label>
+            <input id="delete-password" name="password" type="password" autocomplete="current-password" required>
+            <button type="submit" class="danger" id="delete-button">Delete my account</button>
+          </form>
+        </details>
+      </section>
+    </div>
+
+    <noscript><p class="notice notice-bad">This page needs JavaScript.</p></noscript>
+  </main>
+</body>
+</html>
