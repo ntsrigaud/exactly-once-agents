@@ -102,8 +102,11 @@
         </form>
       </section>
 
+      <p class="notice notice-wait" id="result-unread" role="status" hidden>The application cannot be reached just now, so the result of the confirmed payment cannot be read. This page keeps trying. Do not pay again until the result is shown.</p>
+
       <section class="card" id="result" aria-labelledby="result-title" hidden>
         <h2 id="result-title" tabindex="-1"><span class="step">3</span> Result</h2>
+        <p class="notice notice-wait" id="result-earlier" hidden>This is the result of an earlier payment, not of your latest request.</p>
         <div class="outcome" id="outcome" aria-live="polite">
           <p class="outcome-title" id="outcome-title"></p>
           <p id="outcome-text"></p>
