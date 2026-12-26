@@ -2,6 +2,7 @@
 
 **Date**: 2026-12-18
 **Status**: Accepted
+**Amended**: 2026-12-26 (ticket 5.1, #165): the application of milestone M03 is in scope: accounts, consent, and a live model that proposes before a run (Decision)
 
 ## Context
 
@@ -15,7 +16,7 @@ The maintainer accepted this decision on 2026-12-21 with the approving review of
 
 - **Scope: a measure-then-fix MVP on one runtime.**
   - LangGraph OSS on a Postgres checkpointer, under its three durability modes (`exit`, `async`, `sync`), as three recovery designs.
-  - One workload (W1: charge, then notify), tools as HTTP services with an effect ledger, and a scripted, deterministic model.
+  - One workload (W1: charge, then notify), tools as HTTP services with an effect ledger, and a scripted, deterministic model. (Amended 2026-12-26, below: the application adds a live model, called before a run.)
   - Crash points T2 to T6, a lost reply and a late commit; a history checker; a matrix of 84 cells × 30 runs on arm64 (the record), replicated on x86_64.
   - The fix: a logical-step idempotency key, a client intent log with reconcile, and server-side deduplication with a stored reply.
   - A reproduction bundle that the grader runs on Linux with Docker.
@@ -24,6 +25,12 @@ The maintainer accepted this decision on 2026-12-21 with the approving review of
 - **Delivery mode**: `delegated`. Agents merge ticket PRs into sprint branches through `scripts/agent_merge.py`; the maintainer approves each sprint's scope and merges every sprint PR into `dev` and every release into `main`. `max_parallel_implementers` is 3, the template default: the planned waves hold at most 2 tickets, and the third slot fits the 4 heavy CI runners.
 - **Visibility**: the repository is private while it is built, so that the Paddock runners serve it (ADR 0004), and public once complete and before submission (ticket 6.3).
 - **Namespace**: `eoa` is the project prefix.
+
+**The application is in scope** (amended 2026-12-26, ticket 5.1, #165). The scope above was decided on 2026-12-18. The course's Term Project Guide (`docs/Announcement01-TermPorjectGuide.pdf`) was issued on 2026-12-24 and asks four things of a project: coordination between several entities over a network, AI in the application, user registration with username and password protection for a multi-user application, and consent before any personal information is collected, with its protection against disclosure. The scope above meets the first. Milestone M03 (v0.3.0, Sprint 5, #171) therefore adds an application to it, which [ADR 0012](./0012-application-accounts-consent-and-live-model.md) decides: a web application with accounts and consent, published on the loopback address only, and a small language model served inside the stack, which turns a user's typed request into a proposed payment that the user confirms before a run starts. `docs/guide-traceability.md` maps each requirement of the guide, and each item it asks to submit, to the ticket that meets it.
+
+- **What stays.** Everything decided above: one runtime under its three durability modes, W1, the tool services and their ledger, the crash points, the checker, the matrix and the fix. The scripted model stays the model of every run, the application's included: the live model is called before a run, never inside one (ADR 0006 and ADR 0005, each amended 2026-12-26). The template, the delivery mode, the visibility and the namespace are unchanged.
+- **What the trade-off below still says.** "Live models are future work" holds for the experiment: no run of the matrix uses a live model, and what a model that decides inside a run does after a crash is still not measured.
+- **What is added to the scope.** The application's services and its Compose file, a second image for the model service (ADR 0009, amended 2026-12-26), the run's input in `RunConfig` (ADR 0005, amended 2026-12-26), and the storage, protection and deletion of personal information (ADR 0012, Sections 3 to 8).
 
 ## Alternatives Considered
 
@@ -43,7 +50,7 @@ The maintainer accepted this decision on 2026-12-21 with the approving review of
 
 **Negative / Trade-offs**:
 - One runtime: the comparison of recovery designs is LangGraph's durability modes, not distinct runtimes, unless stretch S0 (Temporal) is reached.
-- The outbox commit, MCP transport, partitions and live models are future work.
+- The outbox commit, MCP transport, partitions and live models are future work. (Amended 2026-12-26, in the Decision: a live model proposes before a run in the application; inside a run it stays future work.)
 
 ## Validation
 
