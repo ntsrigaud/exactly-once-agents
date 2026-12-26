@@ -538,6 +538,132 @@ const SCENARIOS = {
     assert.ok(!lines.includes(1), "the older list was shown");
     assert.equal($("payments").children.length, 2);
   },
+
+  async an_earlier_payment_s_result_is_labelled_after_a_refusal() {
+    await withProposal();
+    serveRun(run());
+    await $("confirm-form").fire("submit");
+    await settled();
+    assert.equal($("result").hidden, false);
+    assert.equal($("result-earlier").hidden, true, "it is the result of the latest request");
+    const model = later("POST /api/proposals");
+    $("request-form").fire("submit");
+    await settled();
+    assert.equal($("result-earlier").hidden, false, "a new request is being read");
+    model.answer([200, { refusal: "declined", reason: "The fixed sentence." }]);
+    await settled();
+    assert.equal($("refusal").hidden, false);
+    assert.equal($("result-earlier").hidden, false);
+    // It is as much an earlier payment when it is shown again from the list.
+    await shows(0);
+    assert.equal($("result").hidden, false);
+    assert.equal($("result-earlier").hidden, false);
+    await logsOut();
+    assert.equal($("result-earlier").hidden, true);
+  },
+
+  async an_earlier_payment_s_result_is_labelled_until_the_new_one_is_confirmed() {
+    await withProposal();
+    serveRun(run());
+    await $("confirm-form").fire("submit");
+    await settled();
+    replies["POST /api/proposals"] = [200, proposal({ proposal_id: "p2", amount_cents: 2000 })];
+    await withProposal();
+    assert.equal($("proposal").hidden, false);
+    assert.equal($("result-earlier").hidden, false);
+    const second = run({ run_id: "app-2", amount_cents: 2000 });
+    replies["POST /api/proposals/p2/confirm"] = [202, { run_id: "app-2" }];
+    replies["GET /api/runs/app-2"] = [200, second];
+    replies["GET /api/runs"] = [200, { runs: [run(), second] }];
+    await $("confirm-form").fire("submit");
+    await settled();
+    assert.match(outcome()[1], /\$20\.00/);
+    assert.equal($("result-earlier").hidden, true, "it is the result of the latest request");
+    await shows(1);
+    assert.match(outcome()[1], /\$12\.50/);
+    assert.equal($("result-earlier").hidden, false);
+    await shows(0);
+    assert.equal($("result-earlier").hidden, true);
+  },
+
+  async a_payment_confirmed_before_a_newer_request_is_an_earlier_one() {
+    await withProposal();
+    serveRun(run());
+    const start = later(CONFIRM);
+    $("confirm-form").fire("submit");
+    await settled();
+    replies["POST /api/proposals"] = [200, proposal({ proposal_id: "p2", amount_cents: 2000 })];
+    await withProposal();
+    start.answer([202, { run_id: "app-1" }]);
+    await settled();
+    assert.match(outcome()[1], /\$12\.50/);
+    assert.equal($("result-earlier").hidden, false);
+  },
+
+  async an_application_that_cannot_be_reached_after_a_confirmation_is_said_and_tried_again() {
+    for (const down of [new TypeError("Failed to fetch"), [503, { error: "unavailable" }]]) {
+      await logsIn("alice");
+      await withProposal();
+      serveRun(run());
+      let reachable = false;
+      replies["GET /api/runs/app-1"] = () => (reachable ? [200, run()] : down);
+      const [confirmed, reads] = [asked(CONFIRM).length, asked("GET /api/runs/app-1").length];
+      await $("confirm-form").fire("submit");
+      await settled();
+      assert.equal($("result-unread").hidden, false);
+      assert.match($("result-unread").textContent, /cannot be reached/);
+      assert.match($("result-unread").textContent, /keeps trying/);
+      assert.equal($("result").hidden, true, "nothing is known of this payment yet");
+      assert.ok(asked("GET /api/runs/app-1").length > reads + 2, "the page gave up");
+      reachable = true;
+      await settled();
+      assert.equal($("result-unread").hidden, true);
+      assert.equal(outcome()[0], "Charged once");
+      assert.equal(asked(CONFIRM).length, confirmed + 1, "it is read again, not paid again");
+      await logsOut();
+    }
+  },
+
+  async what_cannot_be_read_is_not_said_of_another_payment_or_user() {
+    await lists(run(), run({ run_id: "app-2", amount_cents: 2000 }));
+    replies["GET /api/runs/app-2"] = new TypeError("Failed to fetch");
+    await shows(0);
+    assert.equal($("result-unread").hidden, false);
+    await shows(1);
+    assert.equal($("result-unread").hidden, true, "app-1 was read");
+    await shows(0);
+    assert.equal($("result-unread").hidden, false);
+    replies["GET /api/runs/app-2"] = [404, { error: "not_found" }];
+    await settled();
+    assert.equal($("result-unread").hidden, true, "the page has stopped trying");
+    replies["GET /api/runs/app-2"] = new TypeError("Failed to fetch");
+    await shows(0);
+    await logsOut();
+    assert.equal($("result-unread").hidden, true);
+  },
+
+  async a_result_that_was_read_stays_known_when_only_the_list_fails() {
+    await lists(run());
+    let failures = 3;
+    const focus = [];
+    replies["GET /api/runs"] = () => {
+      focus.push(focused);
+      focused = null; // the user moves on
+      failures -= 1;
+      return failures < 0 ? [200, { runs: [run()] }] : [503, { error: "unavailable" }];
+    };
+    const said = [];
+    replies["GET /api/runs/app-1"] = () => {
+      said.push($("result-unread").hidden);
+      return [200, run()];
+    };
+    await shows(0);
+    assert.ok(failures < 0, "the list was not read again");
+    assert.ok(!said.includes(false), "the result is on the screen");
+    assert.equal(outcome()[0], "Charged once");
+    // The focus goes to the result once, and is not taken from the user at each new try.
+    assert.equal(focus.filter((each) => each === $("result-title")).length, 1);
+  },
 };
 
 async function main() {
