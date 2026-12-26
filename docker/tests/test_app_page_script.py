@@ -14,6 +14,7 @@ Run: make docker-test
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -51,6 +52,13 @@ SCENARIOS = (
     "a_payment_confirmed_before_a_newer_request_is_an_earlier_one",
     "an_application_that_cannot_be_reached_after_a_confirmation_is_said_and_tried_again",
     "what_cannot_be_read_is_not_said_of_another_payment_or_user",
+    "a_payment_whose_confirmation_was_lost_is_an_earlier_one_after_a_new_request",
+    "without_a_request_no_payment_is_called_an_earlier_one",
+    "a_payment_whose_confirmation_was_lost_is_looked_for_and_shown",
+    "a_payment_that_does_not_show_is_given_up_and_said",
+    "another_payment_alike_is_not_taken_for_the_lost_one",
+    "a_new_request_ends_the_search_for_a_lost_payment",
+    "a_confirmation_lost_after_a_newer_request_is_said_and_takes_nothing_over",
     "a_result_that_was_read_stays_known_when_only_the_list_fails",
 )
 
@@ -95,6 +103,14 @@ class PageScript(unittest.TestCase):
             for each in words:
                 with self.subTest(name, words=each):
                     self.assertIn(each, told)
+
+    def test_the_page_s_lifetime_of_a_proposal_is_the_server_s(self) -> None:
+        # The page reads from it when a proposal was made, and so which payments are older.
+        page = (STATIC / "app.js").read_text(encoding="utf-8")
+        server = (STATIC.parent / "proposals.py").read_text(encoding="utf-8")
+        here = re.findall(r"^const PROPOSAL_MS = (\d+) \* 1000;", page, re.M)
+        self.assertEqual(here, re.findall(r"^LIFETIME_S = (\d+)$", server, re.M))
+        self.assertEqual(len(here), 1)
 
     def test_each_scenario_of_the_page(self) -> None:
         page = Elements()
