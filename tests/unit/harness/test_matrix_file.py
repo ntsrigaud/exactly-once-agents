@@ -89,23 +89,46 @@ def test_full_holds_baseline_as_its_cells_without_a_fix() -> None:
     assert matrices["full"].runs == matrices["baseline"].runs
 
 
-def test_full_runs_in_48_shards_of_45_runs() -> None:
-    # The count the matrix workflow takes from the file (ticket 4c.2, #17 AC1): 45 runs a
-    # shard, so that a shard job ends well inside its 45 minutes on the amd64 class, where
-    # the image download alone took up to 27 minutes. The arithmetic is in the file.
+def test_full_runs_in_10_shards_of_216_runs() -> None:
+    # The count the matrix workflow takes from the file (ticket 4c.4, #163 AC2): 216 runs a
+    # shard, so that a shard job pays the image download, 20 to 27 minutes on the amd64 class,
+    # ten times and not 48, and still ends inside its 90 minutes there with every step at its
+    # slowest. The arithmetic is in the file; `docker/tests/test_workflow.py` holds the bound.
     full = matrix.load(FILE)["full"]
-    assert full.shards == 48
+    assert full.shards == 10
     sizes = {
         len(matrix.Shard(index, full.shards).take(full.configs("p1")))
         for index in range(1, full.shards + 1)
     }
-    assert sizes == {45}
+    assert sizes == {216}
+
+
+def test_every_shard_of_full_holds_3_runs_of_every_cell() -> None:
+    # Ticket 4c.4, #163 AC2. With 48 shards a cell's 30 runs went to 30 different shards, one
+    # run each. With fewer shards than runs a cell's runs share shards: a shard takes every
+    # tenth run of the list, a cell is 30 runs in a row, and 10 divides 30, so each shard takes
+    # exactly 3 runs of every one of the 72 cells. No cell is tied to one shard: its runs are in
+    # all ten, and a shard that is lost takes 3 of the 30 runs of each cell, not a cell.
+    full = matrix.load(FILE)["full"]
+    assert full.runs % full.shards == 0
+    for index in range(1, full.shards + 1):
+        taken = matrix.Shard(index, full.shards).take(full.configs("p1"))
+        seeds: dict[tuple[str, str, str], list[int]] = {}
+        for config in taken:
+            seeds.setdefault((config.durability, config.fix, config.fault), []).append(config.seed)
+        assert set(seeds) == {(cell.durability, cell.fix, cell.fault) for cell in full.cells}
+        # The same three seeds of every cell: those of the shard's residue modulo 10.
+        assert set(map(tuple, seeds.values())) == {(index - 1, index + 9, index + 19)}
+        # So every shard holds every durability, every fix value and every fault equally.
+        assert {config.durability for config in taken} == set(contract.DURABILITIES)
+        assert {config.fix for config in taken} == set(contract.FIXES)
+        assert {config.fault for config in taken} == set(contract.FAULTS)
 
 
 def test_show_full_prints_72_cells_and_2160_runs(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["show", "full"], env={}) == 0
     shown = json.loads(capsys.readouterr().out)
-    assert (shown["name"], shown["runs"], shown["shards"]) == ("full", 30, 48)
+    assert (shown["name"], shown["runs"], shown["shards"]) == ("full", 30, 10)
     assert (len(shown["cells"]), shown["total_runs"]) == (72, 2160)
     assert shown["expect"] == {}
 

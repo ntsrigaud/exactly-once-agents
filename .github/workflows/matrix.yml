@@ -66,13 +66,21 @@ concurrency:
 # On a pull request, the commit is the PR's head, not the merge commit GITHUB_SHA names.
 # IMAGE_RETENTION_DAYS is how long the image artifact is kept: the upload of `build` reads it,
 # and so does each later job, which fails with the expiry when it starts after it (#98).
+# Two days (ticket 4c.4, #163): GitHub counts an artifact's retention in whole days from its
+# upload. The `full` matrix on the amd64 class, with one runner of its pair out and every job
+# at its slowest (the `shard` job, below), ends 11.8 hours after the image: 10 shard jobs of
+# 67.4 minutes, one at a time, and the `cells` job. That is inside one day; the second day is
+# for a re-run of failed jobs started within a day of the image, which may take as long
+# again. Later than that, all jobs are re-run, which builds the image again. It is the
+# smallest number of days that holds this: the image is 258 MB, in a private repository,
+# where an artifact's storage is counted by its size and the time it is kept.
 env:
   MATRIX: ${{ inputs.matrix || 'baseline' }}
   ARCH: ${{ inputs.class || 'arm64' }}
   COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
   SHARDS_INPUT: ${{ inputs.shards }}
   IMAGE: localhost/eoa-app:${{ github.event.pull_request.head.sha || github.sha }}
-  IMAGE_RETENTION_DAYS: 1
+  IMAGE_RETENTION_DAYS: 2
 
 # A label other than `matrix` skips the jobs, and GitHub lists each skipped job among the
 # PR's checks, where the latest check of a name stands for that name: skipped as `build` or
@@ -241,6 +249,19 @@ jobs:
           compression-level: 0
           retention-days: ${{ env.IMAGE_RETENTION_DAYS }}
 
+  # The bound of a shard job, which its steps share (ticket 4c.4, #163): the slowest job, a
+  # quarter more, rounded up to a quarter of an hour. The slowest job is that of the amd64
+  # class with the largest shards of experiments/matrix.yaml, the 216 runs of a shard of
+  # `full`, in minutes:
+  #   30.4  before the first run, the slowest seen of each step: set up and buildah 2.1, the
+  #         image download 25.6 (run 51354658844), the image load 2.7; the slowest job seen
+  #         took 26 min 57 s to its first run, and run 51751922004 took 20 min 24 s
+  #   36    the runs at 10 s a run as the mean over the shard; 3.44 s was measured there
+  #         without a fix, and no run with a fix was measured on that class
+  #    1    the copy out of the container and the upload
+  # 67.4 minutes, 84.3 with the quarter: 90. At the times measured the job ends at about 34
+  # minutes, and at about 12 on the arm64 class. docker/tests/test_workflow.py holds the rule
+  # for every matrix of the file, so a shard count that breaks it fails there first.
   shard:
     needs: build
     strategy:
@@ -248,7 +269,7 @@ jobs:
       matrix:
         shard: ${{ fromJSON(needs.build.outputs.shard_list) }}
     runs-on: ${{ fromJSON(vars[inputs.class == 'amd64' && 'AMD64_RUNS_ON' || 'CI_RUNS_ON']) }}
-    timeout-minutes: 45
+    timeout-minutes: 90
     env:
       SHARD: ${{ matrix.shard }}
       SHARDS: ${{ needs.build.outputs.shards }}
@@ -464,12 +485,17 @@ jobs:
   # Also after a failed shard: a shard that ends with 1 made and wrote all its runs, and
   # the cells.csv over them is what shows the failed run in its cell. The run stays red,
   # and after a shard that stopped midway the checks below publish nothing.
+  # Its bound follows the shard job's rule (ticket 4c.4, #163): the 30.4 minutes of the
+  # slowest download and load of the image seen on the amd64 class, and 2 for the run
+  # directories of the largest matrix (30 s were measured for 15 runs; 2,160 were not
+  # measured), 32.4 minutes, 40.5 with the quarter: 45. The slowest `cells` job seen took
+  # 21.6 minutes (run 51354658844).
   cells:
     name: ${{ github.event.label.name != 'matrix' && github.event.label.name && 'no matrix label' || 'cells.csv' }}
     needs: [build, shard]
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ${{ fromJSON(vars[inputs.class == 'amd64' && 'AMD64_RUNS_ON' || 'CI_RUNS_ON']) }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       RUNS: ${{ needs.build.outputs.runs }}
       CELLS: ${{ needs.build.outputs.cells }}
