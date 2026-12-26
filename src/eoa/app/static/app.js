@@ -11,7 +11,6 @@
 const POLL_MS = 700;
 const POLL_SLOW_MS = 2000;
 const LOOKS = 15; // how often the list is read for a payment whose confirmation was not answered
-const PROPOSAL_MS = 600 * 1000; // how long a proposal lasts: it was made this long before it expires
 const EXAMPLE = "Charge 12.50 dollars and send the receipt to customer@example.org";
 
 const $ = (id) => document.getElementById(id);
@@ -26,9 +25,15 @@ const state = {
   session: 0, // counts the sessions that ended: an earlier session's answer is dropped
   asks: 0, // counts the requests typed: a payment confirmed before the latest is an earlier one
   latest: "", // the id of the run that came of the latest request, once the page knows it
-  lost: null, // the latest request's confirmation, while its answer is lost and its run not found
-  runs: [], // the user's runs, as the list was last read
+  unanswered: [], // the confirmations without an answer: each may have started a payment
 };
+
+// How far the page is with a confirmation that has no answer.
+const SENT = "sent"; // its answer may still come: nothing is said of it
+const SEARCHED = "searched"; // the answer was lost, and the page looks for the payment
+const LEFT = "left"; // the page does not look for it any more, but knows it from any list it reads
+
+const ENDED_UNANSWERED = "The application had not answered a confirmation made before that, so a payment may have started. Once you have logged in again, look at your payments.";
 
 // --- the API ------------------------------------------------------------------------------
 
@@ -163,14 +168,17 @@ async function first(work) {
 }
 
 // Say why something was refused. A refusal that shows the session is not the one the page knows
-// reads the session again first.
+// reads the session again first. When that ends the session here, what the page said of a payment
+// that may have started goes with it, so it is said once more, without a value of the user.
 async function explain(error) {
   try {
     const text = messageOf(error);
+    const { session } = state;
+    const open = maybeStarted();
     if (error.code === "unauthenticated" || error.code === "forgery_check_failed") {
       await first(readSession);
     }
-    say(text);
+    say(open && session !== state.session ? `${text} ${ENDED_UNANSWERED}` : text);
   } catch (other) {
     if (!(other instanceof Dropped)) {
       throw other;
@@ -212,8 +220,7 @@ function forget() {
   state.session += 1;
   state.asks = 0;
   state.latest = "";
-  state.lost = null;
-  state.runs = [];
+  state.unanswered = [];
   hideProposal();
   labelResult();
   $("result-unread").hidden = true;
@@ -296,6 +303,7 @@ function hideProposal(which = state.proposal) {
   if (which === state.proposal) {
     state.proposal = null;
     $("proposal").hidden = true;
+    warn(); // it does not speak of a proposal that is gone as if it could be confirmed
   }
 }
 
@@ -308,9 +316,9 @@ function labelResult() {
 async function ask() {
   state.asks += 1;
   state.latest = "";
-  state.lost = null;
   labelResult();
   hideProposal();
+  warn(); // what was the latest request's confirmation is an earlier one's from here on
   $("refusal").hidden = true;
   $("request-status").textContent = "Reading your request. This takes a few seconds.";
   try {
@@ -323,8 +331,13 @@ async function ask() {
     }
   } finally {
     $("request-status").textContent = "";
+    if (maybeStarted()) {
+      await first(readPayments); // the search has ended: the list may know the payment by now
+    }
   }
 }
+
+// --- the confirmation, and what is said when it is not answered -------------------------------
 
 async function confirmProposal() {
   const proposal = state.proposal;
@@ -335,85 +348,137 @@ async function confirmProposal() {
     fix: $("fix-none").checked ? "none" : "both",
     fault: $("fault-crash").checked ? "T4" : "none",
   };
-  const { asks } = state;
-  const before = new Set([state.run, ...state.runs.map((run) => run.run_id)]);
+  // A proposal that is confirmed again after a lost answer keeps its place: a refusal of the
+  // second confirmation says nothing of the first.
+  const before = state.unanswered.find((each) => each.proposal === proposal);
+  const mine = before || { proposal, ask: state.asks, stage: SENT, read: false, run: "" };
+  if (!before) {
+    state.unanswered.push(mine);
+  }
   let started;
   try {
     started = await api("POST", `/api/proposals/${proposal.proposal_id}/confirm`, chosen);
   } catch (error) {
-    if (error.code === "unreachable") {
-      // The answer was lost, not the payment: it may have started.
-      if (asks === state.asks) {
-        await lookFor({ ...chosen, proposal, before, run: "" });
-      } else {
-        await first(readPayments);
-        say(`The application did not answer your confirmation of ${money(proposal.amount_cents)}, made before your latest request. That payment may have started: look at your payments below.`);
-      }
+    if (passes(error) && error.code !== "busy") {
+      await lookFor(mine); // the answer was lost, not the payment: it may have started
       return;
+    }
+    if (!before) {
+      settle(mine);
     }
     if (error.code === "not_confirmable" || error.code === "not_found") {
       hideProposal(proposal);
+      mine.read = false;
       await readPayments();
+      if (mine.read) {
+        settle(mine); // it can start no payment any more, and the list has none of it
+      }
     }
     throw error;
   }
+  settle(mine);
   hideProposal(proposal);
-  if (asks === state.asks) { // no other request was typed while this one was confirmed
+  if (mine.ask === state.asks) { // no other request was typed while this one was confirmed
     state.latest = started.run_id;
-    state.lost = null;
   }
   watch(started.run_id, true);
 }
 
-// Read the list until it shows the payment of `lost`, a confirmation without an answer, or until
-// LOOKS reads have not, and say which. A new request ends the search without a word.
-async function lookFor(lost) {
-  state.lost = lost;
-  say("The application did not answer. The payment may have started: this page is looking for it.");
-  let read = false;
-  for (let left = LOOKS; left > 0 && state.lost === lost; left -= 1) {
-    try {
-      await readPayments();
-      read = true;
-    } catch (error) {
-      if (!passes(error)) {
-        throw error;
-      }
-      read = false;
-    }
-    if (state.lost === lost) {
-      await pause(POLL_SLOW_MS);
-    }
+// Whether a confirmation has no answer and its payment was not found: it may have started one.
+function maybeStarted() {
+  return state.unanswered.some((each) => !each.run);
+}
+
+// What became of this confirmation is known, or the user has looked.
+function settle(known) {
+  state.unanswered = state.unanswered.filter((each) => each !== known);
+  warn();
+}
+
+function sentenceOf({ proposal, ask, stage, read, run }) {
+  const earlier = ask !== state.asks;
+  const which = `your confirmation of ${money(proposal.amount_cents)}${earlier ? ", made before your latest request" : ""}`;
+  if (run) {
+    return `The application did not answer ${which}, but that payment did start: it is among your payments below.`;
   }
-  if (lost.run) {
+  if (earlier) {
+    return `The application did not answer ${which}. That payment may have started: look at your payments below.`;
+  }
+  if (stage === SEARCHED) {
+    return "The application did not answer. The payment may have started: this page is looking for it.";
+  }
+  const found = read ? "it is not among your payments below so far" : "your payments could not be read";
+  const next = proposal === state.proposal
+    ? "Confirming this proposal again cannot charge you a second time."
+    : "Its proposal is gone from this page, which does not stop a payment that has started.";
+  return `The application did not answer. The payment may have started: ${found}, and this page has stopped looking. ${next}`;
+}
+
+// Say it of every confirmation whose answer was lost, beside whatever else is on the page, until
+// its payment is shown, or the user says to have looked. That is offered once there is nothing
+// else to wait for: its payment was found, or another request was typed.
+function warn() {
+  const told = state.unanswered.filter((each) => each.stage !== SENT);
+  const text = told.map(sentenceOf).join(" ");
+  if ($("unanswered-text").textContent !== text) { // it is read out each time it is written
+    $("unanswered-text").textContent = text;
+  }
+  $("unanswered").hidden = !text;
+  $("unanswered-seen").hidden = !told.every((each) => each.run || each.ask !== state.asks);
+}
+
+// Read the list until it shows the payment of `lost`, a confirmation without an answer, or until
+// LOOKS reads have not. A user who shows that payment ends the search, and so does a new
+// request, after which `ask` reads the list once more: what is then found is an earlier payment,
+// which `warn` names and which is not put on the screen in place of the new request's.
+async function lookFor(lost) {
+  const latest = () => state.unanswered.includes(lost) && lost.ask === state.asks;
+  lost.stage = latest() ? SEARCHED : LEFT;
+  warn();
+  if (!latest()) {
+    await first(readPayments);
+    return;
+  }
+  try {
+    for (let left = LOOKS; left > 0 && latest() && !lost.run; left -= 1) {
+      lost.read = false;
+      try {
+        await readPayments();
+      } catch (error) {
+        if (!passes(error)) {
+          throw error;
+        }
+      }
+      if (latest() && !lost.run) {
+        await pause(POLL_SLOW_MS);
+      }
+    }
+  } finally {
+    lost.stage = LEFT;
+    warn();
+  }
+  if (latest() && lost.run) {
     say("The application did not answer your confirmation, but the payment did start. It is shown below.");
     watch(lost.run, true);
-  } else if (state.lost === lost) {
-    const found = read ? "it is not among your payments below so far" : "your payments could not be read";
-    say(`The application did not answer. The payment may have started: ${found}, and this page has stopped looking. Confirming this proposal again cannot charge you a second time.`);
   }
 }
 
-// Find the payment of the lost confirmation in the list. The list does not name a run's proposal,
-// so it is the newest one with the proposal's values and the choices sent, that started after the
-// proposal was made and was not there before the confirmation.
+// Find the payments of the confirmations whose answer was lost in the list that was just read. A
+// run names its proposal, and a proposal starts at most one run, so its id alone decides.
 function recognise(runs) {
-  const { lost } = state;
-  if (!lost) {
-    return;
+  for (const lost of state.unanswered.filter((each) => each.stage !== SENT && !each.run)) {
+    const found = runs.find((run) => run.proposal_id === lost.proposal.proposal_id);
+    lost.read = !found;
+    if (found) {
+      lost.run = found.run_id;
+      if (lost.ask === state.asks) {
+        state.latest = found.run_id;
+      }
+      hideProposal(lost.proposal);
+      labelResult();
+    }
   }
-  const { proposal } = lost;
-  const made = Date.parse(proposal.expires_at) - PROPOSAL_MS;
-  const found = runs.findLast((run) => !lost.before.has(run.run_id)
-    && run.amount_cents === proposal.amount_cents && run.recipient === proposal.recipient
-    && run.fix === lost.fix && run.fault === lost.fault && Date.parse(run.started_at) >= made);
-  if (found) {
-    lost.run = found.run_id;
-    state.latest = found.run_id;
-    state.lost = null;
-    hideProposal(proposal);
-    labelResult();
-  }
+  warn();
 }
 
 // --- a payment and its ledger ---------------------------------------------------------------
@@ -490,6 +555,9 @@ async function watch(runId, focus) {
     $("result").hidden = true;
   }
   labelResult();
+  for (const each of state.unanswered.filter(({ run }) => run === runId)) {
+    settle(each); // the user is shown what became of it
+  }
   $("result-unread").hidden = true;
   let unread = true;
   let wait = POLL_MS;
@@ -548,7 +616,6 @@ async function readPayments() {
   if (mine !== state.listed) {
     return; // a later read has the newer list
   }
-  state.runs = runs;
   recognise(runs);
   const lines = runs.slice().reverse().map((run) => {
     const show = document.createElement("button");
@@ -641,11 +708,24 @@ $("example").addEventListener("click", () => {
 
 $("cancel").addEventListener("click", () => hideProposal());
 
+// A confirmation that was only just sent stays: its answer may still be lost.
+$("unanswered-seen").addEventListener("click", () => {
+  for (const each of state.unanswered.filter(({ stage }) => stage !== SENT)) {
+    settle(each);
+  }
+});
+
 $("logout").addEventListener("click", () =>
   during($("logout"), async () => {
     await api("POST", "/api/logout");
+    const open = maybeStarted();
     $("who-name").textContent = "";
-    await signedOut();
+    if (open) {
+      await first(signedOut);
+      say(ENDED_UNANSWERED);
+    } else {
+      await signedOut();
+    }
   }));
 
 readSession().catch(explain);
