@@ -84,6 +84,18 @@ class PageScript(unittest.TestCase):
         self.assertEqual(listed.returncode, 0, listed.stderr)
         self.assertEqual(json.loads(listed.stdout), list(SCENARIOS))
 
+    def test_the_two_notices_say_what_the_scenarios_show_them_for(self) -> None:
+        # The harness has the page's elements without their text, so the words are read here.
+        page = " ".join((STATIC / "index.html").read_text(encoding="utf-8").split())
+        for name, words in (
+            ("result-earlier", ("earlier payment, not of your latest request",)),
+            ("result-unread", ("cannot be reached", "keeps trying", "Do not pay again")),
+        ):
+            told = page.partition(f'id="{name}"')[2].partition("</p>")[0]
+            for each in words:
+                with self.subTest(name, words=each):
+                    self.assertIn(each, told)
+
     def test_each_scenario_of_the_page(self) -> None:
         page = Elements()
         page.feed((STATIC / "index.html").read_text(encoding="utf-8"))
