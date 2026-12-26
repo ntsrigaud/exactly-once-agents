@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import sys
 import types
 from collections.abc import Callable, Iterator, Mapping
@@ -222,6 +223,31 @@ def test_ac2_the_run_input_of_a_config_is_its_own_or_the_two_constants() -> None
     assert worker.run_input(run_config("pair", fault="none")) == constants
 
 
+def test_a_config_with_both_fields_null_runs_with_the_constants_and_emits_seven_names(
+    tmp_path: Path,
+) -> None:
+    """#169, AC9: from the JSON of a run whose input is null twice, to what it charges and to
+    the `run_start` event."""
+    plain = run_config("null", "both", fault="none")
+    config = RunConfig.from_json({**plain.to_json(), "amount_cents": None, "recipient": None})
+    stack = Stack()
+    assert stack.attempt(config, 0).state["done"] is True
+    assert stack.payments.args() == [charge_args(worker.AMOUNT_CENTS)]
+    assert stack.email.args() == [email_args(worker.AMOUNT_CENTS, worker.EMAIL)]
+    path = tmp_path / "events.jsonl"
+    supervisor.supervise(
+        config,
+        supervisor.Events(path, config.run_id),
+        tmp_path / "workers",
+        dict(os.environ),
+        argv=lambda run, attempt: [sys.executable, "-c", "raise SystemExit(0)"],
+        holds_checkpoint=lambda run_id: True,
+    )
+    start = supervisor.read_events(path)[0]
+    assert start["event"] == "run_start"
+    assert list(start) == ["ts", "run_id", "event", *SEVEN[1:]]
+
+
 # --- AC3 and AC5: every attempt at T4, under each durability ----------------------------------
 
 
@@ -334,6 +360,53 @@ def test_the_run_start_event_and_the_workers_logs_never_carry_the_input(
     for text in (written, *(log.read_text(encoding="utf-8") for log in logs)):
         assert RECIPIENT not in text
         assert "amount_cents" not in text and "recipient" not in text
+
+
+# A worker of its own process, on the stand-ins of this module: the first attempt dies as at T4,
+# the second is given another amount, so the decorator refuses the intent it reads back. The
+# exception leaves the process as it leaves `python -m eoa.runtime.worker`.
+FAILING_WORKER = """
+import dataclasses, json, sys
+sys.path.insert(0, sys.argv[1])
+import test_run_input as inputs
+from eoa.services.contract import RunConfig
+config = RunConfig.from_json(json.loads(sys.argv[2]))
+stack = inputs.Stack()
+try:
+    stack.attempt(config, 0)
+except inputs.Died:
+    pass
+stack.attempt(dataclasses.replace(config, amount_cents=config.amount_cents + 1), 1)
+"""
+
+
+def test_the_log_of_a_worker_that_ended_by_an_exception_does_not_hold_the_recipient(
+    tmp_path: Path,
+) -> None:
+    """#169, AC9: the traceback of `IntentMismatch`, in the worker's own log file."""
+    config = with_input("mismatch", "both", "exit", fault="T4")
+    path, logs = tmp_path / "events.jsonl", tmp_path / "workers"
+    folder = str(Path(__file__).resolve().parent)
+
+    def argv(run: RunConfig, attempt: int) -> list[str]:
+        return [sys.executable, "-c", FAILING_WORKER, folder, json.dumps(run.to_json())]
+
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, sys.path))}
+    outcome = supervisor.supervise(
+        config,
+        supervisor.Events(path, config.run_id),
+        logs,
+        env,
+        argv=argv,
+        holds_checkpoint=lambda run_id: True,
+    )
+    assert outcome.status == "run_failed"
+    written = [log.read_text(encoding="utf-8") for log in sorted(logs.glob("*.log"))]
+    assert written, "the worker's log is kept"
+    for log in written:
+        assert "Traceback" in log and "IntentMismatch" in log
+        assert RECIPIENT not in log
+    assert RECIPIENT not in path.read_text(encoding="utf-8")
 
 
 def host(tmp_path: Path, fake_worker: Any, env: dict[str, str]) -> agent_host.AgentHost:
