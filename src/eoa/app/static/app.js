@@ -29,7 +29,7 @@ const state = {
 };
 
 // How far the page is with a confirmation that has no answer.
-const SENT = "sent"; // its answer may still come: nothing is said of it
+const SENT = "sent"; // its answer may still come: the notice says nothing of it
 const SEARCHED = "searched"; // the answer was lost, and the page looks for the payment
 const LEFT = "left"; // the page does not look for it any more, but knows it from any list it reads
 
@@ -355,6 +355,7 @@ async function confirmProposal() {
   const mine = before || { proposal, ask: state.asks, stage: SENT, read: false, run: "" };
   if (!before) {
     state.unanswered.push(mine);
+    warn(); // from here on the payment may have started
   }
   let started;
   try {
@@ -410,7 +411,7 @@ function sentenceOf({ proposal, ask, stage, read, run }) {
   }
   const found = read ? "it is not among your payments below so far" : "your payments could not be read";
   const next = proposal === state.proposal
-    ? "Confirming this proposal again cannot charge you a second time."
+    ? "Confirming this proposal again cannot start a second payment."
     : "Its proposal is gone from this page, which does not stop a payment that has started.";
   return `The application did not answer. The payment may have started: ${found}, and this page has stopped looking. ${next}`;
 }
@@ -425,8 +426,9 @@ function warn() {
     $("unanswered-text").textContent = text;
   }
   $("unanswered").hidden = !text;
-  // The proposal does not say beside it that nothing was charged, when it is the one confirmed.
-  $("proposal-uncharged").hidden = told.some((each) => each.proposal === state.proposal);
+  // The proposal says that nothing was charged only while no confirmation of it was sent, or once
+  // the answer said that nothing was started, which takes the confirmation out of the list.
+  $("proposal-uncharged").hidden = state.unanswered.some((each) => each.proposal === state.proposal);
   $("unanswered-seen").hidden = !told.every((each) => each.run || each.ask !== state.asks);
 }
 
