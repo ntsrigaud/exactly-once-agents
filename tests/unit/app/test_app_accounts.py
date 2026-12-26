@@ -204,6 +204,26 @@ def test_each_login_has_a_new_random_token(api: Api) -> None:
     assert all(len(token) >= 43 for token in tokens)
 
 
+def test_a_login_whose_account_is_deleted_meanwhile_is_answered_as_an_unknown_username(
+    api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#169, AC10: the password was verified, and the account is gone before the session is
+    written. The two schedules on Postgres are in `tests/integration/test_app.py`."""
+    alice = User("alice")
+    assert api.register(alice).status_code == 201
+    open_session = api.store.open_session
+
+    def deleted_first(user_id: int, token_hash: str, lifetime_s: float) -> Any:
+        assert api.store.delete_account(user_id, 60.0) is True
+        return open_session(user_id, token_hash, lifetime_s)
+
+    monkeypatch.setattr(api.store, "open_session", deleted_first)
+    reply = api.login(alice)
+    assert (reply.status_code, reply.json()) == (401, {"error": "invalid_credentials"})
+    assert "set-cookie" not in reply.headers
+    assert api.store.sessions == {}
+
+
 def test_the_cookie_has_the_adr_s_attributes_and_no_secure(api: Api) -> None:
     user = User("alice")
     api.register(user)
