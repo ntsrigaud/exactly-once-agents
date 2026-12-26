@@ -35,13 +35,11 @@ DIGEST_OF = {
 
 _DIGEST = r"sha256:[0-9a-f]{64}"
 _LICENCE = r"[A-Za-z0-9][A-Za-z0-9.+-]*"
+# One digest names the image index of a build, which lists both platforms, so the digest that is
+# recorded for one architecture is the value for the other.
 _INDEX = (
-    "docker buildx imagetools inspect {LLAMA_REPOSITORY}@{LLAMA_DIGEST_ARM64}"
-    " (when it lists the platform linux/amd64, that digest is the index and is this value too;"
-    " when it lists no platform it is one manifest, for linux/arm64: take the linux/amd64 digest"
-    " that `docker buildx imagetools inspect {LLAMA_REPOSITORY}:server-{LLAMA_TAG}` lists, a tag"
-    " recalled and not read, or the one `:server` lists; and keep it only if the server built"
-    " from it gives build_info {LLAMA_BUILD} on its /props route)"
+    "docker buildx imagetools inspect {{LLAMA_REPOSITORY}}@{{{other}}}"
+    " (the digest is an image index: it is this value too when it lists the platform {platform})"
 )
 _FETCH = "curl -fL -o {MODEL_FILE} " + MODEL_URL
 
@@ -49,8 +47,16 @@ _FETCH = "curl -fL -o {MODEL_FILE} " + MODEL_URL
 RULES: dict[str, tuple[str, str, str]] = {
     "LLAMA_REPOSITORY": (r"[a-z0-9][a-z0-9./-]*", "the server image's repository", ""),
     "LLAMA_BUILD": (r"b[0-9]+-[0-9a-f]{7,40}", "the server's build_info", ""),
-    "LLAMA_DIGEST_ARM64": (_DIGEST, "the server image's digest for linux/arm64", _INDEX),
-    "LLAMA_DIGEST_AMD64": (_DIGEST, "the server image's digest for linux/amd64", _INDEX),
+    "LLAMA_DIGEST_ARM64": (
+        _DIGEST,
+        "the server image's digest for linux/arm64",
+        _INDEX.format(other="LLAMA_DIGEST_AMD64", platform="linux/arm64"),
+    ),
+    "LLAMA_DIGEST_AMD64": (
+        _DIGEST,
+        "the server image's digest for linux/amd64",
+        _INDEX.format(other="LLAMA_DIGEST_ARM64", platform="linux/amd64"),
+    ),
     "LLAMA_LICENSE": (
         _LICENCE,
         "the SPDX identifier of the server's licence",
@@ -74,7 +80,7 @@ RULES: dict[str, tuple[str, str, str]] = {
         _LICENCE,
         "the SPDX identifier of the model's licence, or a LicenseRef- name",
         "read the LICENSE file of the snapshot:"
-        " https://huggingface.co/{MODEL_REPOSITORY}/tree/{MODEL_REVISION}",
+        " https://huggingface.co/{MODEL_REPOSITORY}/blob/{MODEL_REVISION}/LICENSE",
     ),
 }
 
@@ -110,7 +116,7 @@ def placeholders(pins: dict[str, str]) -> list[str]:
 def problems(pins: dict[str, str], arch: str | None, source: str = str(PINS)) -> list[str]:
     """One message for each needed pin that is missing, the placeholder or malformed."""
     known = {name: pins.get(name, "") for name in RULES}
-    known["LLAMA_TAG"], _, known["LLAMA_COMMIT"] = known["LLAMA_BUILD"].partition("-")
+    known["LLAMA_COMMIT"] = known["LLAMA_BUILD"].partition("-")[2]
     found = []
     for name in needed(arch):
         form, what, how = RULES[name]
