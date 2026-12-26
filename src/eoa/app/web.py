@@ -19,6 +19,7 @@ exception from the guard, and the caller's session from `authenticate`.
   "expires_at"}` or 200 `{"refusal", "reason"}`; 422 `invalid_text`. It starts nothing.
 - `POST /api/proposals/{proposal_id}/confirm` `{"fix", "fault"}`: 202 `{"run_id"}`; 404
   `not_found`; 409 `not_confirmable`; 422 `invalid_fix` or `invalid_fault`; 503 `busy`.
+- `GET /`, `GET /app.js`, `GET /app.css`: the page's three files (`static/`).
 - `GET /health`: 200 `{"status": "ok"}`; 503 `unavailable` when Postgres does not answer.
 
 A route that needs a session answers 401 `unauthenticated` without one, and removes the cookie
@@ -36,6 +37,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import Body, Depends, FastAPI, Request, Response
@@ -66,6 +68,13 @@ from eoa.services.contract import RunConfig, check_run_id
 DELETE_QUIET_S = 60.0
 
 HTTP_CODES = {404: "not_found", 405: "method_not_allowed"}
+# The page: these three files and no other, each read once when the application is made.
+STATIC = Path(__file__).resolve().parent / "static"
+PAGE = {
+    "/": ("index.html", "text/html"),
+    "/app.js": ("app.js", "text/javascript"),
+    "/app.css": ("app.css", "text/css"),
+}
 CONFIRM_STATUS = {NOT_FOUND: 404, NOT_CONFIRMABLE: 409, BUSY: 503}
 
 Start = Callable[[RunConfig], None]
@@ -393,6 +402,19 @@ def create_app(
         )
         log.info("confirm: user %d started run %s", caller.user_id, run_id)
         return {"run_id": run_id}
+
+    def add_page_file(path: str, name: str, media_type: str) -> None:
+        content = (STATIC / name).read_bytes()
+
+        def page() -> Response:
+            # `no-cache`: a browser asks again, so a new version is never shown with an old script.
+            headers = {"Cache-Control": "no-cache"}
+            return Response(content, media_type=media_type, headers=headers)
+
+        app.get(path)(page)
+
+    for path, (name, media_type) in PAGE.items():
+        add_page_file(path, name, media_type)
 
     @app.get("/health")
     def health(request: Request) -> dict[str, str]:
