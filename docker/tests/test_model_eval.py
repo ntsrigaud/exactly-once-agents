@@ -435,7 +435,10 @@ class StandInStack:
         fix = self.runs[run_id]
         self.reads[run_id] = self.reads.get(run_id, 0) + 1
         status = self.statuses[min(self.reads[run_id], len(self.statuses)) - 1]
-        entries = [("payments", "payments.charge")] * self.charges[fix] + [("email", "email.send")]
+        charges = self.charges[fix]
+        # None: a run that ended before either service recorded anything.
+        entries = [("payments", "payments.charge")] * (charges or 0)
+        entries += [] if charges is None else [("email", "email.send")]
         ledger = [
             {"service": service, "effect_id": at, "tool": tool, "committed_at": AT}
             for at, (service, tool) in enumerate(entries, 1)
@@ -561,6 +564,14 @@ class TheRecording(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertEqual(record_run.read(out)["none_ledger"].count("payments.charge"), 1)
         self.assertIn("NOT AS EXPECTED: none_ledger", err)
+
+    def test_an_ended_run_with_an_empty_ledger_is_said_to_be_not_as_expected(self):
+        with StandInStack(charges={"none": None, "both": 1}) as stack:
+            status, out, err = self.record(stack)
+        self.assertEqual(status, 1)
+        self.assertEqual(record_run.read(out)["none_ledger"], "{}")
+        self.assertIn("NOT AS EXPECTED: none_ledger: 0 charges and 0 receipts, not 2 and 1", err)
+        self.assertNotIn("NOT AS EXPECTED: both", err)
 
     def test_a_run_that_does_not_end_is_given_up(self):
         with (
