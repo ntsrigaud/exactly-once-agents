@@ -19,7 +19,8 @@
 .PHONY: help lint test docker-test lock image image-check unit check it-up it-down it \
 	matrix cell bench \
 	gate-lint gate-test coverage coverage-threshold gate-check gate-unit \
-	native-check-elsewhere native-unit-elsewhere
+	native-check-elsewhere native-unit-elsewhere \
+	llm-pins llm-image llm-eval llm-retention
 
 # eoa-app and its Compose stack (ADR 0009). Every Compose command names an `eoa-` project and
 # deploy/compose.yaml, the one form the command policy exempts (ADR 0003). The image is tagged
@@ -54,7 +55,7 @@
 # no checkout would take that repository's commit (#98). So the tree is judged by what it
 # holds, a refusal names the variables that were there and not read (GIT_NOT_READ), and a
 # checkout reads its own commit whatever they name.
-COMMIT_TARGETS := image image-check unit check it-up it matrix cell bench
+COMMIT_TARGETS := image image-check unit check it-up it matrix cell bench llm-image
 GIT := env -u GIT_DIR -u GIT_WORK_TREE git
 GIT_NAMED := $(strip $(foreach name,GIT_DIR GIT_WORK_TREE,$(if $(findstring environment,$(origin $(name))),$(name))))
 GIT_NOT_READ :=
@@ -168,6 +169,10 @@ help:
 	@echo "  matrix       Run shard SHARD=i/n (default 1/1) of the matrix MATRIX=<name> (default baseline) of experiments/matrix.yaml on a stack of its own; its runs and aggregate land in experiments/runs/<prefix>/ (RUN_PREFIX, default the UTC time); a prefix is used once: what is under it already is never overwritten, and a shard that meets one of its names there ends with status 3 and keeps its copy in experiments/runs/<prefix>.unplaced-<i>of<n>.*; a project that already has containers, or a network or a volume, of a run still going or stopped, is refused before a stack starts with status 3 and the command that removes them, make it-down IT_PROJECT=<project>, and so is a prefix whose experiments/runs/<prefix>.lock a stopped run left; SIGHUP, SIGINT or SIGTERM take the stack down and end the recipe with status 129, 130 or 143"
 	@echo "  cell         Run one cell of the baseline matrix, CELL=<durability>/<fix>/<fault>, the same way, and print its aggregate row"
 	@echo "  bench        Measure the fix's per-call overhead on a stack of its own: 5 repetitions of 200 payments.charge calls for each fix value none, client, server and both, with no fault, through the tools the worker binds; bench.csv (a row per fix value and architecture: count, p50 and p99 in ms), times.csv (the raw times), method.json and versions.json land in experiments/bench/<prefix>/ (RUN_PREFIX, default the UTC time); a prefix is used once: one whose directory is there is refused with status 2 before a stack starts, and nothing under it is ever overwritten; a benchmark that fails ends with its status (1: a call failed, or the ledger lacks a charge) and nothing is copied; a project that already has containers, or a network or a volume, is refused before a stack starts with status 3 and the command that removes them, make it-down IT_PROJECT=<project>; SIGHUP, SIGINT or SIGTERM take the stack down and end the recipe with status 129, 130 or 143"
+	@echo "  llm-pins     Check that every pin of the model service (docker/llm/pins.env) is recorded; names each that is not, and the command that gives it"
+	@echo "  llm-image    Build eoa-llm:<commit> (EOA_TAG), the model service with its weights, from docker/llm/ and its pins; needs the network"
+	@echo "  llm-eval     Send the 40 requests to the model service at EOA_LLM_URL and write the result table under experiments/model/results/; no gate"
+	@echo "  llm-retention  Report what the model service at EOA_LLM_URL serves of a past request, under experiments/model/results/; no gate"
 
 lint:
 	python3 -m json.tool .agents/config.json > /dev/null
@@ -587,3 +592,22 @@ native-check-elsewhere:
 
 native-unit-elsewhere:
 	@echo "::notice title=Project tests and coverage (ADR 0010)::not run here: GITHUB_ACTIONS is set and this job has no Docker; eoa CI job native runs them on the three runner classes: bash docker/entrypoint.sh unit"
+
+# eoa-llm, the application's model service (ADR 0012, Section 9; docs/testing.md, The Model
+# Service). The maintainer builds it, on a machine with network access; no gate and no CI job
+# does. The build's arguments are the pins of docker/llm/pins.env: pins.py refuses a pin that
+# is not recorded, by its name and with the command that gives its value, before docker runs.
+# The tag is the commit's, as eoa-app's. The two others speak to a server that is running
+# already, at EOA_LLM_URL, and write under experiments/model/results/.
+llm-pins:
+	python3 docker/llm/pins.py check --all
+
+llm-image:
+	arguments="$$(python3 docker/llm/pins.py build-args)" && \
+	docker build $$arguments -f docker/llm/Dockerfile -t eoa-llm:$(EOA_TAG) docker/llm
+
+llm-eval:
+	python3 experiments/model/evaluate.py
+
+llm-retention:
+	python3 experiments/model/retention.py
