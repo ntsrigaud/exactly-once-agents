@@ -1,6 +1,6 @@
 """The model service's image, `docker/llm/` (ticket 5.4, #168, AC1; ADR 0012, Section 9).
 
-No CI job and no agent can build `eoa-llm`: it needs the network, about 1.9 GB of weights and
+No CI job and no agent can build `eoa-llm`: it needs the network, about 2.1 GB of weights and
 the server's image. So these tests check what is true without a build: the pins file and its
 checker, the Dockerfile's text, the build's checksum step, run by a shell with a stand-in for
 the download, and the Makefile's targets against a stub `docker`. That the image builds,
@@ -81,18 +81,13 @@ class ThePinsFile(unittest.TestCase):
                 self.assertIn(RECORDED[name], adr)
 
     def test_no_pin_is_malformed(self):
-        filled = {name: COMPLETE[name] if name in LEFT else RECORDED[name] for name in RECORDED}
-        self.assertEqual(pins.problems(filled, None), [])
+        self.assertEqual(pins.problems(RECORDED, None), [])
 
-    @unittest.skipIf(
-        LEFT,
-        "docker/llm/pins.env still holds a placeholder for "
-        + ", ".join(LEFT)
-        + ": no agent can read these values; the maintainer records them (docs/testing.md,"
-        " The Model Service), and eoa-llm cannot be built before that",
-    )
     def test_no_placeholder_remains(self):
         self.assertEqual(LEFT, [])
+
+    def test_one_index_digest_is_the_value_for_both_architectures(self):
+        self.assertEqual(RECORDED["LLAMA_DIGEST_AMD64"], RECORDED["LLAMA_DIGEST_ARM64"])
 
 
 class ThePinsChecker(unittest.TestCase):
@@ -125,6 +120,18 @@ class ThePinsChecker(unittest.TestCase):
                 self.assertIn(f"pins: {name} is not recorded", err)
                 self.assertIn(how, err)
                 self.assertIn("pins: 1 to fix before eoa-llm can be built", err)
+
+    def test_a_missing_digest_is_looked_up_by_the_other_architectures(self):
+        # One index lists both platforms, so the digest that is recorded leads to the other.
+        for name, other, arch in (
+            ("LLAMA_DIGEST_AMD64", "LLAMA_DIGEST_ARM64", "x86_64"),
+            ("LLAMA_DIGEST_ARM64", "LLAMA_DIGEST_AMD64", "arm64"),
+        ):
+            with self.subTest(pin=name):
+                values = {**COMPLETE, name: pins.PLACEHOLDER}
+                _, _, err = self.run_main("build-args", values, "--arch", arch)
+                self.assertIn(f"inspect ghcr.io/ggml-org/llama.cpp@{COMPLETE[other]} ", err)
+                self.assertNotIn("recalled", err)
 
     def test_a_missing_and_a_malformed_value_are_refused(self):
         bad = {
@@ -225,7 +232,7 @@ class TheDockerfile(unittest.TestCase):
         # As the spike ran it, and the port of ADR 0012, Section 1.
         self.assertIn(" --jinja -c 4096 -t 4", text)
         self.assertIn(" --host 0.0.0.0 --port 8080", text)
-        # What ADR 0012, Section 5, asks to turn off, by the flags as recalled.
+        # What ADR 0012, Section 5, asks to turn off, by the flags of the pinned build.
         self.assertIn(" --no-slots", text)
         self.assertIn(" --cache-ram 0", text)
         # No GPU.
@@ -438,22 +445,96 @@ class TheGuide(unittest.TestCase):
         guide = (ROOT / "docs" / "testing.md").read_text(encoding="utf-8")
         cls.text = section(guide, "The Model Service")
 
-    def test_it_names_each_target_and_each_pin_to_record(self):
+        cls.steps = cls.text.split("### The maintainer's steps\n")[1]
+        cls.blocks = re.findall(r"^```sh\n(.*?)^```$", cls.steps, re.M | re.S)
+
+    def test_it_names_each_target_and_the_pins_file(self):
         for target in TARGETS:
             self.assertIn(f"make {target}", self.text)
-        for name in ("LLAMA_DIGEST_AMD64", "LLAMA_LICENSE", "MODEL_SHA256", "MODEL_SIZE_BYTES"):
-            self.assertIn(f"`{name}`", self.text)
-        self.assertIn("`MODEL_LICENSE`", self.text)
+        self.assertIn("`docker/llm/pins.env`", self.text)
 
-    def test_it_names_the_licences_and_what_is_still_to_be_read(self):
-        # AC1: the licences are named in docs/. Their texts were read by nobody yet.
-        for wanted in ("Qwen Research", "llama.cpp's licence", "as recalled"):
-            self.assertIn(wanted, self.text)
+    def test_it_names_the_licences_as_read_with_what_the_models_requires(self):
+        # AC1: the licences are named in docs/, as the pins and the labels name them.
+        for wanted in (
+            f"`{RECORDED['LLAMA_LICENSE']}`",
+            f"`{RECORDED['MODEL_LICENSE']}`",
+            "Copyright (c) 2023-2026 The ggml authors",
+            "Qwen RESEARCH LICENSE AGREEMENT",
+            '"FOR NON-COMMERCIAL PURPOSES ONLY"',
+            '"for research or evaluation purposes only"',
+            '"Qwen is licensed under the Qwen RESEARCH LICENSE AGREEMENT, Copyright (c) Alibaba'
+            ' Cloud. All Rights Reserved."',
+            "never pushed",
+            "submission bundle",
+        ):
+            with self.subTest(wanted=wanted):
+                self.assertIn(wanted, self.text)
 
-    def test_the_pins_its_commands_repeat_are_the_pins_files(self):
-        for name in ("LLAMA_DIGEST_ARM64", "MODEL_REVISION", "MODEL_FILE", "MODEL_REPOSITORY"):
-            with self.subTest(pin=name):
-                self.assertIn(RECORDED[name], self.text)
+    def test_the_licences_it_links_are_the_pinned_versions(self):
+        commit = RECORDED["LLAMA_BUILD"].partition("-")[2]
+        self.assertIn(f"https://github.com/ggml-org/llama.cpp/blob/{commit}/LICENSE", self.text)
+        snapshot = f"{RECORDED['MODEL_REPOSITORY']}/blob/{RECORDED['MODEL_REVISION']}/LICENSE"
+        self.assertIn(f"https://huggingface.co/{snapshot}", self.text)
+
+    def test_nothing_is_left_as_recalled(self):
+        for text in (self.text, DOCKERFILE.read_text(encoding="utf-8")):
+            self.assertNotIn("recalled", text)
+
+    def test_the_steps_are_in_order_and_hold_only_what_needs_a_build(self):
+        self.assertEqual(len(self.blocks), 5)
+        for block, wanted in zip(
+            self.blocks,
+            (
+                ("make llm-image", "make image"),
+                ("docker network create --internal", ":8080/health"),
+                ("/health", "make llm-eval", "docker stats --no-stream"),
+                ("make llm-retention", "docker logs eoa-llm-check", "grep -c"),
+                ("experiments/model/results/",),
+            ),
+        ):
+            places = [block.find(each) for each in wanted]
+            with self.subTest(wanted=wanted):
+                self.assertNotIn(-1, places)
+                self.assertEqual(places, sorted(places))
+
+    def test_the_steps_can_be_pasted_into_a_shell(self):
+        for number, block in enumerate(self.blocks, 1):
+            with self.subTest(step=number):
+                # An interactive zsh takes `# ...` for arguments and `<name>` for a redirection.
+                self.assertNotRegex(block, r"(?m)(^|\s)#")
+                self.assertNotRegex(block, r"<[^>\n]*>")
+                self.assertNotIn("\t", block)
+                parsed = subprocess.run(
+                    ["sh", "-n"], input=block, capture_output=True, text=True, check=False
+                )
+                self.assertEqual((parsed.returncode, parsed.stderr), (0, ""))
+                for code in re.findall(r"-c '\n(.*?)'\n", block, re.S):
+                    compile(code, f"step {number}", "exec")
+
+    def test_each_run_takes_the_image_the_make_targets_tag_and_pulls_none(self):
+        tag = 'TAG="$(git rev-parse --short=12 HEAD)"\n'
+        for number, block in enumerate(self.blocks, 1):
+            with self.subTest(step=number):
+                if "$TAG" in block:
+                    self.assertIn(tag, block)
+                self.assertEqual(block.count("docker run "), block.count(" --pull never "))
+
+    def test_the_marker_is_read_from_what_the_retention_check_prints(self):
+        (line,) = re.findall(r"^MARKER=.*$", self.blocks[3], re.M)
+        marker = "eoa0123456789abcdef"
+        printed = (
+            "python3 experiments/model/retention.py\n"
+            "retention: /x/exactly-once-agents/experiments/model/results/retention-m-a-t.md\n"
+            f"retention: search the log with: docker logs <container> 2>&1 | grep -c {marker}"
+        )
+        result = subprocess.run(
+            ["sh", "-c", f'{line}\nprintf "%s" "$MARKER"'],
+            env={"PATH": os.environ["PATH"], "REPORT": printed},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(result.stdout, marker)
 
 
 if __name__ == "__main__":
