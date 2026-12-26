@@ -59,6 +59,18 @@ def test_a_reply_that_passes_the_twelve_rules_is_a_proposal() -> None:
         (f"The amount is 12.50. Receipt to {TO}", proposing("12.50", "dollars", TO), 1250),
         (f"Charge the customer 12.50; receipt to {TO}", proposing("12.50", "dollars", TO), 1250),
         (f"Receipt to {TO}, for Bob: $12.50!", proposing("12.50", "dollars", TO), 1250),
+        # A marked amount, then a spaced dash, an opening bracket or a spaced comma.
+        (f"Charge $12.50 (receipt to {TO})", proposing("12.50", "dollars", TO), 1250),
+        (f"Charge $12.50 ({TO})", proposing("12.50", "dollars", TO), 1250),
+        (f"Charge $12.50 <{TO}>, please", proposing("12.50", "dollars", TO), 1250),
+        (f"Charge $12.50 [email {TO}]", proposing("12.50", "dollars", TO), 1250),
+        (f"Charge $12.50 - send the receipt to {TO}", proposing("12.50", "dollars", TO), 1250),
+        (f"Charge 250 cents \u2013 receipt to {TO}", proposing("250", "cents", TO), 250),
+        (f"Charge 5 dollars \u2014 the receipt to {TO}", proposing("5", "dollars", TO), 500),
+        (f"Charge $12.50 , and email {TO}", proposing("12.50", "dollars", TO), 1250),
+        (f"Charge $12.50 , receipt to {TO}", proposing("12.50", "dollars", TO), 1250),
+        # One zero before the point is no leading zero, in the digits of any script.
+        (asked("\uff10.\uff15"), proposing("\uff10.\uff15", "dollars", TO), 50),
     ],
 )
 def test_proposals(text: str, reply: dict[str, Any], cents: int) -> None:
@@ -128,6 +140,13 @@ NOT_PLAIN: list[tuple[str, str]] = [
     ("0,500", "0500"),
     ("1 250.00", "250.00"),
     ("05.10", "05.10"),
+    ("00", "00"),
+    # A leading zero in the digits of another script, or of two.
+    ("\uff10\uff15", "\uff10\uff15"),
+    ("\uff10\uff15 dollars", "\uff10\uff15"),
+    ("\uff105", "\uff105"),
+    ("0\uff15", "0\uff15"),
+    ("$\u0660\u0665", "\u0660\u0665"),
     # A number with something attached.
     ("12.50USD", "12"),
     ("12.50USD", "12.50"),
@@ -157,6 +176,31 @@ NOT_PLAIN: list[tuple[str, str]] = [
     ("half of $50", "50"),
     ("twice $5", "5"),
     ("$5 each", "5"),
+    ("5 dollars and a penny", "5"),
+    ("5 dollars and a nickel", "5"),
+    ("5 dollars and a dime", "5"),
+    ("$5, and some quarters,", "5"),
+    ("a fifth of $5", "5"),
+    ("a tenth of $5", "5"),
+    ("$5, less a hundredth,", "5"),
+    # A dash, a bracket or a spaced comma that opens anything but the receipt's part.
+    ("$5 - 10", "5"),
+    ("$5 - $10", "5"),
+    ("$5 \u2013 10", "5"),
+    ("$5 -", "5"),
+    ("$5 - euros", "5"),
+    ("$5 -receipt", "5"),
+    ("$5 \u2212 receipt", "5"),
+    ("$5 (thousand)", "5"),
+    ("$5 (k)", "5"),
+    ("$5 (CAD)", "5"),
+    ("$5 () grand", "5"),
+    ("$5 ()k", "5"),
+    ("$5 (", "5"),
+    ("$5 , 000", "5"),
+    ("$5 , k", "5"),
+    ("5 - receipt", "5"),
+    ("5 (receipt)", "5"),
     # A bare number that no word asks for is not known to be the amount.
     ("for 3 tickets", "3"),
     ("5 tickets", "5"),
@@ -221,6 +265,88 @@ def test_the_address_is_taken_out_before_the_number_and_the_unit_are_read() -> N
     to = "cent9@usd.example"
     assert decide(asked("20", to), proposing("20", "dollars", to)) == Proposal(2000, to)
     assert decide(asked("20", to), proposing("20", "cents", to)) == Refusal("unit_mismatch")
+
+
+# Texts whose address the pattern of rule 7 finds only as a part of what the user wrote, each with
+# the amount, the unit and the address a reply that copies the cut form would give.
+CUT: list[tuple[str, str, str]] = [
+    # A number that the address would take the end of, or that the address would leave behind.
+    ("charge 5,000carol@example.test", "5", "000carol@example.test"),
+    ("charge $1,250.50bob@example.test", "1", "250.50bob@example.test"),
+    ("charge $1,250.bob@example.test", "1", "250.bob@example.test"),
+    ("charge $5bob@example.test, $5", "5", "5bob@example.test"),
+    ("charge a@example.test50", "50", TO),
+    ("charge a@example.test\uff15", "\uff15", TO),
+    ("charge $5 to a@example.test,000", "5", TO),
+    ("charge $5 to a@example.test.5", "5", TO),
+    ("charge $5 to a@example.test-5", "5", TO),
+    ("charge 5:a@example.test", "5", TO),
+    ("charge $5,a@example.test", "5", TO),
+    ("charge $5;a@example.test", "5", TO),
+    # Another person's address.
+    ("charge $5 and email o'brien@example.test", "5", "brien@example.test"),
+    ("charge $5 and email o\u2019brien@example.test", "5", "brien@example.test"),
+    ("charge $5 and email \u00e9ric@example.org", "5", "ric@example.org"),
+    ("charge $5 and email e\u0301ric@example.org", "5", "ric@example.org"),
+    ("charge $5 and email zo\u00eb.smith@example.org", "5", ".smith@example.org"),
+    ("charge $5 and email \u0438van@example.org", "5", "van@example.org"),
+    ("charge $5 and email x\u200ba@example.test", "5", TO),
+    ("charge $5 and email b/a@example.test", "5", TO),
+    ("charge $5 and email b,a@example.test", "5", TO),
+    ("charge $5 and email b&a@example.test", "5", TO),
+    ("charge $5 and email b@a@example.test", "5", TO),
+    # Another host.
+    ("charge $5 and email a@example.test\u00e9", "5", TO),
+    ("charge $5 and email a@example.test_b", "5", TO),
+    ("charge $5 and email a@example.test/b", "5", TO),
+    ("charge $5 and email a@example.test-", "5", TO),
+    ("charge $5 and email a@example.test's owner", "5", TO),
+    ("charge $5 and email a@example.test,b", "5", TO),
+]
+
+
+@pytest.mark.parametrize(("text", "amount", "to"), CUT)
+def test_an_address_that_does_not_stand_alone_is_refused(text: str, amount: str, to: str) -> None:
+    assert to in validate.ADDRESS.findall(text)
+    assert decide(text, proposing(amount, "dollars", to)) == Refusal("recipient_mismatch")
+
+
+@pytest.mark.parametrize(
+    "written",
+    [
+        f"<{TO}>",
+        f"({TO})",
+        f"[{TO}]",
+        f'"{TO}"',
+        f"'{TO}'",
+        f"\u201c{TO}\u201d",
+        f"\u2018{TO}\u2019",
+        f"to:{TO}",
+        f"mailto:{TO}",
+        f"<mailto:{TO}>",
+        f"\n{TO}\t",
+        f"{TO}.",
+        f"{TO},",
+        f"{TO};",
+        f"{TO}:",
+        f"{TO}?!",
+        f"({TO}).",
+        f'"{TO}."',
+    ],
+)
+def test_an_address_in_ordinary_writing_stands_alone(written: str) -> None:
+    for text in (
+        f"charge $5 and email {written}",
+        f"charge $5 and email {written} thank you",
+        f"email {written} and charge 5",
+        f"{written} gets the receipt, charge $5",
+    ):
+        assert decide(text, proposing("5", "dollars", TO)) == Proposal(500, TO), text
+
+
+def test_a_leading_zero_is_one_in_any_script() -> None:
+    assert validate.plain_amount("charge \uff10\uff15") is None
+    assert validate.plain_amount("charge \uff15") is not None
 
 
 def test_a_number_in_fullwidth_digits_is_read_as_its_value() -> None:
@@ -352,6 +478,21 @@ def test_every_code_has_one_sentence_a_user_can_read() -> None:
     assert len(set(validate.REASONS.values())) == 14
 
 
+def test_the_example_of_an_unclear_amount_is_a_request_the_rules_take() -> None:
+    """A user who wrote `$12.50` and was refused is shown a whole request, not the amount alone."""
+    sentence = validate.REASONS["amount_mismatch"]
+    example = sentence[sentence.index("Charge ") :]
+    assert example == "Charge $12.50 and send the receipt to name@example.org."
+    to = "name@example.org"
+    assert decide(example, proposing("12.50", "dollars", to)) == Proposal(1250, to)
+
+
+def test_an_unclear_address_is_told_what_an_address_must_look_like() -> None:
+    sentence = validate.REASONS["recipient_mismatch"]
+    for words in ("exactly one email address", "a space before and after", "apostrophe", "accent"):
+        assert words in sentence
+
+
 def test_an_unknown_code_is_no_refusal() -> None:
     with pytest.raises(ValueError, match="no refusal code"):
         Refusal("model_confused")
@@ -364,10 +505,13 @@ def test_the_patterns_are_the_adrs_character_for_character() -> None:
     # The first two are those of 2026-12-26 before the amendment, whose dollar mark it replaces.
     assert blocks[0] == validate.CENT_WORD.pattern
     assert blocks[2:] == [
+        validate.ADDRESS_BEFORE.pattern,
+        validate.ADDRESS_AFTER.pattern,
         validate.PLAIN_AMOUNT.pattern,
         validate.BEFORE.pattern,
         validate.ASKED.pattern,
         validate.AFTER.pattern,
+        validate.AFTER_MARKED.pattern,
         validate.OTHER_CURRENCY.pattern,
         validate.NUMBER_WORD.pattern,
         validate.DOLLAR_MARK.pattern,
@@ -380,6 +524,7 @@ def test_the_patterns_are_compiled_as_the_adr_says() -> None:
         validate.BEFORE,
         validate.ASKED,
         validate.AFTER,
+        validate.AFTER_MARKED,
         validate.OTHER_CURRENCY,
         validate.NUMBER_WORD,
         validate.CENT_WORD,
@@ -387,7 +532,12 @@ def test_the_patterns_are_compiled_as_the_adr_says() -> None:
     )
     for pattern in words:
         assert pattern.flags & re.IGNORECASE
-    every = (validate.ADDRESS, validate.AMOUNT)
+    every = (
+        validate.ADDRESS,
+        validate.ADDRESS_BEFORE,
+        validate.ADDRESS_AFTER,
+        validate.AMOUNT,
+    )
     for pattern in (*every, *words):
         assert isinstance(pattern.pattern, str)
         assert not pattern.flags & re.ASCII
