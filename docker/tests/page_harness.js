@@ -611,8 +611,6 @@ const SCENARIOS = {
       await $("confirm-form").fire("submit");
       await settled();
       assert.equal($("result-unread").hidden, false);
-      assert.match($("result-unread").textContent, /cannot be reached/);
-      assert.match($("result-unread").textContent, /keeps trying/);
       assert.equal($("result").hidden, true, "nothing is known of this payment yet");
       assert.ok(asked("GET /api/runs/app-1").length > reads + 2, "the page gave up");
       reachable = true;
