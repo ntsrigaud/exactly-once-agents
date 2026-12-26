@@ -167,5 +167,9 @@ def main(argv: Sequence[str]) -> int:
     if argv:
         print("usage: python -m eoa.app", file=sys.stderr)
         return 64
+    # Every peer is on the stack's own network: a proxy named by the environment (Docker passes the
+    # host's on to a container) would carry a run's recipient off the stack. The clients of the
+    # agent host and the services read these two; the model's adapter reads no environment.
+    os.environ.update(NO_PROXY="*", no_proxy="*")
     serve(os.environ)
     return 0
