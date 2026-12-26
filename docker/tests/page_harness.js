@@ -155,12 +155,17 @@ async function logsOut() {
   assert.equal($("signed-in").hidden, true);
 }
 
-// The user's payments become `runs`, the oldest first; the page lists the newest first.
-async function lists(...runs) {
+// The server's payments become `runs`, the oldest first; the page does not know it yet.
+function answersWith(...runs) {
   for (const each of runs) {
     replies[`GET /api/runs/${each.run_id}`] = [200, each];
   }
   replies["GET /api/runs"] = [200, { runs }];
+}
+
+// The user's payments become `runs`; the page lists the newest first.
+async function lists(...runs) {
+  answersWith(...runs);
   await logsIn("alice");
 }
 
@@ -638,6 +643,132 @@ const SCENARIOS = {
     await shows(0);
     await logsOut();
     assert.equal($("result-unread").hidden, true);
+  },
+
+  async a_payment_whose_confirmation_was_lost_is_an_earlier_one_after_a_new_request() {
+    const old = run({ run_id: "app-0", amount_cents: 700 });
+    await lists(old);
+    await withProposal();
+    replies[CONFIRM] = new TypeError("Failed to fetch");
+    replies["GET /api/runs"] = new TypeError("Failed to fetch");
+    await $("confirm-form").fire("submit");
+    replies["POST /api/proposals"] = [200, { refusal: "declined", reason: "The fixed sentence." }];
+    await withProposal();
+    // The page has read neither the payment that was lost nor the one of another tab.
+    const tab = run({ run_id: "app-2", amount_cents: 2000 });
+    answersWith(old, run(), tab);
+    await shows(0);
+    for (const line of [0, 1, 2]) {
+      await shows(line);
+      assert.equal($("result").hidden, false);
+      assert.equal($("result-earlier").hidden, false, `line ${line} has no label`);
+    }
+  },
+
+  async without_a_request_no_payment_is_called_an_earlier_one() {
+    await lists(run());
+    await shows(0);
+    assert.equal($("result-earlier").hidden, true);
+  },
+
+  async a_payment_whose_confirmation_was_lost_is_looked_for_and_shown() {
+    await withProposal();
+    replies[CONFIRM] = new TypeError("Failed to fetch");
+    replies["GET /api/runs/app-1"] = [200, run()];
+    const said = [];
+    const answers = [new TypeError("Failed to fetch"), [503, { error: "unavailable" }], [200, { runs: [] }]];
+    replies["GET /api/runs"] = () => {
+      said.push($("message").textContent);
+      return answers.length ? answers.shift() : [200, { runs: [run()] }];
+    };
+    await $("confirm-form").fire("submit");
+    await settled();
+    assert.equal(answers.length, 0, "the page gave up");
+    assert.match(said[0], /may have started.*looking for it/);
+    assert.match($("message").textContent, /did start/);
+    assert.equal(outcome()[0], "Charged once");
+    assert.equal($("result-earlier").hidden, true, "it is the result of the latest request");
+    assert.equal($("proposal").hidden, true, "it was confirmed");
+    assert.equal(asked(CONFIRM).length, 1, "it is looked for, not confirmed again");
+  },
+
+  async a_payment_that_does_not_show_is_given_up_and_said() {
+    for (const [answer, words] of [
+      [[200, { runs: [] }], /not among your payments/],
+      [new TypeError("Failed to fetch"), /could not be read/],
+    ]) {
+      await logsIn("alice");
+      await withProposal();
+      replies[CONFIRM] = new TypeError("Failed to fetch");
+      replies["GET /api/runs"] = answer;
+      const before = asked("GET /api/runs").length;
+      await $("confirm-form").fire("submit");
+      const reads = asked("GET /api/runs").length;
+      assert.ok(reads - before >= 5 && reads - before <= 30, `${reads - before} reads`);
+      assert.match($("message").textContent, words);
+      assert.match($("message").textContent, /may have started/);
+      assert.match($("message").textContent, /cannot charge you a second time/);
+      assert.equal($("proposal").hidden, false);
+      assert.equal($("confirm-button").disabled, false);
+      await settled();
+      assert.equal(asked("GET /api/runs").length, reads, "the page goes on without saying so");
+      await logsOut();
+    }
+  },
+
+  async another_payment_alike_is_not_taken_for_the_lost_one() {
+    const early = run({ run_id: "app-0", started_at: "2026-12-26T09:59:59+00:00" });
+    for (const [known, list] of [
+      [[], [early]], // never read by the page, and older than the proposal
+      [[run()], [run()]], // on the page before the confirmation
+      [[], [run({ amount_cents: 700 }), run({ recipient: "bob@example.org" }), run({ fix: "none" })]],
+    ]) {
+      await lists(...known);
+      await withProposal();
+      replies[CONFIRM] = new TypeError("Failed to fetch");
+      answersWith(...list);
+      await $("confirm-form").fire("submit");
+      assert.match($("message").textContent, /not among your payments/);
+      assert.equal($("result").hidden, true, "another payment is shown as this one");
+      await logsOut();
+    }
+  },
+
+  async a_new_request_ends_the_search_for_a_lost_payment() {
+    await withProposal();
+    replies[CONFIRM] = new TypeError("Failed to fetch");
+    const list = later("GET /api/runs");
+    $("confirm-form").fire("submit");
+    await settled();
+    replies["POST /api/proposals"] = [200, { refusal: "declined", reason: "The fixed sentence." }];
+    await $("request-form").fire("submit");
+    answersWith(run());
+    const reads = asked("GET /api/runs").length;
+    list.answer([200, { runs: [run()] }]);
+    await settled();
+    assert.equal(asked("GET /api/runs").length, reads);
+    assert.equal($("message").hidden, true, $("message").textContent);
+    assert.equal($("result").hidden, true);
+    await shows(0);
+    assert.equal($("result-earlier").hidden, false);
+  },
+
+  async a_confirmation_lost_after_a_newer_request_is_said_and_takes_nothing_over() {
+    await withProposal();
+    const start = later(CONFIRM);
+    $("confirm-form").fire("submit");
+    await settled();
+    replies["POST /api/proposals"] = [200, proposal({ proposal_id: "p2", amount_cents: 2000 })];
+    await withProposal();
+    answersWith(run());
+    start.answer(new TypeError("Failed to fetch"));
+    await settled();
+    assert.match($("message").textContent, /\$12\.50.*may have started/);
+    assert.equal($("proposal-amount").textContent, "$20.00");
+    assert.equal($("proposal").hidden, false);
+    assert.equal($("result").hidden, true);
+    await shows(0);
+    assert.equal($("result-earlier").hidden, false);
   },
 
   async a_result_that_was_read_stays_known_when_only_the_list_fails() {
