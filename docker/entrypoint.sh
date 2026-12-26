@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Entrypoint of eoa-app (ADR 0009): the first argument picks the role.
 #
-#   postgres            the Postgres 17 server, as UID 10001, in a new cluster under $PGDATA
+#   postgres            the Postgres 17 server, as UID 10001, in a new cluster under $PGDATA.
+#                       With EOA_PG_PASSWORD set and not empty (the application's stack, ADR
+#                       0012, Section 7) the cluster asks every connection for that password
+#                       (scram-sha-256); without it, or with an empty one, it trusts them, as
+#                       the experiment's stacks do, which set none
 #   service <name> [health]
 #                       a tool service, payments or email: `python -m eoa.services.<name>`
 #                       serves it, `health` checks it (ticket 2.1, ADR 0005)
@@ -84,10 +88,25 @@ case "${role}" in
     : "${PGDATA:?PGDATA must name the cluster directory}"
     socket_dir="${EOA_PG_SOCKET_DIR:-/tmp}"
     if [ ! -s "${PGDATA}/PG_VERSION" ]; then
-      # trust on the stack's own subnet only: the network is internal and publishes no port.
-      initdb --pgdata="${PGDATA}" --username=postgres --auth-local=trust --auth-host=trust \
-        --encoding=UTF8 --locale=C.UTF-8 > /dev/null
-      printf '%s\n' 'host all all samenet trust' >> "${PGDATA}/pg_hba.conf"
+      if [ -n "${EOA_PG_PASSWORD:-}" ]; then
+        # The password reaches initdb through a file only this user can read (mktemp's mode),
+        # never an argument, and the file is removed before Postgres starts, or when the role
+        # fails here.
+        password_file="$(mktemp)"
+        trap 'rm -f "${password_file}"' EXIT
+        printf '%s\n' "${EOA_PG_PASSWORD}" > "${password_file}"
+        initdb --pgdata="${PGDATA}" --username=postgres --auth-local=scram-sha-256 \
+          --auth-host=scram-sha-256 --pwfile="${password_file}" \
+          --encoding=UTF8 --locale=C.UTF-8 > /dev/null
+        rm -f "${password_file}"
+        trap - EXIT
+        printf '%s\n' 'host all all samenet scram-sha-256' >> "${PGDATA}/pg_hba.conf"
+      else
+        # trust on the stack's own subnet only: the network is internal and publishes no port.
+        initdb --pgdata="${PGDATA}" --username=postgres --auth-local=trust --auth-host=trust \
+          --encoding=UTF8 --locale=C.UTF-8 > /dev/null
+        printf '%s\n' 'host all all samenet trust' >> "${PGDATA}/pg_hba.conf"
+      fi
     fi
     exec postgres -D "${PGDATA}" -c listen_addresses='*' -c unix_socket_directories="${socket_dir}" "$@"
     ;;
