@@ -200,14 +200,20 @@ def test_the_unit_words_are_the_amount_s_own_or_the_unit_is_not_clear() -> None:
 
 def test_what_the_rules_still_accept_is_what_the_amendment_says() -> None:
     """ADR 0012, What the rules still do not guarantee: each is read as the amount it holds."""
-    for written, amount in (
-        ("up to $50", "50"),
-        ("the Canadian $5", "5"),
-        ("$1,250", "1250"),
-        ("the holder of a $50 gift card", "50"),
+    for text, amount, cents in (
+        (asked("up to $50"), "50", 5000),
+        (asked("the Canadian $5"), "5", 500),
+        (asked("$1,250"), "1250", 125000),
+        (asked("the holder of a card worth $50"), "50", 5000),
+        (asked("$5 for each guest"), "5", 500),
+        (f"do not charge $5, only email {TO}", "5", 500),
+        (f"refund $12.50 to {TO}", "12.50", 1250),
+        (asked("12345"), "12345", None),
     ):
-        outcome = decide(asked(written), proposing(amount, "dollars", TO))
-        assert outcome == Proposal(int(amount) * 100, TO), written
+        outcome = decide(text, proposing(amount, "dollars", TO))
+        # A bare number after `charge` is an amount to code; this one is above the bound.
+        expected = Refusal("amount_out_of_range") if cents is None else Proposal(cents, TO)
+        assert outcome == expected, text
 
 
 def test_the_address_is_taken_out_before_the_number_and_the_unit_are_read() -> None:
