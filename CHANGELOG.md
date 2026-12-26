@@ -39,6 +39,7 @@ The fix: keyed calls, a client intent log with reconcile and server dedup remove
 - **Experiments**: `smoke` gains `async/client/T4`, `async/server/T4` and `async/both/T4`, each expecting no duplicate and one restart: 8 cells x 3 runs, 24 runs on every PR (#17)
 - **CI**: `matrix.yml` bounds a shard job at 90 minutes and the `cells.csv` job at 45, and keeps the image artifact two days (#163)
 - **ADRs**: ADR 0009 is amended: `bench` is the entrypoint's twelfth role, under both launchers (#16)
+- **ADRs**: ADRs 0007 and 0010 are amended to agree with the merged fix, and the ADR index gives every amended ADR one form, checked against each ADR's header (#152)
 - **Config**: `review_commands` lists `make gate-unit` and `make coverage-threshold`, and the testing guide names the lines a Reviewer runs for each gate (#90)
 - **Gates**: the `check` role lints and format-checks the Python under `docker/`, and mypy also checks `docker/hello.py` and `docker/versions.py`; the tests stay outside mypy (ADR 0010) (#87)
 - **Image**: the build prints no `CopyIgnoredFile` warning, and a host gate fails with a message naming BuildKit when `docker buildx` is missing; `docs/testing.md` states the need (#88)
@@ -57,7 +58,7 @@ The fix: keyed calls, a client intent log with reconcile and server dedup remove
 - **Harness**: a matrix reader defect ends 70, not 2; a root through a dead symlink, an unreadable run directory and an empty `verdict.json` left by a full disk each get their own reason (#117)
 - **Runtime**: `Workers.stop` waits at most 5 s for worker starts in flight, reports the starts not ended on standard error, and a start that ends later kills its own worker (#132)
 - **Runtime**: after a stop that gave up its wait, the agent host waits up to 4 s more for worker starts in flight and reports any left; Compose states its 10 s grace period (#137)
-- **Command policy**: the project policy denies a Compose command that reads its file from standard input, and a lifecycle command with a quoted option value (ADR 0003) (#138, #141)
+- **Command policy**: the project denies a Compose file on standard input, and a lifecycle command with a quoted option value that holds a space, or an option word in quotes (ADR 0003) (#138, #141)
 - **CI**: a file that arrives short out of the CI working container is read again, at most 3 reads, with a warning in the job's summary, before the copy step fails (#154)
 
 ## [0.1.0] - 2026-12-23
