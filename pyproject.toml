@@ -1,6 +1,6 @@
 [project]
 name = "exactly-once-agents"
-version = "0.1.0"
+version = "0.2.0"
 description = "Exactly-once tool calls for LLM agent runtimes: a crash-fault harness and a fix"
 requires-python = "==3.12.*"
 dependencies = [
