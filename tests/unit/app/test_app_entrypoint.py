@@ -152,7 +152,14 @@ def test_the_experiment_s_stacks_set_no_password(name: str) -> None:
     path = ROOT / name
     if not path.is_file():
         pytest.skip(f"{name} is not in the image: the native jobs read it from the checkout")
-    assert "EOA_PG_PASSWORD" not in path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8")
+    if name == "Makefile":
+        # The application's own targets make one (#169), between the two lines that mark them.
+        before, _, rest = text.partition("# --- The application (ADR 0012)")
+        section, _, after = rest.partition("# --- End of the application")
+        assert "EOA_PG_PASSWORD" in section and after
+        text = before + after
+    assert "EOA_PG_PASSWORD" not in text
 
 
 def test_the_header_describes_the_password_mode() -> None:
