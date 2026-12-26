@@ -407,7 +407,7 @@ Each section above ends with what it rejected. The alternatives to the decision 
 **Negative / Trade-offs**:
 - The project has a second image, which holds about 1.9 GB of weights, which no CI job builds and whose only test with real weights is run by the maintainer.
 - The model refuses some clear requests (4 of 30 in the spike, measured before rules 10 and 11, which can add refusals), an amount written in words is always refused, and so is a request that names dollars and cents together.
-- A request that code reads wrongly, such as another currency or a decimal comma, is proposed wrongly, by up to the bound of 1000000 cents, and only the user's confirmation stops it (Sections 8 and 9).
+- A request that code reads wrongly, such as another currency or a decimal comma, is proposed wrongly, by up to the bound of 1000000 cents, and only the user's confirmation stops it (Sections 8 and 9; amended 2026-12-26, Section 10: these two are refused, and what is still read wrongly is listed there).
 - Accounts live as long as their stack: the cluster is on a tmpfs.
 - A run is ended on evidence only, so a run whose evidence is lost, as when the `agent-host` container restarts alone, keeps its account from being deleted and holds one of the 4 slots until the stack is removed (Section 8).
 - An account can be deleted only 60 s after its last run ended. That quiet period covers a request a dead worker had already sent by a bound with a margin, not a proof: a service or a backend stalled for longer can still write a row after the deletion, and under fix `both` perform a request it would have answered from the stored reply (Sections 5 and 8).
