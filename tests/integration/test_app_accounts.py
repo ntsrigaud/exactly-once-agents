@@ -3,7 +3,8 @@
 `python -m eoa.app` runs as a process of its own on the stack's Postgres, and the tests talk to
 it over HTTP as a browser would. Its agent host is a stand-in (`AgentHost`), which answers for a
 run what a test says: a 404, a connection that breaks, or the run's events. Its tables are read
-and seeded with SQL where ticket 5.5's routes will write them (a proposal, a run).
+and seeded with SQL where the confirmation's route would write them (a proposal, a run); that
+route itself is tested in `test_app.py`.
 
 - AC1 to AC3: consent, the stored password and the session, read back from the tables.
 - AC4: another user's run is answered as one that does not exist.
@@ -362,7 +363,7 @@ def user_id_of(dsn: str, user: User) -> int:
 def write_run(
     conn: psycopg.Connection[Any], user_id: int, address: str, status: str = "started"
 ) -> str:
-    """The rows ticket 5.5's confirmation will write: a confirmed proposal and its run."""
+    """The rows a confirmation writes: a confirmed proposal and its run."""
     proposal_id, run_id = secrets.token_hex(16), f"app-{secrets.token_hex(16)}"
     conn.execute(
         "INSERT INTO app_proposals"
@@ -540,7 +541,7 @@ def test_a_host_outside_the_list_is_refused_and_get_health_is_not(app: App) -> N
     other = {"Host": "evil.example"}
     refused = app.request("GET", "/api/consent", headers=other)
     assert (refused.status_code, refused.json()) == (400, {"error": "bad_host"})
-    # The route is ticket 5.5's: until then 404, and never 400 `bad_host`.
+    # What it answers is `tests/unit/app/`'s to pin: here only that it is not `bad_host`.
     assert app.request("GET", "/health", headers=other).status_code != 400
 
 
@@ -706,7 +707,7 @@ def test_the_deletion_waits_for_the_run_lock_and_sees_the_run_its_holder_started
         "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
         " AND classid = 20261226 AND objid = 1"
     )
-    # The holder is a confirmation (ticket 5.5): it ends before the pool waits for the thread.
+    # The holder stands for a confirmation: it ends before the pool waits for the thread.
     with ThreadPoolExecutor(1) as pool, psycopg.connect(app.dsn) as holder:
         holder.execute(postgres.RUN_LOCK)
         run_id = write_run(holder, user_id, app.new_address())
