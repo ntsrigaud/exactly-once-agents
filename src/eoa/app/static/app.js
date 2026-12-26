@@ -10,6 +10,8 @@
 
 const POLL_MS = 700;
 const POLL_SLOW_MS = 2000;
+const LOOKS = 15; // how often the list is read for a payment whose confirmation was not answered
+const PROPOSAL_MS = 600 * 1000; // how long a proposal lasts: it was made this long before it expires
 const EXAMPLE = "Charge 12.50 dollars and send the receipt to customer@example.org";
 
 const $ = (id) => document.getElementById(id);
@@ -23,8 +25,9 @@ const state = {
   listed: 0, // counts the reads of the list: an older read's answer is dropped
   session: 0, // counts the sessions that ended: an earlier session's answer is dropped
   asks: 0, // counts the requests typed: a payment confirmed before the latest is an earlier one
-  known: new Set(), // the ids of the user's runs that the page has seen
-  earlier: new Set(), // those of them that were there before the latest request
+  latest: "", // the id of the run that came of the latest request, once the page knows it
+  lost: null, // the latest request's confirmation, while its answer is lost and its run not found
+  runs: [], // the user's runs, as the list was last read
 };
 
 // --- the API ------------------------------------------------------------------------------
@@ -141,6 +144,12 @@ function row(cells, name) {
   return line;
 }
 
+// Whether to read again: no answer, or an error of the server's own, says nothing of the payment.
+// An error of the page itself has no status, and is not hidden behind a new try.
+function passes(error) {
+  return error instanceof Refused && (error.status === 0 || error.status >= 500);
+}
+
 // Do `work` before something is said that matters more than its own failure. An answer that was
 // dropped still ends the caller: what it has to say is not for the user on the page.
 async function first(work) {
@@ -201,8 +210,10 @@ function forget() {
   state.shown += 1;
   state.listed += 1;
   state.session += 1;
-  state.known = new Set();
-  state.earlier = new Set();
+  state.asks = 0;
+  state.latest = "";
+  state.lost = null;
+  state.runs = [];
   hideProposal();
   labelResult();
   $("result-unread").hidden = true;
@@ -288,14 +299,16 @@ function hideProposal(which = state.proposal) {
   }
 }
 
-// Say it when the run on the screen is not what came of the latest request.
+// Say it when the run on the screen is not what came of the latest request. Before the first
+// request there is nothing to take it for.
 function labelResult() {
-  $("result-earlier").hidden = !state.earlier.has(state.run);
+  $("result-earlier").hidden = !state.asks || !state.run || state.run === state.latest;
 }
 
 async function ask() {
   state.asks += 1;
-  state.earlier = new Set(state.known);
+  state.latest = "";
+  state.lost = null;
   labelResult();
   hideProposal();
   $("refusal").hidden = true;
@@ -323,14 +336,19 @@ async function confirmProposal() {
     fault: $("fault-crash").checked ? "T4" : "none",
   };
   const { asks } = state;
+  const before = new Set([state.run, ...state.runs.map((run) => run.run_id)]);
   let started;
   try {
     started = await api("POST", `/api/proposals/${proposal.proposal_id}/confirm`, chosen);
   } catch (error) {
     if (error.code === "unreachable") {
       // The answer was lost, not the payment: it may have started.
-      await first(readPayments);
-      say("The application did not answer. The payment may have started: look at your payments below. Confirming this proposal again cannot charge you a second time.");
+      if (asks === state.asks) {
+        await lookFor({ ...chosen, proposal, before, run: "" });
+      } else {
+        await first(readPayments);
+        say(`The application did not answer your confirmation of ${money(proposal.amount_cents)}, made before your latest request. That payment may have started: look at your payments below.`);
+      }
       return;
     }
     if (error.code === "not_confirmable" || error.code === "not_found") {
@@ -340,10 +358,62 @@ async function confirmProposal() {
     throw error;
   }
   hideProposal(proposal);
-  if (asks !== state.asks) {
-    state.earlier.add(started.run_id); // another request was typed while this one was confirmed
+  if (asks === state.asks) { // no other request was typed while this one was confirmed
+    state.latest = started.run_id;
+    state.lost = null;
   }
   watch(started.run_id, true);
+}
+
+// Read the list until it shows the payment of `lost`, a confirmation without an answer, or until
+// LOOKS reads have not, and say which. A new request ends the search without a word.
+async function lookFor(lost) {
+  state.lost = lost;
+  say("The application did not answer. The payment may have started: this page is looking for it.");
+  let read = false;
+  for (let left = LOOKS; left > 0 && state.lost === lost; left -= 1) {
+    try {
+      await readPayments();
+      read = true;
+    } catch (error) {
+      if (!passes(error)) {
+        throw error;
+      }
+      read = false;
+    }
+    if (state.lost === lost) {
+      await pause(POLL_SLOW_MS);
+    }
+  }
+  if (lost.run) {
+    say("The application did not answer your confirmation, but the payment did start. It is shown below.");
+    watch(lost.run, true);
+  } else if (state.lost === lost) {
+    const found = read ? "it is not among your payments below so far" : "your payments could not be read";
+    say(`The application did not answer. The payment may have started: ${found}, and this page has stopped looking. Confirming this proposal again cannot charge you a second time.`);
+  }
+}
+
+// Find the payment of the lost confirmation in the list. The list does not name a run's proposal,
+// so it is the newest one with the proposal's values and the choices sent, that started after the
+// proposal was made and was not there before the confirmation.
+function recognise(runs) {
+  const { lost } = state;
+  if (!lost) {
+    return;
+  }
+  const { proposal } = lost;
+  const made = Date.parse(proposal.expires_at) - PROPOSAL_MS;
+  const found = runs.findLast((run) => !lost.before.has(run.run_id)
+    && run.amount_cents === proposal.amount_cents && run.recipient === proposal.recipient
+    && run.fix === lost.fix && run.fault === lost.fault && Date.parse(run.started_at) >= made);
+  if (found) {
+    lost.run = found.run_id;
+    state.latest = found.run_id;
+    state.lost = null;
+    hideProposal(proposal);
+    labelResult();
+  }
 }
 
 // --- a payment and its ledger ---------------------------------------------------------------
@@ -419,7 +489,6 @@ async function watch(runId, focus) {
     state.run = runId;
     $("result").hidden = true;
   }
-  state.known.add(runId);
   labelResult();
   $("result-unread").hidden = true;
   let unread = true;
@@ -451,9 +520,7 @@ async function watch(runId, focus) {
       if (mine !== state.shown) {
         return;
       }
-      // No answer, or an error of the server's own: the payment goes on, so it is read again.
-      // An error of the page itself has no status, and is not hidden behind a new try.
-      if (!(error instanceof Refused) || (error.status !== 0 && error.status < 500)) {
+      if (!passes(error)) {
         $("result-unread").hidden = true;
         await explain(error);
         return;
@@ -481,9 +548,8 @@ async function readPayments() {
   if (mine !== state.listed) {
     return; // a later read has the newer list
   }
-  for (const run of runs) {
-    state.known.add(run.run_id);
-  }
+  state.runs = runs;
+  recognise(runs);
   const lines = runs.slice().reverse().map((run) => {
     const show = document.createElement("button");
     show.type = "button";
