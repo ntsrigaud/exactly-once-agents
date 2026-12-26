@@ -43,6 +43,7 @@ from eoa.app.guard import Guard
 from eoa.app.passwords import Hasher, valid_password, valid_username
 from eoa.app.runs import Events, look_up, look_up_all
 from eoa.app.store import NOT_ENDED, Entry, Run, Store
+from eoa.services.contract import check_run_id
 
 # The quiet period of the deletion (ADR 0012, Section 5): every run of the user has been ended
 # for at least this long. It is read at each deletion, so a test sets it and waits for nothing.
@@ -113,6 +114,15 @@ def _end_cookie(response: Response) -> None:
 def _fields(body: object) -> dict[str, Any]:
     """The body as an object's fields; none when it is not a JSON object."""
     return body if isinstance(body, dict) else {}
+
+
+def _is_run_id(value: str) -> bool:
+    """Whether `value` has the form of a run id (`eoa.services.contract.check_run_id`)."""
+    try:
+        check_run_id(value)
+    except ValueError:
+        return False
+    return True
 
 
 def _session_reply(caller: Caller) -> dict[str, str]:
@@ -267,9 +277,14 @@ def create_app(
     def get_run(run_id: str, request: Request) -> dict[str, Any]:
         caller = authenticate(request)
         held = context(request)
+        # An id no run can have is unknown before Postgres is asked, which refuses a NUL.
+        if not _is_run_id(run_id):
+            raise ApiError(404, "not_found")
         # Read with the session's user: another user's run is an id that does not exist.
         run = held.store.run(caller.user_id, run_id)
-        if run is not None and run.status in NOT_ENDED and look_up(held.store, held.events, run_id):
+        if run is not None and run.status in NOT_ENDED:
+            look_up(held.store, held.events, run_id)
+            # Read again whoever wrote the end: the wait for the run's answer writes it too.
             run = held.store.run(caller.user_id, run_id)
         if run is None:
             raise ApiError(404, "not_found")
