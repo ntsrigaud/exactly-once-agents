@@ -159,7 +159,7 @@ def test_the_health_check_s_program_asks_the_container_s_own_port(status: int, c
             self.send_response(status)
             self.end_headers()
 
-        def log_message(self, format: str, *args: object) -> None:
+        def log_message(self, *args: object) -> None:
             return None
 
     with HTTPServer(("127.0.0.1", 0), Handler) as peer:
