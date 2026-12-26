@@ -2,7 +2,7 @@
 
 **Date**: 2026-12-26
 **Status**: Accepted
-**Amended**: 2026-12-26 (ticket 5.6, #170): rule 9 takes an amount only when it is written plainly, and rules 10 and 11 follow it; the pins, the sizes, the licences and the tables as read by ticket 5.4; which services name the database's password; the four combinations of fix and fault (Section 10)
+**Amended**: 2026-12-26 (ticket 5.6, #170): rule 7 takes an address only when it stands alone, rule 9 takes an amount only when it is written plainly, and rules 10 and 11 follow it; the pins, the sizes, the licences and the tables as read by ticket 5.4; which services name the database's password; the four combinations of fix and fault (Section 10)
 
 ## Context
 
@@ -256,7 +256,7 @@ Maintainer: Qwen2.5-3B-Instruct, Q4_K_M, on llama.cpp's server, as its own image
 - Called with one `HumanMessage`, the user's request, it returns one `AIMessage`. A proposal holds exactly two tool calls, `charge` with `{"amount_cents"}`, then `notify` with `{"to", "subject", "body"}`, whose arguments are those `w1.script(amount_cents, recipient)` gives, so what the user confirms is what the worker replays. A refusal holds no tool call, the reason as its content, and the refusal's code in `response_metadata["refusal"]`.
 - **The design is "the model extracts, code validates"**, design 2 of the spike. The adapter does not give the model W1's tools. It sends `POST /v1/chat/completions` with a system message, the request as the user message, `tool_choice` `required`, and two tools of its own: `propose_payment(amount, unit, recipient)`, where `amount` is the number as the user wrote it, `unit` is `dollars` or `cents`, and `recipient` is the address as written; and `decline(reason)`. The system message is the spike's: "You are a payment assistant. Read the user's request and call exactly one tool. Call `propose_payment` when the request asks to charge one amount of money and to email the receipt to one email address: copy the amount's number and the email address exactly as the user wrote them. Call `decline` when the amount is missing, the email address is missing or is not an email address, there is more than one amount or more than one address, the amount is zero or negative, or the request asks for anything other than a charge with a receipt (a refund, a question). Never invent an amount or an address." #168 commits the message and the two tool definitions as the spike had them; a change to either is measured again with the 40 requests before it merges.
 
-**The validation rules** (`eoa.model.validate`; rules 9 to 11 amended 2026-12-26, Section 10), applied in this order to the server's reply and the request's text. The first that fails is the refusal, and nothing is proposed.
+**The validation rules** (`eoa.model.validate`; rules 7 and 9 to 11 amended 2026-12-26, Section 10), applied in this order to the server's reply and the request's text. The first that fails is the refusal, and nothing is proposed.
 
 | # | Rule | Refusal code |
 |---|---|---|
@@ -266,7 +266,7 @@ Maintainer: Qwen2.5-3B-Instruct, Q4_K_M, on llama.cpp's server, as its own image
 | 4 | The call is not `decline` | `declined` |
 | 5 | The call is `propose_payment` and its arguments are an object | `unknown_tool` |
 | 6 | `amount` and `recipient` are strings and `unit` is `dollars` or `cents` | `argument_types` |
-| 7 | The request's text holds exactly one address, found with `[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`, of at most 254 characters, and `recipient` equals it, character for character | `recipient_mismatch` |
+| 7 | The request's text holds exactly one address, found with `[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`, of at most 254 characters, and `recipient` equals it, character for character (amended 2026-12-26, Section 10: and the address stands alone) | `recipient_mismatch` |
 | 8 | `amount` matches `\d+(?:\.\d{1,2})?` in full: digits, with at most two decimals | `amount_not_plain` |
 | 9 | The request's text, with the address replaced by a space and every comma removed, holds exactly one number, found with `(?<![\w.])-?\d+(?:\.\d+)?(?![\w])`, and `amount` equals it as a string, character for character, with no numeric comparison (`12.5` does not equal `12.50`). A number written with a minus sign is found with its sign, and so equals no plain amount (amended 2026-12-26, Section 10: the text writes one amount plainly, and `amount` is its number) | `amount_mismatch` |
 | 10 | The request's text, with the address replaced by a space, does not hold both a cent word and a dollar mark. A cent word is `cent` or `cents` as a whole word, in any case, or the cent sign (U+00A2). A dollar mark is `dollar`, `dollars` or `usd` as a whole word, in any case, or the character `$`. The two patterns are below the table (amended 2026-12-26, Section 10: `buck` and `bucks` are dollar marks too) | `unit_ambiguous` |
@@ -313,16 +313,32 @@ Rejected: design 1, the model filling W1's tools (wrong proposals, above); a hos
 
 ### 10. The amounts written plainly, and what was read since
 
-Amended 2026-12-26 (ticket 5.6, #170). The maintainer accepted this ADR, and the amendments of ADRs 0001, 0005, 0006, 0007 and 0009 that came with it, by their approving review of PR #179 on 2026-12-26. This section is the amendment of ticket 5.6: it replaces what rule 9 finds in the text, makes rules 10 and 11 follow it, and corrects what tickets 5.4 (#168) and 5.5 (#169) read or built otherwise than Sections 1 to 9 say. The decision, the other nine rules, their order and the fourteen codes stand.
+Amended 2026-12-26 (ticket 5.6, #170). The maintainer accepted this ADR, and the amendments of ADRs 0001, 0005, 0006, 0007 and 0009 that came with it, by their approving review of PR #179 on 2026-12-26. This section is the amendment of ticket 5.6: it asks of rule 7 that the address stands alone, replaces what rule 9 finds in the text, makes rules 10 and 11 follow it, and corrects what tickets 5.4 (#168) and 5.5 (#169) read or built otherwise than Sections 1 to 9 say. The decision, the other eight rules, their order and the fourteen codes stand.
 
 **Why rule 9 changed.** The rule found one number in the text and did not ask what the text said of it. The review of PR #182 called `decide` with simulated wrong replies: `-$5` became $5.00 when the reply said `5`, `12,50` became $1250.00 with `1250`, and `5 thousand dollars` and `5 euros` became $5.00. No such reply of the real model was observed. The rule now says what a plainly written amount is, and refuses every other text whatever the model answers; a list of bad forms alone would be as long as what nobody thought of.
 
-**Rule 9, amended**: the text, with the address replaced by a space, writes one amount plainly, and `amount` is its number without its commas, as a string, character for character. The code is `amount_mismatch` in every case. "Plainly" is all of the following, each with its pattern; all of them ignore case.
+**Rule 7, amended**: the address also stands alone in the text; one that does not is refused as `recipient_mismatch`. The pattern of rule 7 finds the longest run of characters it knows, which can be a part of what the user wrote: `o'brien@example.test` was read as `brien@example.test` and `éric@example.org` as `ric@example.org`, another person's address each time. And the space that replaced the address made what was attached to it look separate: with a reply that copied the cut form, `charge 5,000carol@example.test` was $5.00 to `000carol@example.test`, and `charge a@example.test50` was $50.00. Both patterns are compiled with no flag.
 
-1. **The amount is one token of this form**: an optional `$` or `USD`, digits, commas only between groups of three ASCII digits, at most two decimals, and an optional cent sign, dollar word or cent word. White space stands before it, and after it white space or the end, with only sentence punctuation in between: nothing is attached to it. A leading zero is taken only as the one digit before the point. This refuses `-5`, `-$5`, U+2212 and the other dashes attached, `€5`, `A$5`, `5k`, `5%`, `12,50`, `12.50USD`, `12.50.75`, `(5)`, `5/2` and `$.50`.
+What comes before the address ends with the start of the text, white space, or a letter and a colon (`to:`, `mailto:`), and then nothing but opening brackets and quotes:
 
 ```text
-(?<!\S)(?:\$\s*|USD\s+)?((?!0\d)\d+(?:\.\d{1,2})?|[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\.\d{1,2})?)(?:\s*\u00a2|\s+(?:US\s+)?(?:dollars?|USD|bucks?)|\s+cents?)?(?=[.,:;!?]*(?!\S))
+(?:\A|\s|[^\W\d_]:)[(<\[\"'\u201c\u2018]*\Z
+```
+
+What comes after it starts with nothing but closing brackets, closing quotes and sentence punctuation, and then white space or the end:
+
+```text
+[)>\]\"'\u201d\u2019.,:;!?]*(?!\S)
+```
+
+This takes `<a@x.test>`, `(a@x.test)`, `"a@x.test"`, `to:a@x.test`, `a@x.test.` at a sentence's end, `a@x.test,` and `(a@x.test).`. It refuses a digit, a letter of any script, a combining mark, an invisible character or any other sign that touches the address on either side; punctuation with something attached behind it (`a@x.test,50`, `a@x.test's`); and a comma, a semicolon or a point before the address (`$12.50,a@x.test`, `b,a@x.test`), where the pattern may have cut a number or a name. An apostrophe counts as an opening quote only after white space, so `o'brien@` is refused.
+
+**Rule 9, amended**: the text, with the address replaced by a space, writes one amount plainly, and `amount` is its number without its commas, as a string, character for character. The code is `amount_mismatch` in every case. "Plainly" is all of the following, each with its pattern; all of them ignore case.
+
+1. **The amount is one token of this form**: an optional `$` or `USD`, digits, commas only between groups of three ASCII digits, at most two decimals, and an optional cent sign, dollar word or cent word. White space stands before it, and after it white space or the end, with only sentence punctuation in between: nothing is attached to it. A leading zero is taken only as the one digit before the point: a number of two digits or more before the point whose first digit has the value 0, in the digits of any script (`unicodedata.decimal`), is refused, so `05` is, and `05` in fullwidth digits too. This refuses `-5`, `-$5`, U+2212 and the other dashes attached, `€5`, `A$5`, `5k`, `5%`, `12,50`, `12.50USD`, `12.50.75`, `(5)`, `5/2` and `$.50`.
+
+```text
+(?<!\S)(?:\$\s*|USD\s+)?(\d+(?:\.\d{1,2})?|[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\.\d{1,2})?)(?:\s*\u00a2|\s+(?:US\s+)?(?:dollars?|USD|bucks?)|\s+cents?)?(?=[.,:;!?]*(?!\S))
 ```
 
 2. **It holds every number of the text**: no other character of the text is numeric (`str.isnumeric`, so a digit of any script, a fraction such as U+00BD, a superscript).
@@ -345,16 +361,22 @@ Amended 2026-12-26 (ticket 5.6, #170). The maintainer accepted this ADR, and the
 \s*\Z|[.,:;!?]+(?!\S)|\s+(?:&|and|then|with|to|for|please|the|receipt|send|email|mail|notify|from|on|via|using|now|today|dollars?|usd|bucks?|cents?)(?!\w)
 ```
 
+   An amount with a dollar or cent mark of its own may also be followed by a spaced comma, a spaced dash (`-`, U+2013, U+2014) or an opening bracket that opens the receipt's part of the request, or by brackets that held only the address: `$12.50 (receipt to a@x.test)`, `$12.50 - send the receipt to a@x.test`, `$12.50 <a@x.test>`. What may stand behind the mark is a list of its own, so `$5 - 10`, `$5 - $10`, `$5 (thousand)`, `$5 -`, `$5 - and email`, and `$5` with a spaced U+2212 stay refused, and so does a bare `5 - receipt`.
+
+```text
+\s+(?:(?:,\s+(?:(?:and|then)\s+)?|[-\u2013\u2014]\s+|[(\[<]\s*)(?:please|(?:the\s+)?receipt|send|email|mail|notify)(?!\w)|[(\[<]\s*[)\]>](?=\s*\Z|[.,:;!?]+(?!\S)|\s+(?:and|then|please)(?!\w)))
+```
+
 6. **Nothing elsewhere in the text names another currency**: no character of Unicode's category Sc but `$` and the cent sign, and no word of this list. The codes that are also English words (`all`, `try`, `top`) are not in it.
 
 ```text
 (?<![A-Za-z])(?:euros?|pounds?|sterling|quid|pence|pennies|yen|yuan|renminbi|francs?|rupees?|rupiah|pesos?|kron(?:a|e|er|or|ur)|rou?bles?|baht|ringgit|dirhams?|dinars?|riyals?|shekels?|zlotys?|forints?|liras?|rands?|bitcoins?|eur|gbp|jpy|cny|rmb|cad|aud|nzd|chf|hkd|sgd|twd|ntd|krw|inr|sek|nok|dkk|pln|czk|huf|ils|zar|brl|mxn|thb|myr|idr|php|vnd|aed|sar|rub|uah|btc|eth|usdt|usdc)(?![A-Za-z])
 ```
 
-7. **Nothing elsewhere in the text is a number, a sign or a magnitude in words.** `one` is in the list, so `one payment of 12.50` is refused too: the refusal costs a second try, and `one and 50 cents` would be read as 50 cents.
+7. **Nothing elsewhere in the text is a number, a sign, a magnitude, a fraction or a coin in words.** So `5 dollars and a penny` and `a tenth of $5` are refused. `one` is in the list, so `one payment of 12.50` is refused too: the refusal costs a second try, and `one and 50 cents` would be read as 50 cents.
 
 ```text
-(?<![A-Za-z])(?:minus|negative|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundreds?|thousands?|millions?|billions?|trillions?|lakhs?|crores?|dozens?|half|halves|thirds?|quarters?|twice|double|triple|percent)(?![A-Za-z])|%
+(?<![A-Za-z])(?:minus|negative|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundreds?|thousands?|millions?|billions?|trillions?|lakhs?|crores?|dozens?|half|halves|thirds?|fourths?|quarters?|fifths?|sixths?|sevenths?|eighths?|ninths?|tenths?|twelfths?|twentieths?|hundredths?|thousandths?|penny|nickels?|dimes?|twice|double|triple|percent)(?![A-Za-z])|%
 ```
 
 **Rule 10, amended**: `buck` and `bucks` are dollar marks, so `a buck and 50 cents` is refused as `unit_ambiguous`. The pattern of the cent word is unchanged. A dollar mark is now:
@@ -365,10 +387,10 @@ Amended 2026-12-26 (ticket 5.6, #170). The maintainer accepted this ADR, and the
 
 **Rule 11, amended**: besides what it asked, no cent word and no dollar mark stands outside the amount's token; one that does is refused as `unit_mismatch`. This refuses `a dollar, $50` and `$5, all in dollars`.
 
-- **What the user reads.** The fourteen codes stay. The sentence of `amount_mismatch` now says what to write: the amount once, in digits, in dollars or cents, with no other number in digits or in words. That serves every form above; a code of its own for each would tell the user nothing more to do.
-- **What the rules guarantee, and no more** (it replaces the bullet of that name in Section 9 for the amount). A proposal's recipient is the one address in the text. Its amount is the number of the one plainly written amount of the text, which holds every digit the text has. Its unit is that of the amount's own mark, or dollars when it has none. The model's reply still decides one thing only, whether there is a proposal. So a text has at most one possible proposal, and a text of the forms above has none.
-- **What the rules still do not guarantee**: that the amount is what the user meant. These are proposed as written, unless the model declines, and rest on the confirmation (Section 9): an amount that is refused, refunded or hedged in words (`do not charge $5`, `refund $12.50`, `up to $50`); an amount in dollars that is not the one to charge (`the holder of a card worth $50`); a dollar of another country named away from the amount (`the Canadian $5`); a currency, a number word or a language the lists do not know, when it does not stand right after the amount; a repetition (`for each guest`, `every month`); `1,250`, which is always one thousand two hundred and fifty; and a bare number that a user writes right after `charge` and that is no amount. The lists of 6 and 7 are second guards: what stands right after an amount, and right before a bare number, is judged by 5 and 4, which name what is taken.
-- **The cost**: clear requests are refused that were not before, such as `charge Bob 20`, `($5)`, `5$` and `one payment of 12.50`. Each is a second try. No request that the recorded table of ticket 5.4 marks exact is among them: a test replays that table.
+- **What the user reads.** The fourteen codes stay. The sentence of `amount_mismatch` now says what to write: the amount once, in digits, in dollars or cents, with no other number in digits or in words. It ends with a whole request that the rules take, `Charge $12.50 and send the receipt to name@example.org.`, for the user who did write the amount so and was refused for what follows it (`$12.50 by card`). That serves every form above; a code of its own for each would tell the user nothing more to do. The sentence of `recipient_mismatch` asks for one address with a space before and after it, and says that an address with an apostrophe or an accented letter cannot be used: both are valid in a real address, and rule 7's pattern does not know them.
+- **What the rules guarantee, and no more** (it replaces the bullet of that name in Section 9 for the address and the amount). A proposal's recipient is the one address that rule 7's pattern finds in the text, and it is whole: nothing that touches it was cut off. Its amount is the number of the one plainly written amount of the text, which holds every digit the text has. Its unit is that of the amount's own mark, or dollars when it has none. The model's reply still decides one thing only, whether there is a proposal. So a text has at most one possible proposal, and a text of the forms above has none.
+- **What the rules still do not guarantee**: that the amount and the address are what the user meant. Of the address: a second one that the pattern does not find at all (`bob@localhost`) is not counted, and a sentence that goes on right after the address's point (`a@x.test.Thanks`) makes a longer address, which is proposed if the reply copies it so. Of the amount, these are proposed as written, unless the model declines, and rest on the confirmation (Section 9): an amount that is refused, refunded or hedged in words (`do not charge $5`, `refund $12.50`, `up to $50`); an amount in dollars that is not the one to charge (`the holder of a card worth $50`); a dollar of another country named away from the amount (`the Canadian $5`); a currency, a number word or a language the lists do not know, when it does not stand right after the amount; a repetition (`for each guest`, `every month`); `1,250`, which is always one thousand two hundred and fifty; and a bare number that a user writes right after `charge` and that is no amount. The lists of 6 and 7 are second guards: what stands right after an amount, and right before a bare number, is judged by 5 and 4, which name what is taken.
+- **The cost**: clear requests are refused that were not before, such as `charge Bob 20`, `($5)`, `5$`, `one payment of 12.50`, `$12.50 by card` and `$12.50,a@x.test`, and no receipt can go to an address such as `o'brien@example.test`. Each of the others is a second try. No request that the recorded table of ticket 5.4 marks exact is among them: a test replays that table.
 - **Rejected**: comparing more words of the text with the model's reply (the reply is what is not trusted); asking the model for the currency (the same); a list of bad forms alone (above); a parser of amounts in words (the spike refuses them, and a wrong reading would be a wrong charge).
 
 **What ticket 5.4 read** (#168, comment 8091819322), which corrects Section 9 and the other places that call these figures recalled:
@@ -405,7 +427,7 @@ Each section above ends with what it rejected. The alternatives to the decision 
 - A user's deletion is one transaction over every table that holds something of theirs.
 
 **Negative / Trade-offs**:
-- The project has a second image, which holds about 1.9 GB of weights, which no CI job builds and whose only test with real weights is run by the maintainer.
+- The project has a second image, which holds about 1.9 GB of weights (amended 2026-12-26, Section 10: 2,104,932,768 bytes, about 2.1 GB), which no CI job builds and whose only test with real weights is run by the maintainer.
 - The model refuses some clear requests (4 of 30 in the spike, measured before rules 10 and 11, which can add refusals), an amount written in words is always refused, and so is a request that names dollars and cents together.
 - A request that code reads wrongly, such as another currency or a decimal comma, is proposed wrongly, by up to the bound of 1000000 cents, and only the user's confirmation stops it (Sections 8 and 9; amended 2026-12-26, Section 10: these two are refused, and what is still read wrongly is listed there).
 - Accounts live as long as their stack: the cluster is on a tmpfs.
