@@ -80,6 +80,20 @@ def test_a_refusal_names_the_variable_and_never_the_password_or_the_address() ->
         assert value not in str(refused.value)
 
 
+def test_a_start_that_fails_on_postgres_names_the_error_s_class_and_never_its_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fails(found: server.Settings) -> None:
+        raise ConnectionError("the driver's message")
+
+    monkeypatch.setattr(server, "application", fails)
+    with pytest.raises(SystemExit) as refused:
+        server.serve(ENV)
+    assert "ConnectionError" in str(refused.value)
+    assert "the driver's message" not in str(refused.value)
+    assert refused.value.__suppress_context__, "no traceback of the driver's error is printed"
+
+
 def test_the_application_is_served_without_an_access_log() -> None:
     async def app(scope: object, receive: object, send: object) -> None:
         return None
