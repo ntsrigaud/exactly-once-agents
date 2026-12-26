@@ -23,6 +23,7 @@ class Element {
     this.className = attrs.class || "";
     this.children = [];
     this.text = "";
+    this.writes = 0; // how often its text was written: a live region is read out each time
     this.listeners = {};
   }
   get textContent() {
@@ -31,6 +32,7 @@ class Element {
   set textContent(value) {
     this.children = [];
     this.text = String(value);
+    this.writes += 1;
   }
   // Whatever writes markup fails the scenario.
   set innerHTML(value) {
@@ -131,6 +133,43 @@ function serveRun(shown) {
   replies[`GET /api/runs/${shown.run_id}`] = [200, shown];
   replies["GET /api/runs"] = [200, { runs: [shown] }];
 }
+
+// A reply the scenario gives later, with `answer`.
+function later(name) {
+  const held = {};
+  replies[name] = () => new Promise((done) => { held.answer = done; });
+  return held;
+}
+
+async function logsIn(username) {
+  replies["GET /api/session"] = [200, { username, csrf: `c5rf of ${username}`, expires_at: EXPIRES }];
+  replies["POST /api/login"] = replies["GET /api/session"];
+  await $("login-form").fire("submit");
+  await settled();
+}
+
+async function logsOut() {
+  replies["POST /api/logout"] = [204, null];
+  await $("logout").fire("click");
+  await settled();
+  assert.equal($("signed-in").hidden, true);
+}
+
+// The user's payments become `runs`, the oldest first; the page lists the newest first.
+async function lists(...runs) {
+  for (const each of runs) {
+    replies[`GET /api/runs/${each.run_id}`] = [200, each];
+  }
+  replies["GET /api/runs"] = [200, { runs }];
+  await logsIn("alice");
+}
+
+async function shows(line) {
+  $("payments").children[line].children[6].children[0].fire("click");
+  await settled();
+}
+
+const outcome = () => [$("outcome-title").textContent, $("outcome-text").textContent];
 
 const SCENARIOS = {
   async confirms_what_is_shown() {
@@ -312,6 +351,192 @@ const SCENARIOS = {
     assert.equal(asked("POST /api/register")[1].body.consent_version, "1");
     assert.equal($("signed-in").hidden, false);
     assert.equal($("register-password").value, "", "no password is left in the page");
+  },
+
+  async the_text_is_that_of_the_payment_shown_when_two_ended_alike() {
+    await lists(run(), run({ run_id: "app-2", amount_cents: 2000 }));
+    await shows(1);
+    assert.equal(outcome()[0], "Charged once");
+    assert.match(outcome()[1], /\$12\.50/);
+    await shows(0);
+    assert.equal(outcome()[0], "Charged once");
+    assert.match(outcome()[1], /\$20\.00/);
+    assert.doesNotMatch(outcome()[1], /\$12\.50/);
+  },
+
+  async the_text_says_whether_the_failed_payment_shown_was_charged() {
+    const failed = { status: "run_failed" };
+    await lists(run(failed, 0, 0), run({ ...failed, run_id: "app-2" }, 1, 0));
+    await shows(1);
+    assert.match(outcome()[1], /was not charged/);
+    await shows(0);
+    assert.equal(outcome()[0], "The payment failed");
+    assert.match(outcome()[1], /was charged once/);
+  },
+
+  async a_poll_that_finds_nothing_new_is_not_read_out() {
+    const going = run({ status: "started", ended_at: null, restarts: null }, 0, 0);
+    await lists(going);
+    const answers = [going, going, going];
+    const last = later("GET /api/runs/app-1");
+    const hold = replies["GET /api/runs/app-1"];
+    replies["GET /api/runs/app-1"] = () => (answers.length ? [200, answers.shift()] : hold());
+    const before = [$("outcome-title").writes, $("outcome-text").writes];
+    await shows(0);
+    assert.equal(answers.length, 0);
+    assert.equal(outcome()[0], "Running");
+    assert.deepEqual([$("outcome-title").writes, $("outcome-text").writes], before.map((each) => each + 1));
+    last.answer([200, run()]);
+    await settled();
+    assert.equal(outcome()[0], "Charged once");
+  },
+
+  async another_payment_s_card_is_not_left_while_the_next_is_read() {
+    await lists(run(), run({ run_id: "app-2", amount_cents: 2000 }));
+    await shows(1);
+    assert.equal($("result").hidden, false);
+    const second = later("GET /api/runs/app-2");
+    await shows(0);
+    assert.equal($("result").hidden, true, "the card of app-1 stands for app-2");
+    second.answer([404, { error: "not_found" }]);
+    await settled();
+    assert.equal($("result").hidden, true);
+    assert.match($("message").textContent, /not there any more/);
+    await shows(1);
+    assert.equal($("result").hidden, false);
+    assert.equal($("message").hidden, true, "the message was about the other payment");
+  },
+
+  async a_late_answer_of_the_model_is_not_shown_to_the_next_user() {
+    for (const late of [
+      [200, proposal()],
+      [200, { refusal: "declined", reason: "The fixed sentence." }],
+      [503, { error: "unavailable" }],
+      [401, { error: "unauthenticated" }],
+      new TypeError("Failed to fetch"),
+    ]) {
+      await logsIn("alice");
+      const model = later("POST /api/proposals");
+      $("request-text").value = "Charge 12.50 dollars to ada@example.org";
+      $("request-form").fire("submit");
+      await settled();
+      await logsOut();
+      await logsIn("bob");
+      assert.equal($("request-status").textContent, "", "bob asked for nothing");
+      model.answer(late);
+      await settled();
+      assert.equal($("proposal").hidden, true);
+      assert.equal($("refusal").hidden, true);
+      assert.equal($("message").hidden, true, $("message").textContent);
+      assert.equal($("who-name").textContent, "bob");
+      assert.equal($("request-button").disabled, false);
+      await $("confirm-form").fire("submit");
+      assert.equal(asked(CONFIRM).length, 0);
+      await logsOut();
+    }
+  },
+
+  async a_late_confirmation_changes_nothing_for_the_next_user() {
+    for (const late of [[202, { run_id: "app-1" }], new TypeError("Failed to fetch")]) {
+      await logsIn("alice");
+      replies["POST /api/proposals"] = [200, proposal()];
+      await withProposal();
+      const start = later(CONFIRM);
+      $("confirm-form").fire("submit");
+      await settled();
+      await logsOut();
+      await logsIn("bob");
+      replies["POST /api/proposals"] = [200, proposal({ proposal_id: "p2", amount_cents: 2000 })];
+      await withProposal();
+      const reads = asked("GET /api/runs/app-1").length;
+      start.answer(late);
+      await settled();
+      assert.equal($("proposal").hidden, false, "bob's proposal was taken off the screen");
+      assert.equal($("proposal-amount").textContent, "$20.00");
+      assert.equal($("result").hidden, true);
+      assert.equal($("message").hidden, true, $("message").textContent);
+      assert.equal(asked("GET /api/runs/app-1").length, reads, "alice's payment is read for bob");
+      await logsOut();
+    }
+  },
+
+  async a_confirmation_takes_only_its_own_proposal_off_the_screen() {
+    await withProposal();
+    serveRun(run());
+    const start = later(CONFIRM);
+    $("confirm-form").fire("submit");
+    await settled();
+    replies["POST /api/proposals"] = [200, proposal({ proposal_id: "p2", amount_cents: 2000 })];
+    await withProposal();
+    start.answer([202, { run_id: "app-1" }]);
+    await settled();
+    assert.equal($("proposal").hidden, false);
+    assert.equal($("proposal-amount").textContent, "$20.00");
+    assert.match(outcome()[1], /\$12\.50/);
+  },
+
+  async nothing_of_a_user_is_left_for_the_next() {
+    await lists(run({ fault: "T4", restarts: 1 }));
+    assert.equal($("compare-both-count").textContent, "1 charge");
+    $("fix-both").checked = false;
+    $("fix-none").checked = true;
+    $("fault-crash").checked = true;
+    $("delete-password").value = "a long password";
+    await logsOut();
+    // The next user's list does not come.
+    replies["GET /api/runs"] = [503, { error: "unavailable" }];
+    await logsIn("bob");
+    assert.equal($("signed-in").hidden, false);
+    assert.equal($("payments").children.length, 0);
+    assert.equal($("compare-both-count").textContent, "");
+    assert.equal($("compare-both-text").textContent, "");
+    assert.equal($("compare-both").className, "side");
+    assert.equal($("delete-password").value, "");
+    assert.deepEqual([$("fix-both").checked, $("fix-none").checked], [true, false]);
+    assert.equal($("fault-crash").checked, false, "the crash is off until it is chosen");
+  },
+
+  async a_late_list_is_not_shown_to_the_next_user() {
+    await lists(run());
+    const list = later("GET /api/runs");
+    await shows(0);
+    await logsOut();
+    const lines = [];
+    replies["GET /api/runs"] = () => {
+      lines.push($("payments").children.length);
+      return [200, { runs: [] }];
+    };
+    await logsIn("bob");
+    assert.equal($("signed-in").hidden, false);
+    list.answer([200, { runs: [run()] }]);
+    await settled();
+    // Not even until the next read of the list.
+    assert.deepEqual([...new Set(lines)], [0]);
+    assert.equal($("payments").children.length, 0);
+    assert.equal($("payments-none").hidden, false);
+    assert.equal($("message").hidden, true, $("message").textContent);
+  },
+
+  async an_older_list_does_not_replace_a_newer_one() {
+    await lists(run());
+    const old = later("GET /api/runs");
+    await shows(0);
+    const second = run({ run_id: "app-2", amount_cents: 2000 });
+    replies["GET /api/runs/app-2"] = [200, second];
+    replies["GET /api/runs"] = [200, { runs: [run(), second] }];
+    await shows(0);
+    // app-1 was shown twice, and the list it asked for first arrives last.
+    assert.equal($("payments").children.length, 2);
+    const lines = [];
+    replies["GET /api/runs"] = () => {
+      lines.push($("payments").children.length);
+      return [200, { runs: [run(), second] }];
+    };
+    old.answer([200, { runs: [run()] }]);
+    await settled();
+    // Not even until the next read of the list, if there is one.
+    assert.ok(!lines.includes(1), "the older list was shown");
+    assert.equal($("payments").children.length, 2);
   },
 };
 
