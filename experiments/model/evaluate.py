@@ -20,7 +20,9 @@ when the server runs on it).
 
 Status: 0 when no request gave a wrong proposal and every unclear one was refused; 1 when
 one did not; 2 when the evaluation could not be made (no URL, or a server that did not answer
-the first request).
+the first request) or is no evidence (a later request got no reply of the model, which the
+adapter refuses though the model refused nothing: the table is then written for the
+diagnosis, and says how many).
 """
 
 from __future__ import annotations
@@ -49,6 +51,8 @@ RESULTS = HERE / "results"
 # The adapter's bound for one call (`eoa.model.live.TOTAL_TIMEOUT_S`).
 TIMEOUT_S = 60.0
 UNREACHABLE = ("model_unavailable", "model_timeout")
+# Rule 1's codes: the server gave no reply of the model to judge.
+NO_REPLY = (*UNREACHABLE, "model_error")
 
 
 def stop(message: str) -> SystemExit:
@@ -156,6 +160,7 @@ def evaluate(url: str, requests: dict[str, Any]) -> tuple[list[dict[str, Any]], 
                     "expected": shown(expected) if expected else "a refusal",
                     "got": shown(outcome),
                     "verdict": verdict,
+                    "no_reply": isinstance(outcome, Refusal) and outcome.code in NO_REPLY,
                     "seconds": seconds,
                 }
             )
@@ -172,6 +177,8 @@ def evaluate(url: str, requests: dict[str, Any]) -> tuple[list[dict[str, Any]], 
         "unclear": len(requests["unclear"]),
         "unclear_refused": count("unclear", "refused"),
         "unclear_proposed": count("unclear", "WRONG"),
+        "requests": len(rows),
+        "no_reply": sum(1 for row in rows if row["no_reply"]),
         "median_s": times[len(times) // 2],
         "p90_s": times[int(len(times) * 0.9)],
         "max_s": times[-1],
@@ -222,6 +229,7 @@ def main(argv: list[str] | None = None) -> int:
         "Rules": "the twelve rules of ADR 0012, Section 9 (`eoa.model.validate`), one run",
         "Requests": f"`{options.requests.name}`: {totals['clear']} clear, {totals['unclear']}"
         " that must be refused",
+        "No reply of the model": f"{totals['no_reply']} of {totals['requests']}",
     }
     name = f"{header['Model']}-{header['Architecture']}-{now.strftime('%Y%m%dT%H%M%SZ')}.md"
     options.out.mkdir(parents=True, exist_ok=True)
@@ -234,6 +242,13 @@ def main(argv: list[str] | None = None) -> int:
         " {clear_wrong} wrong; unclear {unclear_refused}/{unclear} refused,"
         " {unclear_proposed} proposed; median {median_s:.2f} s, max {max_s:.2f} s".format(**totals)
     )
+    if totals["no_reply"]:
+        print(
+            "evaluation: {no_reply} of {requests} requests got no reply of the model: this table"
+            " is no evidence of what it refuses".format(**totals),
+            file=sys.stderr,
+        )
+        return 2
     passed = totals["clear_wrong"] == 0 and totals["unclear_proposed"] == 0
     return 0 if passed else 1
 
