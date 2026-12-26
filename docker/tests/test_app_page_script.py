@@ -3,8 +3,9 @@
 `page_harness.js` runs `src/eoa/app/static/app.js` on the page's own elements, with a stand-in
 for the document and for the server, and checks one scenario at a time: what a click sends, that
 a double click confirms once, that a value holding markup stays text, what each outcome shows,
-and that nothing of another payment or another user is left on the page.No browser is started: the look of the page is for a person. Without `node` these tests
-skip; `tests/unit/app/test_app_page.py` reads the files everywhere.
+and that nothing of another payment or another user is left on the page.
+No browser is started: the look of the page is for a person. Without `node` these tests skip;
+`tests/unit/app/test_app_page.py` reads the files everywhere.
 
 Run: make docker-test
 """
