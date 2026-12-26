@@ -37,10 +37,26 @@ The fix: keyed calls, a client intent log with reconcile and server dedup remove
 - **Experiments**: `smoke` gains `async/client/T4`, `async/server/T4` and `async/both/T4`, each expecting no duplicate and one restart: 8 cells x 3 runs, 24 runs on every PR (#17)
 - **CI**: `matrix.yml` bounds a shard job at 90 minutes and the `cells.csv` job at 45, and keeps the image artifact two days (#163)
 - **ADRs**: ADR 0009 is amended: `bench` is the entrypoint's twelfth role, under both launchers (#16)
+- **Config**: `review_commands` lists `make gate-unit` and `make coverage-threshold`, and the testing guide names the lines a Reviewer runs for each gate (#90)
+- **Gates**: the `check` role lints and format-checks the Python under `docker/`, and mypy also checks `docker/hello.py` and `docker/versions.py`; the tests stay outside mypy (ADR 0010) (#87)
+- **Image**: the build prints no `CopyIgnoredFile` warning, and a host gate fails with a message naming BuildKit when `docker buildx` is missing; `docs/testing.md` states the need (#88)
+- **Docs**: `docs/testing.md` names the configured gates, the matrix targets and CI's two matrix entry points, pinned to the `Makefile` by a test; ADRs 0005, 0009 and 0011 amended to match (#96)
+- **Runtime**: the agent host no longer holds its worker lock while a worker process starts, so two runs can start their workers at once; a stop still leaves no worker alive (#72)
+- **Command policy**: the Compose exemption accepts `deploy/compose.yaml` only, no longer every `deploy/compose*.yaml`; ADR 0003 is amended (#89)
+- **Runtime**: `resume` is `null` only when the checkpointer cannot be reached or read; any other error of the supervisor's read ends the run's request without a reply (#153)
 
 ### Fixed
 
 - **Integration tier**: the dedup tests send the request that follows a 500 on a new connection, so the server's close after the 500 no longer resets it (#160)
+- **Checker**: a state effect id under 1 and a cell off the contract's axes end with status 2, a defect of the checker or the harness with 70, a root or file that cannot be written with 2 (#97)
+- **Matrix runner**: a stopped `make matrix` takes its stack down, a tree inside another checkout takes no commit of it, and `matrix.yml` names an expired image artifact (#98)
+- **Matrix runner**: `make matrix` refuses left networks, volumes, a stale lock and a non-numeric `COPY_TURN_WAIT` before a stack starts; CI fails on a negative image age or an empty verdict (#98)
+- **All-in-one**: the launcher starts only what a role needs: nothing for `versions`, `check` and `unit`, Postgres alone for `hello`, the whole stack for the others (#73)
+- **Harness**: a matrix reader defect ends 70, not 2; a root through a dead symlink, an unreadable run directory and an empty `verdict.json` left by a full disk each get their own reason (#117)
+- **Runtime**: `Workers.stop` waits at most 5 s for worker starts in flight, reports the starts not ended on standard error, and a start that ends later kills its own worker (#132)
+- **Runtime**: after a stop that gave up its wait, the agent host waits up to 4 s more for worker starts in flight and reports any left; Compose states its 10 s grace period (#137)
+- **Command policy**: the project policy denies a Compose command that reads its file from standard input, and a lifecycle command with a quoted option value (ADR 0003) (#138, #141)
+- **CI**: a file that arrives short out of the CI working container is read again, at most 3 reads, with a warning in the job's summary, before the copy step fails (#154)
 
 ## [0.1.0] - 2026-12-23
 
