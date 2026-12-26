@@ -1316,6 +1316,291 @@ class InterruptedMatrix(MatrixStub):
         )
 
 
+# `make bench` (ticket 4c.1, #16, AC1 and AC3): the benchmark of the fix's per-call overhead,
+# in the runner of a stack of its own, by the rules of `make matrix`.
+BENCH = " exec -T runner /app/docker/entrypoint.sh bench --prefix "
+BENCH_ARCHIVE = " exec -T runner tar -C /tmp/eoa-harness/experiments/bench -cf - "
+BENCH_COMPOSE = "compose -p eoa-bench-stub -f deploy/compose.yaml"
+BENCH_LEFT = "-q --filter label=com.docker.compose.project=eoa-bench-stub"
+BENCH_CLEAN = "it-down: no container, network or volume of eoa-bench-stub remains"
+# What the benchmark leaves in the runner under its prefix (eoa.harness.bench.FILES).
+BENCH_FILES = {
+    "p1/versions.json": '{"arch": "aarch64"}\n',
+    "p1/times.csv": "fix,arch,repetition,call,ms\nnone,aarch64,0,0,1.5\n",
+    "p1/method.json": '{"percentile": "nearest-rank"}\n',
+    "p1/bench.csv": "fix,arch,count,p50_ms,p99_ms\nnone,aarch64,1,1.5,1.5\n",
+}
+BENCH_COPIED = ["p1", "p1/bench.csv", "p1/method.json", "p1/times.csv", "p1/versions.json"]
+
+
+class BenchTarget(MatrixStub):
+    """`make bench` against the stub, which plays the runner a benchmark wrote its files in."""
+
+    def setUp(self):
+        super().setUp()
+        self.out = Path(self.tmp.name) / "out" / "bench"
+        self.env.update(STUB_TAR=self.runner_of("bench", BENCH_FILES))
+
+    def archives(self):
+        return set(self.temporary.glob("eoa-bench.*"))
+
+    def bench(self, fail="", *variables, **env):
+        prefix = (
+            () if any(each.startswith("RUN_PREFIX=") for each in variables) else ("RUN_PREFIX=p1",)
+        )
+        return self.make("bench", fail, f"BENCH_OUT={self.out}", *prefix, *variables, **env)
+
+    def stopped(self, **env):
+        """`make bench` under the prefix p1 with the signals at their default."""
+        result = subprocess.run(
+            [
+                "make",
+                "--no-print-directory",
+                "-C",
+                str(ROOT),
+                "bench",
+                "IT_ID=stub",
+                "EOA_TAG=stub",
+                f"BENCH_OUT={self.out}",
+                "RUN_PREFIX=p1",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**self.env, "STUB_FAIL": "", **env},
+            preexec_fn=default_signals,
+        )
+        result.lines = result.stdout.splitlines()
+        calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+        return result, calls
+
+    def unplaced(self):
+        return sorted(self.out.glob("p1.unplaced.*"))
+
+    def test_bench_runs_the_benchmark_in_the_runner_of_a_stack_of_its_own(self):
+        result, calls = self.bench()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(calls[0], BUILD)
+        self.assertEqual(
+            calls[1:],
+            [
+                f"ps -a {BENCH_LEFT}",
+                f"network ls {BENCH_LEFT}",
+                f"volume ls {BENCH_LEFT}",
+                INSPECT,
+                f"{BENCH_COMPOSE} up --detach --wait --wait-timeout 180",
+                f"{BENCH_COMPOSE}{CONTAINERS}",
+                RUNNING,
+                # No count: the 5 repetitions of 200 calls are the benchmark's own defaults.
+                f"{BENCH_COMPOSE}{BENCH}p1",
+                f"{BENCH_COMPOSE}{BENCH_ARCHIVE}p1",
+                f"{BENCH_COMPOSE}{DOWN}",
+                f"ps -a {BENCH_LEFT}",
+                f"network ls {BENCH_LEFT}",
+                f"volume ls {BENCH_LEFT}",
+            ],
+        )
+        self.assertIn(BENCH_CLEAN, result.lines)
+        self.assertEqual(self.up_env.read_text(encoding="utf-8"), f"EOA_IMAGE_ID={IMAGE_ID}\n")
+
+    def test_bench_copies_the_csv_the_raw_times_and_versions_json_to_the_host(self):
+        result, _ = self.bench()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.copied(), BENCH_COPIED)
+        for name, text in BENCH_FILES.items():
+            with self.subTest(name=name):
+                self.assertEqual(self.text(name), text)
+        self.assertEqual(self.archives(), set())
+
+    def test_bench_without_a_prefix_names_the_execution_after_the_utc_time(self):
+        # The stub's runner holds p1 whatever it is asked for, so the copy finds no benchmark
+        # under the prefix of the time: what is pinned here is the prefix the role is given.
+        _, calls = self.bench("", "RUN_PREFIX=")
+        run = [call for call in calls if BENCH in call]
+        self.assertEqual(len(run), 1, calls)
+        found = re.fullmatch(rf".*{BENCH}(\d{{8}}T\d{{6}}Z)", run[0])
+        self.assertIsNotNone(found, run[0])
+        archived = [call for call in calls if BENCH_ARCHIVE in call]
+        self.assertEqual(archived, [f"{BENCH_COMPOSE}{BENCH_ARCHIVE}{found.group(1)}"])
+
+    def test_a_prefix_is_used_once_and_refused_before_a_stack_starts(self):
+        result, _ = self.bench()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        before = {name: self.text(name) for name in BENCH_FILES}
+        self.log.unlink()
+        again, calls = self.bench(STUB_TAR=self.runner_of("other", {"p1/bench.csv": "other\n"}))
+        self.assertEqual(self.recipe_status(again), [2], again.stderr)
+        self.assertIn("a prefix is used once", again.stderr)
+        self.assertIn("take another RUN_PREFIX", again.stderr)
+        # The image was built (the prerequisite); no stack was asked for, started or run on.
+        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual({name: self.text(name) for name in BENCH_FILES}, before)
+
+    def test_a_prefix_taken_while_the_benchmark_ran_is_never_overwritten(self):
+        taken = self.out / "p1"
+        result, _ = self.bench(STUB_TURN_AT="entrypoint.sh bench", STUB_TURN=str(taken))
+        self.assertEqual(self.recipe_status(result), [3], result.stderr)
+        self.assertIn("is there already: it is not overwritten", result.stderr)
+        self.assertEqual(list(taken.iterdir()), [])
+        (kept,) = self.unplaced()
+        self.assertIn(f"kept whole in {kept}", result.stderr)
+        self.assertEqual(self.held(kept), BENCH_COPIED)
+        self.assertIn(BENCH_CLEAN, result.lines)
+
+    def test_a_benchmark_that_fails_fails_the_target_and_nothing_is_copied(self):
+        # The stub's failing call ends with 1, as the benchmark does when a call fails: it
+        # wrote no bench.csv, so there is nothing to copy that would look like a result.
+        result, calls = self.bench("entrypoint.sh bench")
+        self.assertEqual(self.recipe_status(result), [1], result.stderr)
+        self.assertIn("bench: the benchmark ended with status 1", result.stderr)
+        self.assertFalse(any(BENCH_ARCHIVE in call for call in calls), calls)
+        self.assertEqual(self.copied(), [])
+        self.assertTrue(any(DOWN in call for call in calls), calls)
+        self.assertIn(BENCH_CLEAN, result.lines)
+        self.assertEqual(self.archives(), set())
+
+    def test_a_copy_without_its_csv_is_no_result(self):
+        partial = {name: text for name, text in BENCH_FILES.items() if name != "p1/bench.csv"}
+        for label, files in (("partial", partial), ("empty", {**partial, "p1/bench.csv": ""})):
+            with self.subTest(copy=label):
+                shutil.rmtree(self.out, ignore_errors=True)
+                result, _ = self.bench(STUB_TAR=self.runner_of(label, files))
+                self.assertEqual(self.recipe_status(result), [3], result.stderr)
+                self.assertIn("holds no bench.csv", result.stderr)
+                self.assertFalse((self.out / "p1").exists())
+                self.assertEqual(len(self.unplaced()), 1)
+                self.assertIn(BENCH_CLEAN, result.lines)
+
+    def test_a_failing_copy_fails_the_target(self):
+        result, _ = self.bench("tar -C")
+        self.assertEqual(self.recipe_status(result), [3], result.stderr)
+        self.assertIn("bench: the benchmark was not copied whole", result.stderr)
+        self.assertEqual(self.copied(), [])
+        self.assertIn(BENCH_CLEAN, result.lines)
+        self.assertEqual(self.archives(), set())
+
+    def test_the_stack_is_taken_down_when_it_does_not_start(self):
+        result, calls = self.bench("up --detach")
+        self.assertEqual(self.recipe_status(result), [3], result.stderr)
+        self.assertFalse(any(" exec " in call for call in calls), calls)
+        self.assertTrue(any(DOWN in call for call in calls), calls)
+        self.assertIn(BENCH_CLEAN, result.lines)
+
+    def test_a_stack_that_runs_another_image_runs_no_benchmark(self):
+        other = "sha256:" + "0123456789abcdef" * 4
+        result, calls = self.bench(STUB_RUNNING=f"{IMAGE_ID} {other}")
+        self.assertEqual(self.recipe_status(result), [2], result.stderr)
+        self.assertIn("does not run the image whose id its runner was given", result.stderr)
+        self.assertFalse(any(" exec " in call for call in calls), calls)
+        self.assertEqual(self.copied(), [])
+        self.assertIn(BENCH_CLEAN, result.lines)
+
+    def test_bench_fails_when_the_leftover_check_fails(self):
+        result, calls = self.bench(STUB_FAIL_ONCE_DOWN="volume ls")
+        self.assertEqual(self.recipe_status(result), [3], result.stderr)
+        self.assertTrue(any(DOWN in call for call in calls), calls)
+        self.assertNotIn(BENCH_CLEAN, result.lines)
+
+    def test_a_project_that_has_containers_networks_or_volumes_already_is_refused(self):
+        # As `make matrix` since PR #115: nothing is started on what a stopped run left,
+        # and nothing is taken down, since it may be a benchmark that is still going.
+        down = "make it-down IT_PROJECT=eoa-bench-stub"
+        for left, named, asked in (
+            ({"STUB_LEFTOVER": "c1\nc2"}, "has containers already", 1),
+            ({"STUB_LEFT_NETWORKS": "n1"}, "network n1,", 3),
+            ({"STUB_LEFT_VOLUMES": "eoa-bench-stub_pgdata"}, "volume eoa-bench-stub_pgdata,", 3),
+        ):
+            with self.subTest(left=left):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.bench(**left)
+                self.assertEqual(self.recipe_status(result), [3], result.stderr)
+                self.assertEqual(len(calls), 1 + asked, calls)
+                self.assertIn(named, result.stderr)
+                self.assertIn(down, result.stderr)
+                self.assertEqual(self.copied(), [])
+
+    def test_a_project_that_cannot_be_listed_is_not_started(self):
+        for command in ("ps -a", "network ls", "volume ls"):
+            with self.subTest(command=command):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.bench(command)
+                self.assertEqual(self.recipe_status(result), [3], result.stderr)
+                self.assertIn("could not be listed: no stack is started", result.stderr)
+                self.assertFalse([call for call in calls if call.startswith("compose ")], calls)
+
+    def test_the_command_the_messages_name_takes_that_stack_down(self):
+        result, calls = self.make("it-down", "", "IT_PROJECT=eoa-bench-stub")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls[0], f"{BENCH_COMPOSE}{DOWN}")
+        self.assertIn(BENCH_CLEAN, result.lines)
+
+    def test_a_signal_during_the_benchmark_takes_the_stack_down_and_copies_nothing(self):
+        for name, status in SIGNALS:
+            with self.subTest(signal=name):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.stopped(STUB_SIGNAL=name, STUB_SIGNAL_AT="entrypoint.sh bench")
+                self.assertEqual(self.recipe_status(result), [status], result.stderr)
+                self.assertIn(f"bench: stopped by SIG{name}", result.stderr)
+                ran = next(index for index, call in enumerate(calls) if BENCH in call)
+                self.assertTrue(any(DOWN in call for call in calls[ran + 1 :]), calls)
+                self.assertFalse(any(BENCH_ARCHIVE in call for call in calls), calls)
+                self.assertIn(BENCH_CLEAN, result.lines)
+                self.assertEqual(self.copied(), [])
+                self.assertEqual(self.archives(), set())
+
+    def test_a_signal_while_the_stack_starts_takes_it_down(self):
+        result, calls = self.stopped(STUB_SIGNAL="INT", STUB_SIGNAL_AT="up --detach")
+        self.assertEqual(self.recipe_status(result), [130], result.stderr)
+        self.assertFalse(any(" exec " in call for call in calls), calls)
+        self.assertTrue(any(DOWN in call for call in calls), calls)
+        self.assertIn(BENCH_CLEAN, result.lines)
+
+    def test_a_stack_that_cannot_be_taken_down_after_a_signal_is_named_with_its_command(self):
+        result, _ = self.stopped(
+            STUB_SIGNAL="TERM", STUB_SIGNAL_AT="entrypoint.sh bench", STUB_FAIL="down --volumes"
+        )
+        self.assertEqual(self.recipe_status(result), [143], result.stderr)
+        self.assertNotIn(BENCH_CLEAN, result.lines)
+        self.assertIn("take it down with: make it-down IT_PROJECT=eoa-bench-stub", result.stderr)
+
+    def test_a_run_that_no_signal_stops_is_as_before(self):
+        result, _ = self.stopped()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("stopped by", result.stderr)
+        self.assertEqual(self.copied(), BENCH_COPIED)
+
+    def test_bench_runs_nothing_when_the_image_build_fails(self):
+        result, calls = self.bench("build -f")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(len(calls), 1, calls)
+
+    def test_bench_mounts_nothing_and_adds_no_privilege(self):
+        _, calls = self.bench()
+        self.assertTrue(any(BENCH in call for call in calls), calls)
+        for call in calls:
+            self.assertNotRegex(
+                call,
+                r"(^| )(-v|--volume|--mount|--privileged|--cap-add|--security-opt"
+                r"|--device|--pid|--userns|--network[ =]host)\b",
+            )
+
+    def test_help_names_bench_its_counts_its_output_and_its_statuses(self):
+        result, _ = self.make("help")
+        bench = next(line for line in result.lines if line.startswith("  bench "))
+        for wanted in (
+            "5 repetitions of 200 payments.charge calls",
+            "none, client, server and both",
+            "experiments/bench/<prefix>/",
+            "bench.csv",
+            "a prefix is used once",
+            "is refused before a stack starts with status 3",
+            "make it-down IT_PROJECT=",
+            "status 129, 130 or 143",
+        ):
+            with self.subTest(wanted=wanted):
+                self.assertIn(wanted, bench)
+
+
 # The configured gates (ticket 2b.1, ADR 0010; ticket 2b.2 points .agents/config.json at them).
 # AGENT_POLICY_TESTS_RAN=1 skips the policy suite of `make test` here: test_make.py shows that
 # gate-test runs it, and its own run takes minutes.

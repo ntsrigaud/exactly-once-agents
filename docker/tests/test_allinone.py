@@ -54,8 +54,16 @@ DSN = f"postgresql://postgres@127.0.0.1:{PGPORT}/postgres"
 # (eoa.runtime.launch), the role; Postgres is stopped last.
 WHOLE_STACK = ["initdb", "pg_ctl start", "services", "agent-host", "role", "pg_ctl stop"]
 
-# The roles the measurements run on, with the arguments CI gives them (eoa-ci.yml, matrix.yml).
-MEASURING = (("it", "-rs"), ("matrix", "smoke"), ("matrix", "baseline", "--shard", "1/2"))
+# The roles the measurements run on, with the arguments CI gives them (eoa-ci.yml, matrix.yml,
+# and bench.yml, which gives `bench` none: the full counts are the benchmark's own, ticket
+# 4c.1, #16).
+MEASURING = (
+    ("it", "-rs"),
+    ("matrix", "smoke"),
+    ("matrix", "baseline", "--shard", "1/2"),
+    ("bench",),
+    ("bench", "--calls", "5", "--repetitions", "2"),
+)
 
 
 class Launcher(unittest.TestCase):
@@ -198,6 +206,7 @@ STARTS = {
     "allinone": WHOLE_STACK,
     "hello": POSTGRES_ALONE,
     "it": WHOLE_STACK,
+    "bench": WHOLE_STACK,
     "matrix": WHOLE_STACK,
     "versions": NOTHING,
     "check": NOTHING,
@@ -405,6 +414,28 @@ class AllInOne(unittest.TestCase):
         ):
             with self.subTest(name=name):
                 self.assertIn(name, header)
+
+    # The benchmark of ticket 4c.1 (#16): `allinone bench` times the calls beside these
+    # processes. It reaches the services and Postgres, and the tables the agent host creates
+    # at its start, so it is a role of the whole stack.
+    def test_the_header_names_the_bench_role_and_what_the_caller_sets_for_it(self):
+        header = self.text.split("set -euo pipefail")[0]
+        self.assertRegex(header, r"(?m)^#   allinone\.sh bench \[--calls <n>\]")
+        joined = re.sub(r"\s*\n#\s*", " ", header)
+        role = joined.split("The third form ")[1].split("Environment: ")[0]
+        for wanted in (
+            "the entrypoint's `bench` role",
+            "EOA_GIT_SHA",
+            "EOA_IMAGE_ID",
+            "EOA_RUN_PREFIX",
+            "EOA_HARNESS_ROOT/experiments/bench/<prefix>/",
+            "the intent table",
+            "bench.csv",
+        ):
+            with self.subTest(wanted=wanted):
+                self.assertIn(wanted, role)
+        # The stack's roles are named where the header says which role starts what.
+        self.assertRegex(joined, r"the whole stack: it, bench and matrix")
 
     def test_the_header_says_how_the_caller_gets_the_image_id(self):
         # The story of ticket 3.2: every result is tied to an image digest, which only the

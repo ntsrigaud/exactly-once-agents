@@ -32,6 +32,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "eoa-ci.yml"
 MATRIX_WORKFLOW = ROOT / ".github" / "workflows" / "matrix.yml"
+BENCH_WORKFLOW = ROOT / ".github" / "workflows" / "bench.yml"
 
 RUNS_ON = re.compile(r"^\$\{\{ fromJSON\(vars(?:\.([A-Z0-9_]+)|\[matrix\.variable\])\) \}\}$")
 LINUX_CLASSES = {"BUILD_RUNS_ON", "AMD64_RUNS_ON"}
@@ -266,11 +267,13 @@ class EoaWorkflow(unittest.TestCase):
         return steps[0]
 
     def test_the_smoke_matrix_runs_in_allinone_on_the_gb10_after_the_integration_tier(self):
-        # Ticket 3.3, AC1 (#75): the harness's `smoke` matrix (experiments/matrix.yaml, five
-        # cells with an expectation each) runs on every PR under the all-in-one launcher,
+        # Ticket 3.3, AC1 (#75): the harness's `smoke` matrix (experiments/matrix.yaml, eight
+        # cells with an expectation each since ticket 4c.2, #17: five without a fix and one
+        # for each fix value) runs on every PR under the all-in-one launcher,
         # hardened as the integration tier and after it. The harness ends with 1 on a run off
         # its cell's expectation, so the step fails on it as long as nothing swallows the
-        # status; the step is bounded under five minutes.
+        # status; the step is bounded under five minutes. Its 15 runs without a fix took 26 s
+        # of the step on the GB10 (eoa CI run 51810631714).
         steps = self.allinone_steps("matrix smoke")
         self.assertEqual(len(steps), 1)
         smoke = steps[0]
@@ -304,6 +307,20 @@ class EoaWorkflow(unittest.TestCase):
         self.assertEqual(len(clusters), len(set(clusters)), clusters)
         self.assertRegex(run, r"\bEOA_ALLINONE_DIR=/tmp/eoa-allinone-smoke\b")
         self.assertRegex(run, r"\bEOA_HARNESS_ROOT=/tmp/eoa-harness-smoke\b")
+
+    def test_the_runs_of_the_smoke_matrix_fit_in_half_the_bound_of_their_step(self):
+        # Ticket 4c.2 (#17), AC2: the smoke matrix gained three cells with a fix, 24 runs in
+        # all, and whoever adds a cell meets this bound before the step's timeout does. On
+        # the GB10 the slowest run of the step took 1.77 s and the stack was up 5 s after the
+        # step began (eoa CI run 51810631714); a run with a fix took 1.67 s in the integration
+        # tier of the same job. At 4 s a run and 10 s for the stack, the matrix must fit in
+        # half the step's bound.
+        smoke = yaml.safe_load((ROOT / "experiments" / "matrix.yaml").read_text(encoding="utf-8"))
+        smoke = smoke["matrices"]["smoke"]
+        runs = smoke["runs"] * len(smoke["cells"])
+        self.assertEqual(runs, 24)
+        bound_s = self.allinone_steps("matrix smoke")[0]["timeout-minutes"] * 60
+        self.assertLessEqual(runs * 4 + 10, bound_s / 2)
 
     def test_the_image_id_is_read_from_buildah_and_checked_before_the_smoke_matrix(self):
         # The harness records EOA_IMAGE_ID as `sha256:` and 64 hexadecimal digits and refuses
@@ -595,11 +612,147 @@ class MatrixWorkflow(unittest.TestCase):
             set(re.findall(r"\b[A-Z0-9]+_RUNS_ON\b", self.text)), {"CI_RUNS_ON", "AMD64_RUNS_ON"}
         )
 
+    # What a job has taken on the amd64 class, the slower of the two, in minutes (ticket 4c.4,
+    # #163; the times are those of PR #162 and of its review, which read them in the run API):
+    #   BEFORE_THE_RUNS   a shard job before its first run, the slowest seen of each step: set
+    #                     up and buildah 2.1, the image download 25.6 (run 51354658844), the
+    #                     image load 2.7. The slowest whole job seen took 26 min 57 s to get
+    #                     there (the same run), and run 51751922004 took 20 min 24 s.
+    #   SLOW_RUN_S        a run, in seconds, as the mean over a shard: the slow bound of PR
+    #                     #162, where 3.44 s was measured without a fix. The client's timeout
+    #                     is 10 s (src/eoa/services/client.py), the lock wait 3 s
+    #                     (src/eoa/services/dedup.py).
+    #   AFTER_THE_RUNS    a shard job's copy out of the container and its upload.
+    #   AFTER_THE_IMAGE   the `cells` job once the image is loaded, for the run directories of
+    #                     the largest matrix: 30 s were measured for 15 runs, nearly all of it
+    #                     the start of `buildah run`; 2,160 run directories were not measured.
+    # MARGIN is what a bound adds to the slowest job: a quarter, so the slowest job ends with a
+    # fifth of its bound left. A bound is that, rounded up to a quarter of an hour.
+    BEFORE_THE_RUNS = 2.1 + 25.6 + 2.7
+    SLOW_RUN_S = 10
+    AFTER_THE_RUNS = 1
+    AFTER_THE_IMAGE = 2
+    MARGIN = 1.25
+    # GitHub's own limit on a job, in minutes: a bound above it bounds nothing.
+    JOB_LIMIT = 360
+
+    def matrices(self):
+        """The matrices of the committed experiments/matrix.yaml, which the image carries."""
+        file = ROOT / "experiments" / "matrix.yaml"
+        return yaml.safe_load(file.read_text(encoding="utf-8"))["matrices"]
+
+    def slowest_shard_job(self, matrix):
+        """The minutes a shard job of `matrix` takes with every step at its slowest."""
+        runs = -(-matrix["runs"] * len(matrix["cells"]) // matrix["shards"])
+        return self.BEFORE_THE_RUNS + runs * self.SLOW_RUN_S / 60 + self.AFTER_THE_RUNS
+
+    def slowest_cells_job(self):
+        return self.BEFORE_THE_RUNS + self.AFTER_THE_IMAGE
+
+    def slowest_first_pass(self):
+        """The minutes from the image to the end of the `full` matrix on the amd64 class
+        with one runner of its pair out: every shard job at its slowest, one at a time, then
+        the `cells` job. The retention is counted from the image, so `build` is not in it."""
+        full = self.matrices()["full"]
+        return full["shards"] * self.slowest_shard_job(full) + self.slowest_cells_job()
+
+    def bound(self, slowest):
+        """The bound of a job whose slowest time is `slowest` minutes: MARGIN over it, rounded
+        up to a quarter of an hour."""
+        return -(-slowest * self.MARGIN // 15) * 15
+
     def test_every_job_has_a_bounded_timeout(self):
+        # Ticket 4c.4 (#163), AC1. No number stands for "bounded" here: a job's bound is an
+        # integer under GitHub's own limit, and the two tests below hold the bound of each
+        # job that runs a matrix against what that job does. `build` builds the image once,
+        # whatever the matrix: its bound is unchanged, and bench.yml's job counts on it.
         for name, job in self.jobs.items():
             with self.subTest(job=name):
                 self.assertIsInstance(job["timeout-minutes"], int)
-                self.assertTrue(0 < job["timeout-minutes"] <= 60, job["timeout-minutes"])
+                self.assertTrue(0 < job["timeout-minutes"] <= self.JOB_LIMIT)
+        self.assertEqual(
+            {name: job["timeout-minutes"] for name, job in self.jobs.items()},
+            {"build": 30, "shard": 90, "cells": 45},
+        )
+
+    def test_the_slowest_shard_job_of_every_matrix_leaves_a_fifth_of_the_bound(self):
+        # Ticket 4c.4 (#163), AC1 and AC2. The shard job's steps share its bound, and what
+        # grows with the matrix file is the runs of a shard: whoever changes a matrix's
+        # shard count meets this rule before a job meets its bound. `full` has the largest
+        # shards, 216 runs: 30.4 minutes before the runs, 36 for them at 10 s a run and 1
+        # after, 67.4, which is 84.3 with the margin, hence 90. At the times measured (20.4
+        # minutes before, 3.44 s a run) such a job ends at about 34 minutes.
+        bound = self.jobs["shard"]["timeout-minutes"]
+        matrices = self.matrices()
+        for name, matrix in matrices.items():
+            with self.subTest(matrix=name):
+                self.assertLessEqual(self.slowest_shard_job(matrix) * self.MARGIN, bound)
+        slowest = max(self.slowest_shard_job(matrix) for matrix in matrices.values())
+        self.assertEqual(slowest, self.slowest_shard_job(matrices["full"]))
+        self.assertAlmostEqual(slowest, 67.4)
+        self.assertEqual(bound, self.bound(slowest))
+        # No step of the job has a bound of its own that the arithmetic would have to hold.
+        for step in self.jobs["shard"]["steps"]:
+            with self.subTest(step=step.get("name")):
+                self.assertNotIn("timeout-minutes", step)
+
+    def test_the_slowest_cells_job_leaves_a_fifth_of_the_bound(self):
+        # Ticket 4c.4 (#163), AC1. The `cells` job downloads and loads the image as a shard
+        # job does, then works on the run directories: 30.4 + 2 minutes with the slowest
+        # image download seen on the amd64 class, 40.5 with the margin, hence 45. The
+        # slowest `cells` job seen took 21.6 minutes (run 51354658844), 15.6 in run
+        # 51751922004; the bound of 30 it had did not hold the slowest download.
+        bound = self.jobs["cells"]["timeout-minutes"]
+        slowest = self.slowest_cells_job()
+        self.assertAlmostEqual(slowest, 32.4)
+        self.assertLessEqual(slowest * self.MARGIN, bound)
+        self.assertEqual(bound, self.bound(slowest))
+        for step in self.jobs["cells"]["steps"]:
+            with self.subTest(step=step.get("name")):
+                self.assertNotIn("timeout-minutes", step)
+
+    def test_the_image_artifact_is_kept_for_a_re_run_of_the_full_matrix_the_day_after(self):
+        # Ticket 4c.4 (#163), AC1 and AC2. A job that starts after the image artifact
+        # expired fails by design, and the artifact's retention is counted in whole days
+        # from its upload. On the amd64 class with one runner of the pair out, the `full`
+        # matrix at its slowest takes 10 shard jobs of 67.4 minutes and the `cells` job,
+        # 11.8 hours from the image: inside one day. The retention holds one day more, so
+        # that a re-run of the failed jobs started within a day of the image, even of every
+        # shard at that pace, still starts each job on an image that is kept. It is the
+        # smallest number of days that does: the repository is private, where an artifact's
+        # storage is counted by its size and the time it is kept (the image is 258 MB).
+        days = self.workflow["env"]["IMAGE_RETENTION_DAYS"]
+        first_pass = self.slowest_first_pass()
+        self.assertAlmostEqual(first_pass, 706.4)
+        day = 24 * 60
+        self.assertLessEqual(first_pass, day)
+        self.assertLessEqual(day + first_pass, days * day)
+        self.assertGreater(day + first_pass, (days - 1) * day)
+        self.assertEqual(days, 2)
+
+    def test_the_expiry_check_passes_a_re_run_the_day_after_at_the_workflows_retention(self):
+        # Ticket 4c.4 (#163), AC3. The check of each job that downloads the image, run with
+        # the workflow's own retention: a job of a re-run that starts a day and a slowest
+        # first pass after the image passes it, and names the retention; a job that starts
+        # when the retention is over fails with the expiry, as before.
+        days = self.workflow["env"]["IMAGE_RETENTION_DAYS"]
+        late = self.DAY + round(self.slowest_first_pass() * 60)
+        for job in ("shard", "cells"):
+            with self.subTest(job=job, age=late):
+                result, errors, made_at = self.image_age(job, late, IMAGE_RETENTION_DAYS=str(days))
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(errors, [])
+                self.assertIn(f"made at {made_at} and kept {days} day(s)", result.stdout)
+                self.assertIn(f"is {late // 3600} hours old", result.stdout)
+            with self.subTest(job=job, age=days * self.DAY):
+                result, errors, made_at = self.image_age(
+                    job, days * self.DAY, IMAGE_RETENTION_DAYS=str(days)
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(len(errors), 1, result.stdout + result.stderr)
+                self.assertIn("has expired", errors[0])
+                self.assertIn(f"kept {days} day", errors[0])
+                self.assertIn("re-run all jobs", errors[0])
 
     def test_a_skipped_job_never_takes_the_check_name_of_a_job_that_ran(self):
         # Every label added to a pull request starts a run, and for any label but `matrix`
@@ -2246,10 +2399,11 @@ class MatrixCopyOut(CopyOutOfTheContainer, unittest.TestCase):
 
     def test_every_file_leaves_a_container_through_one_checked_copy(self):
         # One function, the same text wherever a step takes a file out of a working
-        # container, in both workflows: what the tests show of it in one step holds in all.
+        # container, in the three workflows (bench.yml since ticket 4c.1, #16): what the tests
+        # show of it in one step holds in all.
         # Only that function writes what `cat` prints in a container to a file.
         texts, names = set(), []
-        for workflow in (WORKFLOW, MATRIX_WORKFLOW):
+        for workflow in (WORKFLOW, MATRIX_WORKFLOW, BENCH_WORKFLOW):
             jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
             for step in (step for job in jobs.values() for step in job["steps"]):
                 run = step.get("run", "")
@@ -2270,6 +2424,7 @@ class MatrixCopyOut(CopyOutOfTheContainer, unittest.TestCase):
                 "Copy the runs and the shard's aggregate out of the container",
                 "Check that the run directories are the runs of the matrix",
                 "Aggregate the runs of all shards",
+                "Copy the benchmark out of the container",
             ],
         )
         function = texts.pop()
@@ -2281,6 +2436,527 @@ class MatrixCopyOut(CopyOutOfTheContainer, unittest.TestCase):
         self.assertIn("`GITHUB_STEP_SUMMARY`", guide)
         self.assertEqual(function.count(' > "$2"'), 1, function)
         self.assertIn('in_container cat "$1" > "$2"', function)
+
+
+def bench_dispatched(runner_class="arm64", ref="refs/heads/feat/sprint-4c-measure"):
+    """The contexts of a dispatch of bench.yml on a branch whose tip is `HEAD`."""
+    github = {
+        "event_name": "workflow_dispatch",
+        "ref": ref,
+        "sha": HEAD,
+        "event": {"label": None, "pull_request": None},
+    }
+    return github, {"class_": runner_class}
+
+
+def bench_labeled(label="bench"):
+    """The contexts of a run of bench.yml that adding `label` to pull request 93 starts: its
+    head is `HEAD`, and GITHUB_SHA names the merge commit, `MERGE`. A label run has no input."""
+    github, _ = labeled(label)
+    return github, {"class_": None}
+
+
+BENCH_CLASSES = {"arm64": "CI_RUNS_ON", "amd64": "AMD64_RUNS_ON"}
+
+
+# What a benchmark leaves under its prefix (eoa.harness.bench.FILES).
+BENCH_FILES = {
+    "versions.json": '{"arch": "aarch64"}\n',
+    "times.csv": "fix,arch,repetition,call,ms\nnone,aarch64,0,0,1.500000\n",
+    "method.json": '{"percentile": "nearest-rank"}\n',
+    "bench.csv": "fix,arch,count,p50_ms,p99_ms\n"
+    "none,aarch64,1000,1.500000,2.500000\n"
+    "client,aarch64,1000,1.600000,2.600000\n"
+    "server,aarch64,1000,1.700000,2.700000\n"
+    "both,aarch64,1000,1.800000,2.800000\n",
+}
+
+
+def bench_copy(script, files, *, cut="whole", whole_from=None):
+    """Run bench.yml's copy step against the stand-in for `sudo buildah run`.
+
+    `files` is what the benchmark left under its prefix in the container. Gives the step's
+    result, what it left in the destination ({path under it: text}), the commands it ran
+    through `sudo` and the lines it wrote to the job's summary."""
+    reader = {} if whole_from is None else {"STAND_IN_WHOLE_FROM": str(whole_from)}
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        source = root / "container" / "experiments" / "bench"
+        (source / PREFIX).mkdir(parents=True)
+        for name, text in files.items():
+            (source / PREFIX / name).write_text(text, encoding="utf-8")
+        # Another execution's directory in the same root: it is no part of this copy.
+        (source / "other").mkdir()
+        (source / "other" / "bench.csv").write_text("other\n", encoding="utf-8")
+        destination = root / "runner" / "upload"
+        result, calls, _ = run_step(
+            script,
+            root,
+            cut=cut,
+            BENCH_DIR=str(source),
+            DEST=str(destination),
+            EOA_RUN_PREFIX=PREFIX,
+            ARCH="arm64",
+            COMMIT=HEAD,
+            **reader,
+        )
+        copied = {
+            str(path.relative_to(destination)): path.read_text(encoding="utf-8")
+            for path in sorted(destination.rglob("*"))
+            if path.is_file()
+        }
+        written = root / "summary"
+        summary = written.read_text(encoding="utf-8").splitlines() if written.exists() else []
+    return result, copied, calls, summary
+
+
+class BenchWorkflow(unittest.TestCase):
+    """Checks of .github/workflows/bench.yml: ticket 4c.1, AC7 (#16).
+
+    The label `bench` on a pull request builds the image at that PR's head as matrix.yml
+    does, on both runner classes, runs `allinone bench` with the benchmark's own counts, and
+    uploads the benchmark's directory as an artifact named with the commit and the
+    architecture; a dispatch does the same on the one class it is given. No job runs Compose.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = BENCH_WORKFLOW.read_text(encoding="utf-8")
+        cls.workflow = yaml.safe_load(cls.text)
+        cls.jobs = cls.workflow["jobs"]
+        cls.matrix = yaml.safe_load(MATRIX_WORKFLOW.read_text(encoding="utf-8"))
+
+    def step(self, pattern):
+        steps = [
+            step
+            for step in self.jobs["bench"]["steps"]
+            if re.search(pattern, step.get("name", "")) or re.search(pattern, step.get("uses", ""))
+        ]
+        self.assertEqual(len(steps), 1, pattern)
+        return steps[0]
+
+    def classes(self, event):
+        """The classes the one job runs on for `event`: the entries of its job matrix, whose
+        list is one `fromJSON` of an expression that gives a JSON text."""
+        matrix = self.jobs["bench"]["strategy"]["matrix"]
+        self.assertEqual(list(matrix), ["arch"])
+        found = re.fullmatch(r"\$\{\{ fromJSON\((.+)\) \}\}", matrix["arch"])
+        self.assertIsNotNone(found, matrix["arch"])
+        return json.loads(_evaluate(found.group(1), event[0], inputs=event[1]))
+
+    def render(self, template, event, arch=None):
+        """`template` as the job of the class `arch` reads it in a run of `event`: the
+        workflow's `env`, then the job's, which holds the class."""
+        github, inputs = event
+        contexts = {"inputs": inputs, "matrix": {"arch": arch}, "runner": {"temp": "/tmp/runner"}}
+        env = {}
+        for block in (self.workflow["env"], self.jobs["bench"].get("env", {})):
+            for name, value in block.items():
+                env[name] = render(str(value), github, env=dict(env), **contexts)
+        return render(template, github, env=env, **contexts)
+
+    def test_starts_on_a_label_and_on_a_dispatch_with_the_class_as_its_one_input(self):
+        # PyYAML reads the key `on` as True. The two ways in are matrix.yml's: a dispatch
+        # needs the file on the default branch, which bench.yml reaches with the release, so
+        # the benchmark of a sprint runs from a label on its pull request.
+        triggers = self.workflow[True]
+        self.assertEqual(set(triggers), {"pull_request", "workflow_dispatch"})
+        self.assertEqual(triggers["pull_request"], {"types": ["labeled"]})
+        self.assertEqual(triggers["pull_request"], self.matrix[True]["pull_request"])
+        inputs = triggers["workflow_dispatch"]["inputs"]
+        self.assertEqual(set(inputs), {"class"})
+        self.assertEqual(inputs["class"]["type"], "choice")
+        self.assertEqual(inputs["class"]["options"], ["arm64", "amd64"])
+        self.assertEqual(inputs["class"]["default"], "arm64")
+        # The class input is matrix.yml's, option for option.
+        matrix_class = self.matrix[True]["workflow_dispatch"]["inputs"]["class"]
+        self.assertEqual(inputs["class"], matrix_class)
+
+    def test_only_the_label_bench_starts_the_job(self):
+        # One job, with no `needs`: its condition alone decides whether a runner is used. It
+        # is matrix.yml's `build` condition with this workflow's label.
+        self.assertEqual(list(self.jobs), ["bench"])
+        self.assertNotIn("needs", self.jobs["bench"])
+        condition = self.jobs["bench"]["if"]
+        self.assertEqual(
+            condition, self.matrix["jobs"]["build"]["if"].replace("'matrix'", "'bench'")
+        )
+        for event, runs in (
+            (bench_labeled("bench"), True),
+            (bench_labeled("bug"), False),
+            (bench_labeled("matrix"), False),
+            (bench_labeled("bench-later"), False),
+            (bench_labeled("Bench "), False),
+            (bench_dispatched("arm64"), True),
+            (bench_dispatched("amd64"), True),
+        ):
+            with self.subTest(label=str(event[0]["event"]["label"]), inputs=event[1]):
+                self.assertEqual(bool(_evaluate(condition, event[0], inputs=event[1])), runs)
+        # The condition reads no matrix value: GitHub evaluates such a condition before it
+        # expands the job matrix, so another label starts one skipped job and no runner.
+        self.assertNotIn("matrix.", condition)
+        self.assertNotRegex(condition, r"always\(\)|cancelled\(\)|failure\(\)")
+
+    def test_a_label_run_is_both_classes_and_a_dispatch_the_one_it_names(self):
+        # AC7: the label runs both classes; a dispatch runs its class, `arm64` when it
+        # names none. The list is never built from the input's text: each of its three
+        # values is a literal of the workflow.
+        self.assertEqual(self.classes(bench_labeled()), ["arm64", "amd64"])
+        self.assertEqual(self.classes(bench_dispatched("arm64")), ["arm64"])
+        self.assertEqual(self.classes(bench_dispatched("amd64")), ["amd64"])
+        self.assertEqual(self.classes(bench_dispatched(None)), ["arm64"])
+        self.assertEqual(self.classes(bench_dispatched("other")), ["arm64"])
+        self.assertNotIn("format(", self.jobs["bench"]["strategy"]["matrix"]["arch"])
+        # One class that fails does not cancel the other: each is a result of its own.
+        self.assertIs(self.jobs["bench"]["strategy"]["fail-fast"], False)
+
+    def test_each_class_reads_its_runner_from_its_variable(self):
+        # `arm64` is CI_RUNS_ON, the GB10; `amd64` is AMD64_RUNS_ON. The expression is the
+        # one of matrix.yml's jobs with the job matrix's class where a dispatch's input is,
+        # with no fallback to a GitHub-hosted runner.
+        runs_on = self.jobs["bench"]["runs-on"]
+        self.assertEqual(
+            runs_on, self.matrix["jobs"]["build"]["runs-on"].replace("inputs.class", "matrix.arch")
+        )
+        found = re.match(r"^\$\{\{ fromJSON\(vars\[(.+)\]\) \}\}$", runs_on)
+        self.assertIsNotNone(found, runs_on)
+        for event in (bench_labeled(), bench_dispatched("arm64"), bench_dispatched("amd64")):
+            for runner_class in self.classes(event):
+                with self.subTest(event=event[0]["event_name"], runner_class=runner_class):
+                    self.assertEqual(
+                        _evaluate(found.group(1), event[0], matrix={"arch": runner_class}),
+                        BENCH_CLASSES[runner_class],
+                    )
+        variables = {
+            _evaluate(found.group(1), bench_labeled()[0], matrix={"arch": runner_class})
+            for runner_class in self.classes(bench_labeled())
+        }
+        self.assertEqual(variables, {"CI_RUNS_ON", "AMD64_RUNS_ON"})
+        self.assertNotRegex(self.text, r"(ubuntu|macos|windows)-latest")
+        self.assertEqual(
+            set(re.findall(r"\b[A-Z0-9]+_RUNS_ON\b", self.text)), {"CI_RUNS_ON", "AMD64_RUNS_ON"}
+        )
+
+    def test_a_skipped_job_never_takes_the_check_name_of_a_job_that_ran(self):
+        # As in matrix.yml: every label added to a pull request starts a run, and a PR's
+        # checks keep the latest check of each name. GitHub shows a skipped job's name as
+        # written, so the name is an expression that gives a class's name only where the
+        # job's own condition holds.
+        template = self.jobs["bench"]["name"]
+        ran = set()
+        for event in (bench_labeled(), bench_dispatched("arm64"), bench_dispatched("amd64")):
+            for runner_class in self.classes(event):
+                with self.subTest(event=event[0]["event_name"], runner_class=runner_class):
+                    self.assertEqual(self.render(template, event, runner_class), runner_class)
+                ran.add(self.render(template, event, runner_class))
+        self.assertEqual(ran, {"arm64", "amd64"})
+        ran |= {"bench", "bench (arm64)", "bench (amd64)"}
+        for label in ("bug", "matrix", "bench-later"):
+            with self.subTest(label=label):
+                shown = self.render(template, bench_labeled(label))
+                self.assertEqual(shown, "no bench label")
+                self.assertNotIn(shown, ran)
+        self.assertNotIn(template, ran)
+        # The expression is matrix.yml's form, and what a pull request lists for a skipped
+        # job: it is kept as short.
+        theirs = self.matrix["jobs"]["build"]["name"]
+        self.assertEqual(
+            template, theirs.replace("matrix", "bench").replace("'build'", "matrix.arch")
+        )
+        self.assertLessEqual(len(template), 110, template)
+        self.assertNotIn("event_name", template)
+
+    def test_the_commit_is_the_head_of_the_pull_request_on_a_label_run(self):
+        # AC7: the image built, the commit versions.json records and the artifact's name are
+        # the PR's head, not the merge commit GITHUB_SHA names on a pull request; on a
+        # dispatch, the tip of the branch. Both expressions are matrix.yml's.
+        for name in ("COMMIT", "IMAGE"):
+            with self.subTest(name=name):
+                self.assertEqual(self.workflow["env"][name], self.matrix["env"][name])
+        for event in (bench_labeled(), bench_dispatched("amd64")):
+            with self.subTest(event=event[0]["event_name"]):
+                self.assertEqual(self.render("${{ env.COMMIT }}", event, "amd64"), HEAD)
+                self.assertEqual(
+                    self.render("${{ env.IMAGE }}", event, "amd64"), f"localhost/eoa-app:{HEAD}"
+                )
+        self.assertNotIn(MERGE, self.render("${{ env.COMMIT }} ${{ env.IMAGE }}", bench_labeled()))
+        checkout = self.step(r"^actions/checkout@")
+        self.assertEqual(checkout["with"]["ref"], "${{ env.COMMIT }}")
+        self.assertIs(checkout["with"]["persist-credentials"], False)
+        # The benchmark is given that commit, and no step reads GITHUB_SHA.
+        self.assertIn('EOA_GIT_SHA="${COMMIT}"', self.step("^Run the benchmark")["run"])
+        self.assertNotIn("GITHUB_SHA", scripts(self.jobs["bench"]))
+
+    def test_the_inputs_are_checked_before_they_are_used(self):
+        # The class is the job matrix's, in the job's `env`, and each class's job checks that
+        # its runner's architecture is the class's, as matrix.yml's `build` does.
+        steps = self.jobs["bench"]["steps"]
+        self.assertEqual(steps[0]["name"], "Check the inputs")
+        check = steps[0]["run"]
+        self.assertIn('[[ ! "${COMMIT}" =~ ^[0-9a-f]{40}$ ]]', check)
+        self.assertIn('case "${ARCH}-${RUNNER_ARCH}" in', check)
+        self.assertIn("arm64-ARM64|amd64-X64) ;;", check)
+        theirs = self.matrix["jobs"]["build"]["steps"][0]["run"]
+        for line in check.splitlines():
+            with self.subTest(line=line):
+                self.assertIn(line, theirs.splitlines())
+        self.assertEqual(self.jobs["bench"]["env"], {"ARCH": "${{ matrix.arch }}"})
+        self.assertNotIn("ARCH", self.workflow["env"])
+        for event in (bench_labeled(), bench_dispatched("amd64")):
+            for runner_class in self.classes(event):
+                with self.subTest(event=event[0]["event_name"], runner_class=runner_class):
+                    self.assertEqual(
+                        self.render("${{ env.ARCH }}", event, runner_class), runner_class
+                    )
+
+    def test_the_image_is_built_as_matrix_yml_builds_it(self):
+        # The checkout, the install of buildah and the build are the steps of matrix.yml's
+        # `build` job, text for text; the image id is read by the same commands.
+        theirs = {step["name"]: step for step in self.matrix["jobs"]["build"]["steps"]}
+        for name in ("Check out the commit", "Install buildah", "Build eoa-app"):
+            with self.subTest(step=name):
+                self.assertEqual(self.step(f"^{name}$"), theirs[name])
+        read = self.step("^Read the image id$")["run"]
+        inspect = (
+            "sudo buildah inspect --storage-driver vfs --type image "
+            "--format '{{.FromImageID}}' \"${IMAGE}\""
+        )
+        for line in (
+            inspect,
+            'if [[ "${printed}" =~ ^[0-9a-f]{64}$ ]]; then',
+            'image_id="sha256:${printed}"',
+            'if [[ ! "${image_id}" =~ ^sha256:[0-9a-f]{64}$ ]]; then',
+        ):
+            with self.subTest(line=line):
+                self.assertIn(line, read)
+                self.assertIn(line, theirs["Read the image id"]["run"])
+        # The id goes to the steps after it, and the working container is made from the image.
+        self.assertIn('echo "EOA_IMAGE_ID=${image_id}" >> "${GITHUB_ENV}"', read)
+        self.assertIn('container="$(sudo buildah from --storage-driver vfs "${IMAGE}")"', read)
+
+    def test_the_benchmark_runs_in_allinone_with_its_own_counts(self):
+        # No count on the line: the 5 repetitions of 200 calls are the benchmark's defaults,
+        # so a dispatch is always the whole benchmark.
+        names = [step["name"] for step in self.jobs["bench"]["steps"]]
+        run = self.step("^Run the benchmark in the all-in-one launcher with buildah run$")
+        self.assertLess(names.index("Read the image id"), names.index(run["name"]))
+        self.assertEqual(run["id"], "run")
+        lines = [line for line in run["run"].splitlines() if "buildah run" in line]
+        self.assertEqual(
+            lines,
+            [
+                "sudo buildah run --isolation chroot --storage-driver vfs --user 10001:10001"
+                ' "${container}" -- /usr/bin/env EOA_LAUNCHER=allinone-buildah-run'
+                ' EOA_HARNESS_ROOT=/tmp/eoa-harness EOA_GIT_SHA="${COMMIT}"'
+                ' EOA_IMAGE_ID="${EOA_IMAGE_ID}" EOA_RUN_PREFIX="${EOA_RUN_PREFIX}"'
+                " /app/docker/entrypoint.sh allinone bench"
+            ],
+        )
+        self.assertNotRegex(run["run"], r"--calls|--repetitions")
+        # The prefix is written to the job's environment before the run, for the copy.
+        named = run["run"].index('echo "EOA_RUN_PREFIX=${EOA_RUN_PREFIX}" >> "${GITHUB_ENV}"')
+        self.assertRegex(run["run"][:named], r'EOA_RUN_PREFIX="\$\(date -u \+%Y%m%dT%H%M%SZ\)"')
+        self.assertLess(named, run["run"].index("sudo buildah run"))
+
+    def test_the_job_and_the_benchmark_have_bounded_timeouts_that_add_up(self):
+        # The job's bound holds the build's, which is the bound matrix.yml gives the job that
+        # builds the same image, then the benchmark step's, then 10 minutes for the rest.
+        job = self.jobs["bench"]["timeout-minutes"]
+        step = self.step("^Run the benchmark")["timeout-minutes"]
+        build = self.matrix["jobs"]["build"]["timeout-minutes"]
+        self.assertIsInstance(job, int)
+        self.assertIsInstance(step, int)
+        self.assertEqual(job, build + step + 10)
+        self.assertTrue(10 <= step <= 30, step)
+        comment = self.text.split("  bench:\n")[0].rsplit("jobs:\n", 1)[1]
+        for part in (f"{job} minutes", f"#   {build}  the build", f"#   {step}  the benchmark"):
+            with self.subTest(part=part):
+                self.assertIn(part, comment)
+
+    def test_the_benchmark_is_uploaded_named_with_the_commit_and_the_architecture(self):
+        upload = self.step(r"^actions/upload-artifact@")
+        self.assertEqual(upload["with"]["if-no-files-found"], "error")
+        # A labelled run uploads one artifact per class, each named with the PR's head; a
+        # dispatch uploads its class's.
+        named = {
+            self.render(upload["with"]["name"], bench_labeled(), runner_class)
+            for runner_class in self.classes(bench_labeled())
+        }
+        self.assertEqual(named, {f"bench-{HEAD}-arm64", f"bench-{HEAD}-amd64"})
+        for runner_class in ("arm64", "amd64"):
+            with self.subTest(runner_class=runner_class):
+                event = bench_dispatched(runner_class)
+                self.assertEqual(
+                    self.render(upload["with"]["name"], event, runner_class),
+                    f"bench-{HEAD}-{runner_class}",
+                )
+        copy = self.step("^Copy the benchmark out of the container$")
+        self.assertEqual(upload["with"]["path"], copy["env"]["DEST"])
+        self.assertEqual(copy["env"]["BENCH_DIR"], "/tmp/eoa-harness/experiments/bench")
+        # Neither runs after a benchmark that failed: nothing that is no result is published.
+        for step in (copy, upload):
+            self.assertNotIn("if", step)
+        names = [step["name"] for step in self.jobs["bench"]["steps"]]
+        self.assertEqual(
+            names[-3:],
+            [
+                "Run the benchmark in the all-in-one launcher with buildah run",
+                "Copy the benchmark out of the container",
+                "Upload the benchmark",
+            ],
+        )
+
+    def test_a_whole_copy_is_the_benchmarks_directory_under_its_prefix(self):
+        script = self.step("^Copy the benchmark")["run"]
+        result, copied, calls, summary = bench_copy(script, BENCH_FILES)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(copied, {f"{PREFIX}/{name}": text for name, text in BENCH_FILES.items()})
+        self.assertEqual(reads_of(calls, "bench.tar"), 1)
+        self.assertEqual(len([call for call in calls if " -- sha256sum " in call]), 1)
+        # The summary of the job shows the rows.
+        self.assertIn(f"### bench arm64 at {HEAD}", summary)
+        for row in BENCH_FILES["bench.csv"].splitlines():
+            self.assertIn(row, summary)
+        self.assertNotIn("::warning::", result.stdout)
+
+    def test_a_short_copy_is_read_again_and_one_short_at_every_read_fails_the_step(self):
+        script = self.step("^Copy the benchmark")["run"]
+        reads = copy_reads(script)
+        result, copied, calls, summary = bench_copy(script, BENCH_FILES, cut="byte", whole_from=2)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(sorted(copied), sorted(f"{PREFIX}/{name}" for name in BENCH_FILES))
+        self.assertEqual(reads_of(calls, "bench.tar"), 2)
+        self.assertIn(f"whole at read 2 of {reads}", result.stdout)
+        self.assertTrue(any("short copy" in line for line in summary), summary)
+        result, copied, calls, _ = bench_copy(script, BENCH_FILES, cut="nothing")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"::error::incomplete copy: \S+/bench\.tar is sha256 ")
+        self.assertEqual(reads_of(calls, "bench.tar"), reads)
+        self.assertEqual(copied, {})
+
+    def test_a_copy_that_is_no_whole_benchmark_fails_the_step(self):
+        # A benchmark that succeeded left its four files, bench.csv with a row per fix value:
+        # a copy without one of them, or with a shorter bench.csv, is published nowhere.
+        script = self.step("^Copy the benchmark")["run"]
+        for name in BENCH_FILES:
+            for label, left in (
+                ("missing", {key: text for key, text in BENCH_FILES.items() if key != name}),
+                ("empty", {**BENCH_FILES, name: ""}),
+            ):
+                with self.subTest(name=name, state=label):
+                    result, _, _, summary = bench_copy(script, left)
+                    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(
+                        f"::error::the copy is not a benchmark: {name} is missing or empty",
+                        result.stdout,
+                    )
+                    self.assertEqual(summary, [])
+        short = "".join(BENCH_FILES["bench.csv"].splitlines(keepends=True)[:4])
+        result, _, _, summary = bench_copy(script, {**BENCH_FILES, "bench.csv": short})
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("bench.csv has 4 lines, not its header and one row per", result.stdout)
+        self.assertEqual(summary, [])
+
+    def test_the_copy_step_names_the_benchmarks_files_as_the_benchmark_does(self):
+        # The names are a constant of src/eoa/harness/bench.py, read as text: this suite runs
+        # on a host without the package's dependencies.
+        source = (ROOT / "src" / "eoa" / "harness" / "bench.py").read_text(encoding="utf-8")
+        self.assertIn(
+            '\nFILES = ("versions.json", "times.csv", "method.json", "bench.csv")\n', source
+        )
+        self.assertIn(
+            "for name in versions.json times.csv method.json bench.csv; do",
+            self.step("^Copy the benchmark")["run"],
+        )
+
+    def test_no_step_swallows_an_error_binds_a_mount_or_runs_compose(self):
+        self.assertNotRegex(self.text, r"continue-on-error")
+        script = scripts(self.jobs["bench"])
+        self.assertNotRegex(script, r"\|\|\s*(true|:)\b|set \+e")
+        self.assertNotRegex(
+            script,
+            r"buildah[^\n]*(--volume\b|--mount\b|\s-v\s)|--cap-add|--privileged|--security-opt",
+        )
+        self.assertNotRegex(script, r"\b(docker|podman)[ -]compose\b|\bmake \w")
+        # The one engine is buildah: no step runs docker or podman.
+        self.assertNotRegex(script, r"(?m)^\s*(sudo )?(docker|podman)\s")
+        for step in self.jobs["bench"]["steps"]:
+            if "run" in step:
+                with self.subTest(step=step["name"]):
+                    self.assertIn("set -euo pipefail", step["run"])
+
+    def test_no_script_interpolates_an_expression(self):
+        # The class and the commit are data: they reach a script through `env:`.
+        self.assertNotIn("${{", scripts(self.jobs["bench"]))
+
+    def test_third_party_actions_are_pinned_by_commit_as_in_matrix_yml(self):
+        uses = [step["uses"] for step in self.jobs["bench"]["steps"] if "uses" in step]
+        self.assertEqual(len(uses), len(re.findall(r"^\s+uses: ", self.text, re.MULTILINE)))
+        pinned = {
+            step["uses"]
+            for job in self.matrix["jobs"].values()
+            for step in job["steps"]
+            if "uses" in step
+        }
+        for action in uses:
+            with self.subTest(uses=action):
+                self.assertRegex(action, r"^[\w.-]+/[\w.-]+@[0-9a-f]{40}$")
+                self.assertIn(action, pinned)
+
+    def test_permissions_are_read_only(self):
+        self.assertEqual(self.workflow["permissions"], {"contents": "read"})
+        self.assertNotIn("permissions", self.jobs["bench"])
+
+    def test_a_group_holds_the_dispatches_of_one_branch_and_class(self):
+        block = self.workflow["concurrency"]
+        self.assertIs(block["cancel-in-progress"], False)
+        groups = [
+            render(block["group"], github, inputs=inputs)
+            for github, inputs in (
+                bench_dispatched("arm64"),
+                bench_dispatched("amd64"),
+                bench_dispatched("arm64", "refs/heads/dev"),
+                bench_dispatched("amd64", "refs/heads/dev"),
+            )
+        ]
+        self.assertEqual(len(set(groups)), len(groups), groups)
+        again = bench_dispatched("arm64")
+        self.assertEqual(groups[0], render(block["group"], again[0], inputs=again[1]))
+        # No group of matrix.yml is one of these: a benchmark never waits for a matrix.
+        self.assertTrue(all(group.startswith("bench-") for group in groups), groups)
+
+    def test_two_labelled_runs_of_one_pull_request_queue_and_none_is_cancelled(self):
+        # The labelled runs of one pull request hold one group, so a second waits for the
+        # first, and a run that runs is never cancelled. The label is part of the group, as
+        # in matrix.yml: a run that another label starts and skips neither waits for a
+        # benchmark nor takes the place of one that waits. A dispatch names a branch and a
+        # class, and is in neither.
+        block = self.workflow["concurrency"]
+        self.assertIs(block["cancel-in-progress"], False)
+
+        def of(event):
+            return render(block["group"], event[0], inputs=event[1])
+
+        self.assertEqual(of(bench_labeled()), "bench-93-bench")
+        self.assertEqual(len({of(bench_labeled()) for _ in range(3)}), 1)
+        groups = [
+            of(event)
+            for event in (
+                bench_labeled(),
+                bench_labeled("bug"),
+                bench_labeled("matrix"),
+                bench_dispatched("arm64"),
+                bench_dispatched("amd64"),
+            )
+        ]
+        self.assertEqual(len(set(groups)), len(groups), groups)
+        other = bench_labeled()
+        other[0]["event"]["pull_request"]["number"] = 94
+        self.assertEqual(of(other), "bench-94-bench")
+        # The two classes of a labelled run are jobs of one run: the group is the run's, so
+        # neither class waits for the other.
+        self.assertNotIn("concurrency", self.jobs["bench"])
+        self.assertNotIn("matrix.", block["group"])
 
 
 if __name__ == "__main__":

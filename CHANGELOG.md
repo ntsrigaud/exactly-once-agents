@@ -1,5 +1,17 @@
 ## [Unreleased]
 
+### Highlights
+
+The fix: keyed calls, a client intent log with reconcile and server dedup remove the duplicate charge, measured on all 72 cells on both architectures.
+
+- Under every fix value but `none`, each call to a tool service carries a logical-step idempotency key (ADR 0002).
+- With `dedup` on, the services perform a keyed call once and answer its duplicates with the stored reply.
+- Under `client` and `both`, an intent log records each call, and a call that meets its `intended` intent reconciles before it sends again.
+- The `full` matrix, 72 cells of 30 runs, ran on arm64 and amd64: no failed run, and no cell with a fix shows a duplicate or a missing effect.
+- `make bench` and the PR label `bench` measure the fix's per-call overhead: p50 and p99 of `payments.charge` under each fix value.
+
+**Not in this release**: exactly-once under `client` alone. A request still in flight at read-back can be a second charge, which `both` prevents (ADR 0007).
+
 ### Added
 
 - **ADRs**: ADR 0007 (fix protocol: keyed calls, intent log and reconcile, server dedup, the re-submission rule) is accepted and amends ADR 0005: `dedup` on no longer answers 501 (#111)
@@ -9,6 +21,11 @@
 - **Effects**: reconcile of an `intended` intent (row read back, else resend with the key on no row or server dedup, else `UnknownOutcome`); one charge at T1 and T3 under `client` and `both` (#146)
 - **Harness**: the canonical reproduction also runs under `client`, `server` and `both`: one charge and one email in 10 of 10 runs each (#146)
 - **Harness**: a test shows the limit of fix `client` (ADR 0007): a request still in flight at read-back is a second charge, which `both` prevents (#146)
+- **Harness**: `python -m eoa.harness.bench`, the entrypoint's `bench` role, times `payments.charge` under each fix value (5 repetitions of 200 calls) and writes `bench.csv` with p50 and p99 (#16)
+- **Make**: `make bench` runs the benchmark on a Compose stack of its own and lands its four files in `experiments/bench/<prefix>/`; a prefix is used once (#16)
+- **CI**: `bench.yml` runs the benchmark under all-in-one on the PR label `bench` (both architectures, at the PR's head) or a dispatch (one class) and uploads `bench-<commit>-<class>` (#16)
+- **Experiments**: `experiments/matrix.yaml` defines `full`: every durability, fix value and fault, 72 cells x 30 runs, 2,160 runs in 10 shards of 216 (#17, #163)
+- **Experiments**: `full` ran on arm64 and amd64 at `f36312e`: 72 cells of 30 runs, no failed run, and no cell with a fix shows a duplicate, a missing effect or a belief mismatch (#17, #124)
 
 ### Changed
 
@@ -17,6 +34,13 @@
 - **Runtime**: under `exit`, a run whose worker ended by an error now resumes at the failed node (under a fix, with the step's key; `none` sends no key); before, such a W1 run ended `run_failed` (#15)
 - **Runtime**: the `resume` field of the `restart` and `worker_start` events of a restart comes from the supervisor's read of the checkpointer, and is `null` when that read fails (#15)
 - **Gates**: the `unit` role runs `tests/property` and fails when that suite is missing (#13)
+- **Experiments**: `smoke` gains `async/client/T4`, `async/server/T4` and `async/both/T4`, each expecting no duplicate and one restart: 8 cells x 3 runs, 24 runs on every PR (#17)
+- **CI**: `matrix.yml` bounds a shard job at 90 minutes and the `cells.csv` job at 45, and keeps the image artifact two days (#163)
+- **ADRs**: ADR 0009 is amended: `bench` is the entrypoint's twelfth role, under both launchers (#16)
+
+### Fixed
+
+- **Integration tier**: the dedup tests send the request that follows a 500 on a new connection, so the server's close after the 500 no longer resets it (#160)
 
 ## [0.1.0] - 2026-12-23
 

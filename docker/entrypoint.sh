@@ -17,6 +17,25 @@
 #   hello               reach Postgres through libpq and print one JSON line (docker/hello.py)
 #   it                  hello, then the integration tests under tests/integration; fails without
 #                       EOA_PG_DSN or without those tests
+#   bench [--calls <n>] [--repetitions <n>] [--prefix <p>] [--root <dir>]
+#                       time payments.charge calls on the running stack, through the tools
+#                       the worker binds, for each fix value none, client, server and both:
+#                       the benchmark of the fix's per-call overhead, `python -m
+#                       eoa.harness.bench` (ticket 4c.1, #16). With no option it makes 5
+#                       repetitions of 200 calls for each fix value, and writes bench.csv (a
+#                       row per fix value and architecture: the count, p50 and p99 in
+#                       milliseconds), times.csv (the raw times), method.json and
+#                       versions.json under <root>/experiments/bench/<prefix>/ (the root:
+#                       EOA_HARNESS_ROOT, default /tmp/eoa-harness; the prefix:
+#                       EOA_RUN_PREFIX, default the UTC time). Needs EOA_GIT_SHA and
+#                       EOA_IMAGE_ID, which the caller sets as for `matrix` below, and the
+#                       stack's addresses (`make bench` in the Compose runner, `allinone
+#                       bench` beside the stack's processes). bench.csv is written last, so a
+#                       directory that holds one holds a whole benchmark; a prefix is used
+#                       once, and one whose directory exists is refused. Ends with 1 when
+#                       the measurement failed (a call failed, or the ledger does not hold
+#                       one charge per timed call), with 2 when the benchmark could not be
+#                       carried out, with 70 on an error of the benchmark itself
 #   matrix <name> [--shard i/n] [--cell <durability>/<fix>/<fault>] [--prefix <p>] [--file <f>]
 #                       run a shard of the matrix <name>, or of one of its cells, on the running
 #                       stack and write its aggregate beside its run directories: the harness,
@@ -110,6 +129,9 @@ case "${role}" in
     python "${here}/hello.py"
     exec python -m pytest "${tests_dir}" "$@"
     ;;
+  bench)
+    exec python -m eoa.harness.bench "$@"
+    ;;
   matrix)
     : "${1:?matrix needs the name of a matrix of experiments/matrix.yaml, then the options of the harness}"
     exec python -m eoa.harness matrix "$@"
@@ -166,7 +188,7 @@ case "${role}" in
     exit "${status}"
     ;;
   *)
-    echo "entrypoint: unknown role '${role}' (postgres, service, agent-host, runner, allinone, hello, it, matrix, versions, check, unit)" >&2
+    echo "entrypoint: unknown role '${role}' (postgres, service, agent-host, runner, allinone, hello, it, bench, matrix, versions, check, unit)" >&2
     exit 64
     ;;
 esac
