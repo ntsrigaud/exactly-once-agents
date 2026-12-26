@@ -1,10 +1,9 @@
-"""The application object and the routes of ticket 5.3 (ADR 0012, Section 3, The routes).
+"""The application object and its routes (ADR 0012, Section 3, The routes).
 
 `create_app` returns the FastAPI application with `eoa.app.guard.Guard` around every route and
-the handlers that make every error `{"error": "<code>"}`. Ticket 5.5 adds its routes to the
-object it returns (`@app.post(...)`): they get the `Host` allowlist, the forgery checks, the
-reply headers and the handler of an unhandled exception from the guard, and the caller's
-session from `authenticate`.
+the handlers that make every error `{"error": "<code>"}`. Every route has the `Host` allowlist,
+the forgery checks, the limit of a body, the reply headers and the handler of an unhandled
+exception from the guard, and the caller's session from `authenticate`.
 
 - `GET /api/consent`: 200 `{"version", "text"}`.
 - `POST /api/register` `{"username", "password", "consent_version"}`: 201; 422
@@ -16,6 +15,11 @@ session from `authenticate`.
 - `DELETE /api/account` `{"password"}`: 204; 401 `invalid_credentials`; 409 `run_in_flight`.
 - `GET /api/runs`: 200 `{"runs": [...]}`, the caller's runs.
 - `GET /api/runs/{run_id}`: 200, the run with its ledger entries; 404 `not_found`.
+- `POST /api/proposals` `{"text"}`: 200 `{"proposal_id", "amount_cents", "recipient",
+  "expires_at"}` or 200 `{"refusal", "reason"}`; 422 `invalid_text`. It starts nothing.
+- `POST /api/proposals/{proposal_id}/confirm` `{"fix", "fault"}`: 202 `{"run_id"}`; 404
+  `not_found`; 409 `not_confirmable`; 422 `invalid_fix` or `invalid_fault`; 503 `busy`.
+- `GET /health`: 200 `{"status": "ok"}`; 503 `unavailable` when Postgres does not answer.
 
 A route that needs a session answers 401 `unauthenticated` without one, and removes the cookie
 of a session that is unknown or has expired, so the next login is not refused for a forgery
@@ -29,27 +33,43 @@ rule (`invalid_username`), never by the framework's default reply, which repeats
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import Body, FastAPI, Request, Response
+from fastapi import Body, Depends, FastAPI, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from langchain_core.language_models import BaseChatModel
 from starlette.exceptions import HTTPException
 
-from eoa.app import consent, sessions
+from eoa.app import consent, proposals, sessions
 from eoa.app.guard import Guard
 from eoa.app.passwords import Hasher, valid_password, valid_username
 from eoa.app.runs import Events, look_up, look_up_all
-from eoa.app.store import NOT_ENDED, Entry, Run, Store
-from eoa.services.contract import check_run_id
+from eoa.app.store import (
+    BUSY,
+    NOT_CONFIRMABLE,
+    NOT_ENDED,
+    NOT_FOUND,
+    ConfirmRefusedError,
+    Entry,
+    Run,
+    Store,
+)
+from eoa.services.contract import RunConfig, check_run_id
 
 # The quiet period of the deletion (ADR 0012, Section 5): every run of the user has been ended
 # for at least this long. It is read at each deletion, so a test sets it and waits for nothing.
 DELETE_QUIET_S = 60.0
 
 HTTP_CODES = {404: "not_found", 405: "method_not_allowed"}
+CONFIRM_STATUS = {NOT_FOUND: 404, NOT_CONFIRMABLE: 409, BUSY: 503}
+
+Start = Callable[[RunConfig], None]
+"""`start(config)`: hand a confirmed run over to be sent, once, and return at once."""
 
 log = logging.getLogger("eoa.app")
 
@@ -69,11 +89,14 @@ class ApiError(Exception):
 
 @dataclass(frozen=True)
 class Context:
-    """What the routes work with: the store, the agent host's events, the password hasher."""
+    """What the routes work with: the store, the agent host's events, the password hasher, the
+    model's adapter, and what starts a confirmed run."""
 
     store: Store
     events: Events
     hasher: Hasher
+    model: BaseChatModel
+    start: Start
 
 
 @dataclass(frozen=True)
@@ -157,16 +180,24 @@ def entry_json(entry: Entry) -> dict[str, Any]:
 
 
 JsonBody = Annotated[Any, Body()]
+# For a route that is a coroutine: the session is read from the store in a thread.
+AuthenticatedCaller = Annotated[Caller, Depends(authenticate)]
 
 
 def create_app(
-    store: Store, events: Events, hosts: frozenset[str], hasher: Hasher | None = None
+    store: Store,
+    events: Events,
+    hosts: frozenset[str],
+    hasher: Hasher | None = None,
+    *,
+    model: BaseChatModel,
+    start: Start,
 ) -> FastAPI:
     """The application on `store`, reading runs' events with `events`, for the `Host` values
-    `hosts` (`eoa.app.guard.allowed_hosts`)."""
+    `hosts` (`eoa.app.guard.allowed_hosts`), asking `model` for proposals and handing each
+    confirmed run to `start`."""
     app = FastAPI(title="eoa app", docs_url=None, redoc_url=None, openapi_url=None)
-    app.state.eoa = Context(store, events, hasher or Hasher())
-    app.add_middleware(Guard, hosts=hosts)
+    app.state.eoa = Context(store, events, hasher or Hasher(), model, start)
 
     @app.exception_handler(ApiError)
     async def refused(request: Request, error: ApiError) -> JSONResponse:
@@ -224,6 +255,9 @@ def create_app(
         expires_at = held.store.open_session(
             account.user_id, sessions.token_hash(token), sessions.LIFETIME_S
         )
+        if expires_at is None:
+            # The account was deleted since it was read: its username is an unknown one now.
+            raise ApiError(401, "invalid_credentials")
         response.set_cookie(
             sessions.COOKIE,
             token,
@@ -291,4 +325,81 @@ def create_app(
         entries = held.store.ledger(run_id)
         return {**run_json(run), "ledger": [entry_json(entry) for entry in entries]}
 
+    @app.post("/api/proposals")
+    async def propose(
+        request: Request, caller: AuthenticatedCaller, body: JsonBody = None
+    ) -> dict[str, Any]:
+        text = _fields(body).get("text")
+        # Before the adapter: a text UTF-8 cannot encode would fail in its client.
+        if not proposals.valid_text(text):
+            raise ApiError(422, "invalid_text")
+        held = context(request)
+        outcome = await proposals.ask(held.model, text)
+        if isinstance(outcome, proposals.Refused):
+            log.info("propose: user %d was refused, %s", caller.user_id, outcome.code)
+            return {"refusal": outcome.code, "reason": outcome.reason}
+        # The store's calls block, so they leave the event loop to the other requests.
+        stored = await run_in_threadpool(
+            held.store.propose,
+            caller.user_id,
+            proposals.new_proposal_id(),
+            outcome.amount_cents,
+            outcome.recipient,
+            proposals.LIFETIME_S,
+        )
+        if stored is None:
+            raise ApiError(401, "unauthenticated", end_session=True)
+        log.info("propose: user %d has a proposal", caller.user_id)
+        # What is shown is the row that was written, which is also what a confirmation sends.
+        return {
+            "proposal_id": stored.proposal_id,
+            "amount_cents": stored.amount_cents,
+            "recipient": stored.recipient,
+            "expires_at": _iso(stored.expires_at),
+        }
+
+    @app.post("/api/proposals/{proposal_id}/confirm", status_code=202)
+    def confirm(proposal_id: str, request: Request, body: JsonBody = None) -> dict[str, str]:
+        caller = authenticate(request)
+        held = context(request)
+        if not proposals.is_proposal_id(proposal_id):
+            raise ApiError(404, "not_found")
+        # The amount and the recipient are the proposal's: any the body holds are not read.
+        fields = _fields(body)
+        fix = fields.get("fix", proposals.FIXES[0])
+        fault = fields.get("fault", proposals.FAULTS[0])
+        if fix not in proposals.FIXES:
+            raise ApiError(422, "invalid_fix")
+        if fault not in proposals.FAULTS:
+            raise ApiError(422, "invalid_fault")
+        # Before the transaction, which holds the run lock and must not wait for the agent host.
+        look_up_all(held.store, held.events, held.store.not_ended())
+        run_id = proposals.new_run_id()
+        try:
+            confirmed = held.store.confirm(caller.user_id, proposal_id, run_id, fix, fault)
+        except ConfirmRefusedError as refusal:
+            raise ApiError(CONFIRM_STATUS[refusal.code], refusal.code) from None
+        # The row is committed. This is the only call that sends a run, and it is reached once
+        # for a proposal: a second confirmation was refused above, by the store.
+        held.start(
+            RunConfig(
+                run_id=run_id,
+                durability="sync",
+                fault=fault,
+                fix=fix,
+                amount_cents=confirmed.amount_cents,
+                recipient=confirmed.recipient,
+            )
+        )
+        log.info("confirm: user %d started run %s", caller.user_id, run_id)
+        return {"run_id": run_id}
+
+    @app.get("/health")
+    def health(request: Request) -> dict[str, str]:
+        if not context(request).store.ready():
+            raise ApiError(503, "unavailable")
+        return {"status": "ok"}
+
+    # Added last, so it is the outermost middleware whatever is added above it.
+    app.add_middleware(Guard, hosts=hosts)
     return app
