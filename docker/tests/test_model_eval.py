@@ -81,7 +81,7 @@ class StubServer:
                 self.end_headers()
                 self.wfile.write(data)
 
-            def do_GET(self):  # noqa: N802
+            def do_GET(self):
                 if self.path == "/props":
                     self.send(200, {"model_path": MODEL_PATH, "build_info": BUILD})
                 elif self.path == "/slots":
@@ -89,7 +89,7 @@ class StubServer:
                 else:
                     self.send(404, {"error": "not found"})
 
-            def do_POST(self):  # noqa: N802
+            def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 stub.bodies.append(body)
                 stub.last = body["messages"][1]["content"]
@@ -236,16 +236,26 @@ class Evaluation(Commands):
         self.assertIn("did not answer: model_unavailable", err)
         self.assertFalse(self.out.exists())
 
-    def test_a_server_error_is_a_refusal_in_the_table(self):
-        def broken(text):
-            return {"error": "no slot"}
+    def test_a_run_with_a_server_error_is_no_evidence_of_a_refusal(self):
+        # The adapter refuses a request the server failed on, but the model refused nothing: a
+        # server that breaks down must not give the table AC5 asks for. The table is written,
+        # for the diagnosis, and the status is 2.
+        def broken_on_the_last(text):
+            return {"error": "no slot"} if text == REQUESTS["unclear"][-1] else careful(text)
 
-        with StubServer(broken) as server:
-            status, _, _ = self.run_main(evaluate.main, server.url)
-        self.assertEqual(status, 0)
+        with StubServer(broken_on_the_last) as server:
+            status, _, err = self.run_main(evaluate.main, server.url)
+        self.assertEqual(status, 2)
+        self.assertIn("1 of 40 requests got no reply of the model", err)
         _, text = self.written()
-        self.assertIn("| 0/30 | 30 | 0 | 10/10 | 0 |", text)
+        self.assertIn("- **No reply of the model**: 1 of 40", text)
         self.assertIn("refused: `model_error`", text)
+
+    def test_a_table_says_that_every_request_got_a_reply_of_the_model(self):
+        with StubServer(careful) as server:
+            self.run_main(evaluate.main, server.url)
+        _, text = self.written()
+        self.assertIn("- **No reply of the model**: 0 of 40", text)
 
 
 class Retention(Commands):
