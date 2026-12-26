@@ -125,7 +125,7 @@ def test_a_run_whose_connection_was_never_made_has_failed(error: Exception) -> N
     assert [name for name, _ in host.calls] == ["variants", "run"], "it is not sent again"
 
 
-# --- everything else is interrupted, and ended by the agent host's events alone --------------------
+# --- everything else is interrupted, and ended by the agent host's events alone -------------------
 
 
 OTHER_OUTCOMES = [
@@ -183,7 +183,7 @@ def test_restarts_that_are_no_count_are_written_as_none() -> None:
         assert perform(AgentHost(body)) == ("run_complete", None, True)
 
 
-# --- at the start of the application ---------------------------------------------------------------
+# --- at the start of the application -----------------------------------------------------------
 
 
 def test_at_the_start_every_run_left_started_becomes_interrupted() -> None:
@@ -200,7 +200,7 @@ def test_at_the_start_every_run_left_started_becomes_interrupted() -> None:
     assert store.not_ended() == ["app-0", "app-1"]
 
 
-# --- the thread ------------------------------------------------------------------------------------
+# --- the thread --------------------------------------------------------------------------------
 
 
 def test_a_start_returns_at_once_and_the_run_goes_on_in_a_thread_that_holds_no_exit() -> None:
@@ -239,7 +239,7 @@ def test_a_thread_that_cannot_start_is_a_run_that_was_never_sent(
     assert store.runs(1)[0].status == "run_failed"
 
 
-# --- the log ---------------------------------------------------------------------------------------
+# --- the log -----------------------------------------------------------------------------------
 
 
 def test_the_log_names_the_run_and_the_error_s_class_and_nothing_of_the_input(
