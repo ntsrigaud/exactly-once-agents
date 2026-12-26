@@ -261,6 +261,21 @@ def test_an_unhandled_exception_is_answered_500_internal_and_logged_by_class_and
     assert MARKER not in reply.text
 
 
+def test_an_exception_of_the_guard_s_own_checks_is_answered_the_same_way(
+    api: Api, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fails(token: str, value: str | None) -> bool:
+        raise RuntimeError(f"the message holds {MARKER}")
+
+    user = api.user("alice")
+    monkeypatch.setattr(sessions, "csrf_matches", fails)
+    with caplog.at_level(logging.DEBUG):
+        reply = api.request("POST", "/api/logout", user=user)
+    assert (reply.status_code, reply.json()) == (500, {"error": "internal"})
+    assert "unhandled RuntimeError in POST no route" in caplog.text
+    assert MARKER not in caplog.text
+
+
 def get_under_uvicorn(guarded: bool) -> httpx.Response:
     """`GET /api/fails` of an application served as the process serves it (`server.config`),
     on a port of this host; without the guard when `guarded` is false."""
