@@ -2,8 +2,8 @@
 
 `page_harness.js` runs `src/eoa/app/static/app.js` on the page's own elements, with a stand-in
 for the document and for the server, and checks one scenario at a time: what a click sends, that
-a double click confirms once, that a value holding markup stays text, and what each outcome
-shows. No browser is started: the look of the page is for a person. Without `node` these tests
+a double click confirms once, that a value holding markup stays text, what each outcome shows,
+and that nothing of another payment or another user is left on the page.No browser is started: the look of the page is for a person. Without `node` these tests
 skip; `tests/unit/app/test_app_page.py` reads the files everywhere.
 
 Run: make docker-test
@@ -34,6 +34,16 @@ SCENARIOS = (
     "a_lost_answer_says_the_payment_may_have_started",
     "a_run_not_ended_is_read_again_until_it_has_ended",
     "an_account_is_created_with_the_consent_that_was_shown",
+    "the_text_is_that_of_the_payment_shown_when_two_ended_alike",
+    "the_text_says_whether_the_failed_payment_shown_was_charged",
+    "a_poll_that_finds_nothing_new_is_not_read_out",
+    "another_payment_s_card_is_not_left_while_the_next_is_read",
+    "a_late_answer_of_the_model_is_not_shown_to_the_next_user",
+    "a_late_confirmation_changes_nothing_for_the_next_user",
+    "a_confirmation_takes_only_its_own_proposal_off_the_screen",
+    "nothing_of_a_user_is_left_for_the_next",
+    "a_late_list_is_not_shown_to_the_next_user",
+    "an_older_list_does_not_replace_a_newer_one",
 )
 
 
