@@ -30,6 +30,7 @@ for argument in "$@"; do
 done
 seen="${EOA_PG_PASSWORD-unset}|${EOA_TAG-unset}|${EOA_APP_PORT-unset}"
 printf '%s\\n' "$seen" >> "$STUB_LOG.seen"
+if [ "$1" = build ]; then printf '%s\\n' "${DOCKER_BUILDKIT-unset}" >> "$STUB_LOG.buildkit"; fi
 if [ -n "${STUB_FAIL:-}" ]; then
   case "$*" in
     *"$STUB_FAIL"*) echo "stub docker: $* fails" >&2; exit 1 ;;
@@ -91,6 +92,17 @@ class AppTargets(StubDocker):
                 self.assertIn("README.md, Start the Application", said[0])
                 self.assertFalse(self.env_file.exists())
 
+    def test_both_images_are_built_with_buildkit_whatever_the_shell_or_docker_chose(self) -> None:
+        # That the plugin is installed does not say that `docker build` uses it: the variable
+        # does, and it goes before what the shell exports and what Docker is configured with.
+        for exported in ({}, {"DOCKER_BUILDKIT": "0"}):
+            with self.subTest(exported):
+                Path(f"{self.log}.buildkit").unlink(missing_ok=True)
+                self.env.pop("DOCKER_BUILDKIT", None)
+                result, _ = self.app("app-up", **exported)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.read(".buildkit"), ["1", "1"])
+
     def test_the_readme_names_the_plugins_and_how_to_look_for_them(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         start = readme.partition("\n## Start the Application\n")[2].partition("\n## ")[0]
@@ -101,6 +113,7 @@ class AppTargets(StubDocker):
             "docker buildx version",
             "docker compose version",
             "allowed to use Docker",
+            "free disk space",
         ):
             with self.subTest(words):
                 self.assertIn(words, needs)
