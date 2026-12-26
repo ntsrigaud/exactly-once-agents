@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-26
+
 ### Highlights
 
 The fix: keyed calls, a client intent log with reconcile and server dedup remove the duplicate charge in every cell with a fix, measured on both architectures.
