@@ -48,11 +48,166 @@ def test_a_reply_that_passes_the_twelve_rules_is_a_proposal() -> None:
         (asked("1000000 cents"), proposing("1000000", "cents", TO), 1_000_000),
         (asked("0.01"), proposing("0.01", "dollars", TO), 1),
         # A word that only holds `cent` is no cent word: the unit is dollars.
-        (asked("5 for the central office, in percent,"), proposing("5", "dollars", TO), 500),
+        (asked("5 for the central office, in recent use,"), proposing("5", "dollars", TO), 500),
+        # The forms #170 (AC9) names, each a plainly written amount of the amended rule 9.
+        (asked("$12.50"), proposing("12.50", "dollars", TO), 1250),
+        (asked("15 bucks"), proposing("15", "dollars", TO), 1500),
+        (asked("12.50 US dollars"), proposing("12.50", "dollars", TO), 1250),
+        (asked("$ 12.50"), proposing("12.50", "dollars", TO), 1250),
+        (asked("1,000,000 cents"), proposing("1000000", "cents", TO), 1_000_000),
+        # A bare number after a word that asks for it, and an amount that ends its sentence.
+        (f"The amount is 12.50. Receipt to {TO}", proposing("12.50", "dollars", TO), 1250),
+        (f"Charge the customer 12.50; receipt to {TO}", proposing("12.50", "dollars", TO), 1250),
+        (f"Receipt to {TO}, for Bob: $12.50!", proposing("12.50", "dollars", TO), 1250),
     ],
 )
 def test_proposals(text: str, reply: dict[str, Any], cents: int) -> None:
     assert decide(text, reply) == Proposal(cents, TO)
+
+
+# Texts whose amount is not written plainly, each with the misread number a reply could give and
+# that the rules of 2026-12-26 before the amendment would have proposed, or a near relative.
+NOT_PLAIN: list[tuple[str, str]] = [
+    # A minus sign of any form before the number.
+    ("-5", "5"),
+    ("-$5", "5"),
+    ("$-5", "5"),
+    ("- 5", "5"),
+    ("- $5", "5"),
+    ("\u22125", "5"),
+    ("\u2212 5 dollars", "5"),
+    ("\u2212$5", "5"),
+    ("\u20135 dollars", "5"),
+    ("\u2014 5 dollars", "5"),
+    ("minus 5 dollars", "5"),
+    ("negative $5", "5"),
+    ("(5)", "5"),
+    ("($5)", "5"),
+    # A currency other than the dollar, by its sign, its code or its name.
+    ("5 euros", "5"),
+    ("5 Euros", "5"),
+    ("\u20ac5", "5"),
+    ("5\u20ac", "5"),
+    ("5 \u20ac", "5"),
+    ("\u20ac 5", "5"),
+    ("\u00a35", "5"),
+    ("EUR 5", "5"),
+    ("5 EUR", "5"),
+    ("5 pounds", "5"),
+    ("5 quid", "5"),
+    ("5 pence", "5"),
+    ("5 kroner", "5"),
+    ("5 quetzales", "5"),
+    ("$5 CAD", "5"),
+    ("$5 Canadian", "5"),
+    ("CAD $5", "5"),
+    ("A$5", "5"),
+    ("HK$ 5", "5"),
+    ("$5, in euros,", "5"),
+    # A magnitude, as a word or a suffix.
+    ("5 thousand dollars", "5"),
+    ("$5 thousand", "5"),
+    ("5 million", "5"),
+    ("5k", "5"),
+    ("$5k", "5"),
+    ("5 k", "5"),
+    ("$5M", "5"),
+    ("5 grand", "5"),
+    ("5 hundred dollars", "5"),
+    ("5%", "5"),
+    ("5 %", "5"),
+    ("5 percent", "5"),
+    ("a thousand times $5", "5"),
+    # A comma that is no thousands separator, and other number forms.
+    ("12,50", "1250"),
+    ("12,50 dollars", "1250"),
+    ("$12,5", "125"),
+    ("1,25,000", "125000"),
+    ("1250,000", "1250000"),
+    ("0,500", "500"),
+    ("0,500", "0500"),
+    ("1 250.00", "250.00"),
+    ("05.10", "05.10"),
+    # A number with something attached.
+    ("12.50USD", "12"),
+    ("12.50USD", "12.50"),
+    ("USD12.50", "12.50"),
+    ("12.50.75", "12.50"),
+    ("12.50.75", "50.75"),
+    ("12:50", "12"),
+    ("5/2", "5"),
+    ("5-6 dollars", "5"),
+    ("5th", "5"),
+    ("#5", "5"),
+    ("~5", "5"),
+    ("5x", "5"),
+    ("$.50", "50"),
+    ("5\u00bd dollars", "5"),
+    ("5 \u00bd dollars", "5"),
+    ("5\u200b0 dollars", "5"),
+    # A second amount, in words.
+    ("5 or six", "5"),
+    ("5 or six dollars", "5"),
+    ("$5, or maybe six,", "5"),
+    ("5 dollars and a half", "5"),
+    ("5 and a quarter", "5"),
+    ("5 point five", "5"),
+    ("5 dollars fifty", "5"),
+    ("twenty 5 dollars", "5"),
+    ("half of $50", "50"),
+    ("twice $5", "5"),
+    ("$5 each", "5"),
+    # A bare number that no word asks for is not known to be the amount.
+    ("for 3 tickets", "3"),
+    ("5 tickets", "5"),
+    ("the card ending 4242", "4242"),
+    ("order 1234", "1234"),
+]
+
+
+@pytest.mark.parametrize(("written", "misread"), NOT_PLAIN)
+@pytest.mark.parametrize("unit", ["dollars", "cents"])
+def test_an_amount_that_is_not_written_plainly_is_refused(
+    written: str, misread: str, unit: str
+) -> None:
+    assert decide(asked(written), proposing(misread, unit, TO)) == Refusal("amount_mismatch")
+
+
+@pytest.mark.parametrize(
+    ("written", "amount", "unit"),
+    [
+        ("a dollar and 50 cents", "50", "cents"),
+        ("a buck and 50 cents", "50", "cents"),
+        ("a dollar, $50", "50", "dollars"),
+        ("5 Hong Kong dollars", "5", "dollars"),
+        ("$5, all in dollars", "5", "dollars"),
+        ("6 dollars, forgive the cents", "6", "dollars"),
+    ],
+)
+def test_a_dollar_or_cent_word_outside_the_amount_is_refused(
+    written: str, amount: str, unit: str
+) -> None:
+    outcome = decide(asked(written), proposing(amount, unit, TO))
+    assert isinstance(outcome, Refusal)
+    assert outcome.code in ("amount_mismatch", "unit_ambiguous", "unit_mismatch")
+
+
+def test_the_unit_words_are_the_amount_s_own_or_the_unit_is_not_clear() -> None:
+    reply = proposing("5", "dollars", TO)
+    assert decide(asked("$5, all in dollars"), reply) == Refusal("unit_mismatch")
+    assert decide(asked("$5 dollars"), reply) == Proposal(500, TO)
+
+
+def test_what_the_rules_still_accept_is_what_the_amendment_says() -> None:
+    """ADR 0012, What the rules still do not guarantee: each is read as the amount it holds."""
+    for written, amount in (
+        ("up to $50", "50"),
+        ("the Canadian $5", "5"),
+        ("$1,250", "1250"),
+        ("the holder of a $50 gift card", "50"),
+    ):
+        outcome = decide(asked(written), proposing(amount, "dollars", TO))
+        assert outcome == Proposal(int(amount) * 100, TO), written
 
 
 def test_the_address_is_taken_out_before_the_number_and_the_unit_are_read() -> None:
@@ -197,17 +352,37 @@ def test_an_unknown_code_is_no_refusal() -> None:
 
 
 def test_the_patterns_are_the_adrs_character_for_character() -> None:
-    for pattern in (validate.ADDRESS, validate.AMOUNT, validate.NUMBER):
+    for pattern in (validate.ADDRESS, validate.AMOUNT):
         assert f"`{pattern.pattern}`" in ADR, pattern.pattern
     blocks = re.findall(r"```text\n(.*)\n```", ADR)
-    assert blocks == [validate.CENT_WORD.pattern, validate.DOLLAR_MARK.pattern]
+    # The first two are those of 2026-12-26 before the amendment, whose dollar mark it replaces.
+    assert blocks[0] == validate.CENT_WORD.pattern
+    assert blocks[2:] == [
+        validate.PLAIN_AMOUNT.pattern,
+        validate.BEFORE.pattern,
+        validate.ASKED.pattern,
+        validate.AFTER.pattern,
+        validate.OTHER_CURRENCY.pattern,
+        validate.NUMBER_WORD.pattern,
+        validate.DOLLAR_MARK.pattern,
+    ]
 
 
 def test_the_patterns_are_compiled_as_the_adr_says() -> None:
-    for pattern in (validate.CENT_WORD, validate.DOLLAR_MARK):
+    words = (
+        validate.PLAIN_AMOUNT,
+        validate.BEFORE,
+        validate.ASKED,
+        validate.AFTER,
+        validate.OTHER_CURRENCY,
+        validate.NUMBER_WORD,
+        validate.CENT_WORD,
+        validate.DOLLAR_MARK,
+    )
+    for pattern in words:
         assert pattern.flags & re.IGNORECASE
-    every = (validate.ADDRESS, validate.AMOUNT, validate.NUMBER)
-    for pattern in (*every, validate.CENT_WORD, validate.DOLLAR_MARK):
+    every = (validate.ADDRESS, validate.AMOUNT)
+    for pattern in (*every, *words):
         assert isinstance(pattern.pattern, str)
         assert not pattern.flags & re.ASCII
     for pattern in every:
