@@ -18,7 +18,10 @@ const state = {
   csrf: "", // the forgery value of the session, sent with every change
   consentVersion: "",
   proposal: null, // the proposal on the screen: what the server answered
+  run: "", // the id of the run on the screen
   shown: 0, // counts the runs put on the screen: an older run's answer is dropped
+  listed: 0, // counts the reads of the list: an older read's answer is dropped
+  session: 0, // counts the sessions that ended: an earlier session's answer is dropped
 };
 
 // --- the API ------------------------------------------------------------------------------
@@ -30,6 +33,10 @@ class Refused extends Error {
     this.code = code;
   }
 }
+
+// The answer, or the failure, came after the session that asked had ended on this page. It is
+// another user's or nobody's: nothing of it is shown.
+class Dropped extends Error {}
 
 const MESSAGES = {
   bad_host: "This page was opened under an address the application does not accept. Open the address the start command printed.",
@@ -66,14 +73,22 @@ async function api(method, path, body) {
     }
     options.body = JSON.stringify(body || {});
   }
-  let reply;
+  const { session } = state;
+  let reply = null;
   let data = null;
+  let lost = false;
   try {
     reply = await fetch(path, options);
     if (reply.status !== 204) {
       data = await reply.json();
     }
   } catch {
+    lost = true;
+  }
+  if (session !== state.session) {
+    throw new Dropped();
+  }
+  if (lost) {
     throw new Refused(0, "unreachable");
   }
   if (!reply.ok) {
@@ -123,8 +138,35 @@ function row(cells, name) {
   return line;
 }
 
-// Run `work` with `button` switched off, and say why it was refused. A refusal that shows the
-// session is not the one the page knows reads the session again first.
+// Do `work` before something is said that matters more than its own failure. An answer that was
+// dropped still ends the caller: what it has to say is not for the user on the page.
+async function first(work) {
+  try {
+    await work();
+  } catch (error) {
+    if (!(error instanceof Refused)) {
+      throw error;
+    }
+  }
+}
+
+// Say why something was refused. A refusal that shows the session is not the one the page knows
+// reads the session again first.
+async function explain(error) {
+  try {
+    const text = messageOf(error);
+    if (error.code === "unauthenticated" || error.code === "forgery_check_failed") {
+      await first(readSession);
+    }
+    say(text);
+  } catch (other) {
+    if (!(other instanceof Dropped)) {
+      throw other;
+    }
+  }
+}
+
+// Run `work` with `button` switched off, and say why it was refused.
 async function during(button, work) {
   if (button.disabled) {
     return;
@@ -134,11 +176,7 @@ async function during(button, work) {
   try {
     await work();
   } catch (error) {
-    const text = messageOf(error);
-    if (error.code === "unauthenticated" || error.code === "forgery_check_failed") {
-      await readSession().catch(() => null);
-    }
-    say(text);
+    await explain(error);
   } finally {
     button.disabled = false;
   }
@@ -153,16 +191,29 @@ function onSubmit(form, button, work) {
 
 // --- the session --------------------------------------------------------------------------
 
+// Take everything of the user off the page. What is on its way for them is dropped (`api`).
 function forget() {
   state.csrf = "";
-  state.proposal = null;
+  state.run = "";
   state.shown += 1;
-  $("proposal").hidden = true;
+  state.listed += 1;
+  state.session += 1;
+  hideProposal();
   $("result").hidden = true;
   $("refusal").hidden = true;
   $("request-text").value = "";
+  $("request-status").textContent = "";
+  $("fix-both").checked = true;
+  $("fix-none").checked = false;
+  $("fault-crash").checked = false;
+  $("delete-password").value = "";
   $("payments").replaceChildren();
+  $("payments-table").hidden = true;
+  $("payments-none").hidden = true;
   $("ledger").replaceChildren();
+  for (const parts of Object.values(sides())) {
+    showSide(parts, "", "", "");
+  }
 }
 
 async function signedOut() {
@@ -222,9 +273,12 @@ function showProposal(proposal) {
   $("proposal-title").focus();
 }
 
-function hideProposal() {
-  state.proposal = null;
-  $("proposal").hidden = true;
+// Take the proposal off the screen, unless another one than `which` has replaced it there.
+function hideProposal(which = state.proposal) {
+  if (which === state.proposal) {
+    state.proposal = null;
+    $("proposal").hidden = true;
+  }
 }
 
 async function ask() {
@@ -259,17 +313,17 @@ async function confirmProposal() {
   } catch (error) {
     if (error.code === "unreachable") {
       // The answer was lost, not the payment: it may have started.
-      await readPayments().catch(() => null);
+      await first(readPayments);
       say("The application did not answer. The payment may have started: look at your payments below. Confirming this proposal again cannot charge you a second time.");
       return;
     }
     if (error.code === "not_confirmable" || error.code === "not_found") {
-      hideProposal();
+      hideProposal(proposal);
       await readPayments();
     }
     throw error;
   }
-  hideProposal();
+  hideProposal(proposal);
   watch(started.run_id, true);
 }
 
@@ -315,8 +369,9 @@ function showRun(run) {
   const { charges, emails } = counts(run);
   const [kind, title, text] = outcomeOf(run);
   $("outcome").className = `outcome ${kind}`.trim();
-  // The live region is written only when it changes, so it is not read out at every poll.
-  if ($("outcome-title").textContent !== title) {
+  // The live region is written only when it changes, so it is not read out at every poll. Two
+  // payments may end with one title and two texts, so both are compared.
+  if ($("outcome-title").textContent !== title || $("outcome-text").textContent !== text) {
     $("outcome-title").textContent = title;
     $("outcome-text").textContent = text;
   }
@@ -340,7 +395,12 @@ function showRun(run) {
 async function watch(runId, focus) {
   state.shown += 1;
   const mine = state.shown;
-  let first = true;
+  if (state.run !== runId) {
+    // Until this run is read, the card would show the one before as if it were this one.
+    state.run = runId;
+    $("result").hidden = true;
+  }
+  let unread = true;
   let wait = POLL_MS;
   while (mine === state.shown) {
     try {
@@ -349,11 +409,14 @@ async function watch(runId, focus) {
         return;
       }
       showRun(run);
-      if (first && focus) {
+      if (unread && focus) {
         $("result-title").focus();
         await readPayments();
+        if (mine !== state.shown) {
+          return;
+        }
       }
-      first = false;
+      unread = false;
       if (ended(run)) {
         await readPayments();
         return;
@@ -363,14 +426,9 @@ async function watch(runId, focus) {
       if (mine !== state.shown) {
         return;
       }
-      if (error.code === "unauthenticated") {
-        await readSession().catch(() => null);
-        say(messageOf(error));
-        return;
-      }
       // No answer, or an error of the server's own: the payment goes on, so it is read again.
       if (error.status !== 0 && error.status < 500) {
-        say(messageOf(error));
+        await explain(error);
         return;
       }
       wait = POLL_SLOW_MS;
@@ -389,13 +447,21 @@ const STATUSES = {
 };
 
 async function readPayments() {
+  state.listed += 1;
+  const mine = state.listed;
   const { runs } = await api("GET", "/api/runs");
+  if (mine !== state.listed) {
+    return; // a later read has the newer list
+  }
   const lines = runs.slice().reverse().map((run) => {
     const show = document.createElement("button");
     show.type = "button";
     show.className = "plain";
     show.textContent = "Show";
-    show.addEventListener("click", () => watch(run.run_id, true));
+    show.addEventListener("click", () => {
+      say(""); // what it says is about something before this
+      return watch(run.run_id, true);
+    });
     return row([
       clock(run.started_at),
       money(run.amount_cents),
@@ -409,28 +475,41 @@ async function readPayments() {
   $("payments").replaceChildren(...lines);
   $("payments-none").hidden = runs.length > 0;
   $("payments-table").hidden = runs.length === 0;
-  await compare("none", runs);
-  await compare("both", runs);
+  await compare("none", runs, mine);
+  await compare("both", runs, mine);
 }
 
-async function compare(fix, runs) {
-  const latest = runs.findLast((run) => run.fix === fix && run.fault !== "none" && ended(run));
-  const sides = {
+function sides() {
+  return {
     none: [$("compare-none"), $("compare-none-count"), $("compare-none-text")],
     both: [$("compare-both"), $("compare-both-count"), $("compare-both-text")],
   };
-  const [side, count, text] = sides[fix];
+}
+
+function showSide([side, count, text], kind, counted, told) {
+  side.className = `side ${kind}`.trim();
+  count.textContent = counted;
+  text.textContent = told;
+}
+
+// Show one side of the comparison from the list that read `mine` gave.
+async function compare(fix, runs, mine) {
+  if (mine !== state.listed) {
+    return;
+  }
+  const latest = runs.findLast((run) => run.fix === fix && run.fault !== "none" && ended(run));
+  const parts = sides()[fix];
   if (!latest) {
-    side.className = "side";
-    count.textContent = "Not tried yet";
-    text.textContent = `Confirm a payment with the fix ${fix === "none" ? "off" : "on"} and the crash.`;
+    showSide(parts, "", "Not tried yet", `Confirm a payment with the fix ${fix === "none" ? "off" : "on"} and the crash.`);
     return;
   }
   const run = await api("GET", `/api/runs/${latest.run_id}`);
+  if (mine !== state.listed) {
+    return;
+  }
   const { charges, emails } = counts(run);
-  side.className = `side ${charges === 1 ? "good" : "bad"}`;
-  count.textContent = times(charges, "charge", "charges");
-  text.textContent = `${times(emails, "receipt", "receipts")}, for one confirmed payment of ${money(run.amount_cents)}. The card paid ${money(run.amount_cents * charges)}.`;
+  showSide(parts, charges === 1 ? "good" : "bad", times(charges, "charge", "charges"),
+    `${times(emails, "receipt", "receipts")}, for one confirmed payment of ${money(run.amount_cents)}. The card paid ${money(run.amount_cents * charges)}.`);
 }
 
 // --- what each control does --------------------------------------------------------------------
@@ -463,7 +542,7 @@ $("example").addEventListener("click", () => {
   $("request-text").focus();
 });
 
-$("cancel").addEventListener("click", hideProposal);
+$("cancel").addEventListener("click", () => hideProposal());
 
 $("logout").addEventListener("click", () =>
   during($("logout"), async () => {
@@ -472,4 +551,4 @@ $("logout").addEventListener("click", () =>
     await signedOut();
   }));
 
-readSession().catch((error) => say(messageOf(error)));
+readSession().catch(explain);
