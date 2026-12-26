@@ -2,6 +2,7 @@
 
 **Date**: 2026-12-22
 **Status**: Accepted
+**Amended**: 2026-12-26 (ticket 5.1, #165): the scripted model is the experiment's control and the model of every run; the application's live model proposes before a run, never inside one (Decision)
 
 ## Context
 
@@ -13,12 +14,19 @@ The maintainer accepted this decision on 2026-12-22 with the approving review of
 
 ## Decision
 
-We will drive every MVP run with one model, the scripted model `eoa.model.scripted.ScriptedChatModel`, and with no live model.
+We will drive every MVP run with one model, the scripted model `eoa.model.scripted.ScriptedChatModel`, and with no live model. (Amended 2026-12-26, below: the application has a live model, which is called before a run.)
 
 - **The interface is LangChain's.** It is a `BaseChatModel` (langchain-core, installed with `langgraph==1.3.4`). W1 binds its tools with `model.bind_tools(...)` and calls `invoke(...)`, as it would for a live chat model, and reads the tool calls of the `AIMessage` the model returns. `build(model, tools)` takes the model as a parameter, so a live model replaces it without a change to the graph.
 - **Its decisions are a script.** A script maps `(node, step)` to the tool calls of the reply, in order. The model reads the node and the super-step from the run metadata LangGraph passes to every model call (`langgraph_node`, `langgraph_step`; ADR 0002, fact N0 lists both, and facts N1 and N3 show they stay the same when a crashed node re-runs or an input is re-submitted under `exit`). W1's script (`w1.script(amount_cents, email)`) holds one entry: at `plan`, step 1, call `charge` with the amount, then `notify` with the confirmation email.
 - **It is deterministic for a seed.** The tool-call ids and the message id are a BLAKE2b digest of the seed, node, step and call index, so one script and one seed give identical decisions, ids included, in every run, process and architecture. A different seed changes only the ids.
 - **It never improvises.** A call outside a LangGraph node, a `(node, step)` the script lacks, a scripted call to a tool that was not bound, and a `tool_choice` each raise `ScriptError` (or `ValueError` for `tool_choice`), so a change to the graph that moves the model call fails the run instead of producing other decisions.
+
+**The scripted model is the control, the live model is the application's** (amended 2026-12-26, ticket 5.1, #165). The decision above stands for every run, of the experiment and of the application: a run is driven by `ScriptedChatModel` alone, and no live model is called inside a run. [ADR 0012](./0012-application-accounts-consent-and-live-model.md) adds a second model beside it, not in its place.
+
+- **The live model.** `eoa.model.live.LiveChatModel` is a `BaseChatModel` too, and its `bind_tools` takes W1's `CHARGE_TOOL` and `NOTIFY_TOOL`. It asks a small language model served inside the application's stack, and its reply holds exactly one `charge` and one `notify` call, or none with the reason of the refusal (ADR 0012, Section 9). The web application calls it once for a user's typed request, before any run and outside any graph. The user then confirms the proposal or does not.
+- **What the scripted model does in an application run.** The confirmed amount and recipient are the run's input (ADR 0005, amended 2026-12-26), and the worker builds W1's script from them, `w1.script(amount_cents, recipient)`. In the experiment the scripted model is the control: it holds the model's decision fixed, so that a difference between runs comes from the runtime and the fault. In the application it replays a decision that was already taken by the live model, checked by code and confirmed by the user.
+- **Why the live model does not replace it in the graph.** The first bullet above says that a live model replaces the scripted one without a change to the graph. That stays true of the graph, and ADR 0012 does not do it. A resumed or re-submitted run executes `plan` again; a live model asked again could decide another amount; and the idempotency key does not hold the arguments, so the call would be refused under the fix and be a second, different charge without it.
+- **What still holds.** The interface, the script keyed by node and step, the determinism for a seed and the refusal to improvise are unchanged. This ADR's title describes the MVP, v0.1.0 and v0.2.0. The trade-off below, that model-side variance is hidden, stands: no run measures a model that decides inside a run.
 
 ## Alternatives Considered
 
