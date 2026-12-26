@@ -206,6 +206,24 @@ The web application (ADR 0012, ticket 5.5, #169) is `eoa-app` in its role `app`,
 - **No agent and no CI job starts this stack** (ADR 0011). `docker/tests/test_app_compose.py` reads the Compose file, `docker/tests/test_app_make.py` runs both targets against a stand-in `docker`, and `docker/tests/test_app_page_script.py` runs the page's script on a stand-in for the browser, where `node` is installed. `tests/unit/app/` tests the routes on a store in memory. `tests/integration/test_app.py` runs the application as a process beside the real services, Postgres and agent host, with a stub of the model's HTTP interface, under both launchers of the integration tier.
 - **Its memory**: the integration tier measures the process at rest and under 4 logins at once, and prints both as a warning of the test run. On the GB10 (arm64, eoa CI run 51953658582) it was 92 MiB at rest and 219 MiB at its peak. The Compose limit is 512 MiB.
 
+### The Recorded Run
+
+[docs/app/recorded-run.md](./app/recorded-run.md) holds one end-to-end run with the real model: the same payment with the crash, once with the fix off and once with it on. The maintainer makes it, after the evaluation of The Model Service has passed on the same commit, from the top of a checkout of that commit. A detached one is enough. Port 8000 of the loopback address must be free.
+
+```sh
+make app-up && python3 experiments/model/record_run.py
+```
+
+```sh
+make app-down
+```
+
+The script uses the application's HTTP API as the page does: it creates an account under a random name, with the consent the application shows, asks for the payment in words, confirms only a proposal that is what it asked for, and waits at most 180 s for each run's end. It then prints the whole page, filled: the commit, the two images' ids, the weights' checksum, the machine without its host name, and for each run the request, the proposal, the confirmation, the events and the ledger entries. The account's password is made for the run and never printed.
+
+It ends with 0 when the fix off charged twice and the fix on once. It ends with 1 when it printed the page but a value is not as expected, which it names, and with 2 when it could not record: it then says why and prints no page. A stack of another commit and a checkout with changes to files git follows are refused.
+
+**Recording it.** Paste what it printed on the pull request, in a code fence of four backticks, since the page holds fences of three. It replaces `docs/app/recorded-run.md`, unchanged. Until then every value there reads `TO_BE_RECORDED`, and `docker/tests/test_model_eval.py` skips the test of the values, naming what remains. Once it is filled, that test checks the values.
+
 ### What only a real start shows
 
 The maintainer makes these checks on a machine with Docker, from the top of a checkout, once `make app-up` has ended: that the services become healthy on the real images, that the real model reads a request, that a port is published through `edge`, that Compose refuses an empty password, and that a container's tmpfs ends with its stop. The third block must end with an error that names `EOA_PG_PASSWORD`, and the last command of the fourth with "No such file or directory". The fourth stops the agent host, so make it last, before `make app-down`.
