@@ -82,6 +82,7 @@ def test_an_address_of_254_characters_is_within_rule_7() -> None:
     to = LONG[1:]
     assert decide(asked("12.50", to), proposing("12.50", "dollars", to)) == Proposal(1250, to)
 
+
 REFUSALS: list[tuple[str, str, Any]] = [
     # Rule 1, the body's shape.
     ("model_error", TEXT, None),
@@ -122,7 +123,7 @@ REFUSALS: list[tuple[str, str, Any]] = [
     ("recipient_mismatch", TEXT, proposing("12.50", "dollars", "A@example.test")),
     ("recipient_mismatch", TEXT, proposing("12.50", "dollars", "b@example.test")),
     ("recipient_mismatch", "charge 12.50", proposing("12.50", "dollars", TO)),
-    ("recipient_mismatch", asked("12.50") + " and b@example.test", proposing("12.50", "dollars", TO)),
+    ("recipient_mismatch", asked("12.50", f"{TO} and b@x.test"), proposing("12.50", "dollars", TO)),
     ("recipient_mismatch", asked("12.50") + f" and {TO}", proposing("12.50", "dollars", TO)),
     ("recipient_mismatch", asked("12.50", LONG), proposing("12.50", "dollars", LONG)),
     # Rule 8.
