@@ -1,6 +1,7 @@
-"""The 40-request evaluation of the live model (ticket 5.4, #168, AC5; ADR 0012, Section 9).
+"""The evaluation of the live model on a fixture of requests (ticket 5.4, #168, AC5; ADR 0012).
 
-It sends each request of `requests.json` to a running model service, applies the adapter's
+It sends each request of `requests.json` (55: 30 clear ones and 25 that must be refused, 15 of
+them added with the stricter amount rules of ticket 5.6, #170) to a running model service, applies the adapter's
 own request and rules (`eoa.model.validate`: the same body, the same twelve rules), and
 writes a result table: for each request what was expected, what was proposed or the refusal's
 code, and the latency; then the totals. The file's name carries the model, the architecture
@@ -188,7 +189,7 @@ def evaluate(url: str, requests: dict[str, Any]) -> tuple[list[dict[str, Any]], 
 
 def table(rows: list[dict[str, Any]], totals: dict[str, Any], header: dict[str, str]) -> str:
     """The result as Markdown: what was run, the totals, then one row per request."""
-    lines = ["# The 40-request evaluation of the live model", ""]
+    lines = [f"# The {totals['requests']}-request evaluation of the live model", ""]
     lines += [f"- **{key}**: {value}" for key, value in header.items()]
     lines += [
         "",
@@ -226,7 +227,8 @@ def main(argv: list[str] | None = None) -> int:
         "Architecture": architecture(),
         "Server": f"build `{server.get('build_info', 'not given by /props')}`",
         "Server's model path": f"`{server.get('model_path', 'not given by /props')}`",
-        "Rules": "the twelve rules of ADR 0012, Section 9 (`eoa.model.validate`), one run",
+        "Rules": "the twelve rules of ADR 0012, Section 9, as amended in Section 10"
+        " (`eoa.model.validate`), one run",
         "Requests": f"`{options.requests.name}`: {totals['clear']} clear, {totals['unclear']}"
         " that must be refused",
         "No reply of the model": f"{totals['no_reply']} of {totals['requests']}",
