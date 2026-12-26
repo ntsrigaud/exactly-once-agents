@@ -40,11 +40,17 @@ ADDRESS_MAX: Final = 254
 ADDRESS: Final = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 AMOUNT: Final = re.compile(r"\d+(?:\.\d{1,2})?")
 
+# Rule 7, what may touch the address (ADR 0012, Section 10): `ADDRESS` finds the longest run of
+# characters it knows, which can be a part of what the user wrote (`o'brien@example.org`). Before
+# it, white space or `to:`, then opening marks; after it, closing marks, then white space.
+ADDRESS_BEFORE: Final = re.compile(r"(?:\A|\s|[^\W\d_]:)[(<\[\"'\u201c\u2018]*\Z")
+ADDRESS_AFTER: Final = re.compile(r"[)>\]\"'\u201d\u2019.,:;!?]*(?!\S)")
+
 # Rule 9, what a plainly written amount is (ADR 0012, Section 10, which gives each pattern and
 # what it refuses). The amount itself, with its own dollar or cent mark; group 1 is the number.
 PLAIN_AMOUNT: Final = re.compile(
     r"(?<!\S)(?:\$\s*|USD\s+)?"
-    r"((?!0\d)\d+(?:\.\d{1,2})?|[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\.\d{1,2})?)"
+    r"(\d+(?:\.\d{1,2})?|[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\.\d{1,2})?)"
     r"(?:\s*\u00a2|\s+(?:US\s+)?(?:dollars?|USD|bucks?)|\s+cents?)?"
     r"(?=[.,:;!?]*(?!\S))",
     re.IGNORECASE,
@@ -64,6 +70,15 @@ AFTER: Final = re.compile(
     r"|notify|from|on|via|using|now|today|dollars?|usd|bucks?|cents?)(?!\w)",
     re.IGNORECASE,
 )
+# What may also come after an amount with its own mark: a spaced comma, a spaced dash or an
+# opening bracket, when it opens the receipt's part of the request, or brackets left empty by the
+# address. A dash that opens anything else may be a minus sign or a range.
+AFTER_MARKED: Final = re.compile(
+    r"\s+(?:(?:,\s+(?:(?:and|then)\s+)?|[-\u2013\u2014]\s+|[(\[<]\s*)"
+    r"(?:please|(?:the\s+)?receipt|send|email|mail|notify)(?!\w)"
+    r"|[(\[<]\s*[)\]>](?=\s*\Z|[.,:;!?]+(?!\S)|\s+(?:and|then|please)(?!\w)))",
+    re.IGNORECASE,
+)
 # What stands nowhere else in the text: another currency, or a number or a sign in words.
 OTHER_CURRENCY: Final = re.compile(
     r"(?<![A-Za-z])(?:euros?|pounds?|sterling|quid|pence|pennies|yen|yuan|renminbi|francs?"
@@ -77,8 +92,9 @@ NUMBER_WORD: Final = re.compile(
     r"(?<![A-Za-z])(?:minus|negative|zero|one|two|three|four|five|six|seven|eight|nine|ten"
     r"|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty"
     r"|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundreds?|thousands?|millions?"
-    r"|billions?|trillions?|lakhs?|crores?|dozens?|half|halves|thirds?|quarters?|twice"
-    r"|double|triple|percent)(?![A-Za-z])|%",
+    r"|billions?|trillions?|lakhs?|crores?|dozens?|half|halves|thirds?|fourths?|quarters?"
+    r"|fifths?|sixths?|sevenths?|eighths?|ninths?|tenths?|twelfths?|twentieths?|hundredths?"
+    r"|thousandths?|penny|nickels?|dimes?|twice|double|triple|percent)(?![A-Za-z])|%",
     re.IGNORECASE,
 )
 
@@ -106,8 +122,9 @@ REASONS: Final[dict[str, str]] = {
     "unknown_tool": "The assistant answered with something other than a payment. Please try again.",
     "argument_types": "The assistant's answer was incomplete. Please try again.",
     "recipient_mismatch": (
-        "The receipt's address could not be read with certainty. Write exactly one email"
-        " address in your request."
+        "The receipt's address could not be read with certainty. Write exactly one email address"
+        " in your request, with a space before and after it. An address with an apostrophe or an"
+        " accented letter cannot be used here."
     ),
     "amount_not_plain": (
         "The amount could not be read. Write it in digits, with at most two decimals, such as"
@@ -115,7 +132,8 @@ REASONS: Final[dict[str, str]] = {
     ),
     "amount_mismatch": (
         "The amount could not be read with certainty. Write it once, in digits, in dollars or"
-        " cents, such as $12.50 or 250 cents, with no other number in digits or in words."
+        " cents, with no other number in digits or in words. For example: Charge $12.50 and send"
+        " the receipt to name@example.org."
     ),
     "unit_ambiguous": (
         "Your request names both dollars and cents. Write the amount in one of them, such as"
@@ -255,6 +273,9 @@ def plain_amount(text: str) -> re.Match[str] | None:
     found = PLAIN_AMOUNT.search(text)
     if found is None:
         return None
+    whole = re.split(r"[.,]", found.group(1))[0]
+    if len(whole) > 1 and unicodedata.decimal(whole[0]) == 0:
+        return None  # a leading zero, in the digits of any script
     before, after = text[: found.start()], text[found.end() :]
     rest = f"{before} {after}"
     if any(char.isnumeric() for char in rest) or not BEFORE.search(before):
@@ -262,7 +283,7 @@ def plain_amount(text: str) -> re.Match[str] | None:
     marked = CENT_WORD.search(found.group()) or DOLLAR_MARK.search(found.group())
     if not marked and not ASKED.search(before):
         return None
-    if not AFTER.match(after):
+    if not AFTER.match(after) and not (marked and AFTER_MARKED.match(after)):
         return None
     if any(unicodedata.category(char) == "Sc" and char not in "$\u00a2" for char in rest):
         return None
@@ -304,16 +325,23 @@ def decide(text: str, body: object) -> Proposal | Refusal:
         return Refusal("argument_types")
     if unit not in ("dollars", "cents"):
         return Refusal("argument_types")
-    # Rule 7: the text holds exactly one address, and the recipient is that one.
-    addresses = ADDRESS.findall(text)
-    if len(addresses) != 1 or len(addresses[0]) > ADDRESS_MAX or recipient != addresses[0]:
+    # Rule 7: the text holds exactly one address, which stands alone, and the recipient is that
+    # one.
+    addresses = list(ADDRESS.finditer(text))
+    if len(addresses) != 1:
+        return Refusal("recipient_mismatch")
+    address = addresses[0]
+    if len(address.group()) > ADDRESS_MAX or recipient != address.group():
+        return Refusal("recipient_mismatch")
+    before, after = text[: address.start()], text[address.end() :]
+    if not ADDRESS_BEFORE.search(before) or not ADDRESS_AFTER.match(after):
         return Refusal("recipient_mismatch")
     # Rule 8: digits, with at most two decimals.
     if not AMOUNT.fullmatch(amount):
         return Refusal("amount_not_plain")
     # Rule 9: the text without the address writes one amount plainly, and the reply's is its
     # number without the commas, as a string.
-    without_address = text.replace(recipient, " ")
+    without_address = f"{before} {after}"
     written = plain_amount(without_address)
     if written is None or amount != written.group(1).replace(",", ""):
         return Refusal("amount_mismatch")
