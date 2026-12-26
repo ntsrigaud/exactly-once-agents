@@ -105,6 +105,7 @@ class PageScript(unittest.TestCase):
         for name, words in (
             ("result-earlier", ("earlier payment, not of your latest request",)),
             ("result-unread", ("cannot be reached", "keeps trying", "Do not pay again")),
+            ("proposal-uncharged", ("Nothing has been charged for this proposal yet",)),
             # A page that is loaded again knows nothing of the confirmation it had sent, so
             # what to do then is always there, beside the list.
             ("payments-hint", ("loaded again", "before you pay again", "may have started")),
