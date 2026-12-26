@@ -8,12 +8,13 @@ NOTHING` and reads the row count (Section 6).
 
 psycopg needs libpq, which the native CI runners lack: this module imports it when it opens a
 connection, never when it loads, so the module loads there as every other of `eoa.app` does
-(`tests/unit/test_eoa_no_libpq.py`). Its tests are `tests/integration/test_app_accounts.py`,
-which run in the image.
+(`tests/unit/test_eoa_no_libpq.py`). Its tests are `tests/integration/test_app_accounts.py`
+and `tests/integration/test_app.py`, which run in the image.
 
 A transaction here runs at Postgres's default isolation, READ COMMITTED, which nothing
-changes: the deletion's read of the user's runs is a statement of its own after the run lock
-is held, so it sees what the lock's last holder committed (Section 2, The run lock).
+changes: the deletion's read of the user's runs, and the confirmation's reads of the proposal
+and of the runs, are statements of their own after the run lock is held, so each sees what the
+lock's last holder committed (Section 2, The run lock).
 """
 
 from __future__ import annotations
@@ -21,7 +22,21 @@ from __future__ import annotations
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from eoa.app.store import ENDED, RUN_TABLES, Account, Entry, Run, Session
+from eoa.app.store import (
+    BUSY,
+    ENDED,
+    MAX_NOT_ENDED,
+    NOT_CONFIRMABLE,
+    NOT_FOUND,
+    RUN_TABLES,
+    Account,
+    Confirmed,
+    ConfirmRefusedError,
+    Entry,
+    Proposal,
+    Run,
+    Session,
+)
 from eoa.services.contract import LEDGER_TABLES, SERVICES
 
 if TYPE_CHECKING:
@@ -73,10 +88,19 @@ REGISTER = (
 )
 ACCOUNT = "SELECT user_id, password_hash FROM app_users WHERE username = %s"
 ACCOUNT_OF = "SELECT user_id, password_hash FROM app_users WHERE user_id = %s"
-EXPIRE_SESSIONS = "DELETE FROM app_sessions WHERE expires_at <= now()"
+# A login and an account's deletion can meet (#169, AC10). Two things keep the login from
+# failing: the expired sessions are deleted by a statement of its own transaction that passes
+# over a row another transaction holds, so a login never waits while it holds a session's row;
+# and a session is inserted from the user's row, locked as a foreign key locks it, so a user
+# deleted meanwhile gives no row in place of a violation. `PROPOSE` is written the same way.
+EXPIRE_SESSIONS = (
+    "DELETE FROM app_sessions WHERE token_hash IN ("
+    "SELECT token_hash FROM app_sessions WHERE expires_at <= now() FOR UPDATE SKIP LOCKED)"
+)
 OPEN_SESSION = (
     "INSERT INTO app_sessions (token_hash, user_id, expires_at)"
-    " VALUES (%s, %s, now() + make_interval(secs => %s::double precision))"
+    " SELECT %s, user_id, now() + make_interval(secs => %s::double precision)"
+    " FROM app_users WHERE user_id = %s FOR KEY SHARE"
     " RETURNING expires_at"
 )
 SESSION = (
@@ -85,6 +109,36 @@ SESSION = (
     " WHERE s.token_hash = %s AND s.expires_at > now()"
 )
 CLOSE_SESSION = "DELETE FROM app_sessions WHERE token_hash = %s"
+EXPIRE_PROPOSALS = (
+    "DELETE FROM app_proposals WHERE proposal_id IN ("
+    "SELECT proposal_id FROM app_proposals WHERE user_id = %s AND state = 'proposed'"
+    " AND expires_at <= now() FOR UPDATE SKIP LOCKED)"
+)
+PROPOSE = (
+    "INSERT INTO app_proposals (proposal_id, user_id, amount_cents, recipient, state, expires_at)"
+    " SELECT %s, user_id, %s::integer, %s, 'proposed',"
+    " now() + make_interval(secs => %s::double precision)"
+    " FROM app_users WHERE user_id = %s FOR KEY SHARE"
+    " RETURNING proposal_id, amount_cents, recipient, expires_at"
+)
+# The confirmation's statements, after the run lock: each reads what the lock's last holder
+# committed. `clock_timestamp()` is the time the statement runs: the transaction's `now()` is
+# from before the wait for the lock, and would take a proposal that expired in it.
+PROPOSAL = (
+    "SELECT state = 'proposed' AND expires_at > clock_timestamp() FROM app_proposals"
+    " WHERE proposal_id = %s AND user_id = %s FOR UPDATE"
+)
+COUNT_NOT_ENDED = "SELECT count(*) FROM app_runs WHERE status IN ('started', 'interrupted')"
+CONFIRM_PROPOSAL = (
+    "UPDATE app_proposals SET state = 'confirmed' WHERE proposal_id = %s AND state = 'proposed'"
+    " RETURNING amount_cents, recipient"
+)
+START_RUN = (
+    "INSERT INTO app_runs (run_id, user_id, proposal_id, fix, fault, status)"
+    " VALUES (%s, %s, %s, %s, %s, 'started')"
+)
+INTERRUPT_STARTED = "UPDATE app_runs SET status = 'interrupted' WHERE status = 'started'"
+INTERRUPT_RUN = INTERRUPT_STARTED + " AND run_id = %s"
 RUNS = (
     "SELECT r.run_id, r.status, r.fix, r.fault, r.restarts, r.started_at, r.ended_at,"
     " p.amount_cents, p.recipient FROM app_runs r"
@@ -147,6 +201,16 @@ class PostgresStore:
             for statement in TABLES:
                 conn.execute(statement)
 
+    def ready(self) -> bool:
+        import psycopg
+
+        try:
+            with self._connect() as conn:
+                conn.execute("SELECT 1")
+        except psycopg.Error:
+            return False
+        return True
+
     def register(self, username: str, password_hash: str, consent_version: str) -> bool:
         with self._connect() as conn:
             written = conn.execute(REGISTER, (username, password_hash, consent_version)).rowcount
@@ -163,12 +227,13 @@ class PostgresStore:
     def account_of(self, user_id: int) -> Account | None:
         return self._account(ACCOUNT_OF, user_id)
 
-    def open_session(self, user_id: int, token_hash: str, lifetime_s: float) -> datetime:
-        with self._connect(autocommit=False) as conn:
+    def open_session(self, user_id: int, token_hash: str, lifetime_s: float) -> datetime | None:
+        # Each statement is a transaction of its own (autocommit): see `EXPIRE_SESSIONS`.
+        with self._connect() as conn:
             conn.execute(EXPIRE_SESSIONS)
-            row = conn.execute(OPEN_SESSION, (token_hash, user_id, float(lifetime_s))).fetchone()
+            row = conn.execute(OPEN_SESSION, (token_hash, float(lifetime_s), user_id)).fetchone()
         if row is None:
-            raise RuntimeError("the session INSERT returned no row")
+            return None
         expires_at: datetime = row[0]
         return expires_at
 
@@ -180,6 +245,51 @@ class PostgresStore:
     def close_session(self, token_hash: str) -> None:
         with self._connect() as conn:
             conn.execute(CLOSE_SESSION, (token_hash,))
+
+    def propose(
+        self,
+        user_id: int,
+        proposal_id: str,
+        amount_cents: int,
+        recipient: str,
+        lifetime_s: float,
+    ) -> Proposal | None:
+        values = (proposal_id, amount_cents, recipient, float(lifetime_s), user_id)
+        with self._connect() as conn:
+            conn.execute(EXPIRE_PROPOSALS, (user_id,))
+            row = conn.execute(PROPOSE, values).fetchone()
+        return None if row is None else Proposal(str(row[0]), int(row[1]), str(row[2]), row[3])
+
+    def confirm(
+        self, user_id: int, proposal_id: str, run_id: str, fix: str, fault: str
+    ) -> Confirmed:
+        """One transaction under the run lock (ADR 0012, Section 2): the proposal is read, the
+        runs that are not ended are counted, and the proposal and its run are written together.
+        A refusal leaves the block by its exception, which rolls the transaction back; and
+        `app_runs.proposal_id` is unique, so not even a mistake here could start two runs."""
+        with self._connect(autocommit=False) as conn:
+            conn.execute(RUN_LOCK)
+            row = conn.execute(PROPOSAL, (proposal_id, user_id)).fetchone()
+            if row is None:
+                raise ConfirmRefusedError(NOT_FOUND)
+            if not row[0]:
+                raise ConfirmRefusedError(NOT_CONFIRMABLE)
+            counted = conn.execute(COUNT_NOT_ENDED).fetchone()
+            if counted is None or int(counted[0]) >= MAX_NOT_ENDED:
+                raise ConfirmRefusedError(BUSY)
+            held = conn.execute(CONFIRM_PROPOSAL, (proposal_id,)).fetchone()
+            if held is None:
+                raise ConfirmRefusedError(NOT_CONFIRMABLE)
+            conn.execute(START_RUN, (run_id, user_id, proposal_id, fix, fault))
+        return Confirmed(int(held[0]), str(held[1]))
+
+    def interrupt(self, run_id: str) -> bool:
+        with self._connect() as conn:
+            return conn.execute(INTERRUPT_RUN, (run_id,)).rowcount == 1
+
+    def interrupt_started(self) -> int:
+        with self._connect() as conn:
+            return conn.execute(INTERRUPT_STARTED).rowcount
 
     def runs(self, user_id: int) -> list[Run]:
         with self._connect() as conn:

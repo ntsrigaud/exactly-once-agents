@@ -202,6 +202,7 @@ STARTS = {
     "postgres": WHOLE_STACK,
     "service": WHOLE_STACK,
     "agent-host": WHOLE_STACK,
+    "app": WHOLE_STACK,
     "runner": WHOLE_STACK,
     "allinone": WHOLE_STACK,
     "hello": POSTGRES_ALONE,

@@ -12,6 +12,11 @@
 #   agent-host [health | launch <command...>]
 #                       the agent host, `python -m eoa.runtime.agent_host` (ticket 2.3);
 #                       `health` checks it, `launch` runs a command beside it (allinone.sh)
+#   app                 the web application, `python -m eoa.app` (ticket 5.5, ADR 0012): the page
+#                       and its API, in the application's stack alone (`make app-up`,
+#                       deploy/compose.app.yaml). Needs EOA_PG_DSN, PGPASSWORD and the addresses
+#                       of its peers, and takes the Host values of EOA_APP_HOSTS; it refuses to
+#                       start without a password. The all-in-one launcher never starts it
 #   runner [cmd...]     with no command, wait (the Compose stack's runner, for `compose run`);
 #                       with one, run it
 #   allinone [role...]  the given role (default: hello) beside the processes it needs: none for
@@ -125,6 +130,9 @@ case "${role}" in
   agent-host)
     exec python -m eoa.runtime.agent_host "$@"
     ;;
+  app)
+    exec python -m eoa.app "$@"
+    ;;
   runner)
     if [ "$#" -eq 0 ]; then
       exec sleep infinity
@@ -207,7 +215,7 @@ case "${role}" in
     exit "${status}"
     ;;
   *)
-    echo "entrypoint: unknown role '${role}' (postgres, service, agent-host, runner, allinone, hello, it, bench, matrix, versions, check, unit)" >&2
+    echo "entrypoint: unknown role '${role}' (postgres, service, agent-host, app, runner, allinone, hello, it, bench, matrix, versions, check, unit)" >&2
     exit 64
     ;;
 esac

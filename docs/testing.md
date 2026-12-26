@@ -193,3 +193,37 @@ tail -n +1 experiments/model/results/*.md
 ```
 
 **Recording them.** Paste the output of the five steps on the pull request, in a code fence of four backticks, since the retention report holds one of three. The two files are the evaluation's table, `qwen2.5-3b-instruct-q4_k_m-`, the architecture and the UTC time, and the retention report, the same name after `retention-`, both `.md` in `experiments/model/results/`. They are committed to the pull request's branch under those names, unchanged, one per commit: by an agent from the pasted output, or by the maintainer with `git add` of each file. A run on the other architecture adds its own two files; their names say which.
+
+## The Application
+
+The web application (ADR 0012, ticket 5.5, #169) is `eoa-app` in its role `app`, `python -m eoa.app`: the page, its API and the request path (the model proposes, the user confirms, one run starts). It runs in a stack of its own, `deploy/compose.app.yaml`, beside Postgres, the two tool services, the agent host and `eoa-llm`.
+
+- **Start it** with `make app-up`: it builds `eoa-app` and `eoa-llm`, starts the stack as project `eoa-app-<IT_ID>` (`eoa-app-local` by default) and waits up to 300 s until each service is healthy. The page is at `http://127.0.0.1:8000`, or at the port `EOA_APP_PORT` names. The port is published on the loopback address alone, and no other service publishes one.
+- **Stop it** with `make app-down`: it removes the containers, the networks and the volumes, fails while anything of the project remains, then removes the password. Every account, payment and ledger row is on the containers' tmpfs, so all of them go with the stack. The two images stay.
+- **The password of its Postgres** is made at the first start from `/dev/urandom` and written to `.eoa-app/eoa-app-<IT_ID>.env`, which its owner alone can read. The directory holds a `.gitignore` of `*`, so git never sees it. It is never printed. A second `make app-up` keeps it.
+- **When it does not start**, `make app-up` leaves the stack for its logs and prints the command that reads them. The likely causes: the port is taken (choose another with `EOA_APP_PORT`), Docker has fewer than 4 CPUs (the limit of `eoa-llm` is 4, and Docker refuses a limit above what the machine has), or too little memory.
+- **When every confirmation is answered "busy"**, 4 runs are not shown ended. A run whose agent host was stopped alone stays so for the life of the stack (ADR 0012, Section 8): `make app-down`, then `make app-up`, is the one remedy.
+- **No agent and no CI job starts this stack** (ADR 0011). `docker/tests/test_app_compose.py` reads the Compose file, `docker/tests/test_app_make.py` runs both targets against a stand-in `docker`, and `docker/tests/test_app_page_script.py` runs the page's script on a stand-in for the browser, where `node` is installed. `tests/unit/app/` tests the routes on a store in memory. `tests/integration/test_app.py` runs the application as a process beside the real services, Postgres and agent host, with a stub of the model's HTTP interface, under both launchers of the integration tier.
+- **Its memory**: the integration tier measures the process at rest and under 4 logins at once, and prints both as a warning of the test run. On the GB10 (arm64, eoa CI run 51953658582) it was 92 MiB at rest and 219 MiB at its peak. The Compose limit is 512 MiB.
+
+### What only a real start shows
+
+The maintainer makes these checks on a machine with Docker, from the top of a checkout, once `make app-up` has ended: that the services become healthy on the real images, that the real model reads a request, that a port is published through `edge`, that Compose refuses an empty password, and that a container's tmpfs ends with its stop. The third block must end with an error that names `EOA_PG_PASSWORD`, and the last command of the fourth with "No such file or directory". The fourth stops the agent host, so make it last, before `make app-down`.
+
+```sh
+curl -fsS http://127.0.0.1:8000/health
+```
+
+```sh
+docker ps --filter label=com.docker.compose.project=eoa-app-local --format '{{.Names}} {{.Status}} {{.Ports}}'
+```
+
+```sh
+EOA_TAG=none EOA_PG_PASSWORD= docker compose -f deploy/compose.app.yaml config --quiet
+```
+
+```sh
+docker exec eoa-app-local-agent-host-1 touch /tmp/marker
+docker restart eoa-app-local-agent-host-1
+docker exec eoa-app-local-agent-host-1 ls /tmp/marker
+```

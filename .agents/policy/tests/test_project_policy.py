@@ -1305,7 +1305,8 @@ class MakefileFormsTest(ProjectPolicyTestCase):
         lines = (POLICY_DIR.parents[1] / "Makefile").read_text().splitlines()
         self.assertEqual([line for line in lines if "docker compose" in line],
                          ["COMPOSE = EOA_GIT_SHA=$(EOA_GIT_SHA) EOA_TAG=$(EOA_TAG) "
-                          "docker compose -p $(IT_PROJECT) -f deploy/compose.yaml"])
+                          "docker compose -p $(IT_PROJECT) -f deploy/compose.yaml",
+                          "APP_COMPOSE = docker compose -p $(IT_PROJECT)"])
 
     def test_it_up(self):
         self.assert_allowed(f'EOA_IMAGE_ID="$image_id" {self.IT} up --detach --wait '

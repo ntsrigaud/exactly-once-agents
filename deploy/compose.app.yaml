@@ -1,0 +1,217 @@
+# The application's stack (ADR 0012, Sections 1 and 7; ticket 5.5, #169): the services of the
+# experiment's stack without its runner, the model service `llm`, and the web application `web`,
+# the one service with a published port, on the loopback address only.
+#
+# Run it only through the Makefile, which names the project `eoa-app-<id>` and makes the
+# password. The maintainer starts it: agents and CI jobs do not (ADR 0011).
+#   make app-up      build both images, start the stack and wait until every service is healthy
+#   make app-down    remove the stack with its volumes, then fail on any leftover
+#
+# deploy/compose.yaml, the experiment's stack, is unchanged by this file. The four services both
+# files have are the same in both but for the password, which a test holds
+# (docker/tests/test_app_compose.py), and so is the hardening: UID 10001, read-only, no
+# capability, no-new-privileges, an init process, a sized tmpfs for /tmp as the only writable
+# path, and CPU, memory and PID limits.
+#
+# Everything the stack stores is on tmpfs: the accounts, the payments and their ledgers go with
+# the containers.
+#
+# The password of Postgres. Postgres is given EOA_PG_PASSWORD, which makes the entrypoint's
+# `postgres` role ask every connection for it, and each of its clients the same value as
+# PGPASSWORD, which libpq reads; the agent host's workers inherit it. The form
+# ${EOA_PG_PASSWORD:?...} makes Compose start nothing when it is unset or empty, since an empty
+# one would be a cluster that trusts every connection. `llm` connects to no database and is
+# given none. No address here holds the password.
+#
+# No variable whose name starts with the prefixes of LangChain's tracing is set in any service:
+# a tracer would send a user's request out of the host, which `web` can reach through `edge`.
+
+# A fallback only: the Makefile names the project with `-p`, as for deploy/compose.yaml.
+name: eoa-app-local
+
+x-hardening: &hardening
+  image: eoa-app:${EOA_TAG:?set EOA_TAG, or run it through make app-up}
+  pull_policy: never
+  user: "10001:10001"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  init: true
+  networks: [stack]
+
+services:
+  postgres:
+    <<: *hardening
+    command: ["postgres"]
+    environment:
+      EOA_PG_PASSWORD: ${EOA_PG_PASSWORD:?make app-up makes the password of Postgres}
+      PGDATA: /tmp/pgdata
+      EOA_PG_SOCKET_DIR: /tmp
+    tmpfs:
+      - /tmp:size=384m,mode=1777
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512m
+          pids: 256
+    healthcheck:
+      test: ["CMD", "pg_isready", "--host=/tmp", "--username=postgres", "--dbname=postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  payments:
+    <<: *hardening
+    command: ["service", "payments"]
+    environment:
+      EOA_PG_DSN: postgresql://postgres@postgres:5432/postgres
+      PGPASSWORD: ${EOA_PG_PASSWORD:?make app-up makes the password of Postgres}
+      EOA_SERVICE_HOST: 0.0.0.0
+      EOA_SERVICE_PORT: "8001"
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
+          pids: 128
+    healthcheck:
+      test: ["CMD", "python", "-m", "eoa.services.payments", "health"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  email:
+    <<: *hardening
+    command: ["service", "email"]
+    environment:
+      EOA_PG_DSN: postgresql://postgres@postgres:5432/postgres
+      PGPASSWORD: ${EOA_PG_PASSWORD:?make app-up makes the password of Postgres}
+      EOA_SERVICE_HOST: 0.0.0.0
+      EOA_SERVICE_PORT: "8002"
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256m
+          pids: 128
+    healthcheck:
+      test: ["CMD", "python", "-m", "eoa.services.email", "health"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  # EOA_AGENT_HOST_RUNS is not set, so it runs 4 runs at once: the count of a confirmation is
+  # that number (ADR 0012, Section 2, What the count assumes). Its record of each run is on its
+  # tmpfs: when it stops alone, a run it was running can no longer be shown ended, and keeps
+  # its place until the stack is removed (ADR 0012, Section 8).
+  agent-host:
+    <<: *hardening
+    command: ["agent-host"]
+    stop_grace_period: 10s
+    environment:
+      EOA_PG_DSN: postgresql://postgres@postgres:5432/postgres
+      PGPASSWORD: ${EOA_PG_PASSWORD:?make app-up makes the password of Postgres}
+      EOA_LAUNCHER: compose
+      EOA_AGENT_HOST_HOST: 0.0.0.0
+      EOA_AGENT_HOST_PORT: "8003"
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    depends_on:
+      postgres:
+        condition: service_healthy
+      payments:
+        condition: service_healthy
+      email:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1g
+          pids: 256
+    healthcheck:
+      test: ["CMD", "python", "-m", "eoa.runtime.agent_host", "health"]
+      interval: 2s
+      timeout: 10s
+      retries: 30
+      start_period: 10s
+
+  # The model service (docker/llm/, docs/testing.md, The Model Service). Its command is the
+  # image's, with 4 threads, so it is given 4 CPUs. It held 2.116 GiB after the 40 requests of
+  # the evaluation on arm64 (#168): the limit leaves room above that figure.
+  llm:
+    <<: *hardening
+    image: eoa-llm:${EOA_TAG:?set EOA_TAG, or run it through make app-up}
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    deploy:
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 4g
+          pids: 256
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+  # The web application (src/eoa/app/). It listens on 8000 in the container; the browser's port
+  # is EOA_APP_PORT, which reaches it through EOA_APP_HOSTS alone, the Host values it accepts.
+  # Its limit holds 4 password hashes at once, 128 MiB, beside the process.
+  web:
+    <<: *hardening
+    command: ["app"]
+    networks: [stack, edge]
+    ports:
+      - "127.0.0.1:${EOA_APP_PORT:-8000}:8000"
+    environment:
+      EOA_PG_DSN: postgresql://postgres@postgres:5432/postgres
+      PGPASSWORD: ${EOA_PG_PASSWORD:?make app-up makes the password of Postgres}
+      EOA_LAUNCHER: compose
+      EOA_AGENT_HOST_URL: http://agent-host:8003
+      EOA_LLM_URL: http://llm:8080
+      EOA_APP_BIND_HOST: 0.0.0.0
+      EOA_APP_HOSTS: 127.0.0.1:${EOA_APP_PORT:-8000},localhost:${EOA_APP_PORT:-8000}
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    depends_on:
+      postgres:
+        condition: service_healthy
+      agent-host:
+        condition: service_healthy
+      llm:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512m
+          pids: 256
+    healthcheck:
+      test: ["CMD", "python", "-m", "eoa.app.health"]
+      interval: 5s
+      timeout: 8s
+      retries: 24
+      start_period: 10s
+
+networks:
+  stack:
+    internal: true
+  # A port is published through a network that is not internal: `web` alone is on it.
+  edge: {}
