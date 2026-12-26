@@ -7,6 +7,7 @@ exactly as an id that does not exist. The agent host is a stand-in (`app_fakes`)
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 
 import httpx
@@ -236,7 +237,40 @@ def test_a_run_id_that_is_no_run_id_is_unknown_and_not_repeated(api: Api) -> Non
     assert "passwd" not in reply.text
 
 
+@pytest.mark.parametrize("path", ["%00", "app-1%00", "-app", "a" * 65, "caf%C3%A9", "app%201"])
+def test_an_id_that_no_run_can_have_is_unknown_without_asking_the_store(
+    api: Api, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    # Postgres refuses a NUL in a value: asked with one, the store would fail, not find nothing.
+    alice, _ = two_users(api)
+    asked: list[str] = []
+
+    def run(user_id: int, run_id: str) -> None:
+        asked.append(run_id)
+
+    monkeypatch.setattr(api.store, "run", run)
+    reply = api.request("GET", f"/api/runs/{path}", user=alice)
+    assert (reply.status_code, reply.json()) == (404, {"error": "not_found"})
+    assert asked == []
+
+
 # --- The lookup at each read of a run's status -------------------------------------------------
+
+
+def test_a_run_another_writer_ends_during_the_lookup_is_shown_ended(api: Api) -> None:
+    # The wait for the run's answer (ticket 5.5) and the lookup may both write the end.
+    alice = api.user("alice")
+    api.store.add_run(api.user_id(alice), "app-1")
+    api.events.ended("app-1", "run_complete", restarts=1)
+    answered = api.events.__call__
+
+    def ended_meanwhile(run_id: str) -> str:
+        assert api.store.end_run(run_id, "run_complete", 1) is True
+        return answered(run_id)
+
+    api.app.state.eoa = dataclasses.replace(api.app.state.eoa, events=ended_meanwhile)
+    shown = api.request("GET", "/api/runs/app-1", user=alice).json()
+    assert (shown["status"], shown["restarts"]) == ("run_complete", 1)
 
 
 def test_reading_a_run_looks_it_up_and_shows_the_end_the_agent_host_holds(api: Api) -> None:
