@@ -129,7 +129,7 @@ Every result comes from the built image: the native tier proves the code without
 
 ### The maintainer's steps
 
-On a machine with Docker and a network, from the top of a clean checkout of the commit to try; a detached one is enough. Paste the blocks one after the other, in this order, into one shell (zsh or bash): nothing in them is to be edited. Port 8080 of the loopback address must be free. Every `docker run` takes the image step 1 built from this commit, and pulls none.
+On a machine with Docker, `python3`, `curl` and a network, from the top of a clean checkout of the commit to try; a detached one is enough. Paste the blocks one after the other, in this order, into one shell (zsh or bash): nothing in them is to be edited. Port 8080 of the loopback address must be free. Every `docker run` takes the image step 1 built from this commit, and pulls none.
 
 **Step 1: build** the model service, then `eoa-app`, whose Python asks the health route in step 2, and print the labels, which name the two licences and every pin. The first build downloads the weights, about 2.1 GB, and stops when their checksum or size is not the pinned one.
 
@@ -192,4 +192,4 @@ git status --short experiments/model/results/
 tail -n +1 experiments/model/results/*.md
 ```
 
-**Recording them.** Paste the output of the five steps on the pull request, in a code fence. The two files are the evaluation's table, `qwen2.5-3b-instruct-q4_k_m-`, the architecture and the UTC time, and the retention report, the same name after `retention-`, both `.md` in `experiments/model/results/`. They are committed to the pull request's branch under those names, unchanged, one per commit: by an agent from the pasted output, or by the maintainer with `git add` of each file. A run on the other architecture adds its own two files; their names say which.
+**Recording them.** Paste the output of the five steps on the pull request, in a code fence of four backticks, since the retention report holds one of three. The two files are the evaluation's table, `qwen2.5-3b-instruct-q4_k_m-`, the architecture and the UTC time, and the retention report, the same name after `retention-`, both `.md` in `experiments/model/results/`. They are committed to the pull request's branch under those names, unchanged, one per commit: by an agent from the pasted output, or by the maintainer with `git add` of each file. A run on the other architecture adds its own two files; their names say which.
