@@ -390,7 +390,7 @@ def perform(dsn: str, run_id: str, address: str) -> None:
 
     from eoa.runtime.postgres import open_intents
 
-    config = RunConfig(run_id=run_id, durability="sync", fix="both")
+    config = RunConfig(run_id=run_id, durability="sync", fault="none", fix="both")
     with (
         ServiceClient(contract.service_url("payments", os.environ)) as charging,
         ServiceClient(contract.service_url("email", os.environ)) as sending,
@@ -581,8 +581,9 @@ def test_the_lookup_reads_the_end_of_a_run_from_the_real_agent_host(app: App) ->
     never_sent = add_run(app.dsn, user, app.new_address(), "interrupted")
     store = PostgresStore(app.dsn)
     url = agent_host_url(os.environ)
+    config = RunConfig(run_id=ran, durability="sync", fault="none")
     with AgentHostClient(url) as client:
-        assert client.run(RunConfig(run_id=ran, durability="sync"))["status"] == "run_complete"
+        assert client.run(config)["status"] == "run_complete"
     with AgentHostClient(url, timeout_s=runs.LOOKUP_TIMEOUT_S) as lookups:
         assert runs.look_up(store, lookups.events, ran) is True
         assert runs.look_up(store, lookups.events, never_sent) is False
