@@ -148,13 +148,13 @@ class Guard:
                     headers["Cache-Control"] = "no-store"
             await send(message)
 
-        refused = self.refusal(request)
-        if refused is not None:
-            status, code = refused
-            await JSONResponse({"error": code}, status_code=status)(scope, receive, reply)
-            return
         try:
-            await self.app(scope, receive, reply)
+            refused = self.refusal(request)
+            if refused is None:
+                await self.app(scope, receive, reply)
+            else:
+                status, code = refused
+                await JSONResponse({"error": code}, status_code=status)(scope, receive, reply)
         except Exception as error:
             # The class and the route, never the message: it can hold a value (Section 6).
             log.error(
