@@ -281,6 +281,14 @@ def test_ac1_the_bounds_of_the_input_are_those_of_adr_0005() -> None:
     assert "at most 254 characters" in text
 
 
+def test_a_run_config_with_both_fields_of_the_input_null_is_one_without_an_input() -> None:
+    """#169, AC9: a JSON null is an absent field, so the seven names alone are written."""
+    config = with_input(None, None)
+    assert config == RunConfig(run_id="app-1", durability="sync", fault="T4", fix="both")
+    assert (config.amount_cents, config.recipient) == (None, None)
+    assert list(config.to_json()) == SEVEN
+
+
 @pytest.mark.parametrize(
     ("amount_cents", "recipient"), [(1250, None), (None, RECIPIENT), (None, "nobody@nowhere")]
 )
