@@ -2,7 +2,7 @@
 
 ### Highlights
 
-The fix: keyed calls, a client intent log with reconcile and server dedup remove the duplicate charge, measured on all 72 cells on both architectures.
+The fix: keyed calls, a client intent log with reconcile and server dedup remove the duplicate charge in every cell with a fix, measured on both architectures.
 
 - Under every fix value but `none`, each call to a tool service carries a logical-step idempotency key (ADR 0002).
 - With `dedup` on, the services perform a keyed call once and answer its duplicates with the stored reply.
@@ -47,7 +47,7 @@ The fix: keyed calls, a client intent log with reconcile and server dedup remove
 
 ### Fixed
 
-- **Integration tier**: the dedup tests send the request that follows a 500 on a new connection, so the server's close after the 500 no longer resets it (#160)
+- **Integration tier**: the tests of a 500 send the request that follows it on a new connection, so the server's close after the 500 no longer resets it (#160)
 - **Checker**: a state effect id under 1 and a cell off the contract's axes end with status 2, a defect of the checker or the harness with 70, a root or file that cannot be written with 2 (#97)
 - **Matrix runner**: a stopped `make matrix` takes its stack down, a tree inside another checkout takes no commit of it, and `matrix.yml` names an expired image artifact (#98)
 - **Matrix runner**: `make matrix` refuses left networks, volumes, a stale lock and a non-numeric `COPY_TURN_WAIT` before a stack starts; CI fails on a negative image age or an empty verdict (#98)
