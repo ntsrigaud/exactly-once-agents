@@ -121,7 +121,7 @@ def copying(text: str) -> dict[str, Any]:
 
 
 class User:
-    """A registered user:the name and the password, and after a login the session."""
+    """A registered user: the name and the password, and after a login the session."""
 
     def __init__(self, username: str, password: str = PASSWORD) -> None:
         self.username = username
