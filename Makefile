@@ -21,7 +21,7 @@
 	gate-lint gate-test coverage coverage-threshold gate-check gate-unit \
 	native-check-elsewhere native-unit-elsewhere \
 	llm-pins llm-image llm-eval llm-retention \
-	app-up app-down
+	app-compose app-up app-down
 
 # eoa-app and its Compose stack (ADR 0009). Every Compose command names an `eoa-` project and
 # deploy/compose.yaml, the one form the command policy exempts (ADR 0003), but for the two
@@ -202,7 +202,11 @@ lock:
 	status=0; docker cp $(LOCK_CONTAINER):/app/uv.lock uv.lock || status=$$?; \
 	docker rm $(LOCK_CONTAINER); exit $$status
 
+# Both Dockerfiles are built with BuildKit: the legacy builder, which Docker uses when the buildx
+# plugin is missing, stops at the first `RUN --network=none`, many minutes later. So each image
+# target asks for the plugin first (NEED_BUILDX, below), as the gates do.
 image:
+	@$(call NEED_BUILDX,image: the image build needs,$(README_START))
 	docker build -f docker/Dockerfile -t eoa-app:$(EOA_TAG) .
 
 image-check: image
@@ -561,9 +565,14 @@ GATE_BUILD = docker buildx build -f docker/Dockerfile --progress=plain --output 
 # So each gate first asks for the plugin, and without it fails here, naming what is missing
 # (#88; docs/testing.md gives the versions the gates were run with). Docker's own error stays
 # on stderr above the message.
-GATE_BUILDKIT = docker buildx version > /dev/null || { \
-	echo "gate-$(1): the host gates need BuildKit with the buildx plugin, and \`docker buildx version\` failed: install or enable docker buildx (docs/testing.md, The Tiers)" >&2; \
-	exit 1; }
+# NEED_BUILDX takes who needs it and where to read more; the image targets use it too, and so
+# `matrix` and `bench`, where 3 says that no stack was started and 1 is the harness's own.
+NEED_BUILDX = docker buildx version > /dev/null || { \
+	echo "$(1) BuildKit with the buildx plugin, and \`docker buildx version\` failed: install or enable docker buildx ($(2))" >&2; \
+	exit 3; }
+THE_TIERS := docs/testing.md, The Tiers
+README_START := README.md, Start the Application
+GATE_BUILDKIT = $(call NEED_BUILDX,gate-$(1): the host gates need,$(THE_TIERS))
 
 gate-check:
 	@$(call GATE_BUILDKIT,check)
@@ -607,6 +616,8 @@ llm-pins:
 	python3 docker/llm/pins.py check --all
 
 llm-image:
+	@python3 docker/llm/pins.py build-args > /dev/null
+	@$(call NEED_BUILDX,llm-image: the image build needs,$(README_START))
 	arguments="$$(python3 docker/llm/pins.py build-args)" && \
 	docker build $$arguments -f docker/llm/Dockerfile -t eoa-llm:$(EOA_TAG) docker/llm
 
@@ -636,7 +647,14 @@ APP_FILE = -f deploy/compose.app.yaml
 app-up app-down: IT_PROJECT = eoa-app-$(IT_ID)
 app-down: COMPOSE = EOA_PG_PASSWORD=unused EOA_TAG=$(or $(EOA_TAG),unused) $(APP_COMPOSE) $(APP_FILE)
 
-app-up: image llm-image
+# Asked before anything is built: Docker without its Compose plugin fails here, not after the
+# builds. The project's name in it changes nothing; every Compose command is written one way.
+app-compose:
+	@$(APP_COMPOSE) version > /dev/null || { \
+	echo "app-up: the application needs Docker's Compose plugin (v2), and \`$(APP_COMPOSE) version\` failed: install or enable it ($(README_START))" >&2; \
+	exit 1; }
+
+app-up: app-compose image llm-image
 	@umask 077 && mkdir -p "$(APP_SECRETS)" && printf '*\n' > "$(APP_SECRETS)/.gitignore" && \
 	if [ ! -s "$(APP_ENV)" ]; then \
 	password="$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"; \
