@@ -88,6 +88,5 @@ The guide's slide 4 ends with two instructions that are no items: "Submit all it
 
 ## What Is Still Missing
 
-- **A run on x86_64.** The spike, the recorded evaluation and the maintainer's trial of the application (PR #184) all ran on arm64: the GB10 and the MacBook, which is arm64. The model service's pins hold for x86_64 too, and no one has built or run it there. No ticket asks for it.
-- **The evaluation with the stricter rules.** The recorded table is of the first 40 requests and the rules before ticket 5.6. The maintainer runs the 55 requests with the real model, and the table is added to `experiments/model/results/`.
+- **A run of the whole application on x86_64.** It has been run on arm64 only. The model service alone was built and evaluated on x86_64, on a laptop with an Intel Core i5-6300U, with the 55 requests and the stricter rules. The counts are those of arm64: 26 of 30 clear requests exact, 4 refused, none wrong, and 25 of 25 unclear ones refused (`qwen2.5-3b-instruct-q4_k_m-x86_64-20261226T174733Z.md`; on arm64, `experiments/model/results/qwen2.5-3b-instruct-q4_k_m-arm64-20261226T170715Z.md`). A reply took up to 52.97 s there, against the adapter's bound of 60 s, so on a machine that slow a request can end as `model_timeout`, which charges nothing. No ticket asks for the run of the whole application.
 - **The recorded run**, while a value of `docs/app/recorded-run.md` reads `TO_BE_RECORDED`.
