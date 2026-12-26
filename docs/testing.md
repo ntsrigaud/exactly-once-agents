@@ -14,6 +14,7 @@ Where each test goes, the command that runs it, and the rules each tier sets. Th
 | Matrix, all-in-one launcher | `entrypoint.sh allinone matrix <name> --shard i/n`: the whole stack's processes in one container, as for `it` in the row above, then the harness on the image's own `/app/experiments/matrix.yaml` | none: the local form is the Compose row above | two entry points (The Matrix in CI, below): the smoke matrix step of eoa CI on every run, and the matrix workflow on a dispatch or a label |
 | Benchmark, Compose launcher | the benchmark of the fix's per-call overhead (`python -m eoa.harness.bench`, the entrypoint's `bench` role) in the runner of a stack of its own, `eoa-bench-<IT_ID>` (The Benchmark, below); its four files land in `experiments/bench/<prefix>/`, and the stack is removed whatever the outcome | `make bench` (`RUN_PREFIX=<prefix>`, default the UTC time, used once) | none (ADR 0011) |
 | Benchmark, all-in-one launcher | `entrypoint.sh allinone bench`: the whole stack's processes in one container, as for `it`, then the same benchmark | none: the local form is the Compose row above | the bench workflow, on the label `bench` or a dispatch (The Benchmark, below); in eoa CI, the integration tier runs the `bench` role with small counts (`tests/integration/test_bench.py`) |
+| Model evaluation, no gate | the 40 requests of `experiments/model/requests.json` against the real model of a running `eoa-llm` (The Model Service, below); its table lands in `experiments/model/results/` | `make llm-eval` (`EOA_LLM_URL=<url>`) | none: the unit tier and `make docker-test` use a stub of the model's HTTP interface, so no CI job needs the weights or the image |
 
 `make check` and `make unit` build the image from the working tree and run the same `check` and `unit` roles inside `eoa-app` (`docker run --rm --read-only --network none`), so no host needs uv, ruff, mypy or pytest. The native CI jobs run those roles on the runner instead, in the environment `uv sync --frozen` builds from `uv.lock`.
 
@@ -113,3 +114,82 @@ The rules that follow:
 ## Results Come From the Image
 
 Every result comes from the built image: the native tier proves the code without containers, and the integration tier runs only in `eoa-app`. There is no developer override with a source mount: `deploy/compose.dev.yaml` is dropped (ADR 0009, amended by ticket 2b.4, #80). It would bind-mount the source, and ADR 0003 denies agents every bind mount on the command line (`docker-mount-source`), while a bind mount written in `deploy/compose*.yaml` is one the policy does not read (ADR 0003, Known limits); a run from the mounted tree would also test other bits than the image. After a change, rebuild the image (`make it`, `make check` and `make unit` do it) instead of mounting the tree.
+
+## The Model Service
+
+`eoa-llm` is the application's model service (ADR 0012, Section 9): llama.cpp's server with one file of weights, built from `docker/llm/`. It is not part of any tier above. The tests of the adapter (`tests/unit/model/`) and of the evaluation's commands (`docker/tests/test_model_eval.py`) use a stub of its HTTP interface; the image itself is built and tried by the maintainer, since it needs the network at build time and no agent and no CI job builds it.
+
+- **The pins** are in one file, `docker/llm/pins.env`. Each is recorded there with its source (#168, the comment of 2026-12-26). The server's digest is a multi-architecture index, so it is the same for arm64 and x86_64. The weights' SHA-256 and size are the publisher's, about 2.1 GB: the build downloads the file from the pinned snapshot and fails unless both match. Nothing is downloaded at run time. Should a pin be changed to a value not known yet, it is written `TO_BE_RECORDED`, and `make llm-image` then stops before any docker command, naming the pin and what gives its value; `make llm-pins` makes the same check for both architectures and builds nothing.
+- **The server's licence** is the MIT License (`MIT`), "Copyright (c) 2023-2026 The ggml authors": the [`LICENSE` of llama.cpp](https://github.com/ggml-org/llama.cpp/blob/4d2408eae/LICENSE) at the pinned build's commit.
+- **The model's licence** is the "Qwen RESEARCH LICENSE AGREEMENT", release date September 19, 2024 (`LicenseRef-Qwen-Research`): the [`LICENSE` of the pinned snapshot](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/blob/7dabda4d13d513e3e842b20f0d435c732f172cbe/LICENSE). Its Section 2a grants use, copying, modification and distribution "FOR NON-COMMERCIAL PURPOSES ONLY", and its Section 1i defines non-commercial as "for research or evaluation purposes only": whoever builds or runs `eoa-llm` is bound by that. Its Section 3 allows redistribution only when the recipient gets a copy of the agreement, modified files say that they were modified, and a "Notice" text file carries: "Qwen is licensed under the Qwen RESEARCH LICENSE AGREEMENT, Copyright (c) Alibaba Cloud. All Rights Reserved."
+- **The weights are not redistributed.** The `eoa-llm` image holds them, so it is never pushed to a registry nor exported, and no weights go into the course's submission bundle: whoever receives the bundle builds the image from its pins, and the build downloads the weights from their publisher. The image's labels name both licences. The fallback model of ADR 0012, Qwen2.5-1.5B-Instruct, is `apache-2.0` by its model card.
+- **The server's flags and its health route** were read in llama.cpp's source at the pinned build's commit: every flag of the Dockerfile's `CMD` exists there, and the health route is `GET /health`. `--cache-ram 0` disables the prompt cache in RAM. One limit remains: `--cache-prompt` stays enabled by default, so a slot may keep its last prompt, with the recipient's address in it, in the server's memory after its answer, and reuse it. What the memory holds ends with the container, and nothing earlier is claimed.
+- **The evaluation**, `make llm-eval`, sends the 40 requests of the spike once each, with the adapter's own request and the twelve rules of ADR 0012, and writes a table whose name carries the model, the architecture and the time. Its script ends with 0 when no request gave a wrong proposal and every unclear one was refused, with 1 when one did not, and with 2 when it could not be made or a request got no reply of the model, which is no evidence of a refusal; `make` itself ends with 2 for either and prints the script's status. It is no gate.
+- **The retention check**, `make llm-retention`, sends a request that holds a random marker and reports which of the server's routes show the marker afterwards. It is an observation: what the server keeps in its memory cannot be read this way, and is not claimed.
+
+### The maintainer's steps
+
+On a machine with Docker, `python3`, `curl` and a network, from the top of a clean checkout of the commit to try; a detached one is enough. Paste the blocks one after the other, in this order, into one shell (zsh or bash): nothing in them is to be edited. Port 8080 of the loopback address must be free. Every `docker run` takes the image step 1 built from this commit, and pulls none.
+
+**Step 1: build** the model service, then `eoa-app`, whose Python asks the health route in step 2, and print the labels, which name the two licences and every pin. The first build downloads the weights, about 2.1 GB, and stops when their checksum or size is not the pinned one.
+
+```sh
+make llm-image && make image
+TAG="$(git rev-parse --short=12 HEAD)"
+docker image inspect --format '{{.Architecture}} {{json .Config.Labels}}' "eoa-llm:$TAG"
+```
+
+**Step 2: start it on an internal network**, as UID 10001 on a read-only root with no GPU, and ask its health route from another container of that network. The question is asked at most 60 times, 2 s apart, while the model loads: it prints `200` and the reply's body, or ends with the last error. The server's log follows, then the container and the network are removed.
+
+```sh
+TAG="$(git rev-parse --short=12 HEAD)"
+docker network create --internal eoa-llm-net
+docker run -d --pull never --name eoa-llm-internal --network eoa-llm-net --cpus 4 --read-only --tmpfs /tmp --cap-drop ALL "eoa-llm:$TAG" &&
+docker run --rm --pull never --network eoa-llm-net --entrypoint python "eoa-app:$TAG" -c '
+import sys, time, urllib.request
+last = None
+for attempt in range(60):
+    try:
+        reply = urllib.request.urlopen("http://eoa-llm-internal:8080/health", timeout=5)
+        print(reply.status, reply.read().decode())
+        sys.exit(0)
+    except OSError as error:
+        last = error
+        time.sleep(2)
+sys.exit(f"no healthy answer in 60 attempts: {last}")
+'
+docker logs eoa-llm-internal
+docker rm -f eoa-llm-internal
+docker network rm eoa-llm-net
+```
+
+**Step 3: run the 40 requests**, with the server published on the loopback address for the evaluation only. `curl` waits for the model at most 180 s. The summary must say 0 wrong and 10/10 refused of the unclear requests, and `docker stats` gives the memory the Compose file's limit is set from (#169).
+
+```sh
+TAG="$(git rev-parse --short=12 HEAD)"
+docker run -d --pull never --name eoa-llm-check -p 127.0.0.1:8080:8080 --cpus 4 --read-only --tmpfs /tmp --cap-drop ALL "eoa-llm:$TAG" &&
+curl -fsS --max-time 5 --retry 60 --retry-delay 2 --retry-max-time 180 --retry-all-errors http://127.0.0.1:8080/health &&
+EOA_LLM_URL=http://127.0.0.1:8080 make llm-eval
+docker stats --no-stream eoa-llm-check
+```
+
+**Step 4: run the retention check** on the same container, then search its log for the marker the check sent, and remove the container. The two numbers printed last are the lines of the log and those that hold the marker.
+
+```sh
+REPORT="$(EOA_LLM_URL=http://127.0.0.1:8080 make llm-retention)"
+printf '%s\n' "$REPORT"
+MARKER="$(printf '%s\n' "$REPORT" | grep -o 'eoa[0-9a-f]\{16\}' | tail -n 1)"
+docker logs eoa-llm-check 2>&1 | wc -l
+[ -n "$MARKER" ] && docker logs eoa-llm-check 2>&1 | grep -c "$MARKER"
+docker rm -f eoa-llm-check
+```
+
+**Step 5: print the two result files**, each under its name:
+
+```sh
+git rev-parse HEAD
+git status --short experiments/model/results/
+tail -n +1 experiments/model/results/*.md
+```
+
+**Recording them.** Paste the output of the five steps on the pull request, in a code fence of four backticks, since the retention report holds one of three. The two files are the evaluation's table, `qwen2.5-3b-instruct-q4_k_m-`, the architecture and the UTC time, and the retention report, the same name after `retention-`, both `.md` in `experiments/model/results/`. They are committed to the pull request's branch under those names, unchanged, one per commit: by an agent from the pasted output, or by the maintainer with `git add` of each file. A run on the other architecture adds its own two files; their names say which.
