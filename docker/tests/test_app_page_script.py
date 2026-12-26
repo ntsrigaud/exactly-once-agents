@@ -1,4 +1,5 @@
-"""What the application's page does (ticket 5.5, #169, AC1 and AC4), run in Node.js.
+"""What the application's page does (tickets 5.5, #169, AC1 and AC4, and 5.6, #170, AC11), run in
+Node.js.
 
 `page_harness.js` runs `src/eoa/app/static/app.js` on the page's own elements, with a stand-in
 for the document and for the server, and checks one scenario at a time: what a click sends, that
@@ -45,6 +46,12 @@ SCENARIOS = (
     "nothing_of_a_user_is_left_for_the_next",
     "a_late_list_is_not_shown_to_the_next_user",
     "an_older_list_does_not_replace_a_newer_one",
+    "an_earlier_payment_s_result_is_labelled_after_a_refusal",
+    "an_earlier_payment_s_result_is_labelled_until_the_new_one_is_confirmed",
+    "a_payment_confirmed_before_a_newer_request_is_an_earlier_one",
+    "an_application_that_cannot_be_reached_after_a_confirmation_is_said_and_tried_again",
+    "what_cannot_be_read_is_not_said_of_another_payment_or_user",
+    "a_result_that_was_read_stays_known_when_only_the_list_fails",
 )
 
 
