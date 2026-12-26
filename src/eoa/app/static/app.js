@@ -294,6 +294,7 @@ function showProposal(proposal) {
   $("proposal-recipient").textContent = proposal.recipient;
   $("proposal-expiry").textContent = clock(proposal.expires_at);
   $("confirm-button").textContent = `Confirm and charge ${money(proposal.amount_cents)}`;
+  warn();
   $("proposal").hidden = false;
   $("proposal-title").focus();
 }
@@ -424,6 +425,8 @@ function warn() {
     $("unanswered-text").textContent = text;
   }
   $("unanswered").hidden = !text;
+  // The proposal does not say beside it that nothing was charged, when it is the one confirmed.
+  $("proposal-uncharged").hidden = told.some((each) => each.proposal === state.proposal);
   $("unanswered-seen").hidden = !told.every((each) => each.run || each.ask !== state.asks);
 }
 
