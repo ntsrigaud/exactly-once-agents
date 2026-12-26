@@ -132,7 +132,7 @@ A `proposal_id` is 32 hexadecimal digits from `secrets.token_hex(16)`.
 | `GET /api/session` | #167 | 200 `{"username", "csrf", "expires_at"}`; 401 |
 | `POST /api/logout` | #167 | 204 |
 | `DELETE /api/account` `{"password"}` | #167 | 204; 401 `invalid_credentials`; 409 `run_in_flight` (Section 5) |
-| `GET /api/runs`, `GET /api/runs/{run_id}` | #167 | The user's runs; one run with its status, its proposal's amount and recipient, and its ledger entries |
+| `GET /api/runs`, `GET /api/runs/{run_id}` | #167 | The user's runs; one run with its status, its proposal's amount and recipient (and its id, amended in Section 10), and its ledger entries |
 | `POST /api/proposals` `{"text"}` | #169 | 200 `{"proposal_id", "amount_cents", "recipient", "expires_at"}`, or 200 `{"refusal", "reason"}` |
 | `POST /api/proposals/{proposal_id}/confirm` `{"fix", "fault"}` | #169 | 202 `{"run_id"}`; 404 `not_found`; 409 `not_confirmable`; 503 `busy` (Section 2) |
 
@@ -405,6 +405,8 @@ This takes `<a@x.test>`, `(a@x.test)`, `"a@x.test"`, `to:a@x.test`, `a@x.test.` 
 
 - **Section 7: which services name the password.** The Compose file names `EOA_PG_PASSWORD`, in the form that refuses an empty value, in `postgres` and in its four clients, `payments`, `email`, `agent-host` and `web`. `llm` does not have it: it uses no database, and a secret it does not need is one it could leak (PR #184).
 - **Section 2: four combinations.** `fix` has two values and `fault` has two, chosen each on its own, so a confirmation takes four combinations. The demonstration's are the two with the crash, `none` with `T4` and `both` with `T4`.
+
+**What ticket 5.6 added to a run's JSON** (Section 3, The routes): `GET /api/runs` and `GET /api/runs/{run_id}` also give the run's `proposal_id`, to its owner only like the rest, so that the page finds the payment of a confirmation whose answer was lost by that id alone and never by equal values.
 
 ## Alternatives Considered
 
