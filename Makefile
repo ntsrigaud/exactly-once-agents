@@ -206,7 +206,7 @@ lock:
 # plugin is missing, stops at the first `RUN --network=none`, many minutes later. So each image
 # target asks for the plugin first (NEED_BUILDX, below), as the gates do.
 image:
-	@$(call NEED_BUILDX,image: the image build needs,$(README_START))
+	@$(call NEED_BUILDX,image: the image build needs,$(README_START),3)
 	docker build -f docker/Dockerfile -t eoa-app:$(EOA_TAG) .
 
 image-check: image
@@ -565,14 +565,15 @@ GATE_BUILD = docker buildx build -f docker/Dockerfile --progress=plain --output 
 # So each gate first asks for the plugin, and without it fails here, naming what is missing
 # (#88; docs/testing.md gives the versions the gates were run with). Docker's own error stays
 # on stderr above the message.
-# NEED_BUILDX takes who needs it and where to read more; the image targets use it too, and so
-# `matrix` and `bench`, where 3 says that no stack was started and 1 is the harness's own.
+# NEED_BUILDX takes who needs it, where to read more and the status: 1 for a gate; 3 for an image
+# target, and so for `matrix` and `bench`, where 3 says that no stack was started and 1 is the
+# harness's own.
 NEED_BUILDX = docker buildx version > /dev/null || { \
 	echo "$(1) BuildKit with the buildx plugin, and \`docker buildx version\` failed: install or enable docker buildx ($(2))" >&2; \
-	exit 3; }
+	exit $(3); }
 THE_TIERS := docs/testing.md, The Tiers
 README_START := README.md, Start the Application
-GATE_BUILDKIT = $(call NEED_BUILDX,gate-$(1): the host gates need,$(THE_TIERS))
+GATE_BUILDKIT = $(call NEED_BUILDX,gate-$(1): the host gates need,$(THE_TIERS),1)
 
 gate-check:
 	@$(call GATE_BUILDKIT,check)
@@ -617,7 +618,7 @@ llm-pins:
 
 llm-image:
 	@python3 docker/llm/pins.py build-args > /dev/null
-	@$(call NEED_BUILDX,llm-image: the image build needs,$(README_START))
+	@$(call NEED_BUILDX,llm-image: the image build needs,$(README_START),3)
 	arguments="$$(python3 docker/llm/pins.py build-args)" && \
 	docker build $$arguments -f docker/llm/Dockerfile -t eoa-llm:$(EOA_TAG) docker/llm
 
