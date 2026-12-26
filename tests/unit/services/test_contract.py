@@ -7,8 +7,10 @@ Every later ticket builds on these names: W1 (ticket 2.2) on the tool names, the
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
+import httpx
 import pytest
 
 from eoa.services import contract
@@ -181,6 +183,165 @@ def test_a_run_config_refuses_an_unknown_field() -> None:
         RunConfig.from_json(
             {"run_id": "r-1", "durability": "async", "fault": "none", "colour": "red"}
         )
+
+
+# --- The run's input (ADR 0005, amended 2026-12-26; ticket 5.2, #166) -------------------------
+
+RECIPIENT = "ada.lovelace+receipt@example.org"
+SEVEN = ["run_id", "workload", "durability", "fault", "occurrence", "fix", "seed"]
+# Runs as the matrix names them, each with the body `AgentHostClient.run` sends for it and the
+# text the supervisor puts on the worker's command line and the harness writes to `config.json`.
+MATRIX_BODIES = [
+    (
+        {"run_id": "smoke-sync-T4-none-r0", "durability": "sync", "fault": "T4"},
+        b'{"run_id":"smoke-sync-T4-none-r0","workload":"w1","durability":"sync","fault":"T4",'
+        b'"occurrence":1,"fix":"none","seed":0}',
+        '{"run_id": "smoke-sync-T4-none-r0", "workload": "w1", "durability": "sync",'
+        ' "fault": "T4", "occurrence": 1, "fix": "none", "seed": 0}',
+    ),
+    (
+        {
+            "run_id": "m01-exit-T3-both-r7",
+            "durability": "exit",
+            "fault": "T3",
+            "occurrence": 2,
+            "fix": "both",
+            "seed": 7,
+        },
+        b'{"run_id":"m01-exit-T3-both-r7","workload":"w1","durability":"exit","fault":"T3",'
+        b'"occurrence":2,"fix":"both","seed":7}',
+        '{"run_id": "m01-exit-T3-both-r7", "workload": "w1", "durability": "exit",'
+        ' "fault": "T3", "occurrence": 2, "fix": "both", "seed": 7}',
+    ),
+]
+
+
+@pytest.mark.parametrize(("fields", "body", "text"), MATRIX_BODIES)
+def test_ac1_a_run_config_without_an_input_is_the_json_it_was_byte_for_byte(
+    fields: dict[str, object], body: bytes, text: str
+) -> None:
+    config = RunConfig.from_json(fields)
+    assert (config.amount_cents, config.recipient) == (None, None)
+    assert list(config.to_json()) == SEVEN
+    # The request body of the matrix, as the agent host's client makes it.
+    request = httpx.Request("POST", "http://agent-host:8003/runs", json=config.to_json())
+    assert request.content == body
+    assert json.dumps(config.to_json()) == text
+    assert RunConfig.from_json(json.loads(body)) == config
+
+
+def with_input(amount_cents: object, recipient: object) -> RunConfig:
+    return RunConfig.from_json(
+        {
+            "run_id": "app-1",
+            "durability": "sync",
+            "fault": "T4",
+            "fix": "both",
+            "amount_cents": amount_cents,
+            "recipient": recipient,
+        }
+    )
+
+
+def test_ac1_a_run_config_with_an_input_carries_it_after_the_seven_fields() -> None:
+    config = with_input(4321, RECIPIENT)
+    assert config == RunConfig(
+        run_id="app-1",
+        durability="sync",
+        fault="T4",
+        fix="both",
+        amount_cents=4321,
+        recipient=RECIPIENT,
+    )
+    data = config.to_json()
+    assert list(data) == [*SEVEN, "amount_cents", "recipient"]
+    assert list(data) == [*SEVEN, *contract.RUN_INPUT_FIELDS]
+    assert (data["amount_cents"], data["recipient"]) == (4321, RECIPIENT)
+    assert RunConfig.from_json(json.loads(json.dumps(data))) == config
+    # The input changes nothing the harness sets on the services for the run.
+    plain = RunConfig(run_id="app-1", durability="sync", fault="T4", fix="both")
+    assert config.service_variants() == plain.service_variants()
+    assert {name: data[name] for name in SEVEN} == plain.to_json()
+
+
+def test_ac1_the_bounds_of_the_input_are_those_of_adr_0005() -> None:
+    assert contract.AMOUNT_CENTS_MAX == 1000000
+    assert contract.RECIPIENT_MAX_CHARS == 254
+    assert contract.RECIPIENT_PATTERN == r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+    longest = "a" * (254 - len("@example.org")) + "@example.org"
+    assert len(longest) == 254
+    accepted = [(1, RECIPIENT), (1000000, RECIPIENT), (1250, longest), (1, "a@b.co")]
+    for amount, recipient in accepted:
+        config = with_input(amount, recipient)
+        assert (config.amount_cents, config.recipient) == (amount, recipient)
+    text = adr_0005()
+    for value in (*contract.RUN_INPUT_FIELDS, contract.RECIPIENT_PATTERN):
+        assert f"`{value}`" in text, value
+    assert "an integer from 1 to 1000000, never a boolean" in text
+    assert "at most 254 characters" in text
+
+
+@pytest.mark.parametrize(
+    ("amount_cents", "recipient"), [(1250, None), (None, RECIPIENT), (None, "nobody@nowhere")]
+)
+def test_ac1_a_run_config_with_exactly_one_field_of_the_input_is_refused(
+    amount_cents: object, recipient: object
+) -> None:
+    fields: dict[str, object] = {"run_id": "app-3", "durability": "sync", "fault": "none"}
+    if amount_cents is not None:
+        fields["amount_cents"] = amount_cents
+    if recipient is not None:
+        fields["recipient"] = recipient
+    with pytest.raises(ValueError, match="amount_cents and recipient") as refused:
+        RunConfig.from_json(fields)
+    assert str(recipient) not in str(refused.value)
+    # A JSON null is an absent field: the same refusal.
+    with pytest.raises(ValueError, match="amount_cents and recipient") as refused:
+        with_input(amount_cents, recipient)
+    assert str(recipient) not in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "distinct"),
+    [
+        ("amount_cents", True, False),
+        ("amount_cents", 0, False),
+        ("amount_cents", -7654, True),
+        ("amount_cents", 7654321, True),
+        ("amount_cents", 76.54, True),
+        ("amount_cents", "7654", True),
+        ("recipient", "", False),
+        ("recipient", 424242, True),
+        ("recipient", "not-an-address", True),
+        ("recipient", "nobody@nowhere", True),
+        ("recipient", "nobody@nowhere.x", True),
+        ("recipient", " padded@example.org", True),
+        ("recipient", "newline@example.org\n", True),
+        ("recipient", "one@example.org,two@example.org", True),
+        ("recipient", "Name <angle@example.org>", True),
+        ("recipient", "b" * (255 - len("@example.org")) + "@example.org", True),
+    ],
+)
+def test_ac1_a_refused_input_names_the_field_and_the_rule_and_never_the_value(
+    field: str, value: object, distinct: bool
+) -> None:
+    fields: dict[str, object] = {
+        "run_id": "app-4",
+        "durability": "sync",
+        "fault": "none",
+        "amount_cents": 1250,
+        "recipient": RECIPIENT,
+    }
+    fields[field] = value
+    with pytest.raises(ValueError, match=field) as refused:
+        RunConfig.from_json(fields)
+    message = str(refused.value)
+    # The agent host returns this message in its 422 (ADR 0012, Section 6).
+    assert RECIPIENT not in message
+    if distinct:
+        assert str(value).strip() not in message and repr(value) not in message
+    other = "recipient" if field == "amount_cents" else "amount_cents"
+    assert other not in message
 
 
 def test_t3_loses_the_reply_of_the_selected_charge_only() -> None:
