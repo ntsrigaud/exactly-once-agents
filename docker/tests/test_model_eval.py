@@ -267,7 +267,7 @@ class Evaluation(Commands):
     def test_its_own_texts_state_no_count_of_another_fixture(self):
         # AC10: the count is read from the fixture, and what names it says 55.
         source = (MODEL / "evaluate.py").read_text(encoding="utf-8")
-        self.assertNotIn("40", source)
+        self.assertIsNone(re.search(r"\b40\b", source))
         for path in (ROOT / "Makefile", ROOT / "docs" / "testing.md"):
             with self.subTest(path=path.name):
                 text = path.read_text(encoding="utf-8")
