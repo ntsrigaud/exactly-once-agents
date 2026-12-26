@@ -208,7 +208,7 @@ The web application (ADR 0012, ticket 5.5, #169) is `eoa-app` in its role `app`,
 
 ### The Recorded Run
 
-[docs/app/recorded-run.md](./app/recorded-run.md) holds one end-to-end run with the real model: the same payment with the crash, once with the fix off and once with it on. The maintainer makes it, after the evaluation of The Model Service has passed on the same commit, from the top of a checkout of that commit. A detached one is enough. Port 8000 of the loopback address must be free.
+[docs/app/recorded-run.md](./app/recorded-run.md) holds one end-to-end run with the real model: the same payment with the crash, once with the fix off and once with it on. It is made on the maintainer's machine, after the evaluation of The Model Service has passed on the same commit, from the top of a checkout of that commit. A detached one is enough. Port 8000 of the loopback address must be free.
 
 ```sh
 make app-up && python3 experiments/model/record_run.py
