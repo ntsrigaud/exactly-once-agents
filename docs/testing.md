@@ -119,87 +119,77 @@ Every result comes from the built image: the native tier proves the code without
 
 `eoa-llm` is the application's model service (ADR 0012, Section 9): llama.cpp's server with one file of weights, built from `docker/llm/`. It is not part of any tier above. The tests of the adapter (`tests/unit/model/`) and of the evaluation's commands (`docker/tests/test_model_eval.py`) use a stub of its HTTP interface; the image itself is built and tried by the maintainer, since it needs the network at build time and no agent and no CI job builds it.
 
-- **The pins** are in one file, `docker/llm/pins.env`. A value nobody has read yet is the placeholder `TO_BE_RECORDED`, and `make llm-image` then stops before any docker command, naming the pin and what gives its value; `make llm-pins` makes the same check for both architectures and builds nothing. The build downloads the weights from the pinned snapshot and fails unless their SHA-256 and their size are the pinned ones. Nothing is downloaded at run time.
-- **The licences.** The model's is the Qwen Research licence, non-commercial, as recalled by the Lead in ADR 0012; llama.cpp's licence is stated nowhere yet. Neither text was read for this section. The pins `MODEL_LICENSE` and `LLAMA_LICENSE` stay placeholders until the maintainer has read both (step 1), and the build writes them into the image's labels. This paragraph then takes the names as read, with what they require.
+- **The pins** are in one file, `docker/llm/pins.env`. Each is recorded there with its source (#168, the comment of 2026-12-26). The server's digest is a multi-architecture index, so it is the same for arm64 and x86_64. The weights' SHA-256 and size are the publisher's, about 2.1 GB: the build downloads the file from the pinned snapshot and fails unless both match. Nothing is downloaded at run time. Should a pin be changed to a value not known yet, it is written `TO_BE_RECORDED`, and `make llm-image` then stops before any docker command, naming the pin and what gives its value; `make llm-pins` makes the same check for both architectures and builds nothing.
+- **The server's licence** is the MIT License (`MIT`), "Copyright (c) 2023-2026 The ggml authors": the [`LICENSE` of llama.cpp](https://github.com/ggml-org/llama.cpp/blob/4d2408eae/LICENSE) at the pinned build's commit.
+- **The model's licence** is the "Qwen RESEARCH LICENSE AGREEMENT", release date September 19, 2024 (`LicenseRef-Qwen-Research`): the [`LICENSE` of the pinned snapshot](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/blob/7dabda4d13d513e3e842b20f0d435c732f172cbe/LICENSE). Its Section 2a grants use, copying, modification and distribution "FOR NON-COMMERCIAL PURPOSES ONLY", and its Section 1i defines non-commercial as "for research or evaluation purposes only": whoever builds or runs `eoa-llm` is bound by that. Its Section 3 allows redistribution only when the recipient gets a copy of the agreement, modified files say that they were modified, and a "Notice" text file carries: "Qwen is licensed under the Qwen RESEARCH LICENSE AGREEMENT, Copyright (c) Alibaba Cloud. All Rights Reserved."
+- **The weights are not redistributed.** The `eoa-llm` image holds them, so it is never pushed to a registry nor exported, and no weights go into the course's submission bundle: whoever receives the bundle builds the image from its pins, and the build downloads the weights from their publisher. The image's labels name both licences. The fallback model of ADR 0012, Qwen2.5-1.5B-Instruct, is `apache-2.0` by its model card.
+- **The server's flags and its health route** were read in llama.cpp's source at the pinned build's commit: every flag of the Dockerfile's `CMD` exists there, and the health route is `GET /health`. `--cache-ram 0` disables the prompt cache in RAM. One limit remains: `--cache-prompt` stays enabled by default, so a slot may keep its last prompt, with the recipient's address in it, in the server's memory after its answer, and reuse it. What the memory holds ends with the container, and nothing earlier is claimed.
 - **The evaluation**, `make llm-eval`, sends the 40 requests of the spike once each, with the adapter's own request and the twelve rules of ADR 0012, and writes a table whose name carries the model, the architecture and the time. Its script ends with 0 when no request gave a wrong proposal and every unclear one was refused, with 1 when one did not, and with 2 when it could not be made or a request got no reply of the model, which is no evidence of a refusal; `make` itself ends with 2 for either and prints the script's status. It is no gate.
 - **The retention check**, `make llm-retention`, sends a request that holds a random marker and reports which of the server's routes show the marker afterwards. It is an observation: what the server keeps in its memory cannot be read this way, and is not claimed.
 
 ### The maintainer's steps
 
-In this order, on a machine with Docker and a network, from the top of a clean checkout. The commands name the pins; where a step says "as recalled", nobody has checked the fact yet, and the step is the check.
+On a machine with Docker and a network, from the top of a clean checkout of the commit to try; a detached one is enough. Paste the blocks one after the other, in this order, into one shell (zsh or bash): nothing in them is to be edited. Port 8080 of the loopback address must be free. Every `docker run` takes the image step 1 built from this commit, and pulls none.
 
-1. **Read the licences.** The server's: `https://github.com/ggml-org/llama.cpp/blob/4d2408eae/LICENSE`. The model's: the licence file of `https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/tree/7dabda4d13d513e3e842b20f0d435c732f172cbe`. Note the SPDX identifier of each (`LLAMA_LICENSE`, `MODEL_LICENSE`; `LicenseRef-<name>` for a licence with none), whether this project's use is allowed, and whether the weights may be redistributed inside an image or a course-submission bundle. If the use is not allowed, stop: ADR 0012 then takes the fallback model by an amendment. Until redistribution is known to be allowed, `eoa-llm` is not pushed or exported and the weights go into no bundle.
+**Step 1: build** the model service, then `eoa-app`, whose Python asks the health route in step 2, and print the labels, which name the two licences and every pin. The first build downloads the weights, about 2.1 GB, and stops when their checksum or size is not the pinned one.
 
-2. **Get the server's digest for x86_64** (`LLAMA_DIGEST_AMD64`):
+```sh
+make llm-image && make image
+TAG="$(git rev-parse --short=12 HEAD)"
+docker image inspect --format '{{.Architecture}} {{json .Config.Labels}}' "eoa-llm:$TAG"
+```
 
-    ```sh
-    docker buildx imagetools inspect ghcr.io/ggml-org/llama.cpp@sha256:0bdbfe8a95b3dfb83830697b688eaf14dbd2ca890eab3eb88626d7d42e28d1e9
-    ```
+**Step 2: start it on an internal network**, as UID 10001 on a read-only root with no GPU, and ask its health route from another container of that network. The question is asked at most 60 times, 2 s apart, while the model loads: it prints `200` and the reply's body, or ends with the last error. The server's log follows, then the container and the network are removed.
 
-    When the output lists `linux/amd64` among its platforms, that digest is the multi-architecture index, and `LLAMA_DIGEST_AMD64` is the same value. When it lists no platform, the digest is arm64's alone: take the `linux/amd64` digest that `docker buildx imagetools inspect ghcr.io/ggml-org/llama.cpp:server-b13709` lists (the tag of that build, as recalled), or `ghcr.io/ggml-org/llama.cpp:server` without it. The table of step 8 shows the server's build: it must be `b13709-4d2408eae`.
+```sh
+TAG="$(git rev-parse --short=12 HEAD)"
+docker network create --internal eoa-llm-net
+docker run -d --pull never --name eoa-llm-internal --network eoa-llm-net --cpus 4 --read-only --tmpfs /tmp --cap-drop ALL "eoa-llm:$TAG" &&
+docker run --rm --pull never --network eoa-llm-net --entrypoint python "eoa-app:$TAG" -c '
+import sys, time, urllib.request
+last = None
+for attempt in range(60):
+    try:
+        reply = urllib.request.urlopen("http://eoa-llm-internal:8080/health", timeout=5)
+        print(reply.status, reply.read().decode())
+        sys.exit(0)
+    except OSError as error:
+        last = error
+        time.sleep(2)
+sys.exit(f"no healthy answer in 60 attempts: {last}")
+'
+docker logs eoa-llm-internal
+docker rm -f eoa-llm-internal
+docker network rm eoa-llm-net
+```
 
-3. **Get the weights' SHA-256 and size** (`MODEL_SHA256`, `MODEL_SIZE_BYTES`), outside the checkout:
+**Step 3: run the 40 requests**, with the server published on the loopback address for the evaluation only. `curl` waits for the model at most 180 s. The summary must say 0 wrong and 10/10 refused of the unclear requests, and `docker stats` gives the memory the Compose file's limit is set from (#169).
 
-    ```sh
-    curl -fL -o "$HOME/qwen2.5-3b-instruct-q4_k_m.gguf" https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/7dabda4d13d513e3e842b20f0d435c732f172cbe/qwen2.5-3b-instruct-q4_k_m.gguf
-    shasum -a 256 "$HOME/qwen2.5-3b-instruct-q4_k_m.gguf"
-    wc -c < "$HOME/qwen2.5-3b-instruct-q4_k_m.gguf"
-    curl -fsS https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/raw/7dabda4d13d513e3e842b20f0d435c732f172cbe/qwen2.5-3b-instruct-q4_k_m.gguf
-    ```
+```sh
+TAG="$(git rev-parse --short=12 HEAD)"
+docker run -d --pull never --name eoa-llm-check -p 127.0.0.1:8080:8080 --cpus 4 --read-only --tmpfs /tmp --cap-drop ALL "eoa-llm:$TAG" &&
+curl -fsS --max-time 5 --retry 60 --retry-delay 2 --retry-max-time 180 --retry-all-errors http://127.0.0.1:8080/health &&
+EOA_LLM_URL=http://127.0.0.1:8080 make llm-eval
+docker stats --no-stream eoa-llm-check
+```
 
-    The last command prints, as recalled, the repository's own pointer to the file, with its `oid sha256:` and its `size`: they must equal the two values computed from the download.
+**Step 4: run the retention check** on the same container, then search its log for the marker the check sent, and remove the container. The two numbers printed last are the lines of the log and those that hold the marker.
 
-4. **Fill the pins** in `docker/llm/pins.env`, commit that file, and check it:
+```sh
+REPORT="$(EOA_LLM_URL=http://127.0.0.1:8080 make llm-retention)"
+printf '%s\n' "$REPORT"
+MARKER="$(printf '%s\n' "$REPORT" | grep -o 'eoa[0-9a-f]\{16\}' | tail -n 1)"
+docker logs eoa-llm-check 2>&1 | wc -l
+[ -n "$MARKER" ] && docker logs eoa-llm-check 2>&1 | grep -c "$MARKER"
+docker rm -f eoa-llm-check
+```
 
-    ```sh
-    make llm-pins
-    ```
+**Step 5: print the two result files**, each under its name:
 
-5. **Look for the flags** of the Dockerfile's `CMD` in the pinned server's own help, before the build. On x86_64, put the digest of step 2 in place of the one below:
+```sh
+git rev-parse HEAD
+git status --short experiments/model/results/
+tail -n +1 experiments/model/results/*.md
+```
 
-    ```sh
-    docker run --rm ghcr.io/ggml-org/llama.cpp@sha256:0bdbfe8a95b3dfb83830697b688eaf14dbd2ca890eab3eb88626d7d42e28d1e9 --help
-    ```
-
-    `--model`, `--host`, `--port`, `--jinja`, `-c`, `-t`, `--no-slots` and `--cache-ram` must all be there; the first three and the last two are as recalled. Note any other flag about slots, a prompt cache or the log. A flag that is missing, or one worth adding, is a change of the Dockerfile and of its test before step 6.
-
-6. **Build**, with `eoa-app` for the next step, and read the labels:
-
-    ```sh
-    make llm-image
-    make image
-    TAG="$(git rev-parse --short=12 HEAD)"
-    docker image inspect --format '{{json .Config.Labels}}' "eoa-llm:$TAG"
-    ```
-
-7. **Start it on an internal network**, as UID 10001 on a read-only root with no GPU, and ask its health route from another container of that network (`/health`, as recalled). Repeat the third command until the model is loaded:
-
-    ```sh
-    docker network create --internal eoa-llm-net
-    docker run -d --name eoa-llm-internal --network eoa-llm-net --cpus 4 --read-only --tmpfs /tmp --cap-drop ALL "eoa-llm:$TAG"
-    docker run --rm --network eoa-llm-net --entrypoint python "eoa-app:$TAG" -c 'import urllib.request as u; r = u.urlopen("http://eoa-llm-internal:8080/health"); print(r.status, r.read())'
-    docker logs eoa-llm-internal
-    docker rm -f eoa-llm-internal
-    docker network rm eoa-llm-net
-    ```
-
-8. **Run the 40 requests**, with the server published on the loopback address for the evaluation only:
-
-    ```sh
-    docker run -d --name eoa-llm-check -p 127.0.0.1:8080:8080 --cpus 4 --read-only --tmpfs /tmp --cap-drop ALL "eoa-llm:$TAG"
-    curl -fsS --retry 60 --retry-delay 2 --retry-all-errors http://127.0.0.1:8080/health
-    EOA_LLM_URL=http://127.0.0.1:8080 make llm-eval
-    docker stats --no-stream eoa-llm-check
-    ```
-
-    The table must show 0 wrong proposals and 10 refusals of 10, and `docker stats` gives the memory the Compose file's limit is set from (#169).
-
-9. **Run the retention check** on the same container, search its log for the marker the check prints (`grep -c` prints 0 when no line holds it), then remove the container:
-
-    ```sh
-    EOA_LLM_URL=http://127.0.0.1:8080 make llm-retention
-    docker logs eoa-llm-check 2>&1 | grep -c <marker>
-    docker rm -f eoa-llm-check
-    ```
-
-10. **Record the results**: commit the two files of `experiments/model/results/`, one per commit, and put the first table, the memory, the answer of the health route, the count of log lines that hold the marker and what the licences say on the pull request. A run on the other architecture adds its own table; its name says which.
+**Recording them.** Paste the output of the five steps on the pull request, in a code fence. The two files are the evaluation's table, `qwen2.5-3b-instruct-q4_k_m-`, the architecture and the UTC time, and the retention report, the same name after `retention-`, both `.md` in `experiments/model/results/`. They are committed to the pull request's branch under those names, unchanged, one per commit: by an agent from the pasted output, or by the maintainer with `git add` of each file. A run on the other architecture adds its own two files; their names say which.
