@@ -181,7 +181,8 @@ def problems(values: dict[str, str]) -> list[str]:
             found.append(f"{fix}_events: no crash at {FAULT}")
         if events[-1]["event"] != "run_complete":
             found.append(f"{fix}_events: the last event is {events[-1]['event']}")
-        services = [entry["service"] for entry in _lines(values[f"{fix}_ledger"])]
+        # An empty ledger is recorded as `{}`, a line that names no service.
+        services = [entry.get("service") for entry in _lines(values[f"{fix}_ledger"])]
         counted = (services.count("payments"), services.count("email"))
         if counted != (charges, 1):
             found.append(
