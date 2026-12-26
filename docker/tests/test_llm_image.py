@@ -1,0 +1,460 @@
+"""The model service's image, `docker/llm/` (ticket 5.4, #168, AC1; ADR 0012, Section 9).
+
+No CI job and no agent can build `eoa-llm`: it needs the network, about 1.9 GB of weights and
+the server's image. So these tests check what is true without a build: the pins file and its
+checker, the Dockerfile's text, the build's checksum step, run by a shell with a stand-in for
+the download, and the Makefile's targets against a stub `docker`. That the image builds,
+starts and answers is the maintainer's to show (docs/testing.md, The Model Service).
+"""
+
+import contextlib
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+LLM = ROOT / "docker" / "llm"
+DOCKERFILE = LLM / "Dockerfile"
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+TARGETS = ("llm-pins", "llm-image", "llm-eval", "llm-retention")
+
+_spec = importlib.util.spec_from_file_location("eoa_llm_pins", LLM / "pins.py")
+pins = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(pins)
+
+RECORDED = pins.read(pins.PINS)
+LEFT = pins.placeholders(RECORDED)
+
+# Values of the right form for every pin, none of them a real one.
+COMPLETE = {
+    **RECORDED,
+    "LLAMA_DIGEST_AMD64": "sha256:" + "a" * 64,
+    "LLAMA_LICENSE": "LicenseRef-server",
+    "MODEL_SHA256": "b" * 64,
+    "MODEL_SIZE_BYTES": "5",
+    "MODEL_LICENSE": "LicenseRef-model",
+}
+
+
+def pins_text(values):
+    return "".join(f"{name}={value}\n" for name, value in values.items())
+
+
+def instructions(text):
+    """The Dockerfile's instructions, one string each, continuation lines joined."""
+    joined = re.sub(r"\\\n", " ", text)
+    lines = [line.strip() for line in joined.splitlines()]
+    return [line for line in lines if line and not line.startswith("#")]
+
+
+def section(text, heading):
+    parts = text.split(f"## {heading}\n")
+    assert len(parts) == 2, f"no one section '## {heading}'"
+    return parts[1].split("\n## ")[0]
+
+
+class ThePinsFile(unittest.TestCase):
+    def test_it_holds_every_pin_once_and_no_other(self):
+        self.assertEqual(set(RECORDED), set(pins.RULES))
+
+    def test_the_recorded_pins_are_the_ones_adr_0012_gives(self):
+        (path,) = (ROOT / "docs" / "adr").glob("0012-*.md")
+        adr = path.read_text(encoding="utf-8")
+        for name in (
+            "LLAMA_REPOSITORY",
+            "LLAMA_BUILD",
+            "LLAMA_DIGEST_ARM64",
+            "MODEL_REPOSITORY",
+            "MODEL_REVISION",
+            "MODEL_FILE",
+        ):
+            with self.subTest(pin=name):
+                self.assertIn(RECORDED[name], adr)
+
+    def test_no_pin_is_malformed(self):
+        filled = {name: COMPLETE[name] if name in LEFT else RECORDED[name] for name in RECORDED}
+        self.assertEqual(pins.problems(filled, None), [])
+
+    @unittest.skipIf(
+        LEFT,
+        "docker/llm/pins.env still holds a placeholder for "
+        + ", ".join(LEFT)
+        + ": no agent can read these values; the maintainer records them (docs/testing.md,"
+        " The Model Service), and eoa-llm cannot be built before that",
+    )
+    def test_no_placeholder_remains(self):
+        self.assertEqual(LEFT, [])
+
+
+class ThePinsChecker(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.file = Path(tmp.name) / "pins.env"
+
+    def run_main(self, command, values, *options):
+        """(status, stdout, stderr) of pins.py on a file with these values."""
+        self.file.write_text(pins_text(values), encoding="utf-8")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            status = pins.main([command, "--file", str(self.file), *options])
+        return status, out.getvalue(), err.getvalue()
+
+    def test_a_placeholder_is_refused_by_its_name_with_what_gives_its_value(self):
+        expected = {
+            "LLAMA_DIGEST_AMD64": "docker buildx imagetools inspect ghcr.io/ggml-org/llama.cpp",
+            "LLAMA_LICENSE": "https://github.com/ggml-org/llama.cpp/blob/4d2408eae/LICENSE",
+            "MODEL_SHA256": "shasum -a 256 qwen2.5-3b-instruct-q4_k_m.gguf",
+            "MODEL_SIZE_BYTES": "wc -c < qwen2.5-3b-instruct-q4_k_m.gguf",
+            "MODEL_LICENSE": "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/",
+        }
+        for name, how in expected.items():
+            with self.subTest(pin=name):
+                values = {**COMPLETE, name: pins.PLACEHOLDER}
+                status, out, err = self.run_main("build-args", values, "--arch", "x86_64")
+                self.assertEqual((status, out), (1, ""))
+                self.assertIn(f"pins: {name} is not recorded", err)
+                self.assertIn(how, err)
+                self.assertIn("pins: 1 to fix before eoa-llm can be built", err)
+
+    def test_a_missing_and_a_malformed_value_are_refused(self):
+        bad = {
+            "LLAMA_DIGEST_ARM64": ("", "sha256:abc", "latest", "a" * 64),
+            "MODEL_SHA256": ("", "b" * 63, "B" * 64, "sha256:" + "b" * 64),
+            "MODEL_SIZE_BYTES": ("0", "1.9GB", "-1"),
+            "MODEL_REVISION": ("main", "7dabda4"),
+            "MODEL_LICENSE": ("$(id)", "a;b"),
+        }
+        for name, values in bad.items():
+            for value in values:
+                with self.subTest(pin=name, value=value):
+                    status, out, err = self.run_main(
+                        "build-args", {**COMPLETE, name: value}, "--arch", "arm64"
+                    )
+                    self.assertEqual((status, out), (1, ""))
+                    self.assertIn(name, err)
+
+    def test_each_architecture_builds_from_its_own_digest(self):
+        for machines, digest in (
+            (("aarch64", "arm64"), COMPLETE["LLAMA_DIGEST_ARM64"]),
+            (("x86_64", "amd64"), COMPLETE["LLAMA_DIGEST_AMD64"]),
+        ):
+            for machine in machines:
+                with self.subTest(machine=machine):
+                    status, out, err = self.run_main("build-args", COMPLETE, "--arch", machine)
+                    self.assertEqual(status, 0, err)
+                    image = f"--build-arg=LLAMA_IMAGE=ghcr.io/ggml-org/llama.cpp@{digest}"
+                    self.assertIn(image, out.splitlines())
+
+    def test_a_build_needs_only_its_own_architectures_digest_and_all_needs_both(self):
+        values = {**COMPLETE, "LLAMA_DIGEST_AMD64": pins.PLACEHOLDER}
+        self.assertEqual(self.run_main("check", values, "--arch", "arm64")[0], 0)
+        self.assertEqual(self.run_main("check", values, "--arch", "x86_64")[0], 1)
+        self.assertEqual(self.run_main("check", values, "--all")[0], 1)
+        self.assertEqual(self.run_main("check", COMPLETE, "--all")[0], 0)
+
+    def test_an_architecture_with_no_pin_is_refused(self):
+        status, out, err = self.run_main("build-args", COMPLETE, "--arch", "riscv64")
+        self.assertEqual((status, out), (1, ""))
+        self.assertIn("riscv64", err)
+
+    def test_a_line_of_another_form_a_name_given_twice_and_an_unknown_pin_are_refused(self):
+        for line in ("MODEL_FILE = x.gguf", "MODEL_FILE=again.gguf", "export A=1"):
+            with self.subTest(line=line):
+                self.file.write_text(pins_text(COMPLETE) + line + "\n", encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    pins.read(self.file)
+        status, _, err = self.run_main("check", {**COMPLETE, "MODEL_URL": "x"}, "--all")
+        self.assertEqual(status, 1)
+        self.assertIn("MODEL_URL", err)
+
+
+class TheDockerfile(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.instructions = instructions(DOCKERFILE.read_text(encoding="utf-8"))
+        froms = [i for i, line in enumerate(cls.instructions) if line.startswith("FROM ")]
+        cls.head = cls.instructions[: froms[0]]
+        cls.weights = cls.instructions[froms[0] : froms[1]]
+        cls.final = cls.instructions[froms[1] :]
+        cls.stages = [cls.instructions[i] for i in froms]
+
+    def test_it_is_built_from_the_pinned_server_and_the_projects_python_alone(self):
+        self.assertEqual(
+            self.stages, ["FROM ${FETCH_IMAGE} AS weights", "FROM ${LLAMA_IMAGE} AS llm"]
+        )
+        app = (ROOT / "docker" / "Dockerfile").read_text(encoding="utf-8")
+        python = re.search(r"^ARG PYTHON_IMAGE=(\S+@sha256:[0-9a-f]{64})$", app, re.M).group(1)
+        # The server's image has no default: without the pins there is nothing to build from.
+        self.assertEqual(self.head, [f"ARG FETCH_IMAGE={python}", "ARG LLAMA_IMAGE"])
+
+    def test_its_arguments_are_the_ones_the_pins_give(self):
+        declared = {line.split()[1] for line in self.weights + self.final if line[:4] == "ARG "}
+        given = {arg.split("=")[1] for arg in pins.build_args(COMPLETE, "arm64")}
+        self.assertEqual(declared, given)
+
+    def test_the_weights_are_downloaded_in_their_stage_only(self):
+        # The service is on an internal network: whatever it needs is in the image.
+        self.assertFalse([line for line in self.instructions if line.startswith("ADD ")])
+        steps = [line for line in self.weights if line.startswith("RUN ")]
+        self.assertEqual(len(steps), 1)
+        self.assertFalse([line for line in self.final if line.startswith("RUN ")])
+        copies = [line for line in self.final if line.startswith("COPY ")]
+        # Without --chown: root owns the file, and the service cannot write it.
+        self.assertEqual(copies, ["COPY --from=weights /weights/ /models/"])
+
+    def test_the_server_is_given_the_file_and_no_way_to_fetch_one(self):
+        (line,) = [line for line in self.final if line.startswith("CMD ")]
+        command = json.loads(line.removeprefix("CMD "))
+        self.assertEqual(command[:2], ["--model", f"/models/{RECORDED['MODEL_FILE']}"])
+        for flag in ("-hf", "-hfr", "--hf-repo", "-hff", "--hf-file", "-mu", "--model-url"):
+            self.assertNotIn(flag, command)
+
+    def test_the_server_is_started_as_the_adr_says(self):
+        (line,) = [line for line in self.final if line.startswith("CMD ")]
+        text = " ".join(json.loads(line.removeprefix("CMD ")))
+        # As the spike ran it, and the port of ADR 0012, Section 1.
+        self.assertIn(" --jinja -c 4096 -t 4", text)
+        self.assertIn(" --host 0.0.0.0 --port 8080", text)
+        # What ADR 0012, Section 5, asks to turn off, by the flags as recalled.
+        self.assertIn(" --no-slots", text)
+        self.assertIn(" --cache-ram 0", text)
+        # No GPU.
+        self.assertNotRegex(text, r"(^| )(-ngl|--gpu-layers|--n-gpu-layers)( |$)")
+
+    def test_it_runs_as_the_stacks_user(self):
+        users = [line for line in self.final if line.startswith("USER ")]
+        self.assertEqual(users, ["USER 10001:10001"])
+
+    def test_the_labels_name_both_licences_and_every_pin(self):
+        (label,) = [line for line in self.final if line.startswith("LABEL ")]
+        for wanted in (
+            'org.opencontainers.image.licenses="${LLAMA_LICENSE} AND ${MODEL_LICENSE}"',
+            'eoa.llm.server.licence="${LLAMA_LICENSE}"',
+            'eoa.llm.model.licence="${MODEL_LICENSE}"',
+            'eoa.llm.server.image="${LLAMA_IMAGE}"',
+            'eoa.llm.server.build="${LLAMA_BUILD}"',
+            'eoa.llm.model.repository="${MODEL_REPOSITORY}"',
+            'eoa.llm.model.revision="${MODEL_REVISION}"',
+            'eoa.llm.model.file="${MODEL_FILE}"',
+            'eoa.llm.model.sha256="${MODEL_SHA256}"',
+            'eoa.llm.model.size-bytes="${MODEL_SIZE_BYTES}"',
+        ):
+            with self.subTest(label=wanted):
+                self.assertIn(wanted, label)
+
+
+@unittest.skipUnless(
+    sys.platform == "linux" and shutil.which("sha256sum"),
+    "the step runs in a Linux stage, with coreutils' sha256sum and stat",
+)
+class TheChecksumStep(unittest.TestCase):
+    """The weights stage's own RUN step, run by a shell with a stand-in for its download."""
+
+    DATA = b"tiny\n"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        (self.dir / "bin").mkdir()
+        (self.dir / "work").mkdir()
+        (self.dir / "served").write_bytes(self.DATA)
+        # `python -c <code> <url> <file>`: writes what the server would have sent.
+        stub = self.dir / "bin" / "python"
+        stub.write_text(
+            f'#!/bin/sh\nprintf "%s\\n" "$3" > "{self.dir}/url"\ncp "{self.dir}/served" "$4"\n',
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+
+    def run_step(self, **changed):
+        lines = instructions(DOCKERFILE.read_text(encoding="utf-8"))
+        (step,) = [line for line in lines if line.startswith("RUN ")]
+        values = {
+            **COMPLETE,
+            "MODEL_SHA256": hashlib.sha256(self.DATA).hexdigest(),
+            "MODEL_SIZE_BYTES": str(len(self.DATA)),
+            **changed,
+        }
+        names = ("MODEL_REPOSITORY", "MODEL_REVISION", "MODEL_FILE")
+        names += ("MODEL_SHA256", "MODEL_SIZE_BYTES")
+        return subprocess.run(
+            ["sh", "-c", step.removeprefix("RUN ")],
+            cwd=self.dir / "work",
+            env={
+                "PATH": f"{self.dir / 'bin'}{os.pathsep}{os.environ['PATH']}",
+                **{name: values[name] for name in names},
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_the_pinned_file_passes_and_comes_from_the_pinned_snapshot(self):
+        result = self.run_step()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            (self.dir / "url").read_text(encoding="utf-8").strip(),
+            "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/"
+            "7dabda4d13d513e3e842b20f0d435c732f172cbe/qwen2.5-3b-instruct-q4_k_m.gguf",
+        )
+
+    def test_another_file_fails_the_build(self):
+        (self.dir / "served").write_bytes(b"tinz\n")
+        result = self.run_step()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("FAILED", result.stdout)
+
+    def test_another_size_fails_the_build(self):
+        result = self.run_step(MODEL_SIZE_BYTES="6")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is 5 bytes, not the pinned 6", result.stderr)
+
+    def test_a_placeholder_or_no_checksum_fails_before_the_download(self):
+        for value in (pins.PLACEHOLDER, ""):
+            with self.subTest(value=value):
+                result = self.run_step(MODEL_SHA256=value)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("make llm-image", result.stderr)
+                self.assertFalse((self.dir / "url").exists())
+
+
+class TheMakeTargets(unittest.TestCase):
+    """`make llm-image` and `make llm-pins` in a copy of the tree, against a stub `docker`."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "tree"
+        (self.root / "docker").mkdir(parents=True)
+        shutil.copy(ROOT / "Makefile", self.root / "Makefile")
+        shutil.copytree(LLM, self.root / "docker" / "llm")
+        self.log = Path(tmp.name) / "docker.log"
+        bin_dir = Path(tmp.name) / "bin"
+        bin_dir.mkdir()
+        docker = bin_dir / "docker"
+        docker.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$STUB_LOG"\n', encoding="utf-8")
+        docker.chmod(0o755)
+        kept = {key: value for key, value in os.environ.items() if not key.startswith("EOA_")}
+        self.env = {
+            **kept,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "STUB_LOG": str(self.log),
+            "EOA_GIT_SHA": COMMIT,
+        }
+
+    def make(self, target, values):
+        path = self.root / "docker" / "llm" / "pins.env"
+        path.write_text(pins_text(values), encoding="utf-8")
+        result = subprocess.run(
+            ["make", "--no-print-directory", "-C", str(self.root), target],
+            capture_output=True,
+            text=True,
+            env=self.env,
+            check=False,
+        )
+        calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+        return result, calls
+
+    def test_a_placeholder_stops_the_build_before_any_docker_command(self):
+        result, calls = self.make("llm-image", {**COMPLETE, "MODEL_SHA256": pins.PLACEHOLDER})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("pins: MODEL_SHA256 is not recorded", result.stderr)
+        self.assertIn("shasum -a 256", result.stderr)
+        self.assertEqual(calls, [])
+
+    def test_with_every_pin_it_builds_eoa_llm_from_docker_llm_alone(self):
+        result, calls = self.make("llm-image", COMPLETE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(calls), 1, calls)
+        machine = os.uname().machine
+        words = calls[0].split()
+        self.assertEqual(words[0], "build")
+        self.assertEqual(
+            [word for word in words if word.startswith("--build-arg=")],
+            pins.build_args(COMPLETE, machine),
+        )
+        self.assertTrue(
+            calls[0].endswith(f"-f docker/llm/Dockerfile -t eoa-llm:{COMMIT} docker/llm"), calls
+        )
+
+    def test_llm_pins_checks_the_pins_of_both_architectures_and_builds_nothing(self):
+        result, calls = self.make("llm-pins", COMPLETE)
+        self.assertEqual((result.returncode, calls), (0, []), result.stderr)
+        for name in ("LLAMA_DIGEST_AMD64", "LLAMA_DIGEST_ARM64"):
+            with self.subTest(pin=name):
+                result, calls = self.make("llm-pins", {**COMPLETE, name: pins.PLACEHOLDER})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(name, result.stderr)
+                self.assertEqual(calls, [])
+
+    def recipe(self, target):
+        return subprocess.run(
+            ["make", "--no-print-directory", "-n", "-C", str(ROOT), target],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+    def test_the_evaluation_and_the_retention_check_run_their_commands(self):
+        self.assertEqual(self.recipe("llm-eval"), "python3 experiments/model/evaluate.py")
+        self.assertEqual(self.recipe("llm-retention"), "python3 experiments/model/retention.py")
+
+    def test_help_names_the_targets(self):
+        text = subprocess.run(
+            ["make", "--no-print-directory", "-C", str(ROOT), "help"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        for target in TARGETS:
+            self.assertRegex(text, rf"(?m)^  {target} ")
+
+    def test_no_gate_and_no_ci_job_needs_the_image_or_the_weights(self):
+        # AC6. The evaluation is no gate either (AC5).
+        texts = [path.read_text(encoding="utf-8") for path in (ROOT / ".github").rglob("*.yml")]
+        texts.append((ROOT / ".agents" / "config.json").read_text(encoding="utf-8"))
+        self.assertGreater(len(texts), 1)
+        for text in texts:
+            for word in (*TARGETS, "docker/llm", "eoa-llm"):
+                self.assertNotIn(word, text)
+
+
+class TheGuide(unittest.TestCase):
+    """docs/testing.md, The Model Service: the maintainer's steps name what exists."""
+
+    @classmethod
+    def setUpClass(cls):
+        guide = (ROOT / "docs" / "testing.md").read_text(encoding="utf-8")
+        cls.text = section(guide, "The Model Service")
+
+    def test_it_names_each_target_and_each_pin_to_record(self):
+        for target in TARGETS:
+            self.assertIn(f"make {target}", self.text)
+        for name in ("LLAMA_DIGEST_AMD64", "LLAMA_LICENSE", "MODEL_SHA256", "MODEL_SIZE_BYTES"):
+            self.assertIn(f"`{name}`", self.text)
+        self.assertIn("`MODEL_LICENSE`", self.text)
+
+    def test_it_names_the_licences_and_what_is_still_to_be_read(self):
+        # AC1: the licences are named in docs/. Their texts were read by nobody yet.
+        for wanted in ("Qwen Research", "llama.cpp's licence", "as recalled"):
+            self.assertIn(wanted, self.text)
+
+    def test_the_pins_its_commands_repeat_are_the_pins_files(self):
+        for name in ("LLAMA_DIGEST_ARM64", "MODEL_REVISION", "MODEL_FILE", "MODEL_REPOSITORY"):
+            with self.subTest(pin=name):
+                self.assertIn(RECORDED[name], self.text)
+
+
+if __name__ == "__main__":
+    unittest.main()
