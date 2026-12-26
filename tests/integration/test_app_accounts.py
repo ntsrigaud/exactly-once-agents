@@ -563,6 +563,11 @@ def test_ac4_no_route_shows_a_user_another_s_run(app: App) -> None:
     assert [entry["tool"] for entry in mine["ledger"]] == ["payments.charge", "email.send"]
     listed = app.request("GET", "/api/runs", user=alice).json()["runs"]
     assert [run["run_id"] for run in listed] == [run_id]
+    # Both name the run's proposal, by which the page finds a payment it had no answer for.
+    ((proposal_id,),) = query(
+        app.dsn, "SELECT proposal_id FROM app_runs WHERE run_id = %s", (run_id,)
+    )
+    assert mine["proposal_id"] == listed[0]["proposal_id"] == proposal_id
 
     other = app.request("GET", f"/api/runs/{run_id}", user=bob)
     never = app.request("GET", f"/api/runs/app-{'0' * 32}", user=bob)
