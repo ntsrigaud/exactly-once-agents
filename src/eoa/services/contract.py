@@ -48,6 +48,16 @@ DURABILITIES = ("exit", "async", "sync")
 FIXES = ("none", "client", "server", "both")
 WORKLOADS = ("w1",)
 
+# --- The run's input -------------------------------------------------------------------------
+
+# The two optional fields of a `RunConfig` (ADR 0005, amended 2026-12-26): both or neither. The
+# matrix gives no run an input; the application of ADR 0012 gives every run one.
+RUN_INPUT_FIELDS = ("amount_cents", "recipient")
+AMOUNT_CENTS_MAX = 1000000
+RECIPIENT_MAX_CHARS = 254
+# One email address, matched in full. `eoa.model.validate` states the same pattern and bound.
+RECIPIENT_PATTERN = r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+
 # --- Run directory ---------------------------------------------------------------------------
 
 RUNS_ROOT = "experiments/runs"
@@ -93,6 +103,40 @@ def _count(name: str, value: object, minimum: int) -> None:
         raise ValueError(f"{name} {value!r} must be an integer of at least {minimum}")
 
 
+_RECIPIENT = re.compile(RECIPIENT_PATTERN)
+
+
+def _run_input(amount_cents: object, recipient: object) -> None:
+    """Refuse a run input that is not both fields or neither, or a value outside its rule.
+
+    A message names the field and the rule and never the value: the agent host returns it in
+    its 422, and a recipient's address is personal information (ADR 0012, Section 6).
+    """
+    if amount_cents is None and recipient is None:
+        return
+    if amount_cents is None or recipient is None:
+        raise ValueError(
+            "RunConfig takes amount_cents and recipient together, or neither: one was given"
+        )
+    if (
+        isinstance(amount_cents, bool)
+        or not isinstance(amount_cents, int)
+        or not 1 <= amount_cents <= AMOUNT_CENTS_MAX
+    ):
+        raise ValueError(
+            f"amount_cents must be an integer from 1 to {AMOUNT_CENTS_MAX}, never a boolean"
+        )
+    if (
+        not isinstance(recipient, str)
+        or len(recipient) > RECIPIENT_MAX_CHARS
+        or not _RECIPIENT.fullmatch(recipient)
+    ):
+        raise ValueError(
+            f"recipient must be a string of at most {RECIPIENT_MAX_CHARS} characters that is"
+            " one email address"
+        )
+
+
 def _known(cls: type, data: Mapping[str, Any]) -> None:
     names = {f.name for f in fields(cls)}
     extra = sorted(set(data) - names)
@@ -132,7 +176,12 @@ class Variants:
 
 @dataclass(frozen=True)
 class RunConfig:
-    """The run request the harness sends to the agent host: one run of one cell."""
+    """The run request the harness sends to the agent host: one run of one cell.
+
+    `amount_cents` and `recipient` are the run's input (ADR 0005, amended 2026-12-26): both or
+    neither, `None` when absent. A run of the matrix has none, and its JSON is then the seven
+    names it always was; the application's runs have one, which `to_json` adds after them.
+    """
 
     run_id: str
     durability: Literal["exit", "async", "sync"]
@@ -141,6 +190,8 @@ class RunConfig:
     occurrence: int = 1
     fix: Literal["none", "client", "server", "both"] = "none"
     seed: int = 0
+    amount_cents: int | None = None
+    recipient: str | None = None
 
     def __post_init__(self) -> None:
         check_run_id(self.run_id)
@@ -150,13 +201,21 @@ class RunConfig:
         _one_of("fix", self.fix, FIXES)
         _count("occurrence", self.occurrence, 1)
         _count("seed", self.seed, 0)
+        _run_input(self.amount_cents, self.recipient)
 
-    def to_json(self) -> dict[str, Any]:
+    def without_input(self) -> dict[str, Any]:
+        """The seven fields a run always had, as JSON: what `run_start` carries."""
         data = asdict(self)
         return {
             name: data[name]
             for name in ("run_id", "workload", "durability", "fault", "occurrence", "fix", "seed")
         }
+
+    def to_json(self) -> dict[str, Any]:
+        data = self.without_input()
+        if self.amount_cents is not None and self.recipient is not None:
+            data.update(amount_cents=self.amount_cents, recipient=self.recipient)
+        return data
 
     @classmethod
     def from_json(cls, data: Mapping[str, Any]) -> Self:
