@@ -2,22 +2,25 @@
 
 No CI job and no agent can build `eoa-llm`: it needs the network, about 2.1 GB of weights and
 the server's image. So these tests check what is true without a build: the pins file and its
-checker, the Dockerfile's text, the build's checksum step, run by a shell with a stand-in for
-the download, and the Makefile's targets against a stub `docker`. That the image builds,
+checker, the Dockerfile's text, the build's download step, run by a shell against a server of
+the test, and the Makefile's targets against a stub `docker`. That the image builds,
 starts and answers is the maintainer's to show (docs/testing.md, The Model Service).
 """
 
 import contextlib
 import hashlib
+import http.server
 import importlib.util
 import io
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -214,6 +217,11 @@ class TheDockerfile(unittest.TestCase):
         self.assertFalse([line for line in self.instructions if line.startswith("ADD ")])
         steps = [line for line in self.weights if line.startswith("RUN ")]
         self.assertEqual(len(steps), 1)
+        # The step's script is copied beside the directory that is handed on, not into it.
+        self.assertEqual(
+            [line for line in self.weights if line.startswith("COPY ")],
+            [f"COPY fetch.py {FETCH_PLACE}"],
+        )
         self.assertFalse([line for line in self.final if line.startswith("RUN ")])
         copies = [line for line in self.final if line.startswith("COPY ")]
         # Without --chown: root owns the file, and the service cannot write it.
@@ -260,14 +268,89 @@ class TheDockerfile(unittest.TestCase):
                 self.assertIn(wanted, label)
 
 
+# Where the weights' stage puts docker/llm/fetch.py: outside the directory it hands on.
+FETCH_PLACE = "/fetch.py"
+
+
+def fetch_constant(name):
+    return runpy.run_path(str(LLM / "fetch.py"))[name]
+
+
+class Publisher:
+    """An HTTP server with one file. `answers` says what the next requests get, one entry each;
+    without an entry, a request gets what it asks for, whole. `asked` keeps their path and Range.
+
+    The keys of an entry: `send`, close the connection after that many bytes; `stall`, then send
+    nothing more and keep it open; `pause` and `pieces`, send in that many pieces with a pause
+    before each; `whole`, ignore the Range; `start`, answer with the part from there; `other`,
+    send other bytes; `status`, an error."""
+
+    def __init__(self, data):
+        self.data = data
+        self.answers = []
+        self.asked = []
+        self.stopped = threading.Event()
+        publisher = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                publisher.answer(self)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.thread = threading.Thread(target=self.server.serve_forever)
+        self.thread.start()
+
+    def stop(self):
+        self.stopped.set()
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join()
+
+    def answer(self, request):
+        asked = request.headers.get("Range")
+        self.asked.append((request.path, asked))
+        how = self.answers.pop(0) if self.answers else {}
+        if "status" in how:
+            request.send_error(how["status"])
+            return
+        start = 0
+        if asked is not None and not how.get("whole"):
+            start = how.get("start", int(re.fullmatch(r"bytes=(\d+)-", asked).group(1)))
+            request.send_response(206)
+            end = f"{len(self.data) - 1}/{len(self.data)}"
+            request.send_header("Content-Range", f"bytes {start}-{end}")
+        else:
+            request.send_response(200)
+        part = self.data[start:]
+        if how.get("other"):
+            part = bytes(len(part))
+        request.send_header("Content-Length", str(len(part)))
+        request.end_headers()
+        part = part[: how.get("send", len(part))]
+        size = -(-len(part) // how.get("pieces", 1))
+        for at in range(0, len(part), size):
+            self.stopped.wait(how.get("pause", 0))
+            request.wfile.write(part[at : at + size])
+            request.wfile.flush()
+        if how.get("stall"):
+            self.stopped.wait()
+
+
 @unittest.skipUnless(
     sys.platform == "linux" and shutil.which("sha256sum"),
     "the step runs in a Linux stage, with coreutils' sha256sum and stat",
 )
-class TheChecksumStep(unittest.TestCase):
-    """The weights stage's own RUN step, run by a shell with a stand-in for its download."""
+class TheDownloadStep(unittest.TestCase):
+    """The weights stage's own RUN step, run by a shell, with docker/llm/fetch.py, against a
+    server of this test that stands in for the publisher's. The stand-in `python` changes the
+    host of the URL and shortens the wait and the timeout, and nothing else."""
 
-    DATA = b"tiny\n"
+    DATA = bytes(range(256)) * 1024
+    SHORT_TIMEOUT = 1
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -275,13 +358,24 @@ class TheChecksumStep(unittest.TestCase):
         self.dir = Path(tmp.name)
         (self.dir / "bin").mkdir()
         (self.dir / "work").mkdir()
-        (self.dir / "served").write_bytes(self.DATA)
-        # `python -c <code> <url> <file>`: writes what the server would have sent.
-        stub = self.dir / "bin" / "python"
-        stub.write_text(
-            f'#!/bin/sh\nprintf "%s\\n" "$3" > "{self.dir}/url"\ncp "{self.dir}/served" "$4"\n',
+        self.file = self.dir / "work" / COMPLETE["MODEL_FILE"]
+        self.server = Publisher(self.DATA)
+        self.addCleanup(self.server.stop)
+        run = self.dir / "run.py"
+        run.write_text(
+            "import sys\n"
+            f"sys.path.insert(0, {str(LLM)!r})\n"
+            "sys.dont_write_bytecode = True\n"
+            "import fetch\n"
+            f"assert sys.argv[1] == {FETCH_PLACE!r}, sys.argv\n"
+            f"fetch.WAIT_SECONDS, fetch.TIMEOUT_SECONDS = 0, {self.SHORT_TIMEOUT}\n"
+            f"url = sys.argv[2].replace('https://huggingface.co', {self.server.url!r})\n"
+            "assert url != sys.argv[2], url\n"
+            "sys.exit(fetch.main([url, *sys.argv[3:]]))\n",
             encoding="utf-8",
         )
+        stub = self.dir / "bin" / "python"
+        stub.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{run}" "$@"\n', encoding="utf-8")
         stub.chmod(0o755)
 
     def run_step(self, **changed):
@@ -305,27 +399,113 @@ class TheChecksumStep(unittest.TestCase):
             capture_output=True,
             text=True,
             check=False,
+            timeout=60,
         )
 
-    def test_the_pinned_file_passes_and_comes_from_the_pinned_snapshot(self):
-        result = self.run_step()
+    def accepted(self, result):
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.file.read_bytes(), self.DATA)
+        # The file alone goes on to the image: the final stage copies the directory.
+        self.assertEqual(os.listdir(self.dir / "work"), [self.file.name])
+
+    def test_the_pinned_file_passes_and_comes_from_the_pinned_snapshot(self):
+        self.accepted(self.run_step())
         self.assertEqual(
-            (self.dir / "url").read_text(encoding="utf-8").strip(),
-            "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/"
-            "7dabda4d13d513e3e842b20f0d435c732f172cbe/qwen2.5-3b-instruct-q4_k_m.gguf",
+            self.server.asked,
+            [
+                (
+                    "/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/"
+                    "7dabda4d13d513e3e842b20f0d435c732f172cbe/qwen2.5-3b-instruct-q4_k_m.gguf",
+                    None,
+                )
+            ],
         )
 
     def test_another_file_fails_the_build(self):
-        (self.dir / "served").write_bytes(b"tinz\n")
+        self.server.data = self.DATA[:-1] + b"z"
         result = self.run_step()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("FAILED", result.stdout)
+        # The checksum is no failed download: nothing is asked for again.
+        self.assertEqual(len(self.server.asked), 1)
 
     def test_another_size_fails_the_build(self):
         result = self.run_step(MODEL_SIZE_BYTES="6")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("is 5 bytes, not the pinned 6", result.stderr)
+        self.assertIn(f"is {len(self.DATA)} bytes, not the pinned 6", result.stderr)
+
+    # --- a download that fails (ticket 5b.2, #188, AC5) -------------------------------------------
+
+    def ranges(self):
+        return [asked for _, asked in self.server.asked]
+
+    def test_a_connection_closed_in_the_middle_is_resumed_where_it_stopped(self):
+        self.server.answers = [{"send": 100_000}, {"send": 50_000}]
+        result = self.run_step()
+        self.accepted(result)
+        self.assertEqual(self.ranges(), [None, "bytes=100000-", "bytes=150000-"])
+        self.assertIn(f"try 1 of {fetch_constant('TRIES')} failed", result.stderr)
+
+    def test_a_connection_that_stalls_is_given_up_and_resumed(self):
+        self.server.answers = [{"send": 65_536, "stall": True}]
+        self.accepted(self.run_step())
+        self.assertEqual(self.ranges(), [None, "bytes=65536-"])
+
+    def test_a_slow_connection_is_not_given_up(self):
+        # Longer than the timeout in all, and never silent for as long.
+        self.server.answers = [{"pause": self.SHORT_TIMEOUT / 4, "pieces": 8}]
+        self.accepted(self.run_step())
+        self.assertEqual(self.ranges(), [None])
+
+    def test_a_server_that_ignores_the_range_gives_the_whole_file_and_never_a_joined_one(self):
+        self.server.answers = [{"send": 100_000}, {"whole": True}]
+        self.accepted(self.run_step())
+        self.assertEqual(self.ranges(), [None, "bytes=100000-"])
+
+    def test_another_part_than_the_one_asked_for_is_not_joined(self):
+        self.server.answers = [{"send": 100_000}, {"start": 90_000}]
+        self.accepted(self.run_step())
+        self.assertEqual(self.ranges(), [None, "bytes=100000-", None])
+
+    def test_an_error_of_the_server_is_tried_again(self):
+        # 404 too: a registry that knew nothing of a pinned image for a moment is why #188 is.
+        self.server.answers = [{"status": 503}, {"status": 404}]
+        self.accepted(self.run_step())
+        self.assertEqual(self.ranges(), [None] * 3)
+
+    def test_a_range_the_server_cannot_satisfy_starts_the_file_again(self):
+        self.server.answers = [{"send": 100_000}, {"status": 416}]
+        self.accepted(self.run_step())
+        self.assertEqual(self.ranges(), [None, "bytes=100000-", None])
+
+    def test_a_resumed_file_with_another_checksum_is_refused(self):
+        self.server.answers = [{"send": 100_000}, {"other": True}]
+        result = self.run_step()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("FAILED", result.stdout)
+
+    def test_a_download_that_always_fails_ends_after_the_stated_tries_and_says_what_to_do(self):
+        tries = fetch_constant("TRIES")
+        self.server.answers = [{"status": 503}] * (tries + 5)
+        result = self.run_step()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.server.asked), tries)
+        last = result.stderr.splitlines()[-1]
+        for words in (
+            self.file.name,
+            f"{tries} tries",
+            "check the network and run the same command again",
+        ):
+            self.assertIn(words, last)
+        self.assertIn("503", result.stderr)
+        self.assertNotIn("FAILED", result.stdout)
+
+    def test_each_try_has_a_timeout_and_the_numbers_are_named_once(self):
+        text = (LLM / "fetch.py").read_text(encoding="utf-8")
+        for name in ("TRIES", "WAIT_SECONDS", "TIMEOUT_SECONDS"):
+            with self.subTest(name):
+                self.assertGreater(fetch_constant(name), 0)
+                self.assertEqual(len(re.findall(rf"^{name} = ", text, re.M)), 1)
 
     def test_a_placeholder_or_no_checksum_fails_before_the_download(self):
         for value in (pins.PLACEHOLDER, ""):
@@ -333,7 +513,7 @@ class TheChecksumStep(unittest.TestCase):
                 result = self.run_step(MODEL_SHA256=value)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("make llm-image", result.stderr)
-                self.assertFalse((self.dir / "url").exists())
+                self.assertEqual(self.server.asked, [])
 
 
 class TheMakeTargets(unittest.TestCase):
