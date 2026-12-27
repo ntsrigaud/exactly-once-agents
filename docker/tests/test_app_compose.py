@@ -154,22 +154,28 @@ class AppStack(unittest.TestCase):
                 check = service["healthcheck"]
                 self.assertEqual(check["interval"], "30s")
                 self.assertLessEqual(seconds(check["start_interval"]), 5)
-                # Docker uses `start_interval` during the start period alone.
-                self.assertGreaterEqual(seconds(check["start_period"]), 120)
                 self.assertLess(seconds(check["timeout"]), 30)
 
-    def test_the_start_of_web_covers_the_warm_up_and_leaves_time_for_the_others(self) -> None:
+    def test_every_service_has_the_start_period_of_a_model_loaded_from_a_hard_disk(self) -> None:
+        # The model was loaded 258 s after its container's start on the i7-7500U, and Postgres,
+        # from the same disk, took 53.6 s (#190). Docker uses `start_interval` during the start
+        # period alone, so a longer one costs a fast start nothing.
+        for name, service in self.services.items():
+            with self.subTest(service=name):
+                self.assertEqual(service["healthcheck"]["start_period"], "600s")
+
+    def test_the_wait_of_app_up_covers_a_slow_model_and_then_the_warm_up(self) -> None:
         live = (ROOT / "src" / "eoa" / "model" / "live.py").read_text(encoding="utf-8")
         (bound,) = re.findall(r"^WARM_UP_TIMEOUT_S = ([\d.]+)$", live, re.M)
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
         (wait,) = re.findall(r"\$\(APP_FILE\) up --detach --wait --wait-timeout (\d+)", makefile)
         check = self.services["web"]["healthcheck"]
-        start = seconds(check["start_period"])
-        # The process starts, the warm-up ends, and a check sees it: all in the start period.
-        self.assertGreaterEqual(start, float(bound) + 20 + seconds(check["start_interval"]))
-        # What is left of `make app-up`'s wait is for the services before `web`. The slowest of
-        # them took 23.7 s on the i5-6300U (#190).
-        self.assertGreaterEqual(int(wait) - start, 4 * 23.7)
+        # `web` starts once `llm` is healthy: its process starts from the same slow disk (60 s,
+        # above the 53.6 s of Postgres), the warm-up takes all of its bound, and a check sees it.
+        web = 60 + float(bound) + seconds(check["start_interval"]) + seconds(check["timeout"])
+        self.assertGreaterEqual(seconds(check["start_period"]), web)
+        model = seconds(self.services["llm"]["healthcheck"]["start_period"])
+        self.assertGreaterEqual(int(wait), model + web)
 
     # --- the hardening ---------------------------------------------------------------------------
 
