@@ -15,6 +15,7 @@ Where each test goes, the command that runs it, and the rules each tier sets. Th
 | Benchmark, Compose launcher | the benchmark of the fix's per-call overhead (`python -m eoa.harness.bench`, the entrypoint's `bench` role) in the runner of a stack of its own, `eoa-bench-<IT_ID>` (The Benchmark, below); its four files land in `experiments/bench/<prefix>/`, and the stack is removed whatever the outcome | `make bench` (`RUN_PREFIX=<prefix>`, default the UTC time, used once) | none (ADR 0011) |
 | Benchmark, all-in-one launcher | `entrypoint.sh allinone bench`: the whole stack's processes in one container, as for `it`, then the same benchmark | none: the local form is the Compose row above | the bench workflow, on the label `bench` or a dispatch (The Benchmark, below); in eoa CI, the integration tier runs the `bench` role with small counts (`tests/integration/test_bench.py`) |
 | Model evaluation, no gate | the 55 requests of `experiments/model/requests.json` against the real model of a running `eoa-llm` (The Model Service, below); its table lands in `experiments/model/results/` | `make llm-eval` (`EOA_LLM_URL=<url>`) | none: the unit tier and `make docker-test` use a stub of the model's HTTP interface, so no CI job needs the weights or the image |
+| Assistant evaluation, no gate | the 40 typed texts of `experiments/model/orders.json` against the same model service (Measuring the Ordering Assistant, below); its table lands in `experiments/model/results/` | `make llm-eval-orders` (`EOA_LLM_URL=<url>`) | none, for the same reason: `tests/unit/model/test_order.py`, `tests/unit/model/test_live_order.py` and `docker/tests/test_order_eval.py` use a stub |
 
 `make check` and `make unit` build the image from the working tree and run the same `check` and `unit` roles inside `eoa-app` (`docker run --rm --read-only --network none`), so no host needs uv, ruff, mypy or pytest. The native CI jobs run those roles on the runner instead, in the environment `uv sync --frozen` builds from `uv.lock`.
 
@@ -126,6 +127,41 @@ Every result comes from the built image: the native tier proves the code without
 - **The server's flags and its health route** were read in llama.cpp's source at the pinned build's commit: every flag of the Dockerfile's `CMD` exists there, and the health route is `GET /health`. `--cache-ram 0` disables the prompt cache in RAM. One limit remains: `--cache-prompt` stays enabled by default, so a slot may keep its last prompt, with the recipient's address in it, in the server's memory after its answer, and reuse it. What the memory holds ends with the container, and nothing earlier is claimed.
 - **The evaluation**, `make llm-eval`, sends the 55 requests of `experiments/model/requests.json` once each, with the adapter's own request and the twelve rules of ADR 0012 (Section 9, as amended in Section 10), and writes a table. The first 40 are the spike's: 30 clear ones and 10 that must be refused. The other 15 must be refused too: their amounts are not written plainly (`-$5`, `5 euros`, `12,50`). The tables recorded before ticket 5.6 hold the first 40 alone. The table's file is new for each run: its name carries the model, the architecture and the time. Its script ends with 0 when no request gave a wrong proposal and every unclear one was refused, with 1 when one did not, and with 2 when it could not be made or a request got no reply of the model, which is no evidence of a refusal; `make` itself ends with 2 for either and prints the script's status. It is no gate.
 - **The retention check**, `make llm-retention`, sends a request that holds a random marker and reports which of the server's routes show the marker afterwards. It is an observation: what the server keeps in its memory cannot be read this way, and is not claimed.
+
+### Measuring the Ordering Assistant
+
+The shop's assistant turns a typed order into basket lines (`src/eoa/model/order.py`, #203). `make llm-eval-orders` sends each of the 40 texts of `experiments/model/orders.json` once, 30 clear orders and 10 that are no order, with the application's own request, rules and marks. The texts were written before the prompt and are not changed to suit the model, and no example in the prompt is one of them.
+
+- **The bar**: at least 24 of the 30 orders exactly right, at most 1 wrong basket without a mark, and at least 9 of the 10 other texts refused. A basket filled for one of the 10 is a wrong basket too. A mark asks the customer to check a line, so a wrong basket without one is the number that matters most: the table and the output show each in full.
+- **The output**: a new table for each run, `orders-`, the model, the architecture and the UTC time, in `experiments/model/results/`. The script ends with 0 when the bar is met, with 1 when it is not, and with 2 when it could not be made or a text got no reply of the model, which is no evidence. `make` itself ends with 2 for either and prints the script's status. It is no gate.
+
+The maintainer runs it on a machine with Docker, `python3`, `curl` and a network, from the top of a clean checkout of the commit to measure; a detached one is enough. Port 8080 of the loopback address must be free. Paste the three blocks one after the other into one shell (zsh or bash): nothing in them is to be edited. They use the image, the container's name and the port of the maintainer's steps below, so the two are not run at the same time.
+
+**First, build** the model service. With the weights already in Docker's build cache nothing is downloaded.
+
+```sh
+make llm-image
+```
+
+**Then measure**, with the server published on the loopback address for the evaluation only. `curl` waits for the model at most 180 s. The container is removed at the end, whatever came out.
+
+```sh
+TAG="$(git rev-parse --short=12 HEAD)"
+docker run -d --pull never --name eoa-llm-check -p 127.0.0.1:8080:8080 --cpus 4 --read-only --tmpfs /tmp --cap-drop ALL "eoa-llm:$TAG" &&
+curl -fsS --max-time 5 --retry 60 --retry-delay 2 --retry-max-time 180 --retry-all-errors http://127.0.0.1:8080/health &&
+EOA_LLM_URL=http://127.0.0.1:8080 make llm-eval-orders
+docker rm -f eoa-llm-check
+```
+
+**Last, print** the commit and the table.
+
+```sh
+git rev-parse HEAD
+git status --short experiments/model/results/
+tail -n +1 experiments/model/results/orders-*.md
+```
+
+**Recording it.** Paste the output of the three blocks on the pull request. The table is committed to its branch under its own name, unchanged, whether the bar is met or not: by an agent from the pasted output, or by the maintainer with `git add` of the file.
 
 ### The maintainer's steps
 
