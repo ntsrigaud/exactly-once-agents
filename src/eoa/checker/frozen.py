@@ -26,6 +26,7 @@ import hashlib
 import sys
 import traceback
 from collections.abc import Mapping, Sequence
+from functools import partial
 from pathlib import Path
 
 from eoa.checker.aggregate import (
@@ -217,14 +218,22 @@ def check_benchmark(results: Path, name: str) -> tuple[str, list[str]]:
 
 
 def verify(results: Path) -> int:
-    """Print what was computed again and each difference; the number of differences."""
-    checks = [check_digests(results)]
-    checks += [check_class(results, name) for name in CLASSES]
-    checks.append(check_classes(results))
-    checks += [check_benchmark(results, name) for name in CLASSES]
-    for title, lines in checks:
-        print("\n".join((title, *lines)))
-    found = sum(len(lines) for _, lines in checks)
+    """Print what was computed again and each difference; the number of differences.
+
+    Each check is printed before the next one starts, so a file that cannot be read ends the
+    command after what could be said, such as the digest line that names it.
+    """
+    checks = (
+        partial(check_digests, results),
+        *(partial(check_class, results, name) for name in CLASSES),
+        partial(check_classes, results),
+        *(partial(check_benchmark, results, name) for name in CLASSES),
+    )
+    found = 0
+    for check in checks:
+        title, lines = check()
+        print("\n".join((title, *lines)), flush=True)
+        found += len(lines)
     if found:
         print(f"verify: {found} difference{'s' if found > 1 else ''}, named above")
     else:
