@@ -20,20 +20,17 @@ RUN set -eux; \
 FROM tools AS pdf
 COPY tools/pandoc/ /report/tools/pandoc/
 COPY experiments/figures/*.svg /report/experiments/figures/
-COPY docs/report/report.md docs/report/references.bib /report/docs/report/
+COPY docs/report/report.md docs/report/references.bib docs/report/check_log.sh /report/docs/report/
 # The report names its figures from its own directory, as a reader of the Markdown file does.
 WORKDIR /report/docs/report
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 # The TeX files Tectonic downloads stay in the build cache, so a second build takes seconds.
-# "Overfull \vbox" is content that ran off the foot of a page and is lost: it fails the build.
+# check_log.sh fails the build when content left the text area of a page, too high or too wide.
 ENV TECTONIC_CACHE_DIR=/var/cache/tectonic
 RUN --mount=type=cache,target=/var/cache/tectonic \
     pandoc --defaults ../../tools/pandoc/report.yaml --output /report/report.pdf report.md 2>&1 \
       | tee /report/build.log; \
-    if grep -F 'Overfull \vbox' /report/build.log; then \
-      echo 'error: content runs off a page (above)' >&2; \
-      exit 1; \
-    fi
+    bash check_log.sh /report/build.log
 
 FROM scratch
 COPY --from=pdf /report/report.pdf /report.pdf
