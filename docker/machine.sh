@@ -1,7 +1,7 @@
 #!/bin/sh
 # Ask whether this machine can run the application, before `make app-up` pulls or builds (#189).
 #
-#   sh docker/machine.sh <Compose project> <port> <IT_ID>
+#   sh docker/machine.sh <Compose project> <port> <IT_ID> <password's directory> <password's file>
 #
 # It stops at the first thing that is missing, with one message: what was found, what is needed
 # and what to do. Docker's own errors are shown as they are, above it. Little memory is a warning
@@ -23,6 +23,8 @@ NEEDS_ENGINE=25
 project="$1"
 port="$2"
 id="$3"
+secrets="$4"
+password="$5"
 newline='
 '
 
@@ -34,6 +36,14 @@ say() {
 command_with() {
   printf 'make app-up EOA_APP_PORT=%s' "$1"
   [ "${id}" = local ] || printf ' IT_ID=%s' "${id}"
+}
+
+# The command that removes what a start with sudo made. sudo does not pass on what the shell
+# exports, so the command names each value that is not the Makefile's default.
+removal() {
+  printf 'sudo make app-down'
+  [ "${id}" = local ] || printf ' IT_ID=%s' "${id}"
+  [ "${secrets}" = .eoa-app ] || printf ' APP_SECRETS="%s"' "${secrets}"
 }
 
 unanswered() {
@@ -73,6 +83,34 @@ cpus="${has%% *}"
 memory="${has##* }"
 if is_number "${cpus}" && [ "${cpus}" -lt "${NEEDS_CPUS}" ]; then
   say "Docker has too few CPUs: ${cpus} found, ${NEEDS_CPUS} needed. In Docker Desktop, give it more (Settings, Resources); otherwise use a machine that has them"
+  exit 3
+fi
+
+# The password of Postgres is written after the builds, into a directory that only its owner can
+# open (#198): one that `sudo make app-up` made stops every start without sudo. So what the start
+# will do there is asked now: write .gitignore, and read the password's file unless it is empty.
+# Root may do all of it. app-down keeps the directory while it holds something else, and says so;
+# where the password's file alone is in the way, that does not matter.
+refused=""
+hint=" If app-down says that it keeps the directory, do first what it says."
+if [ -d "${secrets}" ]; then
+  if [ ! -w "${secrets}" ] || [ ! -x "${secrets}" ]; then
+    refused="open ${secrets} and write to it"
+  elif [ -e "${secrets}/.gitignore" ] && [ ! -w "${secrets}/.gitignore" ]; then
+    refused="write to ${secrets}/.gitignore"
+  elif [ -s "${password}" ] && [ ! -r "${password}" ]; then
+    refused="read ${password}"
+    hint=""
+  fi
+elif [ -e "${secrets}" ] || [ -L "${secrets}" ]; then
+  say "${secrets} is no directory, and the password of the application's Postgres is kept in a directory of that name. Move it away, or name another directory with APP_SECRETS=<directory>. Then run the same command again: nothing was built"
+  exit 3
+elif [ -d "${secrets%/*}/" ] && [ ! -w "${secrets%/*}/" ]; then
+  say "this user cannot make ${secrets}, the directory for the password of the application's Postgres: the directory above it cannot be written to. Name another directory with APP_SECRETS=<directory>. Then run the same command again: nothing was built"
+  exit 3
+fi
+if [ -n "${refused}" ]; then
+  say "this user cannot ${refused}: it belongs to the password of the application's Postgres, and an earlier start with sudo most likely made it. Remove it with \`$(removal)\`, which also removes the application of that start if it is still there, with its accounts and payments.${hint} Then run the same command again: nothing was built"
   exit 3
 fi
 

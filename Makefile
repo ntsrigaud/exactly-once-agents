@@ -656,6 +656,9 @@ llm-retention:
 APP_SECRETS ?= .eoa-app
 EOA_APP_PORT ?= 8000
 APP_ENV = $(APP_SECRETS)/$(IT_PROJECT).env
+# For a command that a message prints, inside double quotes: sudo does not pass on what the shell
+# exports, so a directory of the caller's own is named in it.
+APP_SECRETS_NAMED = $(if $(filter-out .eoa-app,$(APP_SECRETS)), APP_SECRETS=\"$(APP_SECRETS)\")
 APP_COMPOSE = docker compose -p $(IT_PROJECT)
 APP_FILE = -f deploy/compose.app.yaml
 app-up app-down: IT_PROJECT = eoa-app-$(IT_ID)
@@ -669,14 +672,15 @@ app-compose:
 	exit 1; }
 
 # Then what else a start needs and a build does not show, or only at its end (#189): both plugins,
-# a Docker that answers and is recent, enough CPUs and memory, and a free port. docker/machine.sh
+# a Docker that answers and is recent, enough CPUs and memory, a free port, and a directory for the
+# password that is not another user's, as `sudo make app-up` leaves one (#198). docker/machine.sh
 # asks, and says what is missing. app-machine names the project itself, since an image target
 # named before app-up runs it without app-up's variables; and the image targets wait for it when
 # app-up is asked for, which the order of app-up's prerequisites does not say to `make -j`.
 app-compose app-machine: IT_PROJECT = eoa-app-$(IT_ID)
 app-machine: app-compose
 	@$(call NEED_BUILDX,app-up: the image builds need,$(README_START),3)
-	@sh docker/machine.sh "$(IT_PROJECT)" "$(EOA_APP_PORT)" "$(IT_ID)"
+	@sh docker/machine.sh "$(IT_PROJECT)" "$(EOA_APP_PORT)" "$(IT_ID)" "$(APP_SECRETS)" "$(APP_ENV)"
 
 ifneq ($(filter app-up,$(MAKECMDGOALS)),)
 image llm-image: | app-machine
@@ -702,8 +706,41 @@ app-up: app-machine image llm-image
 	@echo "app: open http://127.0.0.1:$(EOA_APP_PORT) in a browser"
 	@echo "app: stop and remove it with: make app-down IT_ID=$(IT_ID)"
 
+# The password's directory goes with the last password (#198): one that a start with sudo made
+# would stop every later start without it. Only what a start makes is removed, the password's
+# file and the .gitignore of `*`, and the directory only when nothing else is in it: rmdir, never
+# rm -r. What keeps it is said, with what to do. Without the rights to remove the password, the
+# recipe fails, and says what was removed before and what was not. Once the directory is empty,
+# that it stays is no failure: it is a link, whose target is not this project's, or rmdir may not
+# remove it, for example from a parent of another user. A new.XXXXXX of a start that was cut short
+# is kept and named as any other file: the start of another IT_ID may be writing it now.
 app-down:
 	$(IT_DOWN)
-	@rm -f "$(APP_ENV)"
+	@dir="$(APP_SECRETS)"; \
+	if { [ -d "$$dir" ] && ! { [ -w "$$dir" ] && [ -x "$$dir" ]; }; } || \
+	! rm -f "$(APP_ENV)"; then \
+	echo "app-down: $(IT_PROJECT) is removed, with its accounts and its payments, but not its password: this user cannot open $$dir and write to it, and an earlier start with sudo most likely made it. Remove that too with: sudo make app-down IT_ID=$(IT_ID)$(APP_SECRETS_NAMED)" >&2; \
+	exit 1; fi
 	@echo "app-down: $(IT_PROJECT) is removed, with its accounts, its payments and its password"
+	@dir="$(APP_SECRETS)"; dir="$${dir%"$${dir##*[!/]}"}"; kept=""; other=""; \
+	[ -d "$$dir" ] || exit 0; \
+	if [ ! -r "$$dir" ]; then \
+	echo "app-down: $$dir is kept: this user cannot list what is in it. If the directory is to go too, make it readable and run the same command again"; exit 0; fi; \
+	for each in "$$dir"/* "$$dir"/.[!.]* "$$dir"/..?*; do \
+	[ -e "$$each" ] || [ -L "$$each" ] || continue; \
+	name="$${each##*/}"; \
+	case "$$name" in \
+	.gitignore) [ "$$(cat "$$each")" = "*" ] || other="$${other:+$$other, }$$each" ;; \
+	eoa-app-*.env) kept=yes; name="$${name%.env}"; \
+	echo "app-down: $$dir is kept: it still holds the password of $$name, which this removes with its application: $${SUDO_USER:+sudo }make app-down IT_ID=$${name#eoa-app-}$(APP_SECRETS_NAMED)" ;; \
+	*) other="$${other:+$$other, }$$each" ;; \
+	esac; \
+	done; \
+	if [ -n "$$other" ]; then kept=yes; \
+	echo "app-down: $$dir is kept: it still holds $$other, which app-down does not remove. If the directory is to go too, move that away and run the same command again"; fi; \
+	[ -z "$$kept" ] || exit 0; \
+	rm -f "$$dir/.gitignore" || exit 1; \
+	if [ -L "$$dir" ]; then why="it is a link"; else why="$$(rmdir "$$dir" 2>&1)" && exit 0; fi; \
+	left="$$(ls -A "$$dir/")" && [ -z "$$left" ] || { echo "$$why" >&2; exit 1; }; \
+	echo "app-down: $$dir is left, empty: $$why. If a start cannot use it, name another directory with APP_SECRETS=<directory>"
 # --- End of the application ------------------------------------------------------------------
