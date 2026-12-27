@@ -44,6 +44,8 @@ if args[0] == "info":
     print("28.1.1|8|16000000000|" + os.uname().machine + "|linux|/|[]")
 elif line == "compose version --short":
     print("2.35.1")
+elif line == "compose up --help":
+    print("      --wait-timeout int   Maximum duration in seconds")
 elif args[:2] == ["image", "inspect"]:
     print("sha256:" + "a" * 64, {"aarch64": "arm64", "x86_64": "amd64"}[os.uname().machine])
 elif args[0] == "compose" and args[5] == "up":
