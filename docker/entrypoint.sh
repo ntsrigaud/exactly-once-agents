@@ -1,13 +1,22 @@
 #!/usr/bin/env bash
 # Entrypoint of eoa-app (ADR 0009): the first argument picks the role.
 #
-#   postgres            the Postgres 17 server, as UID 10001, in a new cluster under $PGDATA
+#   postgres            the Postgres 17 server, as UID 10001, in a new cluster under $PGDATA.
+#                       With EOA_PG_PASSWORD set and not empty (the application's stack, ADR
+#                       0012, Section 7) the cluster asks every connection for that password
+#                       (scram-sha-256); without it, or with an empty one, it trusts them, as
+#                       the experiment's stacks do, which set none
 #   service <name> [health]
 #                       a tool service, payments or email: `python -m eoa.services.<name>`
 #                       serves it, `health` checks it (ticket 2.1, ADR 0005)
 #   agent-host [health | launch <command...>]
 #                       the agent host, `python -m eoa.runtime.agent_host` (ticket 2.3);
 #                       `health` checks it, `launch` runs a command beside it (allinone.sh)
+#   app                 the web application, `python -m eoa.app` (ticket 5.5, ADR 0012): the page
+#                       and its API, in the application's stack alone (`make app-up`,
+#                       deploy/compose.app.yaml). Needs EOA_PG_DSN, PGPASSWORD and the addresses
+#                       of its peers, and takes the Host values of EOA_APP_HOSTS; it refuses to
+#                       start without a password. The all-in-one launcher never starts it
 #   runner [cmd...]     with no command, wait (the Compose stack's runner, for `compose run`);
 #                       with one, run it
 #   allinone [role...]  the given role (default: hello) beside the processes it needs: none for
@@ -84,10 +93,25 @@ case "${role}" in
     : "${PGDATA:?PGDATA must name the cluster directory}"
     socket_dir="${EOA_PG_SOCKET_DIR:-/tmp}"
     if [ ! -s "${PGDATA}/PG_VERSION" ]; then
-      # trust on the stack's own subnet only: the network is internal and publishes no port.
-      initdb --pgdata="${PGDATA}" --username=postgres --auth-local=trust --auth-host=trust \
-        --encoding=UTF8 --locale=C.UTF-8 > /dev/null
-      printf '%s\n' 'host all all samenet trust' >> "${PGDATA}/pg_hba.conf"
+      if [ -n "${EOA_PG_PASSWORD:-}" ]; then
+        # The password reaches initdb through a file only this user can read (mktemp's mode),
+        # never an argument, and the file is removed before Postgres starts, or when the role
+        # fails here.
+        password_file="$(mktemp)"
+        trap 'rm -f "${password_file}"' EXIT
+        printf '%s\n' "${EOA_PG_PASSWORD}" > "${password_file}"
+        initdb --pgdata="${PGDATA}" --username=postgres --auth-local=scram-sha-256 \
+          --auth-host=scram-sha-256 --pwfile="${password_file}" \
+          --encoding=UTF8 --locale=C.UTF-8 > /dev/null
+        rm -f "${password_file}"
+        trap - EXIT
+        printf '%s\n' 'host all all samenet scram-sha-256' >> "${PGDATA}/pg_hba.conf"
+      else
+        # trust on the stack's own subnet only: the network is internal and publishes no port.
+        initdb --pgdata="${PGDATA}" --username=postgres --auth-local=trust --auth-host=trust \
+          --encoding=UTF8 --locale=C.UTF-8 > /dev/null
+        printf '%s\n' 'host all all samenet trust' >> "${PGDATA}/pg_hba.conf"
+      fi
     fi
     exec postgres -D "${PGDATA}" -c listen_addresses='*' -c unix_socket_directories="${socket_dir}" "$@"
     ;;
@@ -105,6 +129,9 @@ case "${role}" in
     ;;
   agent-host)
     exec python -m eoa.runtime.agent_host "$@"
+    ;;
+  app)
+    exec python -m eoa.app "$@"
     ;;
   runner)
     if [ "$#" -eq 0 ]; then
@@ -188,7 +215,7 @@ case "${role}" in
     exit "${status}"
     ;;
   *)
-    echo "entrypoint: unknown role '${role}' (postgres, service, agent-host, runner, allinone, hello, it, bench, matrix, versions, check, unit)" >&2
+    echo "entrypoint: unknown role '${role}' (postgres, service, agent-host, app, runner, allinone, hello, it, bench, matrix, versions, check, unit)" >&2
     exit 64
     ;;
 esac

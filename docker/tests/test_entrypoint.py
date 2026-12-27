@@ -627,6 +627,34 @@ class AgentHostRole(AppTree):
                 self.assertEqual(calls, [" ".join(["-m eoa.runtime.agent_host", *args])])
 
 
+class AppRole(AppTree):
+    """`app`: the web application of ticket 5.5 (#169), `python -m eoa.app`."""
+
+    def setUp(self):
+        super().setUp()
+        self.stub_python(STUB)
+
+    def test_app_serves_the_application(self):
+        result, calls = self.run_role("app")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["-m eoa.app"])
+
+    def test_app_returns_the_status_of_the_application(self):
+        # It refuses to start without a password, a host list or a peer's address.
+        self.stub_python("#!/bin/sh\nexit 1\n")
+        result, _ = self.run_role("app")
+        self.assertEqual(result.returncode, 1)
+
+    def test_the_header_and_the_unknown_role_s_list_name_it(self):
+        result, _ = self.run_role("no-such-role")
+        self.assertRegex(result.stderr, r"\(.*\bapp\b.*\)")
+        header = ENTRYPOINT.read_text(encoding="utf-8").split("set -euo pipefail")[0]
+        role = header.split("#   app ")[1].split("#   runner ")[0]
+        for wanted in ("python -m eoa.app", "PGPASSWORD", "EOA_APP_HOSTS", "make app-up"):
+            with self.subTest(wanted=wanted):
+                self.assertIn(wanted, role)
+
+
 class RunnerRole(AppTree):
     """`runner <command>`: the Compose runner runs the command it is given, as itself."""
 

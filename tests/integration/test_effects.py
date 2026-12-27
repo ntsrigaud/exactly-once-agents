@@ -17,6 +17,11 @@ then reads what is durable: the ledgers, the intent table, and the thread's chec
   from a stand-in for the payments service) resumes at `charge` with the same key, and ends.
 - AC13: the supervisor's `worker_start` and `restart` events carry the `resume` the restarted
   worker then reports: `invoke_none` for that thread, `resubmit` for an empty one under `async`.
+- The run's input (ticket 5.2, #166; ADR 0005, amended 2026-12-26): a run whose `RunConfig`
+  carries `amount_cents` and `recipient` charges that amount and emails that recipient under
+  each fix value; after a crash at T4 under each durability every attempt sends the same
+  arguments and none is refused; and neither the run's events nor its workers' logs hold the
+  input.
 
 `make it` runs this module in the Compose stack's runner, `allinone it` beside the services and
 the agent host. It skips unless `langgraph` and `psycopg` are installed and `EOA_PG_DSN` names
@@ -25,6 +30,7 @@ the Postgres database the services and the checkpointer use.
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import json
 import os
@@ -52,8 +58,10 @@ if HAVE_DEPS:
     from eoa.effects.key import logical_step_key
     from eoa.runtime import supervisor
     from eoa.services import contract, email, payments
+    from eoa.services.client import ServiceClient
     from eoa.services.contract import IDEMPOTENCY_HEADER, RunConfig
     from eoa.services.ledger import Effect, args_hash
+    from eoa.workloads import w1
 
 DSN_ENV = "EOA_PG_DSN"
 SRC = Path(__file__).resolve().parents[2] / "src"
@@ -480,6 +488,123 @@ def test_ac13_for_an_empty_thread_under_async_the_events_and_the_worker_say_resu
     assert (last["attempt"], last["resume"], last["done"]) == (1, "resubmit", True), last
     charges, sends = ledgers(dsn, config.run_id)
     assert (len(charges), len(sends)) == (1, 1)
+
+
+# --- the run's input (ticket 5.2, #166; ADR 0005, amended 2026-12-26) -------------------------
+
+INPUT_AMOUNT = 4321
+INPUT_RECIPIENT = "ada.lovelace+receipt@example.org"
+# What a call refused for its arguments leaves in a worker's output: the decorator's error, the
+# service's 422 `key_reused`, and the client's error for that status.
+REFUSALS = ("IntentMismatch", "key_reused", "HTTPStatusError")
+
+
+def input_config(fix: str, durability: str, fault: str) -> RunConfig:
+    """A run with an input, as the application of ADR 0012 sends it."""
+    config = new_config(fix, durability, fault)
+    return dataclasses.replace(config, amount_cents=INPUT_AMOUNT, recipient=INPUT_RECIPIENT)
+
+
+def set_variants(config: RunConfig) -> None:
+    """Set each service's variants for the run, as the harness and the application do."""
+    for name, wanted in config.service_variants().items():
+        with ServiceClient(contract.service_url(name, os.environ)) as service:
+            assert service.set_variants(config.run_id, wanted) == wanted
+
+
+def script_hashes(amount_cents: int, recipient: str) -> tuple[str, str]:
+    """The `args_hash` of the charge and of the email the scripted model decides for them."""
+    charge, notify = w1.script(amount_cents, recipient)[("plan", w1.PLAN_STEP)]
+    return args_hash(dict(charge.args)), args_hash(dict(notify.args))
+
+
+def holds_no_input(*texts: str) -> None:
+    for text in texts:
+        assert INPUT_RECIPIENT not in text
+        assert "amount_cents" not in text and "recipient" not in text
+
+
+@pytest.mark.parametrize("fix", ["none", "client", "server", "both"])
+def test_ac2_a_run_with_an_input_charges_its_amount_and_emails_its_recipient(
+    dsn: str, fix: str
+) -> None:
+    config = input_config(fix, "sync", "none")
+    set_variants(config)
+    done = run_worker(config, 0)
+    assert done.returncode == 0, done.stderr
+    assert last_json(done.stdout)["done"] is True
+    (charge,), (send,) = ledgers(dsn, config.run_id)
+    assert (charge.args_hash, send.args_hash) == script_hashes(INPUT_AMOUNT, INPUT_RECIPIENT)
+    holds_no_input(done.stdout, done.stderr)
+    # A run without an input is given the two constants of the worker, as before.
+    plain = new_config(fix)
+    assert (plain.amount_cents, plain.recipient) == (None, None)
+    set_variants(plain)
+    assert run_worker(plain, 0).returncode == 0
+    (charge,), (send,) = ledgers(dsn, plain.run_id)
+    assert (charge.args_hash, send.args_hash) == script_hashes(1250, "customer@example.test")
+    assert charge.args_hash == args_hash(CHARGE_ARGS)
+
+
+@pytest.mark.parametrize("fix", ["none", "client", "server", "both"])
+@pytest.mark.parametrize("durability", ["exit", "async", "sync"])
+def test_ac3_with_an_input_every_attempt_at_t4_sends_the_same_arguments_and_none_is_refused(
+    dsn: str, durability: str, fix: str
+) -> None:
+    config = input_config(fix, durability, "T4")
+    # With `server` and `both` the services deduplicate by key, and would answer a key met
+    # again with other arguments with 422 `key_reused` (ADR 0007, Section 4).
+    set_variants(config)
+    died = run_worker(config, 0)
+    assert died.returncode == -signal.SIGKILL, (died.returncode, died.stdout, died.stderr)
+    charge_hash, email_hash = script_hashes(INPUT_AMOUNT, INPUT_RECIPIENT)
+    (charge,), sends = ledgers(dsn, config.run_id)
+    assert (charge.args_hash, sends) == (charge_hash, [])
+    resumed = run_worker(config, 1)
+    assert resumed.returncode == 0, resumed.stderr
+    final = last_json(resumed.stdout)
+    assert final["done"] is True, final
+    # Under `exit` the kill saved nothing and the input is submitted again; under `sync` the
+    # thread resumes from its checkpoint; under `async` it is whichever the kill left.
+    modes = {"exit": ["resubmit"], "sync": ["invoke_none"], "async": ["invoke_none", "resubmit"]}
+    assert final["resume"] in modes[durability], final
+    # Every call that reached a service, in either attempt, carries the run's input.
+    charges, sends = ledgers(dsn, config.run_id)
+    assert {effect.args_hash for effect in charges} == {charge_hash}
+    assert [effect.args_hash for effect in sends] == [email_hash]
+    # Without a fix the charge is made a second time, with the same arguments; with one, once.
+    assert len(charges) == (2 if fix == "none" else 1)
+    keys = (None, None) if fix == "none" else keys_of(config.run_id)
+    assert {effect.idempotency_key for effect in charges} == {keys[0]}
+    assert [effect.idempotency_key for effect in sends] == [keys[1]]
+    for output in (died.stdout, died.stderr, resumed.stdout, resumed.stderr):
+        assert not [refusal for refusal in REFUSALS if refusal in output], output
+        holds_no_input(output)
+
+
+def test_a_supervised_run_with_an_input_writes_it_to_no_event_and_no_worker_log(
+    dsn: str, tmp_path: Path
+) -> None:
+    config = input_config("both", "sync", "T4")
+    set_variants(config)
+    outcome, events, last = supervise(config, tmp_path, supervisor.worker_argv(config, 0))
+    assert outcome.to_json() == {"run_id": config.run_id, "status": "run_complete", "restarts": 1}
+    assert (last["attempt"], last["resume"], last["done"]) == (1, "invoke_none", True), last
+    # The workers were given the input, on their command line: one charge and one email of it.
+    (charge,), (send,) = ledgers(dsn, config.run_id)
+    assert (charge.args_hash, send.args_hash) == script_hashes(INPUT_AMOUNT, INPUT_RECIPIENT)
+    # `run_start` carries the seven fields it carried, and never the input.
+    start = events[0]
+    plain = dataclasses.replace(config, amount_cents=None, recipient=None)
+    assert start["event"] == "run_start"
+    carried = {name: value for name, value in start.items() if name not in ("ts", "event")}
+    assert carried == plain.to_json()
+    logs = sorted((tmp_path / "logs").glob(f"{config.run_id}-*.log"))
+    assert len(logs) == 2
+    holds_no_input(
+        (tmp_path / "events.jsonl").read_text(encoding="utf-8"),
+        *(log.read_text(encoding="utf-8") for log in logs),
+    )
 
 
 # --- the probe's bounds, and a probe that fails (the review of PR #148) -----------------------

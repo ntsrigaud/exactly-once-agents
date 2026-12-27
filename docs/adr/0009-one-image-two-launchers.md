@@ -6,6 +6,7 @@
 **Amended**: 2026-12-24 (ticket 4a.8, #96): the entrypoint's roles and the launchers' uses since Sprint 3, the harness's matrices in CI's smoke matrix step and in `matrix.yml`, and on Compose stacks of their own (Decision)
 **Amended**: 2026-12-24 (ticket #53): the re-check of `meteorjson` before its support ends, with the date of the next one, and which roles start the stack under the all-in-one launcher since PR #126 (Decision)
 **Amended**: 2026-12-25 (ticket 4c.1, #16): the entrypoint's twelfth role, `bench`, under both launchers: `make bench` on a Compose stack of its own, and `allinone bench` in `bench.yml` (Decision)
+**Amended**: 2026-12-26 (ticket 5.1, #165): a second image, `eoa-llm`, for the application's model service; a role `app` and a password mode of the `postgres` role in `eoa-app`; the application's own Compose file (Decision)
 
 ## Context
 
@@ -23,7 +24,7 @@ The maintainer accepted this decision on 2026-12-21 with the approving review of
 
 ## Decision
 
-We build one image, `eoa-app`, and run it with two launchers.
+We build one image, `eoa-app`, and run it with two launchers. (Amended 2026-12-26, below: the application's model service is a second image, from which no result of the experiment comes.)
 
 - **The image** (`docker/Dockerfile`), multi-stage, tagged with the commit:
   - Base `python:3.12-slim` pinned by index digest (Python 3.12.16 on Debian trixie); Postgres 17 server and client from PGDG `trixie-pgdg` at `17.12-1.pgdg13+1`, with the PGDG key committed as `docker/pgdg-ACCC4CF8.asc` and copied into the image (the Paddock jobs' buildah, 1.33.7 on Ubuntu 24.04, rejects `ADD --checksum`: AC1's contingency; its sha256 and fingerprint `B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8` are checked by `docker/tests/test_dockerfile.py`) and no default cluster; `uv` 0.14.0 copied from its image by digest.
@@ -69,11 +70,21 @@ We build one image, `eoa-app`, and run it with two launchers.
 - **All-in-one.** `docker/allinone.sh` starts the whole stack for `bench`, as for `it` and `matrix`: it is one of "every other role" of the amendment above. `.github/workflows/bench.yml` has the two ways in of `matrix.yml`: when the label `bench` is added to a pull request it runs on both classes, `arm64` and `amd64`, at that pull request's head, and on a `workflow_dispatch` on the one class its input `class` names. A dispatch needs the workflow file on the default branch, which it reaches with the release, so before that the label is the one way to start it. For each class it builds the image as `matrix.yml` does, runs `allinone bench` in it with `sudo buildah run --isolation chroot --user 10001:10001`, and uploads the benchmark's directory as an artifact named with the commit and the architecture. In `.github/workflows/eoa-ci.yml`, the integration tier (`allinone it`) runs the entrypoint's `bench` role with small counts, beside the stack the launcher started (`tests/integration/test_bench.py`): a second all-in-one stack cannot start inside the first, so the launcher's own `bench` form is first run by `bench.yml`.
 - **What is not claimed.** This record cites no run of `bench.yml`: the label run of ticket 4c.1, on both classes, is recorded on its pull request and on the sprint issue once it is made. Until then no run of `allinone bench` is recorded, with the full counts or any other, on either architecture.
 
+**The second image, and the application's stack** (amended 2026-12-26, ticket 5.1, #165). The decision above stands for everything a result of the experiment comes from: one image, `eoa-app`, under two launchers. [ADR 0012](./0012-application-accounts-consent-and-live-model.md) adds an application to the stack, and with it the first thing `eoa-app` does not hold. This amendment says what that adds here; ADR 0012 holds the reasons.
+
+- **A second image, `eoa-llm`.** The application's model service is llama.cpp's server with one file of model weights, built from `docker/llm/` (ticket #168): the server image pinned by digest, the weights downloaded at build time from a pinned snapshot and verified against a pinned SHA-256, nothing downloaded at run time (ADR 0012, Section 9, which also says which of those pins are still to be recorded). It is a second image, and not a stage or a layer of `eoa-app`, for three reasons. The server is a third party's binary on its own base image, not a Python process of this project. The weights are about 1.9 GB (amended 2026-12-26, ADR 0012, Section 10: 2,104,932,768 bytes, about 2.1 GB), which every CI job that builds `eoa-app` would otherwise download and carry. And nothing the matrix, the benchmark or the integration tier runs uses it: CI's tests of the application use a stub of the model's HTTP interface.
+- **What "one image" still means.** Every run of the matrix, of the benchmark and of the integration tier comes from `eoa-app`, as before, and each records that image in its `versions.json`. The alternative below, "Separate images per service", was rejected so that results could not come from other bits than the ones CI ran; no result comes from `eoa-llm`. No CI job builds or runs it, and its one test with the real weights is a command the maintainer runs (#168, AC5).
+- **A role `app` in `eoa-app`.** The web application is `eoa-app` under a new role of the entrypoint, `app` (`python -m eoa.app`), which ticket #169 added. With it the entrypoint takes thirteen roles: the twelve above and `app`. `docker/tests/test_testing_guide.py` holds this count equal to the entrypoint's.
+- **A password mode of the `postgres` role.** When `EOA_PG_PASSWORD` is set, the role creates its cluster with `scram-sha-256` authentication and that password, in place of `trust` (ADR 0012, Section 7; ticket #167). Without the variable it does what it does today, so the stacks of `make it`, `make matrix` and `make bench`, and the all-in-one launcher, are unchanged.
+- **Compose.** The application runs on Compose only, from a file of its own, `deploy/compose.app.yaml` (ticket #169): the services of `deploy/compose.yaml` without the runner, plus `web` and `llm`, with the same hardening declared in the file. It is the first stack with a published port, the web application's, bound to `127.0.0.1`, through a second network whose only member is `web`; every other service stays on the internal network alone (ADR 0012, Section 1). `deploy/compose.yaml` is unchanged. Agents and CI jobs do not start this stack (ADR 0011): the maintainer does.
+- **All-in-one.** The launcher starts neither the web application nor a model. The application's integration tests run in `allinone it` beside the stack it starts, with a stub model, as the other integration tests do.
+- **What is not claimed.** `eoa-llm` has not been built: the digest ADR 0012 records is the arm64 manifest the spike of 2026-12-26 pulled, the image for x86_64 is not pinned yet, and the SHA-256 of the weights is not recorded yet. Ticket #168 records all three.
+
 ## Alternatives Considered
 
 | Alternative | Reason Not Chosen |
 |---|---|
-| Separate images per service | More pins to keep in step, and results could come from bits other than the ones CI ran. |
+| Separate images per service | More pins to keep in step, and results could come from bits other than the ones CI ran. (Amended 2026-12-26, in the Decision: the application's model service is a second image; no result comes from it.) |
 | Docker-in-Docker or a Docker socket in Paddock jobs | Paddock jobs have no Docker socket and cannot start containers (paddock ADRs 0035, 0037). |
 | Run CI natively only, without the image | The integration tier would then test other bits than the reference stack; results come only from runs in the image (plan Section 4.1). |
 | Hardening on the `docker run` line (`--security-opt`) | Denied by `docker-host-access` (ADR 0003); the maintainer chose Compose only on 2026-12-21. |
