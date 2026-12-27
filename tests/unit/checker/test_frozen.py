@@ -29,6 +29,9 @@ ALL_WELL = [
     "benchmark amd64: 4000 times give 4 rows: 0 differ from the published table",
     "verify: the published numbers follow from the published runs",
 ]
+# A status neither Docker nor Python gives of itself, as either gives 1: scripts/reproduce.sh
+# reads it as a difference, and any other but 0 as a verification that was not made.
+DIFFERENT = 10
 T4 = {"durability": "sync", "fix": "none", "fault": "T4"}
 
 Row = dict[str, str]
@@ -83,7 +86,7 @@ def test_a_changed_cell_is_named_with_both_values(
 ) -> None:
     change(results / f"matrix-cells-{name}.csv", lambda rows: first(rows, run_ms_max="1.000"))
     freeze_again(results)
-    assert main(["verify", str(results)]) == 1
+    assert main(["verify", str(results)]) == DIFFERENT
     lines = capsys.readouterr().out.splitlines()
     assert f"{name}: 2160 runs give 72 cells: 1 differ from the published table" in lines
     (named,) = (line for line in lines if "w1/sync/none/T4" in line)
@@ -97,7 +100,7 @@ def test_a_changed_run_is_seen_in_its_cell_and_between_the_classes(
 ) -> None:
     change(results / "matrix-runs-arm64.csv", lambda rows: first(rows, duplicates="0"))
     freeze_again(results)
-    assert main(["verify", str(results)]) == 1
+    assert main(["verify", str(results)]) == DIFFERENT
     out = capsys.readouterr().out
     assert "arm64 w1/sync/none/T4: duplicate_runs is 30 in the table, 29 from its runs" in out
     # The published tables still agree with each other: only what is computed again does not.
@@ -109,7 +112,7 @@ def test_a_cell_that_differs_between_the_classes_is_named(
 ) -> None:
     change(results / "matrix-cells-amd64.csv", lambda rows: first(rows, duplicate_runs="29"))
     freeze_again(results)
-    assert main(["verify", str(results)]) == 1
+    assert main(["verify", str(results)]) == DIFFERENT
     out = capsys.readouterr().out
     assert "arm64 and amd64: 72 cells: 1 differ between the two" in out
     assert "  w1/sync/none/T4: duplicate_runs 30 != 29" in out
@@ -124,7 +127,7 @@ def test_a_cell_or_a_run_that_is_gone_is_named(
     change(results / "matrix-cells-arm64.csv", without)
     change(results / "matrix-runs-amd64.csv", without)
     freeze_again(results)
-    assert main(["verify", str(results)]) == 1
+    assert main(["verify", str(results)]) == DIFFERENT
     out = capsys.readouterr().out
     assert "  arm64 w1/sync/none/T4: its runs are there, the table has no row of it" in out
     assert "  amd64 w1/sync/none/T4: the table has a row of it, none of its runs is there" in out
@@ -137,7 +140,7 @@ def test_a_file_that_is_not_the_listed_one_is_named(
         target.write("\n")
     (results / "matrix-containers.csv").unlink()
     (results / "extra.csv").write_text("a\n", encoding="utf-8")
-    assert main(["verify", str(results)]) == 1
+    assert main(["verify", str(results)]) == DIFFERENT
     lines = capsys.readouterr().out.splitlines()
     assert lines[0] == "digests: 14 of 16 files are the ones SHA256SUMS lists"
     assert "  matrix-containers.csv: listed, and not there" in lines
@@ -155,7 +158,7 @@ def test_a_changed_time_of_the_benchmark_is_seen(
 
     change(results / "bench-arm64" / "bench.csv", slower)
     freeze_again(results)
-    assert main(["verify", str(results)]) == 1
+    assert main(["verify", str(results)]) == DIFFERENT
     out = capsys.readouterr().out
     assert "benchmark arm64: 4000 times give 4 rows: 1 differ from the published table" in out
     assert "  benchmark arm64 none/aarch64: p50_ms is 1.000000 in the table, 6.099740 from" in out
@@ -240,7 +243,7 @@ def test_a_cell_that_is_not_as_published_is_named(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     new = cells(tmp_path / "cells.csv", T4 | TWICE | {"duplicates": "2", "failed_runs": "1"})
-    assert main(["agree", new, str(RESULTS / "matrix-cells-arm64.csv")]) == 1
+    assert main(["agree", new, str(RESULTS / "matrix-cells-arm64.csv")]) == DIFFERENT
     assert capsys.readouterr().out.splitlines() == [
         "w1/sync/none/T4: DIFFERS: failed_runs 1 in 3 runs here, 0 in 30 published;"
         " duplicates 2 in 3 runs here, 30 in 30 published",
@@ -253,7 +256,7 @@ def test_a_cell_the_published_table_lacks_is_a_difference(
 ) -> None:
     new = cells(tmp_path / "cells.csv", T4 | TWICE)
     other = cells(tmp_path / "other.csv", T4 | {"fault": "none"})
-    assert main(["agree", new, other]) == 1
+    assert main(["agree", new, other]) == DIFFERENT
     assert "w1/sync/none/T4: DIFFERS: not in the published table" in capsys.readouterr().out
 
 
