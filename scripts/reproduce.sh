@@ -19,9 +19,9 @@
 # a checkout. It is never guessed, nor taken from the environment.
 #
 # Exit status: 0 when all went well; 1 when a result is not as published; 2 when the command
-# could not be carried out, with the reason on stderr; 129, 130 or 143 after a signal. Output that
-# is cut short, as in `reproduce.sh demo | head -1`, gives a status that is not 0; the command
-# still removes its containers.
+# could not be carried out, with the reason on stderr; 129, 130 or 143 after a signal. When its
+# output is cut short before it has finished writing, as in `reproduce.sh demo | head -1`, the
+# status is not 0; the command still removes its containers.
 set -eu
 
 PROJECT=eoa-grader
