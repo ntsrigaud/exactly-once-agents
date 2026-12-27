@@ -18,6 +18,9 @@ rule 1 and its bounds: `CONNECT_TIMEOUT_S` to connect and `TOTAL_TIMEOUT_S` for 
 call, with no retry. The whole call is bounded by a deadline of its own (`asyncio.timeout`),
 since a client's read timeout starts again with each read.
 
+`warm_up` sends the same request once at the application's start, with a fixed text and an
+answer of one token, so that the server has read the part all requests share before a user asks.
+
 It logs the outcome (`proposal`, or the refusal's code) and the time taken, never the request
 or the model's reply (ADR 0012, Section 6).
 """
@@ -46,9 +49,14 @@ from eoa.model import validate
 from eoa.model.validate import Proposal, Refusal
 from eoa.workloads import w1
 
-# ADR 0012, Section 9, Time: the spike's longest answer was 10.98 s on the GB10 with 4 threads.
+# ADR 0012, Section 11: about three times the slowest first request measured on an idle laptop,
+# 61.4 s. `docker/tests/test_model_eval.py` holds what else waits for the model to this value.
 CONNECT_TIMEOUT_S = 2.0
-TOTAL_TIMEOUT_S = 60.0
+TOTAL_TIMEOUT_S = 180.0
+# The warm-up's own bound, and its text: fixed, with nothing of a user. What it is for is the
+# part of the prompt before it, which every request shares (`validate.request_body`).
+WARM_UP_TIMEOUT_S = 150.0
+WARM_UP_TEXT = "Say that you are ready."
 
 log = logging.getLogger(__name__)
 
@@ -98,6 +106,7 @@ class LiveChatModel(BaseChatModel):
     """The model service, `EOA_LLM_URL` (`http://llm:8080` under Compose)."""
     connect_timeout_s: float = CONNECT_TIMEOUT_S
     total_timeout_s: float = TOTAL_TIMEOUT_S
+    warm_up_timeout_s: float = WARM_UP_TIMEOUT_S
     transport: Any = None
     """An `httpx.AsyncBaseTransport` in place of the network: the tests' stub server."""
 
@@ -151,32 +160,48 @@ class LiveChatModel(BaseChatModel):
 
     async def _ask(self, text: str) -> Proposal | Refusal:
         """One request, never sent again: rule 1 here, rules 2 to 12 in `validate.decide`."""
-        try:
-            async with asyncio.timeout(self.total_timeout_s):
-                response = await self._post(text)
-        except (TimeoutError, httpx.TimeoutException):
-            return Refusal("model_timeout")
-        except httpx.ConnectError:
-            return Refusal("model_unavailable")
-        except httpx.HTTPError:
-            return Refusal("model_error")
-        if response.status_code != 200:
-            return Refusal("model_error")
+        response = await self._send(validate.request_body(text), self.total_timeout_s)
+        if isinstance(response, Refusal):
+            return response
         try:
             body = response.json()
         except ValueError:
             return Refusal("model_error")
         return validate.decide(text, body)
 
-    async def _post(self, text: str) -> httpx.Response:
-        timeout = httpx.Timeout(
-            self.total_timeout_s, connect=min(self.connect_timeout_s, self.total_timeout_s)
-        )
+    async def warm_up(self) -> None:
+        """Have the server read, before the first user does, the prompt all requests share.
+
+        It never raises: whatever becomes of it is one line of the log.
+        """
+        started = time.monotonic()
+        body = {**validate.request_body(WARM_UP_TEXT), "max_tokens": 1}
+        try:
+            response = await self._send(body, self.warm_up_timeout_s)
+            outcome = response.code if isinstance(response, Refusal) else "done"
+        except Exception as error:
+            outcome = type(error).__name__
+        log.info("warm-up %s seconds=%.3f", outcome, time.monotonic() - started)
+
+    async def _send(self, body: dict[str, Any], total_s: float) -> httpx.Response | Refusal:
+        """One request within `total_s`: the server's reply with status 200, or a refusal."""
+        try:
+            async with asyncio.timeout(total_s):
+                response = await self._post(body, total_s)
+        except (TimeoutError, httpx.TimeoutException):
+            return Refusal("model_timeout")
+        except httpx.ConnectError:
+            return Refusal("model_unavailable")
+        except httpx.HTTPError:
+            return Refusal("model_error")
+        return response if response.status_code == 200 else Refusal("model_error")
+
+    async def _post(self, body: dict[str, Any], total_s: float) -> httpx.Response:
+        timeout = httpx.Timeout(total_s, connect=min(self.connect_timeout_s, total_s))
         # trust_env off: a proxy named by the environment would carry the request off the stack.
         async with httpx.AsyncClient(
             transport=self.transport, timeout=timeout, trust_env=False
         ) as client:
             return await client.post(
-                self.base_url.rstrip("/") + validate.COMPLETIONS_PATH,
-                json=validate.request_body(text),
+                self.base_url.rstrip("/") + validate.COMPLETIONS_PATH, json=body
             )
