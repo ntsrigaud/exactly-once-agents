@@ -21,6 +21,7 @@ from test_makefile import BUILDX_CHECK, ROOT, StubDocker
 # The first thing a start asks: whether Docker has its Compose plugin.
 COMPOSE_CHECK = "compose -p eoa-app-stub version"
 CLEAN = "app-down: eoa-app-stub is removed, with its accounts, its payments and its password"
+SLOW = "app-up: starting; the first start can take several minutes on a slow disk"
 STUB = """#!/bin/sh
 printf '%s\\n' "$*" >> "$STUB_LOG"
 previous=""
@@ -72,10 +73,18 @@ class AppTargets(StubDocker):
         self.assertEqual(
             calls[3],
             f"compose -p eoa-app-stub --env-file {self.env_file} -f deploy/compose.app.yaml"
-            " up --detach --wait --wait-timeout 300",
+            " up --detach --wait --wait-timeout 900",
         )
         self.assertIn("app: open http://127.0.0.1:8000 in a browser", result.lines)
         self.assertIn("app: stop and remove it with: make app-down IT_ID=stub", result.lines)
+
+    def test_app_up_says_before_it_waits_that_a_first_start_can_take_minutes(self) -> None:
+        # Once when the start succeeds; when it fails too, so the line comes before the wait;
+        # and not when an image is not built, since nothing is then waited for.
+        for fail, times in (("", 1), (" up --detach", 1), ("-t eoa-llm:stub", 0)):
+            with self.subTest(fail):
+                result, _ = self.app("app-up", fail=fail)
+                self.assertEqual(result.lines.count(SLOW), times, result.stdout)
 
     def test_without_a_plugin_of_docker_nothing_is_built_and_the_plugin_is_named(self) -> None:
         for fail, asked, words in (
