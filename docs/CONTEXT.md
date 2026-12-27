@@ -1,12 +1,12 @@
 # Project Context & Domain Glossary
-> Last updated: 2026-12-26
+> Last updated: 2026-12-27
 
 ## Project Overview
 exactly-once-agents: measuring and fixing duplicate tool effects after crashes in LLM agent runtimes.
 
 ## Ubiquitous Language
 
-The terms of the application (ADR 0012, Proposed). The experiment's terms are defined where they are frozen: ADR 0005 (run, ledger, fault, verdict) and ADR 0007 (key, intent, dedup).
+The terms of the application (ADR 0012) and of its shop (ADR 0013, Proposed). The experiment's terms are defined where they are frozen: ADR 0005 (run, ledger, fault, verdict) and ADR 0007 (key, intent, dedup).
 
 | Term | Definition | Example Usage |
 |---|---|---|
@@ -16,6 +16,11 @@ The terms of the application (ADR 0012, Proposed). The experiment's terms are de
 | Proposal | One amount in cents and one recipient that the model's adapter returns for a request, after code validated it. It waits for the user's confirmation and expires. | "The proposal expired before it was confirmed." |
 | Refusal | The adapter's other answer: no proposal, a code and a sentence the user can read. It stores and starts nothing. | "An amount written in words is a refusal." |
 | Confirmation | The user's act that turns a proposal into a run. One proposal is confirmed at most once. | "Nothing is charged before the confirmation." |
+| Catalogue | The shop's fixed list of products, each with a short id, a name, a description and a price in whole cents. Every price comes from it (ADR 0013). | "The catalogue prices the basket, never the model." |
+| Basket | The products and quantities a customer has chosen and can still change. It is in the page only and is not stored. | "The assistant only fills the basket." |
+| Order | A proposal that has lines: products with the quantity, the name and the price at that time, their total and the receipt's address. Its id is the proposal's id, and once confirmed it starts exactly one run. | "One order was confirmed, and its run charged twice." |
+| Statement | What the customer's card was charged: one line for each payments ledger row of their orders' runs, each with the order's total. | "The statement shows two lines for one order." |
+| Operations page | The page `/operations`, where a user sees their own shop from the operator's side: the fix, the next failure, the timeline of each order, and orders compared with charges. | "The failure for the next order is chosen on the operations page." |
 | Run input | The confirmed amount and recipient, the optional fields `amount_cents` and `recipient` of `RunConfig` (ADR 0005, amended 2026-12-26). The matrix's runs have none. | "Every attempt of the run gets the same run input." |
 | Recipient | The email address a receipt goes to. It is personal information, and may be another person's. | "The recipient is in the checkpoints in plain text." |
 | Live model | The language model served inside the application's stack, reached through `LiveChatModel`. It proposes before a run and is never called inside one. | "The live model is asked once for each request." |
