@@ -91,9 +91,8 @@ The guide's slide 4 ends with two instructions that are no items: "Submit all it
 What the rows above name after **Not yet**, which milestone M04 does. The application itself has been run as a whole on both architectures (`docs/testing.md`, Where the Application Has Run):
 
 - **On arm64**, a Mac with Docker Desktop: the recorded run, at commit `10111e1`.
-- **On x86_64**, two laptops, an Intel Core i5-6300U and an i7-7500U: at `5669c1c` payments and the crash demonstration ended as expected on both, but the first request after a start timed out at 60 s, the limit then. Since #190 the model is sent one short request during each start, which took 20 to 34 s on these laptops, and the application waits at most 180 s for a reply. The first request was then read correctly on the first try in 7 starts out of 7 (`a02c5df`, `68f8fa6` and `71e766b`). One more start, at `a02c5df`, failed on a busy hard disk, and the limits of the start are longer since. A reply that takes longer than 180 s ends as `model_timeout`, which charges nothing.
+- **On x86_64**, two laptops, an Intel Core i5-6300U and an i7-7500U: at `5669c1c` payments and the crash demonstration ended as expected on both, but the first request after a start timed out at 60 s, the limit then. Since #190 the model is sent one short request during each start, which took 20 to 34 s on these laptops, and the application waits at most 180 s for a reply. The first request was then read correctly on the first try in 7 starts (`a02c5df`, `68f8fa6` and `71e766b`). In one more, at `5eab2da` on the i7-7500U while it was busy with CI jobs, the first three requests timed out; with those jobs paused, the next three were read and the crash demonstration ended as expected. One start, at `a02c5df`, failed on a busy hard disk, and the limits of the start are longer since. A reply that takes longer than 180 s ends as `model_timeout`, which charges nothing.
 
-Two things are not recorded:
+One thing is not recorded:
 
 - **A page of a recorded run on x86_64.** `docs/app/recorded-run.md` is of arm64. `experiments/model/record_run.py` ended as expected on both laptops, but what it printed there is not in the repository.
-- **The time and the disk space of a first build from nothing**, as a whole. Parts of both are measured, and the README gives them.
