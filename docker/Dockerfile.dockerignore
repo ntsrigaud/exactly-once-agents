@@ -18,5 +18,7 @@
 # The frozen results (ticket 6.2), for the tests that verify them in the image. The verification
 # a grader runs reads the files beside the script, never these.
 !experiments/results/
+# The grader's script only (ticket 6.2): tests/integration/test_reproduce.py runs it in the image.
+!scripts/reproduce.sh
 **/__pycache__
 **/*.pyc
