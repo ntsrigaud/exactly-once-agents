@@ -494,7 +494,7 @@ class StandInStack:
 
 
 class TheRecording(unittest.TestCase):
-    """#170, AC3: `record_run.py`, which the maintainer runs beside the application."""
+    """#170, AC3: `record_run.py`, which is run beside the application, here a stand-in."""
 
     def record(self, stack):
         out, err = io.StringIO(), io.StringIO()
