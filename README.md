@@ -61,7 +61,7 @@ app: stop and remove it with: make app-down IT_ID=local
 How long it takes:
 
 - **The download of the model**: 518 seconds on a Mac, and 1877 seconds (31 minutes) on the i5-6300U laptop, whose connection was slow. It shows no progress, so a step that seems to stand still is most likely this one.
-- **A start once everything is built**: 44 to 57 seconds on that laptop, and 209 seconds on the i7-7500U laptop, from a hard disk. Each start also sends the model one short request, so that yours is answered sooner.
+- **A start once everything is built**: 44 to 57 seconds on that laptop, and 209 seconds on the i7-7500U laptop, from a hard disk. Between 20 and 34 seconds of it go to one short request that each start sends to the model, so that your own first request is answered sooner.
 
 A whole first build has not been timed yet: the other downloads and the build come on top of the download of the model.
 
