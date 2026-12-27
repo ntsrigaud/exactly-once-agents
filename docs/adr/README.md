@@ -18,4 +18,4 @@ The Status column follows each ADR's own header, and `tests/unit/test_adr_index.
 | 0010 | [Where the Gates Run: the Host Through eoa-app, CI Through uv, Never a Silent Skip](./0010-where-the-gates-run.md) | Accepted (amended 2026-12-25) | 2026-12-22 |
 | 0011 | [The Compose Launcher Stays Local: No Runner Class Can Run Docker Compose](./0011-compose-launcher-stays-local.md) | Accepted (amended 2026-12-24) | 2026-12-22 |
 | 0012 | [The Application: Accounts, Consent, and a Live Model That Proposes Before the Run](./0012-application-accounts-consent-and-live-model.md) | Accepted (amended 2026-12-27) | 2026-12-26 |
-| 0013 | [The Shop: Orders for Products Around the Payment Agent, and an Operations Page](./0013-the-shop.md) | Proposed | 2026-12-27 |
+| 0013 | [The Shop: Orders for Products Around the Payment Agent, and an Operations Page](./0013-the-shop.md) | Accepted | 2026-12-27 |
