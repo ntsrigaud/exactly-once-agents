@@ -180,4 +180,4 @@ clean: the runs in ./out stay: they are yours
 - **Network**: only `load`, when it pulls the image, and `build` use it. The stack's network is internal, and no port is opened.
 - **The commit**: it names the image, and every run records it. It comes from the file `COMMIT` at the top of this directory (40 hexadecimal digits), or from Git in a checkout. When neither says it, the script stops.
 
-The exit status is 0 when all went well, 1 when a result is not as published, and 2 when a command could not be carried out, with the reason on the last lines. A command that is stopped ends with more than 128: 130 after Ctrl-C. When its output is cut short, as by `| head -1`, the status is not 0, and its containers are removed all the same.
+The exit status is 0 when all went well, 1 when a result is not as published, and 2 when a command could not be carried out, with the reason on the last lines. A command that is stopped ends with more than 128: 130 after Ctrl-C. When its output is cut short before the command has finished writing, as by `| head -1`, the status is not 0, and its containers are removed all the same.
