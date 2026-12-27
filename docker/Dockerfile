@@ -107,6 +107,7 @@ COPY tests/ /app/tests/
 COPY docs/adr/ /app/docs/adr/
 COPY experiments/matrix.yaml /app/experiments/matrix.yaml
 COPY experiments/results/ /app/experiments/results/
+COPY scripts/reproduce.sh /app/scripts/reproduce.sh
 RUN set -eux; \
     chmod 0755 /app/docker/entrypoint.sh /app/docker/allinone.sh; \
     mkdir -p /etc/eoa; \
