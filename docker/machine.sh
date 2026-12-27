@@ -105,6 +105,9 @@ if [ -d "${secrets}" ]; then
 elif [ -e "${secrets}" ] || [ -L "${secrets}" ]; then
   say "${secrets} is no directory, and the password of the application's Postgres is kept in a directory of that name. Move it away, or name another directory with APP_SECRETS=<directory>. Then run the same command again: nothing was built"
   exit 3
+elif [ -d "${secrets%/*}/" ] && [ ! -w "${secrets%/*}/" ]; then
+  say "this user cannot make ${secrets}, the directory for the password of the application's Postgres: the directory above it cannot be written to. Name another directory with APP_SECRETS=<directory>. Then run the same command again: nothing was built"
+  exit 3
 fi
 if [ -n "${refused}" ]; then
   say "this user cannot ${refused}: it belongs to the password of the application's Postgres, and an earlier start with sudo most likely made it. Remove it with \`$(removal)\`, which also removes the application of that start if it is still there, with its accounts and payments.${hint} Then run the same command again: nothing was built"
