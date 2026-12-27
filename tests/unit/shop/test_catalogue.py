@@ -10,11 +10,11 @@ import pytest
 from eoa.model import validate
 from eoa.services import contract
 from eoa.shop import catalogue
-from eoa.shop.catalogue import CATALOGUE, Line, LinesRefused, Product, price
+from eoa.shop.catalogue import CATALOGUE, Line, LinesError, Product, price
 
 
 def refused(lines: Any, **options: Any) -> str:
-    with pytest.raises(LinesRefused) as caught:
+    with pytest.raises(LinesError) as caught:
         price(lines, **options)
     assert caught.value.reason == catalogue.REASONS[caught.value.code]
     return caught.value.code
@@ -124,4 +124,4 @@ def test_each_refusal_has_a_code_of_its_own_with_a_sentence() -> None:
     }
     assert len(set(catalogue.REASONS.values())) == len(catalogue.REASONS)
     with pytest.raises(ValueError, match="no refusal code 'other'"):
-        LinesRefused("other")
+        LinesError("other")
