@@ -191,6 +191,20 @@ def test_a_missing_or_foreign_table_ends_with_2(
     assert "nowhere" in capsys.readouterr().err
 
 
+def test_a_missing_table_does_not_hide_what_was_checked_before_it(
+    results: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (results / "matrix-cells-amd64.csv").unlink()
+    assert main(["verify", str(results)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == [
+        "digests: 15 of 16 files are the ones SHA256SUMS lists",
+        "  matrix-cells-amd64.csv: listed, and not there",
+        ALL_WELL[1],
+    ]
+    assert "matrix-cells-amd64.csv" in captured.err
+
+
 # --- agree: a new execution against the published table ------------------------------------------
 
 
