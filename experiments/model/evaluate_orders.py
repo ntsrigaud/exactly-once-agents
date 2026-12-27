@@ -5,7 +5,8 @@ running model service, applies the application's own request, rules and marks (`
 and writes a table: for each text what was expected, what came out, the marks and the seconds,
 then the totals and whether the bar is met. The bar: at least 24 of the 30 orders exactly right,
 at most 1 wrong basket without a mark (a filled basket for one of the 10 counts as one), and at
-least 9 of the 10 refused. The number that matters most is the wrong baskets without a mark,
+least 9 of the 10 refused, for whatever reason: how many of them the model declined, and how many
+only a rule refused, is given beside it. The number that matters most is the wrong baskets without a mark,
 since nothing asks the customer to check them: each is shown in full.
 
     EOA_LLM_URL=http://127.0.0.1:8080 python3 experiments/model/evaluate_orders.py
@@ -88,6 +89,7 @@ def judged(item: dict[str, Any], outcome: Basket | Refusal, seconds: float) -> d
     row = {"text": item["text"], "kind": item.get("kind", "order"), "seconds": seconds}
     row.update(is_order=expected is not None, expected=shown(expected), marks="none")
     row["no_reply"] = isinstance(outcome, Refusal) and outcome.code in evaluate.NO_REPLY
+    row["declined"] = isinstance(outcome, Refusal) and outcome.code == "declined"
     if isinstance(outcome, Refusal):
         return {**row, "got": f"refused: `{outcome.code}`", "verdict": "refused"}
     lines = {each.product_id: each.quantity for each in outcome.lines}
@@ -130,6 +132,7 @@ def totals_of(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "wrong_marked": count(True, "WRONG, marked"),
         "refused": count(True, "refused"),
         "others_refused": count(False, "refused"),
+        "others_declined": sum(1 for row in rows if row["declined"] and not row["is_order"]),
         "others_filled": count(False, "WRONG"),
         "others_filled_marked": count(False, "WRONG, marked"),
         "no_reply": sum(1 for row in rows if row["no_reply"]),
@@ -137,6 +140,8 @@ def totals_of(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "p90_s": times[int(len(times) * 0.9)],
         "max_s": times[-1],
     }
+    # A broken answer, or a product the shop lacks: a refusal too, but none the model decided on.
+    totals["others_undeclined"] = totals["others_refused"] - totals["others_declined"]
     totals["unmarked"] = totals["wrong"] + totals["others_filled"]
     totals["met"] = (
         totals["exact"] >= EXACT_MIN
@@ -229,6 +234,10 @@ def main(argv: list[str] | None = None) -> int:
         "Texts": f"`{FIXTURE.name}`: {totals['orders']} orders, {totals['others']} that are none",
         "No reply of the model": f"{totals['no_reply']} of {totals['texts']}",
         "Exact, but with a mark": str(totals["exact_marked"]),
+        "The texts that are no order": (
+            "{others_declined} of {others} declined by the model, {others_undeclined} refused for"
+            " another reason".format(**totals)
+        ),
     }
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
     options.out.mkdir(parents=True, exist_ok=True)
@@ -238,7 +247,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"evaluation: {path}")
     print(
         "evaluation: orders {exact}/{orders} exact, {wrong} wrong without a mark, {wrong_marked}"
-        " wrong with a mark, {refused} refused; others {others_refused}/{others} refused,"
+        " wrong with a mark, {refused} refused; others {others_refused}/{others} refused"
+        " ({others_declined} declined by the model, {others_undeclined} for another reason),"
         " {others_filled} filled without a mark, {others_filled_marked} filled with a mark;"
         " median {median_s:.2f} s, max {max_s:.2f} s".format(**totals)
     )
