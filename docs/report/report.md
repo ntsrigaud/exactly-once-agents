@@ -26,7 +26,7 @@ A program that calls a service over a network can lose the request, the reply, o
 
 : The three invocation semantics. \label{tab:semantics}
 
-An operation is *idempotent* when doing it twice has the effect of doing it once. At-least-once is harmless for such an operation. It is not harmless for a payment.
+An operation is *idempotent* when doing it twice has the effect of doing it once. At-least-once is harmless for it, as long as no other operation comes between the repeats. For a payment it is not.
 
 *Exactly-once* means that the effect happens once whatever fails. Neither side of the network can give it alone: the caller must go on until it knows the outcome, and the server must recognise a call it has already performed. Together they give what practitioners call *effectively-once*: the request may arrive many times and the effect happens once. This is an instance of the end-to-end argument, which names the suppression of duplicate messages among its examples: the function can be complete only with the help of the application at the end points [@saltzer1984endtoend].
 
@@ -52,7 +52,7 @@ The Model Context Protocol (MCP) is a common way to connect agents to tools. Its
 
 ## Evidence that the gap matters
 
-Li measured duplicate effects of LLM agents in a sandbox of simulated services, named LIMBO, that injects faults [@li2026exactlyonce]. With frontier models, 56% of the episodes in which a write committed late ended with a duplicate, and 74% of those in which a write was delivered twice. Offering an idempotency key on every write lowered the duplicate rate from 28% to 4%.
+Li measured duplicate effects of LLM agents in a sandbox of simulated services, named LIMBO, that injects faults [@li2026exactlyonce]. With frontier models, 56% of the episodes in which a write committed late ended with a duplicate, and 74% of those in which a write was delivered twice. Over all the faults it compared, offering an idempotency key on every write lowered the duplicate rate from 28% to 4%. The paper marks these last runs as exploratory, since they were added after its hypotheses were registered.
 
 The paper also gives a limit. Its abstract states: "We prove that no verification-only policy is exactly-once under late commits without a bound on in-flight time." A *late commit* is a write that is performed after its caller gave up waiting. A *verification-only* policy looks at the service to find out whether the write happened, and sends it again if not. In the full text the claim is Proposition 1, with its proof. It concerns us directly, because half of our fix is such a policy (Section \ref{sec:fix}).
 
@@ -64,7 +64,7 @@ Consider an agent that charges a customer and then sends a confirmation. The pay
 
 This is a disagreement between two records of one fact: what the agent's saved state says it did, and what the service did. We ask when it arises, how to remove it, and at what cost.
 
-The three hypotheses below were written in the project plan of 18 December 2026, before the experiment was run. They are shortened here, with no claim changed, and answered in Section \ref{sec:evaluation}, also where they turned out wrong or were not tested. T2 to T6 name the faults of Table \ref{tab:faults}.
+The three hypotheses below were written in the project plan of 18 December 2026, before the experiment was run. They are shortened here, with no claim changed, and answered in Section \ref{sec:evaluation}, also where they turned out wrong or were not tested. H1 was no blind guess: the plan also records a probe of the same day, which killed and resumed a small LangGraph graph. T2 to T6 name the faults of Table \ref{tab:faults}.
 
 **RQ1: at which crash points does the runtime duplicate or lose a tool effect, under each durability mode?**
 
@@ -103,7 +103,9 @@ There are two reasons for the smaller scope. The time left in December allowed o
 
 The workload, W1, is a LangGraph graph of four nodes: `plan`, `charge`, `notify` and `done`. In `plan` a model decides two tool calls. `charge` calls the payment service, `notify` calls the email service. The correct outcome of a run is one charge and one email.
 
-The model of the experiment is *scripted*: it returns the same two tool calls in every run. It is a control. Our question is what the runtime does with a call the model has already decided, so the decision must not vary. With a live model, a difference between two runs could come from the model as well as from the fault. With the scripted one, it comes from the runtime and the fault, and the same matrix can be compared cell by cell on two processor architectures. The scripted model has the interface of a real chat model, so the graph is the one a real model would drive (ADR 0006). The live model of this project belongs to the application: it reads a user's request before a run starts and takes no part in the experiment (Section \ref{sec:application}).
+W1 also gives `charge` and `notify` a *retry policy*, a setting that LangGraph offers and the workload chooses: after a connection error the same worker runs the node again, at most three times in all. Any other error, a timeout included, ends the worker. This policy makes the second call after a lost reply (T3 in Table \ref{tab:faults}).
+
+The model of the experiment is *scripted*: it returns the same two tool calls in every run. It is a control. Our question is what the runtime does with a call the model has already decided, so the decision must not vary. With a live model, a difference between two runs could come from the model as well as from the fault. With the scripted one, it comes from the fault and from what the runtime and the retry policy do about it, and the same matrix can be compared cell by cell on two processor architectures. The scripted model has the interface of a real chat model, so the graph is the one a real model would drive (ADR 0006). The live model of this project belongs to the application: it reads a user's request before a run starts and takes no part in the experiment (Section \ref{sec:application}).
 
 ## Services, ledger and supervisor
 
@@ -116,12 +118,12 @@ The stack has these processes, which speak HTTP and the Postgres protocol:
 
 ## Faults
 
-A run has at most one fault. It is injected at a named point, never at random, so that a cell can be repeated.
+A run has at most one fault, injected at a named point and never at random, so a cell can be repeated.
 
 | Fault | Where it strikes | What it stands for |
 |------|------------------------|----------------------|
 | T2 | Worker, before the request is sent | A crash before any effect |
-| T3 | Service, after the commit: the connection is reset and no reply is sent. The worker lives and calls again | A lost reply |
+| T3 | Service, after the commit: the connection is reset. The worker lives, and W1's retry policy calls again | A lost reply |
 | T4 | Worker, after the reply, before the node ends | A crash between the effect and its record |
 | T5 | Worker, after the node's writes are saved, before the checkpoint | A crash after the first record |
 | T6 | Worker, after the checkpoint | A crash after the full record |
@@ -132,7 +134,7 @@ T2, T4, T5 and T6 end the worker with the signal `SIGKILL`, which a process cann
 
 ## From a run to a rate
 
-A *cell* is one combination of durability mode, fix and fault. After each run a checker reads the ledgers, the final state of the agent and the events of the supervisor. It decides three things by fixed rules (ADR 0008). A *duplicate* is a ledger row beyond the expected one. A *missing* effect is an expected one without a row. A *belief mismatch* is a run whose final state says "done" but names other effects than the ledger holds.
+A *cell* is one combination of durability mode, fix and fault. After each run a checker reads the ledgers, the final state of the agent and the events of the supervisor. It decides three things by fixed rules (ADR 0008). A *duplicate* is a ledger row beyond the expected one. A *missing* effect is an expected one without a row. A *belief mismatch* is a run whose final state says "done" but names other effects than the ledger.
 
 Each rate is given with its 95% Wilson score interval [@wilson1927probable]. We chose this interval because most cells were expected at 0 or at 1, where the usual normal approximation shrinks to a single point and claims a certainty that a few runs cannot give.
 
@@ -166,7 +168,9 @@ A step that is executed again finds its row. If the state is `committed`, the st
 
 The service keeps a table of the keys it has performed, each with its reply. For each request it takes a lock on the key, in one database transaction. If the key is known, it answers with the stored reply. Otherwise it writes the ledger row and the reply together and commits. A second request with the same key that arrives in the meantime waits for the lock, for at most three seconds. The ledger row and the stored reply cannot exist without each other, and two simultaneous requests cannot both be performed. A key that comes back with other arguments is refused.
 
-This is the third row of Table \ref{tab:semantics}: filter duplicates and send the stored reply. The runtime's repeated execution adds what at-most-once lacks, a caller that does not give up.
+All this has one condition: the service must know that deduplication is on for the run. It is told so before the run and holds it in memory only. A service that restarts in the middle of a run forgets it, and performs a repeated call again although its table still holds the key. This limit is known (Section \ref{sec:threats}).
+
+While the condition holds, this is the third row of Table \ref{tab:semantics}: filter duplicates and send the stored reply. The repeated execution adds what at-most-once lacks, a caller that tries again. It does not try for ever, since the supervisor starts at most three new workers. So the effect happens at most once, and exactly once if one of the attempts completes.
 
 ## What each half can do alone
 
@@ -181,7 +185,7 @@ The experiment runs each half alone and both together. Table \ref{tab:fix} names
 
 : The four values of the fix. \label{tab:fix}
 
-With `client` alone, an empty answer to read-back is taken to mean "it did not happen". That is wrong while an earlier request is still on its way: it can commit after the question was asked. This is the late commit of Section \ref{sec:background}, and `client` is a verification-only policy in the sense used there. With `server` or `both`, the late request and the repeated one carry the same key, and the service performs only one of them.
+With `client` alone, an empty answer to read-back is taken to mean "it did not happen". That is wrong while an earlier request is still on its way: it can commit after the question was asked. This is the late commit of Section \ref{sec:background}, and `client` is a verification-only policy in the sense used there. With `server` or `both`, the late request and the repeated one carry the same key, and the service performs only one of them, under the condition just named.
 
 # Evaluation {#sec:evaluation}
 
@@ -189,7 +193,7 @@ With `client` alone, an empty answer to read-back is taken to mean "it did not h
 
 The matrix has 72 cells: three durability modes, four values of the fix, and six columns of faults, one of them without a fault. Each cell was run 30 times on each class of machines. That is 2160 runs per class and 4320 in all. No run failed, and no run missed an effect. Every number of this section is computed from the frozen result files in the repository, which hold one row per run.
 
-## RQ1: where the runtime duplicates an effect
+## RQ1: where an effect is duplicated
 
 Table \ref{tab:baseline} shows the cells without a fix. The two classes gave the same counts, so each is shown once.
 
@@ -203,17 +207,17 @@ Table \ref{tab:baseline} shows the cells without a fix. The two classes gave the
 
 **H1** is confirmed in every cell it names. A crash at T4 and a lost reply at T3 duplicate the charge in every run, under every mode. T5 and T6 duplicate it only under `exit`, where nothing had been saved. Between `async` and `sync` there is no difference in these counts. Waiting for the checkpoint does not help against T4, because the crash comes before there is anything to save.
 
-T3 is not a crash. The worker lives, sees a broken connection, and calls again. No durability mode can help there, because no checkpoint is involved.
+T3 is not a crash. The worker lives and sees a broken connection, and the retry policy of the workload makes the second call. No durability mode can help there, because no checkpoint is involved. Of the 240 runs per class with a duplicate, 90 are those of T3. The other 150 follow a crash, after which the step is executed again. So RQ1 has two answers: resuming or restarting a run repeats the effect at T4 in every mode, and at T5 and T6 under `exit`. At T3 the policy repeats it. The matrix was not run without it.
 
-In each of the 240 runs per class with a duplicate, the final state of the agent also contradicts the ledger. The agent reports success and holds one charge. Nothing in its state hints at the other.
+In each of the 240 runs, the final state of the agent also contradicts the ledger. The agent reports success and holds one charge. Nothing in its state hints at the other.
 
 ![Runs with a duplicate effect under `exit`. Each cell gives the rate, its interval and the count. \label{fig:exit}](../../experiments/figures/heatmap-exit.svg){width=80%}
 
 ## RQ2: what the fix removes and what it costs
 
-Figures \ref{fig:exit}, \ref{fig:async} and \ref{fig:sync} show the whole matrix, one figure for each durability mode. Each value of the fix has 540 runs per class. Without a fix 240 of them hold a duplicate. With `client`, `server` or `both` the number is 0. The crash still happens and the worker is still restarted. Only the second charge is gone.
+Figures \ref{fig:exit}, \ref{fig:async} and \ref{fig:sync} show the whole matrix, one figure for each durability mode. Each value of the fix has 540 runs per class. Without a fix 240 of them hold a duplicate. With `client`, `server` or `both` the number is 0. The faults still happen: a killed worker is still restarted, and a lost reply is still followed by a second attempt. Only the second charge is gone.
 
-Zero in 30 runs is not a rate of zero. The Wilson interval of such a cell is [0.0000, 0.1135]: a true rate of up to 0.1135 would be compatible with what we saw. The cells that always duplicate have the interval [0.8865, 1.0000]. The two are far apart, so the effect of the fix is not in doubt, but these runs alone do not prove that a duplicate is impossible. The argument for that is the protocol itself: with `server` and `both`, one transaction per key.
+Zero in 30 runs is not a rate of zero. The Wilson interval of such a cell is [0.0000, 0.1135]: a true rate of up to 0.1135 would be compatible with what we saw. The cells that always duplicate have the interval [0.8865, 1.0000]. The two are far apart, so the effect of the fix is not in doubt, but these runs alone do not prove that a duplicate is impossible. The argument for that is the protocol itself: with `server` and `both`, one transaction per key. It holds only as long as the service knows that deduplication is on for the run, so not across a restart of the service. No run of the matrix restarts one (Section \ref{sec:threats}).
 
 ![Runs with a duplicate effect under `async`. \label{fig:async}](../../experiments/figures/heatmap-async.svg){width=80%}
 
@@ -229,6 +233,8 @@ The cost was measured apart from the matrix. A benchmark timed single calls of t
 
 The data explain the difference only in part. The laptops are slower before any fix: a plain call takes 25.726 ms there, 4.2 times the 6.100 ms of the workstation. Relative to the plain call, a call with both halves takes 1.82 times as long on arm64 and 2.11 times as long on amd64. The two factors are much closer than the two differences, so most of the gap goes with the slower machine. The hypothesis set an absolute bound and named no machine, which was its mistake. We did not measure the parts of a call, so we cannot say which of them is slow on the laptops.
 
+We draw no conclusion from the p99. On amd64 the p99 of a plain call, 191.653 ms, is above that of a call with `server`, 107.558 ms, although the second does more work. The tail there shows the noise of the machine more than the cost of the fix.
+
 | Class | 0 | 1 | 2 | 3 | 4 |
 |--------|--------|--------|--------|--------|--------|
 | arm64 | +5.591 | +4.717 | +5.189 | +4.972 | +4.678 |
@@ -236,21 +242,21 @@ The data explain the difference only in part. The laptops are slower before any 
 
 : Median of `both` minus median of `none`, in ms, in each repetition. \label{tab:repetitions}
 
-Table \ref{tab:repetitions} shows how stable the result is. On arm64 every repetition agrees. On amd64 four of the five agree, and the first one, numbered 0, does not. In that repetition a plain call had a median of 57.287 ms and a call with `client` one of 197.618 ms, far above their later values. We do not know what disturbed it. The machine also served other work. The four quiet repetitions lead to the same conclusion as the whole.
+Table \ref{tab:repetitions} shows how stable the result is. On arm64 every repetition agrees. On amd64 four of the five agree, and the first one, numbered 0, does not. In that repetition a plain call had a median of 57.287 ms and a call with `client` one of 197.618 ms, far above their later values. We do not know what disturbed it. The machine also served other work. The four quiet repetitions lead to the same conclusion.
 
 ## RQ3: which half is needed
 
 **H3** is confirmed in one of its three parts and was not tested by the matrix in the two others.
 
-- *Both halves together succeed in every cell.* Confirmed, within the interval above. But `client` alone and `server` alone also succeed in every cell. The matrix therefore shows no fault for which both halves are needed.
+- *Both halves together succeed in every cell.* Confirmed, within the interval above. But `client` alone and `server` alone also succeed in every cell. The matrix shows no fault that needs both.
 - *The client half alone fails under a late commit.* The late commit was not measured. It was planned as a seventh column of the matrix and was cut from the scope before the matrix was run. No fault that was run leaves a request on its way. A test of the repository does build such a case: it holds the first request in the database until the client has given up and asked. The ledger then holds more than one charge under `client` and exactly one under `both`. This shows that the case exists. It gives no rate.
-- *The server half alone fails when the key is not stable.* Not measured either. The key of our fix was stable in every cell, so `server` never met an unstable one. A test shows that a key built from the runtime's task id does change across a crash under `async`. We did not run the matrix with such a key.
+- *The server half alone fails when the key is not stable.* Not measured either. Our key was stable in every cell, so `server` never met an unstable one. A test shows that a key built from the runtime's task id does change across a crash under `async`. We did not run the matrix with such a key.
 
-What we can say is narrower than H3. Under a killed worker and a lost reply, either half is enough. The reason to use both is the late commit, and it rests on the protocol, on that one test, and on the proposition of Li, not on the matrix. If only one half can be built, the server half is the better one: it covers the late commit and adds less to the median on both classes. It needs a service whose owner agrees to build it. The client half needs only a service that can be asked.
+What we can say is narrower than H3. Under a killed worker and a lost reply, either half is enough. The reason to use both is the late commit, and it rests on the protocol, on that one test, and on the proposition of Li, not on the matrix. If only one half can be built, the server half is the better one: it covers the late commit, as long as the service does not restart in the middle of the run, and it adds less to the median on both classes. It needs a service whose owner agrees to build it. The client half needs only a service that can be asked.
 
 ## Two architectures
 
-All 72 cells have the same counts on both classes. We expected this, since the runs are deterministic. It shows that the result does not depend on one machine's speed, which differs: the medians of the recovery time, from the crash to the end of the run, lie between 773.028 and 923.253 ms in the cells of arm64 and between 1880.391 and 2027.786 ms in those of amd64.
+All 72 cells have the same counts on both classes. We expected this, since the crash points are built for it: where the path of a run depends on what was saved, the worker waits for that save before it is killed, so a slower machine takes the same path. Equal counts show that the result held on both classes, not that timing can never matter. The speed does differ: the medians of the recovery time, from the crash to the end of the run, lie between 773.028 and 923.253 ms in the cells of arm64 and between 1880.391 and 2027.786 ms in those of amd64.
 
 ## Summary
 
@@ -276,31 +282,33 @@ Table \ref{tab:summary} sets each hypothesis beside its outcome.
 
 **Transactions and logs for agents.** Atomix holds back the effects of an agent until no earlier conflicting work can still arrive, and compensates reversible effects when it aborts [@mohammadi2026atomix]. LogAct puts intentions in a shared log before they are executed [@balakrishnan2026logact]. Both change how an agent is executed. We leave the runtime as it is and wrap the call. The idea of compensating what cannot be undone goes back to sagas [@garciamolina1987sagas]. A saga answers another question: what to do when a later step fails for good. A compensation, too, is an effect that must not happen twice.
 
-**Security.** Two works treat repeated execution as an attack. ACRFence observes that an agent restored from a checkpoint may form a slightly different request, which the server takes for a new one [@zheng2026acrfence]. Our key does not depend on the arguments, so in that case our fix refuses the call instead of performing it a second time. Xu and others keep the state of an authorization durable, so that it cannot be used again [@xu2026caplease].
+**Security.** Two works treat repeated execution as an attack. ACRFence observes that an agent restored from a checkpoint may form a slightly different request, which the server takes for a new one [@zheng2026acrfence]. Our key does not depend on the arguments, so there our fix refuses the call instead of performing it again. Xu and others store an authorization durably against reuse [@xu2026caplease].
 
-**Testing by faults.** Our method follows a tradition in distributed databases: inject faults, record a history, and let a checker judge it. Elle, for example, infers anomalies between transactions from what clients observed [@kingsbury2020elle]. Our checker is much simpler, because the expected effects of a run are known in advance.
+**Testing by faults.** Our method follows a tradition in distributed databases: inject faults, record a history, and let a checker judge it. Elle, for example, infers anomalies between transactions from what clients observed [@kingsbury2020elle]. Our checker is simpler: it knows the right outcome.
 
-**Keys in practice.** The rules of our server half are close to published ones. The Internet-Draft proposes status 400 for a missing key, 422 for a key reused with another request, and 409 while the first request is still in progress [@ietf-idempotency-key-09]. Our service answers the same. Stripe also compares the parameters of a repeated request, and it removes keys of its first interface version after at least 24 hours [@stripe-idempotent]. Ours keeps every key for the life of the stack, which a real service could not do.
+**Keys in practice.** The rules of our server half are close to published ones. The Internet-Draft proposes status 400 for a missing key, 422 for a key reused with another request, and 409 while the first request is still in progress [@ietf-idempotency-key-09]. Our service answers the same. Stripe also compares the parameters of a repeated request, and in version 1 of its API it removes keys once they are at least 24 hours old [@stripe-idempotent]. Ours keeps every key for the life of the stack, which a real service could not do.
 
-The contribution of this project is not the key, which is old. It is the measurement: where one widely used runtime repeats an effect, at which exact points, and that a fix built outside the runtime removes it at those points at a cost we state.
+The contribution of this project is not the key, which is old. It is the measurement: at which exact points one widely used runtime repeats an effect after a crash, that a common retry policy repeats it after a lost reply, and that a fix built outside the runtime removes the duplicate at those points at a cost we state.
 
-# Threats to Validity of the Experiment
+# Threats to Validity of the Experiment {#sec:threats}
 
-**One runtime and one workload.** The results hold for LangGraph 1.3.4 and a sequence of two tool calls. Parallel branches, subgraphs and long runs were not tried. Two values of the key, the number of the super-step and the path of the task, are metadata that LangGraph does not document as stable, so an upgrade must repeat our tests of them.
+**One runtime and one workload.** The results hold for LangGraph 1.3.4 and two tool calls in sequence, and those of T3 for W1's retry policy. Parallel branches, subgraphs and long runs were not tried. LangGraph does not document two values of our key, super-step and path, as stable: an upgrade must be tested.
 
-**A scripted model.** A live model could decide another call when its node is executed again. The experiment says nothing about that. It concerns the crash and the retry, not the decision.
+**A scripted model.** A live model could decide another call when its node runs again. This is untested.
 
 **Simulated services.** Our services write a row and reply. Real payment and email services have their own delays, limits and failures, and many offer no way to ask for an effect by its key.
 
-**Faults placed by hand.** Each run has one fault, on the first tool call, at a chosen point. The matrix shows what happens at these points, not how often a crash strikes there in practice. A second crash in one run was not tried, nor a failure of a service, of Postgres or of the network between machines. To place T5 exactly, the harness waits until the node's writes are saved. A real crash can fall in the short time between the end of the node and that save. It then acts like T4, under `async` and under `sync` (ADR 0002).
+**Faults placed by hand.** Each run has one fault, on the first tool call, at a chosen point. The matrix shows what happens at these points, not how often a crash strikes there in practice. A second crash in one run was not tried, nor a failure of a service (below), of Postgres or of the network between machines. To place T5 exactly, the harness waits until the node's writes are saved. A real crash can fall between the end of the node and that save. It then acts like T4, under `async` and `sync` (ADR 0002).
 
 **No late commit.** The one fault that separates the two halves of the fix is not in the matrix. A service that stops for longer than the client's timeout of ten seconds could cause it in practice.
 
-**Deterministic runs.** The interval assumes independent runs with one underlying rate. Our runs repeat one path by design, so 30 equal results mostly show that the path is repeatable. They do not cover timings the harness never produces.
+**A service that restarts.** This known limit (ADR 0007) breaks the fix. The matrix does not try it. A service holds in memory that deduplication and read-back are on for a run. After a restart in the middle of the run it takes both to be off. Under `server` and `both` it then performs a repeated call again, and the ledger holds two rows for one key. Under `client` it refuses the read-back, so the client reports an unknown outcome and sends nothing. Storing the setting with the keys would close the gap.
 
-**Time on shared machines.** The machines had other work during the benchmark, and one repetition on amd64 was visibly disturbed. The benchmark times one tool, without faults and under one durability mode. We compared medians and tested nothing for significance. The amd64 class is two machines, and a result does not record which of them made it.
+**Deterministic runs.** The interval assumes independent runs with one underlying rate. Ours repeat one path by design, so 30 equal results mostly show that this path is repeatable. Other timings may differ.
 
-**One host.** Every run took place inside one container on one machine. The processes are separate and talk over network protocols, but no message crossed a real network.
+**Time on shared machines.** The machines had other work, and one repetition of the benchmark on amd64 was visibly disturbed. The benchmark times one tool, without faults and in one durability mode. We compared medians and tested nothing for significance. Postgres ran with its default settings on files inside the container, so each commit waits for a disk that was not recorded, and the client half adds two commits to each call. The amd64 class is two machines, and a result does not say which made it.
+
+**One host.** Every run took place in one container on one machine: no message crossed a real network.
 
 # Limits of the Whole
 
