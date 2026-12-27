@@ -19,8 +19,9 @@
 # a checkout. It is never guessed, nor taken from the environment.
 #
 # Exit status: 0 when all went well; 1 when a result is not as published; 2 when the command
-# could not be carried out, with the reason on stderr; 129, 130, 141 or 143 after a signal, 141
-# being output that nobody reads any more, as in `reproduce.sh demo | head -1`.
+# could not be carried out, with the reason on stderr; 129, 130 or 143 after a signal. Output that
+# is cut short, as in `reproduce.sh demo | head -1`, gives a status that is not 0; the command
+# still removes its containers.
 set -eu
 
 PROJECT=eoa-grader
@@ -35,6 +36,9 @@ FULL_SHARDS=10
 ARCHIVE_URI=https://apt-archive.postgresql.org/pub/repos/apt
 ARCHIVE_SUITE=trixie-pgdg-archive
 INSTALL=https://docs.docker.com/engine/install/
+# How a program in a container says that a result is not as published: Docker, which passes the
+# status on, has 1 and 125 to 127 for failures of its own.
+DIFFERENT=10
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 out=$PWD/out
@@ -43,6 +47,8 @@ export COPYFILE_DISABLE=1
 
 work=
 started=no
+# Whether a container of the name $FILES can only be this command's.
+filing=no
 # Whether a result was found that is not as published, and whether nobody reads the output.
 differs=no
 unread=no
@@ -100,6 +106,7 @@ finish() {
     stop || status=2
   fi
   if [ -n "$work" ]; then
+    unfile || status=2
     release || status=2
     rm -rf "$work" || status=2
   fi
@@ -390,6 +397,21 @@ take() {
   fi
   left=$(own "$FILES") || fail 'the containers could not be listed'
   [ -z "$left" ] || fail "$FILES is there already: a stopped command left it. Remove it with: $CLEAN"
+  filing=yes
+}
+
+# A `docker run` whose output nobody reads any more can end before its container does.
+unfile() {
+  [ "$filing" = yes ] || return 0
+  if left=$(own "$FILES") && [ -n "$left" ]; then
+    # It may end by itself at this moment: what counts is whether it is gone.
+    docker rm -f "$FILES" > /dev/null 2>&1
+    left=$(own "$FILES")
+  fi
+  if [ -n "$left" ]; then
+    echo "reproduce: the container $FILES was not removed: run: $CLEAN" >&2
+    return 1
+  fi
 }
 
 release() {
@@ -472,18 +494,27 @@ on_archive() {
     sh -c '{ dir=$(mktemp -d) && tar -C "$dir" -xf - && cd "$dir"; } || exit 2; exec "$@"' sh "$@" < "$archive"
 }
 
-# Run eoa.checker.frozen on the tar archive $1: 0 as published, 1 when something differs. Any
-# other status, Docker's own among them, ends the script; $2 says what was not done.
+# What the status $1 of a program in a container says: 0 as published, 1 when something differs.
+# Any other status, Docker's own among them, ends the script; $2 says what was not done.
+judge() {
+  case $1 in
+    0) ;;
+    "$DIFFERENT") return 1 ;;
+    *) fail "$2: the reason is above" ;;
+  esac
+}
+
+# Run eoa.checker.frozen on the tar archive $1; $2 says what was not done when it cannot be run.
 frozen() {
   archive=$1
   undone=$2
   shift 2
-  status=0
-  on_archive "$archive" python -m eoa.checker.frozen "$@" || status=$?
-  [ "$status" -le 1 ] ||
-    fail "$undone: the reason is above. If it is a container that is there already, remove it with: $CLEAN"
-  [ "$status" -eq 0 ] || differs=yes
-  return "$status"
+  ended=0
+  on_archive "$archive" python -m eoa.checker.frozen "$@" || ended=$?
+  judge "$ended" "$undone" || {
+    differs=yes
+    return 1
+  }
 }
 
 begin() {
@@ -497,12 +528,14 @@ begin() {
   [ ! -e "$out/$prefix" ] || fail "$out/$prefix is there already: try again in a second"
 }
 
-# Run the harness in the stack: <where> <matrix> [options].
+# Run the harness in the stack: <where> <matrix> [options]. Its status 1, a run that failed or is
+# off its expectation, leaves the container as 10 ($DIFFERENT).
 harness() {
   where=$1
   shift
-  compose exec -T runner /app/docker/entrypoint.sh matrix "$@" \
-    --prefix "$prefix" --root "$RUNS/$where" < /dev/null
+  # shellcheck disable=SC2016 # expanded in the container
+  compose exec -T runner sh -c '"$@" || { ended=$?; [ "$ended" -ne 1 ] || exit 10; exit "$ended"; }' sh \
+    /app/docker/entrypoint.sh matrix "$@" --prefix "$prefix" --root "$RUNS/$where" < /dev/null
 }
 
 # Bring the runs of <where> to ./out/<prefix>, or to a directory under it.
@@ -533,8 +566,9 @@ experiment() { # <what> <matrix> [options]
   shift
   bad=0
   start
-  harness runs "$@" || bad=$?
-  [ "$bad" -le 1 ] || fail "$what could not be run: the reason is above"
+  ended=0
+  harness runs "$@" || ended=$?
+  judge "$ended" "$what could not be run" || bad=1
   keep runs
   stop || exit 2
   compare || bad=1
@@ -577,10 +611,9 @@ full() {
   while [ "$shard" -le "$FULL_SHARDS" ]; do
     echo "full: part $shard of $FULL_SHARDS"
     start
-    part=0
-    harness runs full --shard "$shard/$FULL_SHARDS" || part=$?
-    [ "$part" -le 1 ] || fail "part $shard could not be run: the reason is above"
-    [ "$part" -eq 0 ] || bad=1
+    ended=0
+    harness runs full --shard "$shard/$FULL_SHARDS" || ended=$?
+    judge "$ended" "part $shard could not be run" || bad=1
     keep runs
     stop || exit 2
     shard=$((shard + 1))
@@ -623,12 +656,13 @@ demo() {
   begin
   echo 'demo: starting the stack and making two runs'
   start
+  bad=0
   for fix in none both; do
     # One run of the cell: the first of its 30.
-    harness "$fix" full --cell "sync/$fix/T4" --shard 1/30 > "$work/harness.log" || {
-      cat "$work/harness.log" >&2
-      fail 'a run could not be made'
-    }
+    ended=0
+    harness "$fix" full --cell "sync/$fix/T4" --shard 1/30 > "$work/harness.log" || ended=$?
+    [ "$ended" -eq 0 ] || cat "$work/harness.log" >&2
+    judge "$ended" 'a run could not be made' || bad=1
     keep "$fix" "fix-$fix"
   done
   stop || exit 2
@@ -639,7 +673,7 @@ demo() {
   with=$charges/$emails
   # The explanations below are of this outcome, and are printed for no other.
   shown=no
-  [ "$crashed/$without/$with" != yes/2/1/1/1 ] || shown=yes
+  [ "$bad/$crashed/$without/$with" != 0/yes/2/1/1/1 ] || shown=yes
   cat <<'EOF'
 
 The agent's task: charge a customer's card once, then send one email. Each line that starts
@@ -667,6 +701,7 @@ EOF
   echo
   echo "The files of both runs are in out/$prefix"
   if [ "$shown" = no ]; then
+    [ "$bad" -eq 0 ] || echo 'A run failed, or did not end as the experiment expects.'
     [ "$crashed" = yes ] || echo 'A run was not the one crash and restart it should be.'
     echo "demo: NOT as expected: charges/emails $without without the fix, $with with it"
     differs=yes
@@ -689,7 +724,7 @@ verify() {
 # --- The end -------------------------------------------------------------------------------------
 
 clean() {
-  need engine compose
+  need engine
   commit=
   image=eoa-app:unused
   left=$(leftovers) || fail "what $PROJECT has could not be listed"
@@ -697,7 +732,11 @@ clean() {
   if [ -z "$left$containers" ]; then
     echo "clean: nothing of $PROJECT is left"
   fi
-  if [ -n "$left" ]; then
+  # Only a stack needs Compose, to be removed: `verify`, which starts none, leaves no more than
+  # the two containers.
+  problem=
+  [ -z "$left" ] || find_compose
+  if [ -n "$left" ] && [ -z "$problem" ]; then
     printf '%s\n' "$left" | while IFS= read -r each; do echo "clean: removing from the $each"; done
     stop || exit 2
   fi
@@ -705,6 +744,8 @@ clean() {
     echo "clean: removing from the containers $each"
     docker rm -f "$each" > /dev/null || fail "$each was not removed"
   done
+  [ -z "$problem" ] ||
+    fail "the stack of $PROJECT is still there, and only Compose removes it: $problem"
   if [ "${1:-}" = --images ]; then
     need commit
     if find_image; then
