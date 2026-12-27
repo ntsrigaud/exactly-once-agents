@@ -57,7 +57,7 @@ RUNS = "/tmp/eoa-agent-host/experiments/runs"
 APP_SERVICES = ("web", "agent-host", "payments", "email", "postgres")
 ENDED = ("run_complete", "run_failed")
 
-REPLY_TIMEOUT_S = 90.0  # above the adapter's 60 s for the model's reply
+REPLY_TIMEOUT_S = 210.0  # above the adapter's 180 s for the model's reply
 COMMAND_TIMEOUT_S = 60.0
 RUN_WAIT_S = 180.0
 POLL_S = 1.0
