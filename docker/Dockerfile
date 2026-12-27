@@ -37,6 +37,11 @@ FROM ${PYTHON_IMAGE} AS base
 ARG PYTHON_IMAGE
 ARG PG_MAJOR=17
 ARG PG_VERSION=17.12-1.pgdg13+1
+# PGDG's main repository keeps only the newest builds of a major version. Once the pinned one has
+# left it, `scripts/reproduce.sh build` names PGDG's archive here, which keeps every build under
+# the same key: https://apt-archive.postgresql.org/pub/repos/apt, suite trixie-pgdg-archive.
+ARG PGDG_URI=https://apt.postgresql.org/pub/repos/apt
+ARG PGDG_SUITE=trixie-pgdg
 
 # PGDG signing key, fingerprint B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8, committed as
 # docker/pgdg-ACCC4CF8.asc (sha256 0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76,
@@ -52,8 +57,8 @@ RUN set -eux; \
     chmod 0644 /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc; \
     printf '%s\n' \
       'Types: deb' \
-      'URIs: https://apt.postgresql.org/pub/repos/apt' \
-      'Suites: trixie-pgdg' \
+      "URIs: ${PGDG_URI}" \
+      "Suites: ${PGDG_SUITE}" \
       'Components: main' \
       'Signed-By: /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc' \
       > /etc/apt/sources.list.d/pgdg.sources; \
@@ -101,6 +106,7 @@ COPY src/ /app/src/
 COPY tests/ /app/tests/
 COPY docs/adr/ /app/docs/adr/
 COPY experiments/matrix.yaml /app/experiments/matrix.yaml
+COPY experiments/results/ /app/experiments/results/
 RUN set -eux; \
     chmod 0755 /app/docker/entrypoint.sh /app/docker/allinone.sh; \
     mkdir -p /etc/eoa; \
