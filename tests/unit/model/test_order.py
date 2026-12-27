@@ -104,7 +104,7 @@ def test_the_bound_on_the_answer_fits_five_lines_and_the_time() -> None:
 
 def test_the_fixed_part_stays_short() -> None:
     """The slowest laptop reads it once per start; whoever makes it longer changes this."""
-    assert len(order.SYSTEM) + len(json.dumps(order.TOOLS)) <= 2600
+    assert len(order.SYSTEM) + len(json.dumps(order.TOOLS)) <= 2000
 
 
 def test_each_example_of_the_prompt_is_in_it_and_is_decided_as_it_says() -> None:
