@@ -6,7 +6,7 @@ exactly-once-agents: measuring and fixing duplicate tool effects after crashes i
 
 ## Ubiquitous Language
 
-The terms of the application (ADR 0012) and of its shop (ADR 0013, Proposed). The experiment's terms are defined where they are frozen: ADR 0005 (run, ledger, fault, verdict) and ADR 0007 (key, intent, dedup).
+The terms of the application (ADR 0012) and of its shop (ADR 0013). The experiment's terms are defined where they are frozen: ADR 0005 (run, ledger, fault, verdict) and ADR 0007 (key, intent, dedup).
 
 | Term | Definition | Example Usage |
 |---|---|---|
