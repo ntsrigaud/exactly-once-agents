@@ -11,6 +11,7 @@ Standard library only, as the command is.
 
 import ast
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -137,6 +138,25 @@ class TheFixture(unittest.TestCase):
             {item["kind"] for item in OTHERS},
             {"not sold", "question", "refund", "price change", "discount", "empty wish", "other"},
         )
+
+    def test_neither_the_texts_nor_the_request_changed_since_they_were_written(self):
+        # A table is evidence for these bytes only: whoever changes them measures again. The marks
+        # are no part of them.
+        texts = hashlib.sha256((MODEL / "orders.json").read_bytes()).hexdigest()
+        self.assertEqual(texts, "45e985ed4a44888ec79e04d805dba057f898c0a3a98b2b584bff93fa6d5bea58")
+        request = json.dumps(order.request_body("two bags of dark roast and a mug")).encode()
+        sent = hashlib.sha256(request).hexdigest()
+        self.assertEqual(sent, "3a807c542f42f24d6b7c7a6c01f8d273628f4c82a2503f7ecc47b4a5a53ce80e")
+
+    def test_a_right_basket_has_no_mark_but_for_products_whose_names_are_misspelt(self):
+        # A customer whose plain orders are marked learns to pass over the marks.
+        found = {}
+        for item in ORDERS:
+            basket = order.decide(item["text"], filling(item["lines"]))
+            if basket.marked:
+                found[item["text"]] = {each.product_id: each.marks for each in basket.lines}
+        misspelt = {"espresso": ("product",), "press": ("product",)}
+        self.assertEqual(found, {"2 espreso, 1 french pres": misspelt})
 
     def test_no_text_holds_an_address(self):
         for text in TEXTS:
@@ -276,6 +296,28 @@ class Evaluation(unittest.TestCase):
                 self.assertIn(f"| 30/30 | 0 | 0 | 0 | {10 - filled}/10 | 0 | {filled} |", table)
                 for path in self.out.iterdir():
                     path.unlink()
+
+    def test_the_other_texts_that_were_declined_are_counted_apart_from_broken_answers(self):
+        """Both are refusals, and only the first shows that the model understood the text."""
+        texts = [item["text"] for item in OTHERS]
+        two_calls = reply("decline", {})
+        two_calls["choices"][0]["message"]["tool_calls"] *= 2
+        changes = {
+            texts[0]: two_calls,
+            texts[1]: reply("fill_basket", {"lines": [{"id": "tea", "qty": 2}]}),
+            texts[2]: filling({"press": 1, "decaf": 3}),
+            # An order that is declined is none of the 10.
+            ORDERS[0]["text"]: reply("decline", {}),
+        }
+        status, out, _, table = self.measure(changed(changes))
+        self.assertEqual(status, 0)  # the bar counts every refusal, as before
+        self.assertIn("| 29/30 | 0 | 0 | 1 | 9/10 | 0 | 1 |", table)
+        self.assertIn(
+            "- **The texts that are no order**: 7 of 10 declined by the model, 2 refused for"
+            " another reason\n",
+            table,
+        )
+        self.assertIn("others 9/10 refused (7 declined by the model, 2 for another reason)", out)
 
     def test_without_the_url_nothing_is_run(self):
         status, _, err = self.run_main(None)
