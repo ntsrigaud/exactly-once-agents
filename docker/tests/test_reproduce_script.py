@@ -80,7 +80,16 @@ def matrix(rest):
     (run / "ledger.csv").write_text(HEADER + "".join(rows))
     restarts = int(os.environ.get("STUB_RESTARTS", 1))
     (run / "verdict.json").write_text(json.dumps({"restarts": restarts, "x": 0}, indent=2))
-    print("harness: a run")
+    say("harness: a run")
+
+def say(text):
+    # As Docker's client does it: when nobody reads what a container writes, it ends with 1.
+    try:
+        print(text, flush=True)
+    except BrokenPipeError:
+        if os.environ.get("STUB_CUT") == "files stay" and args[0] == "run":
+            containers["eoa-grader-files"].touch()
+        os._exit(1)
 
 def compose(rest):
     if rest == ["version", "--short"]:
@@ -109,7 +118,10 @@ def compose(rest):
         sys.stdout.buffer.write(out.getvalue())
     else:
         matrix(rest)
-        raise SystemExit(int(os.environ.get("STUB_MATRIX", "0")))
+        ended = ["sh", "-c", "exit " + os.environ.get("STUB_MATRIX", "0")]
+        # What the script puts around the harness in the container is run for real.
+        around = rest[3:7] if rest[3] == "sh" else []
+        raise SystemExit(subprocess.run([*around, *ended]).returncode)
 
 def run(rest):
     command = rest[rest.index("runner") + 1:]
@@ -119,7 +131,7 @@ def run(rest):
         Path(command[-1].replace("/out", host, 1)).write_text("cells\n")
     elif "eoa.checker.frozen" in command:
         (state / "archive").write_bytes(sys.stdin.buffer.read())
-        print("frozen: " + " ".join(command[command.index("eoa.checker.frozen") + 1:]))
+        say("frozen: " + " ".join(command[command.index("eoa.checker.frozen") + 1:]))
         raise SystemExit(int(os.environ.get("STUB_FROZEN", "0")))
     elif "eoa.harness" in command:
         cell = command[-1]
@@ -235,6 +247,7 @@ class Script(unittest.TestCase):
     def nothing_left(self) -> None:
         self.assertFalse((self.state / "stack").exists(), "the stack is still there")
         self.assertFalse((self.state / "lock").exists(), "the lock is still there")
+        self.assertFalse((self.state / "files").exists(), "the files container is still there")
         self.assertEqual(list(self.temporary.iterdir()), [], "a temporary file is still there")
 
     def assert_fails(self, result: subprocess.CompletedProcess[str], words: str) -> None:
@@ -520,6 +533,16 @@ class TheRuns(Script):
                 self.assertNotIn("killed", result.stdout)
                 self.assertNotIn("restarted agent", result.stdout)
 
+    def test_a_demonstration_whose_run_failed_is_not_as_expected(self) -> None:
+        # The harness ends with 1 for a run it made and that ended `run_failed`.
+        result = self.script("demo", STUB_MATRIX="1")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("payments.charge  row id-1", result.stdout)
+        self.assertIn("A run failed, or did not end as the experiment expects.", result.stdout)
+        self.assertIn("demo: NOT as expected", result.stdout)
+        self.assertNotIn("killed", result.stdout)
+        self.nothing_left()
+
     def test_demo_says_that_only_the_fixed_agent_had_a_record_of_the_charge(self) -> None:
         # ADR 0007: at T4 the intent log holds the reply already, and no checkpoint does.
         said = " ".join(self.script("demo").stdout.split())
@@ -576,7 +599,7 @@ class TheRuns(Script):
             (("smoke",), "matrix smoke --prefix"),
             (("cell", "sync/none/T4"), "matrix full --cell sync/none/T4 --prefix"),
         ):
-            for frozen, status, words in ((0, 0, "as published"), (1, 1, "NOT as published")):
+            for frozen, status, words in ((0, 0, "as published"), (10, 1, "NOT as published")):
                 with self.subTest(args, frozen=frozen):
                     shutil.rmtree(self.here / "out", ignore_errors=True)
                     result = self.script(*args, STUB_FROZEN=str(frozen))
@@ -587,9 +610,25 @@ class TheRuns(Script):
         self.nothing_left()
 
     def test_a_run_off_its_expectation_is_not_as_published(self) -> None:
-        result = self.script("smoke", STUB_MATRIX="1")
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("smoke: NOT as published", result.stdout)
+        for args in (("smoke",), ("cell", "sync/none/T4"), ("full",)):
+            with self.subTest(args):
+                shutil.rmtree(self.here / "out", ignore_errors=True)
+                result = self.script(*args, STUB_MATRIX="1")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"{' '.join(args)}: NOT as published", result.stdout)
+
+    def test_a_docker_that_ends_with_1_is_never_a_result(self) -> None:
+        # 1 is Docker's own status for many a failure, such as a connection that is lost.
+        commands = (("smoke",), ("cell", "sync/none/T4"), ("full",))
+        cases = [(args, fail) for args in commands for fail in (" matrix ", "checker.frozen")]
+        cases += [(("demo",), " matrix "), (("verify",), "checker.frozen")]
+        for args, fail in cases:
+            with self.subTest(args, fail=fail):
+                shutil.rmtree(self.here / "out", ignore_errors=True)
+                result = self.script(*args, STUB_FAIL=fail, STUB_STATUS="1")
+                self.assert_fails(result, "could not be")
+                self.assertNotIn("NOT as", result.stdout)
+                self.nothing_left()
 
     def test_a_cell_that_is_none_is_refused_before_a_stack_starts(self) -> None:
         self.assert_fails(self.script("cell", "sync"), "sync is no cell of the experiment")
@@ -653,7 +692,7 @@ class TheRuns(Script):
         bash.parent.mkdir()
         bash.symlink_to(str(shutil.which("bash")))
         for shell, both, command in itertools.product(
-            ("sh", str(bash)), (False, True), ("demo", "full", "smoke")
+            ("sh", str(bash)), (False, True), ("demo", "full", "smoke", "cell", "verify")
         ):
             with self.subTest(command, shell=shell, both=both):
                 (self.state / "calls").unlink(missing_ok=True)
@@ -661,9 +700,15 @@ class TheRuns(Script):
                 os.close(reader)
                 try:
                     done = subprocess.run(
-                        [shell, str(self.tree / "scripts" / "reproduce.sh"), command],
+                        [
+                            shell,
+                            str(self.tree / "scripts" / "reproduce.sh"),
+                            command,
+                            *(["sync/none/T4"] if command == "cell" else []),
+                        ],
                         cwd=self.here,
-                        env=self.env,
+                        # The container of verify is still there when Docker's client has ended.
+                        env=self.env | {"STUB_CUT": "files stay"},
                         stdout=writer,
                         stderr=writer if both else subprocess.DEVNULL,
                         check=False,
@@ -671,16 +716,15 @@ class TheRuns(Script):
                 finally:
                     os.close(writer)
                 try:
-                    # Never 1, which is a result. smoke ends in a program of its own that fails,
-                    # and the bash 3.2 of macOS does not note the signal in time: both give 2.
-                    late = command == "smoke" or sys.platform == "darwin"
-                    self.assertIn(done.returncode, (2, 141) if late else (141,))
+                    # Never 0, and never 1, which is a result. Which other one it is depends on
+                    # who meets the closed pipe first, the shell or Docker: none is promised.
+                    self.assertIn(done.returncode, (2, 141))
                     self.nothing_left()
-                    # smoke writes nothing before its stack is up, and took that stack down.
+                    # These two write nothing before their stack is up, and took it down.
                     down = [call for call in self.calls() if " down " in call]
-                    self.assertEqual(len(down), int(command == "smoke"))
+                    self.assertEqual(len(down), int(command in ("smoke", "cell")))
                 finally:
-                    for name in ("stack", "lock"):
+                    for name in ("stack", "lock", "files"):
                         (self.state / name).unlink(missing_ok=True)
 
     def test_a_tool_that_fails_is_never_a_result(self) -> None:
@@ -751,7 +795,7 @@ class Verify(Script):
 
     def test_a_status_of_docker_is_never_the_script_s(self) -> None:
         self.has_image()
-        for status in ("70", "125", "137"):
+        for status in ("1", "70", "125", "137"):
             with self.subTest(status):
                 result = self.script("verify", STUB_FROZEN=status)
                 self.assert_fails(result, "the published results could not be computed again")
@@ -767,9 +811,9 @@ class Verify(Script):
 
     def test_the_status_of_the_verification_is_the_script_s(self) -> None:
         self.has_image()
-        for status in (1, 2):
+        for given, status in ((10, 1), (2, 2)):
             with self.subTest(status):
-                self.assertEqual(self.script("verify", STUB_FROZEN=str(status)).returncode, status)
+                self.assertEqual(self.script("verify", STUB_FROZEN=str(given)).returncode, status)
 
     def test_without_the_published_files_nothing_is_verified(self) -> None:
         self.has_image()
@@ -800,6 +844,25 @@ class Clean(Script):
         self.assertFalse((self.state / "files").exists())
         self.assertTrue((self.state / "image").exists())
         self.assertTrue((self.here / "out").exists())
+        self.nothing_left()
+
+    def test_clean_without_compose_removes_what_verify_left(self) -> None:
+        # verify needs no Compose, so what a killed one left must go without it too.
+        for name in ("files", "lock"):
+            (self.state / name).touch()
+        result = self.script("clean", STUB_COMPOSE="")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.nothing_left()
+
+    def test_clean_without_compose_says_that_the_stack_is_still_there(self) -> None:
+        for name in ("stack", "files", "lock"):
+            (self.state / name).touch()
+        result = self.script("clean", STUB_COMPOSE="")
+        self.assert_fails(result, "the stack of eoa-grader is still there")
+        self.assertIn("docker-compose-v2 (Ubuntu's Docker)", result.stderr)
+        self.assertNotIn("eoa-grader-runner-1", result.stdout)
+        self.assertTrue((self.state / "stack").exists())
+        (self.state / "stack").unlink()
         self.nothing_left()
 
     def test_clean_with_nothing_there_removes_nothing(self) -> None:
