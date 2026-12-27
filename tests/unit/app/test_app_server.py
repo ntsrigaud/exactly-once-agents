@@ -4,18 +4,27 @@ and 7): what it reads from its environment, and what it refuses to start without
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import json
+import socket
 import subprocess
 import sys
 import threading
-from collections.abc import Mapping
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import time
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
+import httpx
 import pytest
 
 from eoa.app import health, postgres, server
 from eoa.app.starts import Starter
 from eoa.app.store import MemoryStore
+from eoa.model import live, validate
 from eoa.model.live import LiveChatModel
 from eoa.runtime.client import AgentHostClient
 from eoa.services.client import ServiceClient
@@ -74,12 +83,168 @@ def test_at_the_start_the_tables_exist_and_no_run_is_left_started(
             return super().interrupt_started()
 
     monkeypatch.setattr(postgres, "PostgresStore", Noting)
-    app = server.application(server.settings(ENV))
+    model, warmed = LiveChatModel(base_url=ENV["EOA_LLM_URL"]), threading.Event()
+    app = server.application(server.settings(ENV), model, warmed)
     assert done == [DSN, "ensure", "interrupt_started"]
     held = app.state.eoa
-    assert isinstance(held.model, LiveChatModel)
-    assert held.model.base_url == ENV["EOA_LLM_URL"]
+    assert held.model is model
+    assert held.warmed is warmed
     assert isinstance(held.start, Starter)
+
+
+# --- the warm-up of the model (#190, AC1 and AC2) -------------------------------------------------
+
+# `python -m eoa.app` with the store in memory: this tier has no Postgres.
+IN_MEMORY = """
+from eoa.app import postgres, server, store
+postgres.PostgresStore = lambda dsn: store.MemoryStore()
+raise SystemExit(server.main([]))
+"""
+
+
+class SlowModel:
+    """A stand-in for the model service: it answers once `released` is set."""
+
+    def __init__(self) -> None:
+        self.asked, self.released = threading.Event(), threading.Event()
+        self.bodies: list[dict[str, Any]] = []
+        slow = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                sent = self.rfile.read(int(self.headers["Content-Length"]))
+                slow.bodies.append(json.loads(sent))
+                slow.asked.set()
+                slow.released.wait(60)
+                # The application may have gone meanwhile.
+                with contextlib.suppress(OSError):
+                    self.send_response(200)
+                    self.send_header("Content-Length", "2")
+                    self.end_headers()
+                    self.wfile.write(b"{}")
+
+            def log_message(self, *args: object) -> None:
+                return None
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+
+@pytest.fixture
+def slow_model() -> Iterator[SlowModel]:
+    model = SlowModel()
+    threading.Thread(target=model.server.serve_forever, daemon=True).start()
+    yield model
+    model.released.set()
+    model.server.shutdown()
+    model.server.server_close()
+
+
+@dataclass
+class Served:
+    """The application as a process of its own."""
+
+    process: subprocess.Popen[str]
+    base: str
+
+    def get(self, path: str) -> tuple[int, Any]:
+        """The answer, once the process listens."""
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                reply = httpx.get(self.base + path, timeout=10, trust_env=False)
+                return reply.status_code, reply.json()
+            except httpx.ConnectError:
+                assert self.process.poll() is None, self.process.communicate()
+                assert time.monotonic() < deadline, "the application does not listen"
+                time.sleep(0.05)
+
+    def stopped(self) -> str:
+        """Its output after a SIGTERM, which is how Compose stops it."""
+        self.process.terminate()
+        _, output = self.process.communicate(timeout=10)
+        return output
+
+
+@pytest.fixture
+def served(slow_model: SlowModel) -> Iterator[Served]:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    base = f"127.0.0.1:{port}"
+    env = {**ENV, "EOA_LLM_URL": slow_model.url, "EOA_APP_BIND_PORT": str(port)}
+    process = subprocess.Popen(
+        [sys.executable, "-c", IN_MEMORY],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env={"PYTHONPATH": str(SRC), "PATH": "", **env, "EOA_APP_HOSTS": base},
+    )
+    try:
+        yield Served(process, f"http://{base}")
+    finally:
+        process.kill()
+        process.communicate()
+
+
+def test_health_is_503_until_the_warm_up_has_ended_and_other_requests_are_served(
+    served: Served, slow_model: SlowModel
+) -> None:
+    assert served.get("/health") == (503, {"error": "warming_up"})
+    assert slow_model.asked.wait(10)
+    # The model has not answered, and the server does.
+    assert served.get("/api/consent")[0] == 200
+    assert served.get("/health") == (503, {"error": "warming_up"})
+    slow_model.released.set()
+    deadline = time.monotonic() + 10
+    while served.get("/health") != (200, {"status": "ok"}):
+        assert time.monotonic() < deadline, "the warm-up ended and the application is not healthy"
+        time.sleep(0.05)
+    output = served.stopped()
+    assert output.count("warm-up done seconds=") == 1
+    assert slow_model.bodies == [{**validate.request_body(live.WARM_UP_TEXT), "max_tokens": 1}]
+
+
+def test_a_stop_during_the_warm_up_is_at_once_and_prints_no_error(
+    served: Served, slow_model: SlowModel
+) -> None:
+    assert slow_model.asked.wait(30)
+    assert served.get("/api/consent")[0] == 200
+    output = served.stopped()
+    assert "Traceback" not in output and "ERROR" not in output, output
+    assert "warm-up" not in output, "a warm-up that was cut off has no outcome"
+
+
+def test_the_warm_up_runs_beside_the_server_and_goes_with_it() -> None:
+    """The same in this process, without a socket."""
+
+    class Server:
+        def __init__(self, stop: asyncio.Event) -> None:
+            self.stop = stop
+
+        async def serve(self) -> None:
+            await self.stop.wait()
+
+    async def scenario(answers: bool) -> bool:
+        stop, warmed = asyncio.Event(), threading.Event()
+
+        async def answer(request: httpx.Request) -> httpx.Response:
+            if not answers:
+                asyncio.get_running_loop().call_soon(stop.set)
+                await asyncio.sleep(60)
+            return httpx.Response(500)
+
+        model = LiveChatModel(base_url="http://llm.test", transport=httpx.MockTransport(answer))
+        serving = asyncio.create_task(server.serve_and_warm_up(Server(stop), model, warmed))
+        if answers:
+            await asyncio.wait_for(asyncio.to_thread(warmed.wait, 10), 15)
+            stop.set()
+        await asyncio.wait_for(serving, 10)
+        return warmed.is_set()
+
+    # A warm-up that failed has ended too: the application becomes healthy.
+    assert asyncio.run(scenario(answers=True)) is True
+    assert asyncio.run(scenario(answers=False)) is False
 
 
 def test_where_it_listens_is_not_the_published_port() -> None:
@@ -131,7 +296,7 @@ def test_a_refusal_names_the_variable_and_never_the_password_or_the_address() ->
 def test_a_start_that_fails_on_postgres_names_the_error_s_class_and_never_its_message(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def fails(found: server.Settings) -> None:
+    def fails(*given: object) -> None:
         raise ConnectionError("the driver's message")
 
     monkeypatch.setattr(server, "application", fails)
