@@ -6,3 +6,4 @@
 !experiments/figures/*.svg
 !docs/report/report.md
 !docs/report/references.bib
+!docs/report/check_log.sh
