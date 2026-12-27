@@ -129,7 +129,7 @@ The rules of ADR 0012, Section 3, hold for every new route: the `Host` allowlist
 | `ledger` entry | `service`, `effect_id`, `tool`, `committed_at`, as `GET /api/runs/{run_id}` gives it today |
 | statement line | `effect_id`, `order_id`, `amount_cents`, `charged_at` |
 
-- **The marks** are the codes of `eoa.model.order`, which holds one fixed sentence for each. `product` and `quantity` are about their own line. `missing` is about the whole basket: the text may name another product that has no line. It belongs to no single line, so every line of the reply carries it, and the reply has no other field for it. The page says it once.
+- **The marks** are the codes of `eoa.model.order`, which holds one fixed sentence for each. `product` and `quantity` are about their own line. `missing` is about the whole basket: the text may name another product that has no line. It belongs to no single line, so every line of the reply carries it, and the reply has no other field for it. The page says it once. The reply carries the codes and no sentence: the page owns the sentence it shows for each code, which is the reason in words of #206.
 - **`ledger`** is a list of `ledger` entries, and is empty for an order without a run.
 - **`state`** is `proposed`, `expired` (not confirmed in time) or `confirmed`. How the payment went is `run.status`: `started`, `interrupted`, `run_complete` or `run_failed`.
 - **An order names no fix and no failure**, since the customer's side knows none. The operations routes give them.
@@ -200,7 +200,7 @@ This application stores information about you on this computer only. It stores y
 
 - **`T4` with the fix**: the worker had the reply and had marked its intent `committed` before it died. The restarted worker finds that result in the intent log and calls nobody.
 - **`T3` with the fix**: the worker has no reply, so its intent is still `intended`. It tries again, asks the payments service for the charge by its key, finds it, and does not pay.
-- **`T3` leaves no `crash` and no `restart` event.** The second try is made by the same worker, so its story comes from the ledger and the intent log.
+- **`T3` leaves no `crash` and no `restart` event.** The second try is made by the same worker, so its story comes from the ledger, the intent log and the choice recorded for the order (`app_runs.fault`).
 
 **Table 9, the steps of a timeline**, each with its source and its sentence.
 
@@ -232,9 +232,9 @@ This application stores information about you on this computer only. It stores y
 |---|---|---|
 | `run_not_ended` | The run is `started` or `interrupted` | The steps so far, without the three that are concluded: `reply_lost`, `result_known` and `payment_found` |
 | `events_unavailable` | The agent host does not answer 200 within 5 s, as after it stopped alone | The charges and receipts of the ledgers. `completed` or `failed` comes from `app_runs` (`source` `run`, `at` its `ended_at`, the time the application learned it). No crash and no restart, but `restarts` when the row has it. `reply_lost` as in Table 9, since it needs no event; not `result_known` and not `payment_found`, whose conditions name a crash |
-| `events_incomplete` | A line is cut short, is no JSON or has an event that `contract.EVENTS` does not name | The steps of the lines that can be read. Not `payment_found`: a line that cannot be read may be a crash |
+| `events_incomplete` | A line is cut short, is no JSON or has an event that `contract.EVENTS` does not name | The steps of the lines that can be read. Not `payment_found`: a line that cannot be read may be a crash. When the run has ended but its `run_complete` or `run_failed` is not among the lines that can be read, `completed` or `failed` comes from `app_runs`, as for `events_unavailable` |
 | `intent_unavailable` | The run has ended, the fix is on and there is a charge, but its intent is not there or is still `intended`, so no record says that the agent had the result | The other steps, and not why there was no second charge: neither `result_known` nor `payment_found` |
-| `failure_not_seen` | The run has ended, its events can be read, and the chosen failure left no trace: `T4` without its `crash`, or `T3` with the fix off and one charge | The steps that did happen |
+| `failure_not_seen` | The run has ended, its events can be read, and the chosen failure left no trace: `T4` without its `crash`, or `T3` with the fix off and one charge. For `T4` it is not given beside `events_incomplete`: the line that cannot be read may be the crash | The steps that did happen |
 
 **The comparison** is `{"orders", "charges", "expected_cents", "charged_cents", "not_ended", "rows"}`. A row is `{"order_id", "started_at", "status", "fix", "fault", "total_cents", "charges", "over_cents", "as_expected"}`, one for each confirmed order.
 
