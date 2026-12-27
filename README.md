@@ -15,28 +15,100 @@ An amount must be written once, in digits, in dollars or cents: `$12.50`, `1,250
 
 ## Start the Application
 
-It needs a Linux machine or a Mac with Docker, `make`, `git` and `python3`, at least 4 CPUs and about 8 GB of memory for Docker, and no GPU. It also needs free disk space where Docker keeps its images: the model's weights alone are 2.1 GB, and the rest of the two images comes on top of that. The whole application has been run on arm64 only. On x86_64 the model service alone has been tried, on a laptop with an Intel Core i5-6300U: it gave the same counts of right answers and refusals as on arm64, but a reply took up to 53 seconds, and the application waits for one at most 60. On a machine that slow, a request can end with "The assistant took too long to answer. Please try again." Nothing is charged then.
+One command in a terminal starts the application, and one stops it. The first start downloads a language model of 2.1 GB, so plan time for it. The model's licence allows research and evaluation only.
 
-Docker needs two plugins, which some installations leave out: the Buildx plugin, without which the images cannot be built, and the Compose plugin (v2). Your user must also be allowed to use Docker. Each of these two commands prints a version when its plugin is there:
+### 1. What You Need
+
+- A Linux machine or a Mac with at least 4 CPUs and about 8 GB of memory for Docker. No GPU is needed.
+- Docker Engine 25 or later, with the Buildx plugin and the Compose plugin (v2), which some installations leave out. [Docker's instructions](https://docs.docker.com/engine/install/) install all three.
+- `git`, `make` and `python3`.
+- The network, for the first start.
+- 15 GB of free disk space where Docker keeps its images. This is our advice, not a measurement: the two images take 1.01 GB and 5.41 GB (on the i5-6300U laptop named at the end), and Docker keeps files of the build beside them.
+
+Get the project with `git clone`, not as a ZIP file, since the start reads the version from git. Then open a terminal in its folder, the one that holds this file.
+
+### 2. Check Docker
 
 ```sh
+docker version
 docker buildx version
 docker compose version
 ```
 
-From the top of a checkout:
+The first command must show a part called `Server`, whose Engine has version 25 or later. Each of the two others prints a version when its plugin is there. If the first one ends with an error instead:
+
+- **It cannot connect to Docker.** Docker is not started. On Linux, run `sudo systemctl start docker`. On a Mac, open Docker Desktop.
+- **"permission denied".** You are not allowed to use Docker without `sudo`. Write `sudo` before every `docker` and `make` command on this page.
+
+**Use `sudo` for every `make` command of the application, or for none.** The start keeps a password in a file that only the user who made it can open. To change from one to the other, run `sudo make app-down` first.
+
+### 3. Start It
+
+Close other programs first: on a busy machine the model answers slowly. Then, in the project's folder:
 
 ```sh
 make app-up
 ```
 
-The command builds the two images, starts the stack and waits until it is healthy. The first build needs the network and downloads the model's weights, about 2.1 GB, whose licence allows research and evaluation only. The page is then at `http://127.0.0.1:8000`, on this machine alone; `make app-up EOA_APP_PORT=9000` publishes it on another port. To stop the application and remove its containers, networks, volumes, accounts and payments:
+It checks Docker and your machine first, and stops with a message before it downloads anything when something is missing. A warning about memory does not stop it. Then it downloads, builds and starts. You see many lines from Docker, and among the last ones these:
+
+```text
+app-up: starting; the first start can take several minutes on a slow disk
+app: open http://127.0.0.1:8000 in a browser
+app: stop and remove it with: make app-down IT_ID=local
+```
+
+How long it takes:
+
+- **The download of the model**: 518 seconds on a Mac, and 1877 seconds (31 minutes) on the i5-6300U laptop, whose connection was slow. It shows no progress, so a step that seems to stand still is most likely this one.
+- **A start once everything is built**: 44 to 57 seconds on that laptop, and 209 seconds on the i7-7500U laptop, from a hard disk. Each start also sends the model one short request, so that yours is answered sooner.
+
+A whole first build has not been timed yet: the other downloads and the build come on top of the download of the model.
+
+### 4. Make a Payment
+
+1. Open `http://127.0.0.1:8000` in a browser on the same machine.
+2. Under **Create an account**, make up a username in lower-case letters and a password of at least 12 characters. Read what is stored, tick the box and press **Create the account**.
+3. Press **Use an example**, then **Read my request**. On the two laptops the first answer took between 9 and 117 seconds. The application waits at most 180 seconds for it.
+4. The page shows the amount and the address. Press the button that starts with **Confirm**.
+5. The result says **Charged once**. No real card is charged.
+
+To see what the project is about, ask for the payment again, and choose **Fix off** and **Crash the agent** before you confirm: the result is **Charged twice**. Do the same with **Fix on**: it is **Charged once**.
+
+### 5. Stop It
 
 ```sh
 make app-down
 ```
 
-How it is built and tested, and what to do when it does not start, is in [docs/testing.md](docs/testing.md), The Application.
+This removes the containers with every account and payment. The two images stay, so the next start is quicker.
+
+### If the Application Runs on Another Machine
+
+The page can be opened only on the machine that runs it. If you reach that machine with SSH, run this on the computer you sit at, with your own user and machine name, and leave it open:
+
+```sh
+ssh -L 8000:127.0.0.1:8000 user@machine
+```
+
+Then open `http://127.0.0.1:8000` on your computer. Both ports must be the same, because the application refuses any other. If 8000 is in use on your computer, start the application with `make app-up EOA_APP_PORT=9000`, and write 9000 in both places and in the address.
+
+### If It Does Not Work
+
+Running `make app-up` again is safe. It keeps the steps that were finished; only a download of the model that broke off starts from the beginning.
+
+| What you see | What to do |
+|---|---|
+| `app-up: Docker does not answer (its own error is above).` The error above says that it cannot connect | Start Docker (step 2), then run the command again |
+| The same message, and the error above says "permission denied" | Use `sudo` for every command (step 2) |
+| `pull: ... was not pulled in 5 tries, and nothing is built.` or `fetch: ... was not downloaded in 10 tries`, or another download that fails | Check the network, then run the command again |
+| `app-up: port 8000 of 127.0.0.1 is in use by another program.` | Run the command that the message gives. The page is then at the new port |
+| `app-up: ... did not become healthy, and is left as it is.` | Run `make app-down`, close other programs and start again. More causes are in [docs/testing.md](docs/testing.md), The Application |
+| `The assistant took too long to answer. Please try again.` | Nothing was charged. Close other programs and press **Read my request** again |
+
+### Where It Has Run
+
+The whole application ran on arm64 (a Mac with Docker Desktop, commit `10111e1`) and on x86_64 (two laptops with Ubuntu 26.04.1, an Intel Core i5-6300U with 7.1 GiB of memory and an i7-7500U with 7.2 GiB). On all three, the crash demonstration charged twice with the fix off and once with it on; on the laptops that was at commit `5669c1c`, where the first request after a start timed out at 60 seconds on both. With the longer wait and the request at the start, the first request was read correctly on the first try in 7 starts out of 7 (commits `a02c5df`, `68f8fa6` and `71e766b`). One more start, at `a02c5df`, failed on a busy hard disk; the application waits longer for the disk since. The details are in [docs/testing.md](docs/testing.md), Where the Application Has Run.
 
 ## Where to Read More
 
