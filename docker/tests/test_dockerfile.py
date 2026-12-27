@@ -87,6 +87,14 @@ class DockerfilePins(unittest.TestCase):
         self.assertIn('"postgresql-${PG_MAJOR}=${PG_VERSION}"', self.text)
         self.assertIn('"postgresql-client-${PG_MAJOR}=${PG_VERSION}"', self.text)
 
+    def test_the_postgres_repository_is_a_build_argument_with_pgdg_s_main_one_as_default(self):
+        # Ticket 6.2 (#216), AC1: `reproduce.sh build` names PGDG's archive instead, once the
+        # pinned build has left the main repository. The key is the same for both.
+        self.assertEqual(self.args["PGDG_URI"], "https://apt.postgresql.org/pub/repos/apt")
+        self.assertEqual(self.args["PGDG_SUITE"], "trixie-pgdg")
+        self.assertIn('"URIs: ${PGDG_URI}"', self.text)
+        self.assertIn('"Suites: ${PGDG_SUITE}"', self.text)
+
     def test_pgdg_key_is_committed_and_copied(self):
         # The runner's buildah 1.33.7 (Ubuntu 24.04) rejects `ADD --checksum` (AC1's
         # contingency, ADR 0009), so the key is committed.
@@ -204,12 +212,18 @@ class BuildContext(unittest.TestCase):
         self.assertNotIn("!docs/", self.lines)
         self.assertNotIn("!docs", self.lines)
 
-    def test_the_matrix_file_is_in_the_context_and_nothing_else_of_experiments(self):
+    def test_the_matrix_file_and_the_frozen_results_are_all_of_experiments(self):
         # Ticket 3.2, AC4: the entrypoint's `matrix` role reads /app/experiments/matrix.yaml in
-        # the image, so the image fixes the matrix a result came from. The run directories
+        # the image, so the image fixes the matrix a result came from. Ticket 6.2 (#216), AC1:
+        # the tests that run in the image verify the frozen results. The run directories
         # that `make matrix` leaves under experiments/runs/ never enter an image.
         of_experiments = [line for line in self.lines if "experiments" in line]
-        self.assertEqual(of_experiments, ["!experiments/matrix.yaml"])
+        self.assertEqual(of_experiments, ["!experiments/matrix.yaml", "!experiments/results/"])
+
+    def test_the_script_of_the_grader_is_all_of_scripts(self):
+        # Ticket 6.2 (#216), AC1: tests/integration/test_reproduce.py runs it in the image.
+        of_scripts = [line for line in self.lines if "scripts" in line]
+        self.assertEqual(of_scripts, ["!scripts/reproduce.sh"])
 
     def test_no_later_line_takes_the_matrix_file_out_again(self):
         # A later pattern wins: only the two bytecode patterns may follow the allowlist.
