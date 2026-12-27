@@ -10,8 +10,10 @@ goes to standard error. It writes no file.
 
     python3 experiments/model/record_run.py       (docs/testing.md, The Recorded Run)
 
-A maintainer runs it, from the checkout the stack was started from: no agent and no CI job
-starts that stack (ADR 0011). It reads the commit from git, and the images, the checksum of the
+It is run from the checkout the stack was started from. The maintainer decides who runs it: no CI
+job starts that stack (ADR 0011), and no agent does on its own. The run in
+`docs/app/recorded-run.md` was made by an agent session on the maintainer's machine, with the
+maintainer's approval. The script reads the commit from git, and the images, the checksum of the
 weights and the runs' events from the containers with `docker inspect` and `docker exec`, and it
 records nothing when the containers' images are not those of the commit or a file git follows
 has changed. Standard library only.
