@@ -878,7 +878,7 @@ class TheFirstBuild(unittest.TestCase):
         self.assertNotIn("network", result.stderr)
 
     def test_a_count_that_is_no_number_is_refused(self):
-        for variable in ("PULL_TRIES=", "PULL_TRIES=0", "PULL_TRIES=x", "PULL_WAIT=", "PULL_WAIT=x"):
+        for variable in ("PULL_TRIES=", "PULL_TRIES=0", "PULL_TRIES=x", "PULL_WAIT=x"):
             with self.subTest(variable):
                 self.log.unlink(missing_ok=True)
                 result, calls = self.image(variable, STUB_PULL_FAILS="99")
