@@ -181,6 +181,13 @@ class FirstRequest(unittest.TestCase):
         self.assertRegex(err, r"^first-request: .* did not answer POST /api/proposals")
         self.assertEqual(app.deleted, ["/api/account"])
 
+    def test_a_reply_that_is_neither_a_refusal_nor_a_proposal_ends_with_2(self):
+        with StandInApp(lambda text: {"proposal_id": "p"}) as app:
+            status, out, err = self.run_main(app)
+        self.assertEqual((status, out), (2, ""))
+        self.assertRegex(err, r"^first-request: .* sent a reply without 'amount_cents'\n$")
+        self.assertEqual(app.deleted, ["/api/account"])
+
     def test_without_an_application_it_ends_with_2(self):
         with StandInApp() as app:
             pass
