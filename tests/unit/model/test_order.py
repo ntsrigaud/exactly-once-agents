@@ -371,6 +371,174 @@ def test_a_product_that_was_left_out_marks_the_lines_there_are() -> None:
     }
 
 
+# Orders with one reading, and the lines they mean: the right reply has no mark at all, and any
+# other quantities have one.
+PLAIN: list[tuple[str, dict[str, int]]] = [
+    # The number before the product.
+    ("two bags of dark roast and a mug", {"dark": 2, "mug": 1}),
+    ("2 dark roast, 3 medium roast", {"dark": 2, "medium": 3}),
+    ("2 dark 3 medium 4 mugs", {"dark": 2, "medium": 3, "mug": 4}),
+    ("3x dark roast", {"dark": 3}),
+    ("3x dark roast, 2x medium roast", {"dark": 3, "medium": 2}),
+    ("x3 dark roast, x2 medium roast", {"dark": 3, "medium": 2}),
+    ("(3) dark roast, (2) medium roast", {"dark": 3, "medium": 2}),
+    ("- 3 dark roast\n- 2 medium roast\n", {"dark": 3, "medium": 2}),
+    ("dark roast and two mugs", {"dark": 1, "mug": 2}),
+    ("dark roast, 2 mugs", {"dark": 1, "mug": 2}),
+    ("a french press with 2 filters", {"press": 1, "filters": 2}),
+    ("french press with 2 filters", {"press": 1, "filters": 2}),
+    ("two mugs and the grinder", {"mug": 2, "grinder": 1}),
+    ("2 mugs, french press", {"mug": 2, "press": 1}),
+    ("two mugs for a friend, a grinder for me", {"mug": 2, "grinder": 1}),
+    # The number after it.
+    ("dark roast x3", {"dark": 3}),
+    ("dark roast (3)", {"dark": 3}),
+    ("dark roast: 3", {"dark": 3}),
+    ("dark roast x3, medium roast x2", {"dark": 3, "medium": 2}),
+    ("dark roast x3 medium roast x2", {"dark": 3, "medium": 2}),
+    ("dark roast 3x, medium roast 2x", {"dark": 3, "medium": 2}),
+    ("dark roast (3), medium roast (2)", {"dark": 3, "medium": 2}),
+    ("dark roast (3) and medium roast (2)", {"dark": 3, "medium": 2}),
+    ("mugs: 2, filters: 1", {"mug": 2, "filters": 1}),
+    ("mugs: 1, filters: 2", {"mug": 1, "filters": 2}),
+    ("mugs: 2\nfilters: 3\ndecaf: 4", {"mug": 2, "filters": 3, "decaf": 4}),
+    ("mugs - 2, filters - 3", {"mug": 2, "filters": 3}),
+    ("dark one medium two", {"dark": 1, "medium": 2}),
+    ("dark, 2 bags, medium, 3 bags", {"dark": 2, "medium": 3}),
+    ("dark roast x2, mug", {"dark": 2, "mug": 1}),
+    ("dark roast x2 and mug", {"dark": 2, "mug": 1}),
+    ("mug, dark roast x2", {"mug": 1, "dark": 2}),
+    ("mugs x2 for a friend, filters x3", {"mug": 2, "filters": 3}),
+    ("mugs, five of them and espresso", {"mug": 5, "espresso": 1}),
+    # Both ways in one text.
+    ("dark roast x3 and 2 mugs", {"dark": 3, "mug": 2}),
+    ("2 mugs, dark roast x3", {"mug": 2, "dark": 3}),
+    ("decaf, 2 bags, and a mug", {"decaf": 2, "mug": 1}),
+    # Said twice, or shared by a word that says so.
+    ("a mug, just one", {"mug": 1}),
+    ("two mugs, the stoneware mugs", {"mug": 2}),
+    ("two each of dark and medium", {"dark": 2, "medium": 2}),
+    ("dark roast and medium roast, 2 of each", {"dark": 2, "medium": 2}),
+    # Words that make one number.
+    ("half a dozen mugs and a pair of filters", {"mug": 6, "filters": 2}),
+    ("a couple of mugs, half-dozen filters", {"mug": 2, "filters": 6}),
+    ("another two mugs", {"mug": 2}),
+    ("two pairs of mugs", {"mug": 4}),
+]
+
+
+@pytest.mark.parametrize(("text", "wanted"), PLAIN)
+def test_a_plain_order_has_no_mark_and_any_other_quantities_have_one(
+    text: str, wanted: dict[str, int]
+) -> None:
+    assert marks(text, *wanted.items()) == dict.fromkeys(wanted, ())
+    for quantities in itertools.product(range(1, 11), repeat=len(wanted)):
+        reply = dict(zip(wanted, quantities, strict=True))
+        if reply != wanted:
+            found = marks(text, *reply.items())
+            for each in wanted:
+                if reply[each] != wanted[each]:
+                    assert found[each] == ("quantity",), reply
+
+
+# Orders with more than one reading, or with an amount that is no quantity of an order, and the
+# products they name: whatever the quantities, one is marked.
+DOUBTFUL: list[tuple[str, tuple[str, ...]]] = [
+    ("dark roast 2 medium roast", ("dark", "medium")),
+    ("dark roast, 2, medium roast", ("dark", "medium")),
+    ("dark roast, 2 bags, medium roast", ("dark", "medium")),
+    ("2 dark roast 3 medium roast 4", ("dark", "medium")),
+    ("two or three mugs", ("mug",)),
+    ("one or two mugs", ("mug",)),
+    ("a mug or two", ("mug",)),
+    ("filters, two or three mugs", ("filters", "mug")),
+    ("two mugs, no, three", ("mug",)),
+    ("a mug for me and a mug for my friend", ("mug",)),
+    ("a mug and another mug", ("mug",)),
+    ("mugs, 2 for me, 3 for my friend, filters", ("mug", "filters")),
+    ("two bags of dark and medium roast", ("dark", "medium")),
+    ("two bags of dark, medium and decaf", ("dark", "medium", "decaf")),
+    ("dark roast and medium roast, 4 bags", ("dark", "medium")),
+    ("2 each of dark and medium, and 3 mugs", ("dark", "medium", "mug")),
+    ("a few mugs", ("mug",)),
+    ("several mugs", ("mug",)),
+    # Above 10, or not whole.
+    *(
+        (f"{amount} mugs", ("mug",))
+        for amount in (
+            *("eleven", "twelve", "twenty", "thirty", "forty", "fifty", "sixty", "seventy"),
+            *("eighty", "ninety", "hundred", "a hundred", "one hundred", "two hundred"),
+            *("a hundred and two", "two hundred and fifty", "thousand", "a thousand"),
+            *("two thousand", "a million", "sixty two", "sixty-two", "ninety nine", "zero"),
+            *("a dozen", "dozen", "two dozen", "2 dozen", "dozens of", "hundreds of"),
+            *("half", "half a", "one and a half", "two and a half", "a quarter of a"),
+            *("0", "11", "100", "1.5", "2,5", "1/2", "1 1/2", "1,000", "\u00bd", "2\u00bd"),
+        )
+    ),
+    ("filters and 1.5 mugs", ("filters", "mug")),
+    ("filters, sixty two mugs", ("filters", "mug")),
+    ("filters and one and a half mugs", ("filters", "mug")),
+    ("a grinder and one hundred and two mugs", ("grinder", "mug")),
+    ("mugs x12, filters x2", ("mug", "filters")),
+    ("mugs: a dozen", ("mug",)),
+]
+
+
+@pytest.mark.parametrize(("text", "named"), DOUBTFUL)
+def test_a_text_with_two_readings_or_an_amount_no_order_has_is_always_marked(
+    text: str, named: tuple[str, ...]
+) -> None:
+    for quantities in itertools.product(range(1, 11), repeat=len(named)):
+        found = marks(text, *zip(named, quantities, strict=True))
+        assert any("quantity" in each for each in found.values()), quantities
+
+
+@pytest.mark.parametrize(
+    ("text", "wanted", "denied"),
+    [
+        ("a mug, no filters", "mug", "filters"),
+        ("a mug and no cloud paper filters", "mug", "filters"),
+        ("a mug without the filters", "mug", "filters"),
+        ("a mug. I don't need any filters", "mug", "filters"),
+        ("a mug, I do not want filters", "mug", "filters"),
+        ("a dark roast, not ground", "dark", "ground"),
+        ("no medium roast, a dark roast", "dark", "medium"),
+        ("not a dark roast but a medium roast", "medium", "dark"),
+        ("a medium roast instead of a dark roast", "medium", "dark"),
+        ("a mug, no filters or decaf", "mug", "decaf"),
+    ],
+)
+def test_a_product_the_text_does_not_want_is_marked_and_not_missed(
+    text: str, wanted: str, denied: str
+) -> None:
+    assert marks(text, (wanted, 1)) == {wanted: ()}
+    assert marks(text, (wanted, 1), (denied, 1)) == {wanted: (), denied: ("product",)}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "no, a mug please",
+        "why not a mug",
+        "I have no mug",
+        "do not forget the mug",
+        "not sure about the size, a mug",
+        "no rush: a mug",
+        "no sugar, a mug",
+        "a mug, no thanks to the rest",
+        "I can't wait for the mug",
+    ],
+)
+def test_a_no_that_is_not_about_the_product_gives_no_mark(text: str) -> None:
+    assert marks(text, ("mug", 1)) == {"mug": ()}
+
+
+def test_a_product_that_is_both_wanted_and_not_is_marked_in_and_out_of_the_basket() -> None:
+    text = "no mugs. A grinder. Sorry, a mug too"
+    assert marks(text, ("grinder", 1), ("mug", 1))["mug"] == ("product",)
+    assert marks(text, ("grinder", 1)) == {"grinder": ("missing",)}
+
+
 def test_each_mark_has_one_sentence_and_a_marked_basket_says_so() -> None:
     assert set(order.MARKS) == {"product", "quantity", "missing"}
     outcome = decide("a medium roast", filling(("dark", 2)))
