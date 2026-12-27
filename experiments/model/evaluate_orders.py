@@ -6,8 +6,8 @@ and writes a table: for each text what was expected, what came out, the marks an
 then the totals and whether the bar is met. The bar: at least 24 of the 30 orders exactly right,
 at most 1 wrong basket without a mark (a filled basket for one of the 10 counts as one), and at
 least 9 of the 10 refused, for whatever reason: how many of them the model declined, and how many
-only a rule refused, is given beside it. The number that matters most is the wrong baskets without a mark,
-since nothing asks the customer to check them: each is shown in full.
+only a rule refused, is given beside it. The number that matters most is the wrong baskets without
+a mark, since nothing asks the customer to check them: each is shown in full.
 
     EOA_LLM_URL=http://127.0.0.1:8080 python3 experiments/model/evaluate_orders.py
     (make llm-eval-orders)
