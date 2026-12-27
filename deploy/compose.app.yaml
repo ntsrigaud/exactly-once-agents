@@ -45,7 +45,8 @@ x-hardening: &hardening
 # service is healthy. `start_interval` counts during `start_period` alone, and needs Docker
 # Engine 25. The start period is long for a machine that reads the images from a hard disk: the
 # model was loaded 258 s after its container's start on one (#190). A healthy service ends it, so
-# a fast machine waits no longer for it. `make app-up` waits 900 s.
+# a fast machine waits no longer for it. The 900 s of `make app-up` bound each wait of Compose,
+# not the whole start.
 x-check: &check
   interval: 30s
   start_interval: 2s
