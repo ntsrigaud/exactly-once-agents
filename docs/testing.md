@@ -198,7 +198,7 @@ tail -n +1 experiments/model/results/*.md
 
 The web application (ADR 0012, ticket 5.5, #169) is `eoa-app` in its role `app`, `python -m eoa.app`: the page, its API and the request path (the model proposes, the user confirms, one run starts). It runs in a stack of its own, `deploy/compose.app.yaml`, beside Postgres, the two tool services, the agent host and `eoa-llm`.
 
-- **Start it** with `make app-up`: it builds `eoa-app` and `eoa-llm`, starts the stack as project `eoa-app-<IT_ID>` (`eoa-app-local` by default) and waits up to 300 s until each service is healthy. `web` is healthy once the model has been warmed up, which has a bound of 150 s (ADR 0012, Section 11), so on a slow machine the wait is mostly that. The page is at `http://127.0.0.1:8000`, or at the port `EOA_APP_PORT` names. The port is published on the loopback address alone, and no other service publishes one.
+- **Start it** with `make app-up`: it builds `eoa-app` and `eoa-llm`, starts the stack as project `eoa-app-<IT_ID>` (`eoa-app-local` by default) and waits up to 900 s until each service is healthy. The first start can take several minutes on a slow disk: on a busy laptop with a hard disk the model was loaded only 258 s after its container's start. `web` is healthy once the model has been warmed up, which took 20 to 34 s on a laptop at the README's minimum and has a bound of 150 s (ADR 0012, Section 11). The page is at `http://127.0.0.1:8000`, or at the port `EOA_APP_PORT` names. The port is published on the loopback address alone, and no other service publishes one.
 - **Stop it** with `make app-down`: it removes the containers, the networks and the volumes, fails while anything of the project remains, then removes the password. Every account, payment and ledger row is on the containers' tmpfs, so all of them go with the stack. The two images stay.
 - **The password of its Postgres** is made at the first start from `/dev/urandom` and written to `.eoa-app/eoa-app-<IT_ID>.env`, which its owner alone can read. The directory holds a `.gitignore` of `*`, so git never sees it. It is never printed. A second `make app-up` keeps it.
 - **When it does not start**, `make app-up` leaves the stack for its logs and prints the command that reads them. The likely causes: the port is taken (choose another with `EOA_APP_PORT`), Docker has fewer than 4 CPUs (the limit of `eoa-llm` is 4, and Docker refuses a limit above what the machine has), or too little memory.
@@ -255,8 +255,10 @@ done
 **Reading it.** Paste the whole output on the pull request.
 
 - `real` is the time of the start, and the line `warm-up <outcome> seconds=<time>` the part the warm-up took. `done` is the good outcome. `model_timeout` says that 150 s were not enough, and `model_error` that the model service answered with an error or broke the connection off; the application starts all the same.
-- The script's status is 0 when both requests were read rightly, 1 when one was refused or misread, which its line says, and 2 when the application did not answer.
-- In the log of the model service, the `prompt eval time` lines give the tokens each request had read: about 480 for the warm-up, and few for the two after it when the shared part of the prompt was reused. The second request is a different one to show that.
+- The script's status is 0 when both requests were read rightly, 1 when one was refused or misread, which its line says, and 2 when the application did not answer, or answered in a form that is not its own.
+- In the log of the model service, the `prompt eval time` lines give the tokens each request had read: 467 for the warm-up, and few for the two after it when the shared part of the prompt was reused. The second request is a different one to show that.
+
+**The result of 2026-12-27**, at `a02c5df` on the i5-6300U: both requests were read correctly in five starts out of five. The first took 9.1, 9.2, 11.6, 39.4 and 116.6 s, and read 21 tokens of its prompt; the second read 23. The table is in ADR 0012, Section 11.
 - `vmstat` prints the load without a request: `id` is the idle share of the CPU. Its first line is the average since the machine started, so read the other two.
 
 ### What only a real start shows
