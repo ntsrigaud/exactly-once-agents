@@ -240,6 +240,13 @@ class HeatmapTest(unittest.TestCase):
         # The same data leave the two other durabilities as they are.
         self.assertEqual(len(groups(tree(heatmap.draw(differing(), "exit")), "cell-")), 24)
 
+    def test_the_figure_of_exit_alone_says_that_nothing_is_saved_during_a_run(self):
+        # Its columns T5 and T6 are "crash after the writes" and "after checkpoint" (#217).
+        for durability, path in zip(DURABILITIES, HEATMAPS.values(), strict=True):
+            words = " ".join(texts(tree(path.read_text(encoding="utf-8"))))
+            said = "Under exit nothing is saved during a run" in words
+            self.assertEqual(said, durability == "exit", durability)
+
     def test_the_shade_follows_the_rate_without_colour(self):
         shades = [luminance(heatmap.shade(step / 10)) for step in range(11)]
         self.assertEqual(shades, sorted(shades, reverse=True))
@@ -309,6 +316,22 @@ class LatencyTest(unittest.TestCase):
             words = " ".join(texts(tree(path.read_text(encoding="utf-8"))))
             self.assertIn("1000 calls per fix value (5 repetitions of 200)", words)
             self.assertIn("difference of two medians", words)
+
+
+class ResultsPageTest(unittest.TestCase):
+    """What the page says of the CI runs and the machines (#217, from the review of #215)."""
+
+    def test_whether_a_shard_was_run_again_follows_the_recorded_attempts(self):
+        data = copy.deepcopy(frozen.load())
+        self.assertIn("None was run again.", results_page.draw(data))
+        data.sources["matrix"]["attempts"]["amd64"] = 2
+        page = results_page.draw(data)
+        self.assertNotIn("None was run again", page)
+        self.assertIn("The run of amd64 was attempted 2 times.", page)
+
+    def test_the_page_says_that_the_amd64_class_is_two_machines(self):
+        page = (ROOT / "RESULTS.md").read_text(encoding="utf-8")
+        self.assertIn("The amd64 class is two machines", page)
 
 
 class DifferencesTest(unittest.TestCase):
