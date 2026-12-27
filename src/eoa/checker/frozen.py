@@ -14,9 +14,9 @@
 checks: `RESULTS.md` and the figures, which `docker/tests/` hold equal to the frozen files, and
 that the rows are what the runs showed, which is the freeze's own check of the CI artifacts.
 
-Exit status: 0 when nothing differs; 1 when a difference was printed; 2 for input that cannot be
-read, with the reason on stderr. Any other error is a defect and ends with its traceback and 70.
-This module imports no psycopg.
+Exit status: 0 when nothing differs; 10 when a difference was printed, and not 1, which Docker and
+Python give for failures of their own; 2 for input that cannot be read, with the reason on stderr.
+Any other error is a defect and ends with its traceback and 70. This module imports no psycopg.
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ RUN_COLUMNS = (
     "recovery_ms",
     "run_ms",
 )
-EXIT_DIFFERENT = 1
+EXIT_DIFFERENT = 10
 EXIT_REFUSED = 2
 EXIT_INTERNAL = 70
 
