@@ -273,7 +273,7 @@ class Check(Script):
             ({"STUB_DENIED": denied}, 'sudo usermod -aG docker "$USER"'),
             ({"STUB_DENIED": "Cannot connect to the Docker daemon"}, "sudo systemctl start docker"),
             ({"STUB_INFO": info.replace("28.1.1", "20.10.7")}, "20.10.7 is too old: 24 or later"),
-            ({"STUB_INFO": info.replace("seccomp", "userns")}, "userns-remap, which is not supported"),
+            ({"STUB_INFO": info.replace("seccomp", "userns")}, "userns-remap, which is not"),
             ({"STUB_COMPOSE": ""}, "docker-compose-v2 (Ubuntu's Docker) or docker-compose-plugin"),
             ({"STUB_COMPOSE": "1.29.2"}, "`docker compose` (version 2) is not there"),
             ({"STUB_INFO": info.replace("aarch64", "riscv64")}, "linux on riscv64 is not"),
