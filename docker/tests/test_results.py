@@ -222,7 +222,7 @@ class ResultsPageTest(unittest.TestCase):
                     image = of_cell[0]["image_id"].removeprefix("sha256:")
                     self.assertTrue(image.startswith(row["Image id"]))
                     hosts = len({run["host"] for run in of_cell})
-                    self.assertEqual(row["Host"], f"{hosts} containers of `{name}`".strip("`"))
+                    self.assertEqual(row["Host"], f"{hosts} containers")
 
     def test_the_whole_commit_image_id_and_every_container_are_on_the_page(self):
         for name in CLASSES:
