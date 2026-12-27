@@ -427,7 +427,9 @@ class SectionsTest(unittest.TestCase):
     def test_the_restart_that_breaks_the_fix_is_a_condition_and_a_known_limit(self):
         # ADR 0007, Section 7: a service that restarts forgets that deduplication is on.
         found = sections(read("report.md"))
-        self.assertIn("**A service that restarts.**", found["Threats to Validity of the Experiment"])
+        self.assertIn(
+            "**A service that restarts.**", found["Threats to Validity of the Experiment"]
+        )
         for title in ("The Fix", "Evaluation"):
             with self.subTest(title):
                 self.assertRegex(found[title], r"restart[^.]*\.[^#]*\\ref\{sec:threats\}")
