@@ -13,9 +13,10 @@ import re
 from datetime import timedelta
 from typing import Any
 
+import app_fakes
 import httpx
 import pytest
-from app_fakes import HOST, REQUEST, Api, tool_reply
+from app_fakes import HOST, REQUEST, Api, copying, tool_reply
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
@@ -75,6 +76,20 @@ def test_a_proposal_lives_10_minutes_and_an_id_has_128_random_bits() -> None:
     assert all(proposals.is_proposal_id(each) for each in ids)
     assert re.fullmatch(r"app-[0-9a-f]{32}", proposals.new_run_id())
     assert contract.check_run_id(proposals.new_run_id())
+
+
+def test_the_10_minutes_start_at_the_model_s_reply_not_at_the_request(
+    api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alice, asked = api.user("alice"), api.clock.now
+
+    def after_170_s(text: str) -> dict[str, Any]:
+        api.clock.advance(170)
+        return copying(text)
+
+    monkeypatch.setattr(app_fakes, "copying", after_170_s)
+    shown = api.propose(alice).json()
+    assert shown["expires_at"] == (asked + timedelta(seconds=170 + 600)).isoformat()
 
 
 def test_a_proposal_past_its_expiry_is_deleted_at_its_user_s_next_one(api: Api) -> None:
