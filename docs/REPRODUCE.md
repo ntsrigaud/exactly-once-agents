@@ -6,15 +6,21 @@ Run every command from the top of this directory, as your normal user and withou
 
 | Level | Command | What you see | Time |
 |---|---|---|---|
-| 0 | `check` | whether this machine has what the rest needs | to be measured |
-| 0 | `load`, or `build` | the project's image on this machine | to be measured |
-| 1 | `demo` | one crash without the fix, which charges the card twice, and with it, which charges it once | to be measured |
-| 1 | `verify` | the published tables, computed again from the published runs | to be measured |
-| 2 | `smoke` | 24 new runs of 8 cells, compared with the published results | to be measured |
-| 2 | `cell sync/none/T4` | 30 new runs of one cell, compared the same way | to be measured |
-| 3 | `full` | all 2160 runs of the 72 cells, compared the same way | to be measured; about 1.2 hours on arm64 and 2.1 on x86_64 by the estimate below |
+| 0 | `check` | whether this machine has what the rest needs | not known yet |
+| 0 | `load` | the project's image, from a file or the network | not known yet |
+| 0 | `build` | the same image, built from source | CI: 40 to 70 s on arm64, 4 to 10 minutes on x86_64 |
+| 1 | `demo` | one crash without the fix, which charges the card twice, and with it, which charges it once | calculated, the two runs alone: about 3 s on arm64, 8 s on x86_64 |
+| 1 | `verify` | the published tables, computed again from the published runs | CI: less than 20 s on arm64; x86_64 not known yet |
+| 2 | `smoke` | 24 new runs of 8 cells, compared with the published results | CI: 35 to 55 s on arm64; calculated: about 1.5 minutes on x86_64 |
+| 2 | `cell sync/none/T4` | 30 new runs of one cell, compared the same way | calculated, the runs alone: about 50 s on arm64, 2 minutes on x86_64 |
+| 3 | `full` | all 2160 runs of the 72 cells, compared the same way | CI: about 55 minutes on arm64, 2 hours and 5 minutes on x86_64 |
+| | `clean` | what a stopped command left, removed | not known yet |
 
-The times marked "to be measured" come with the clean-room check of the release (#22): nobody has timed the script on a clean machine yet, so no time is stated here. The estimate for `full` is a calculation: 2160 runs at the mean time of a run without the fix in CI, 1.97 s on arm64 and 3.44 s on x86_64, without the ten starts of the stack.
+**No time here was measured with this script on a grader's machine.** The clean-room check of the release (#22) will replace each by a measured one. Until then:
+
+- **CI** marks a time read from the project's CI runs, on CI's machines. They build the image without Docker and run the whole stack in one container, so the time Docker takes to start and remove the stack's five containers is in no figure and is not known yet. `demo`, `smoke` and `cell` do that once, `full` ten times.
+- `build` is the range of the build step in six CI runs of 2026-12-27; it depends most on the network. `smoke` is the range of the same 24 runs in the same six. `verify` is the time of all the script's integration tests together, of which it is a part. `full` is the sum of the ten parts of the published matrix (CI runs 51881692998 and 51883138572), which CI ran side by side and the script runs one after the other.
+- **Calculated** marks a multiplication: `demo` and `cell` are the number of runs times the median time of a run of that cell in the published tables, and `smoke` on x86_64 is 24 runs at the 3.2 to 3.9 s that a run took in the published matrix.
 
 In the outputs below, `<...>` stands for what differs between two machines or two runs. Docker's own lines on starting and stopping containers are left out.
 
@@ -34,13 +40,13 @@ next     image: eoa-app:<commit> is not here yet: run `load`, or `build`
 check: this machine can run the experiment
 ```
 
-A line that starts with `missing` names what is not there and how to add it. The script needs Docker Engine 24 or later, its Compose plugin (version 2), 2 CPUs, 4 GB of memory and 10 GB of free disk. In a Git checkout the commit's line ends with `from Git`. Once the image is there, its line reads `ok       image: eoa-app:<commit> is here`.
+A line that starts with `missing` names what is not there and how to add it. The script needs Docker Engine 24 or later, its Compose plugin (version 2), 2 CPUs, 4 GB of memory and 10 GB of free disk. A Docker that runs with `userns-remap` is not supported, because your files in `./out` would belong to another user. In a Git checkout the commit's line ends with `from Git`. Once the image is there, its line reads `ok       image: eoa-app:<commit> is here`.
 
 ```sh
 sh scripts/reproduce.sh load
 ```
 
-This loads the image from `images/eoa-app-<architecture>.tar.gz`, beside or inside this directory, without the network. When there is no such file, it pulls the released image that the file `IMAGE` names by its digest. Its last line starts with `load: eoa-app:<commit> is here`. When there is neither, build the image from source, which needs the network and Docker's buildx plugin:
+This loads the image from `images/eoa-app-<architecture>.tar.gz`, beside or inside this directory, without the network. When there is no such file, it pulls the released image that the file `IMAGE` names by its digest. Its last line starts with `load: eoa-app:<commit> is here`. When the file holds the image of another commit, the script says which, how to remove it, and whether the right image was here already. When there is neither, build the image from source, which needs the network and Docker's buildx plugin:
 
 ```sh
 sh scripts/reproduce.sh build
@@ -57,27 +63,30 @@ sh scripts/reproduce.sh demo
 ```text
 demo: starting the stack and making two runs
 
-The agent's task: charge a customer's card once, then send one email. In both runs the
-agent's process is killed just after the payment service has charged the card, before the
-agent has saved that it did. It is then started again and finishes its task. Each line below
-is one row of a service's ledger: a call the service carried out.
+The agent's task: charge a customer's card once, then send one email. Each line that starts
+with payments.charge or email.send is one row of that service's ledger: a call it carried out.
+
+In both runs the agent's process is killed just after the payment service has charged the card
+and answered, before the agent's checkpoint of that step is saved. The process is then started
+again, repeats the step from its last checkpoint, and finishes its task.
 
 1. Without the fix
    payments.charge  row <id>, no key
    payments.charge  row <id>, no key
    email.send       row <id>, no key
-   The restarted agent did not know that the card was charged, and charged it again.
+   Nothing told the restarted agent that the card was charged: it charged the card again.
 
 2. With the fix
    payments.charge  row <id>, with a key
    email.send       row <id>, with a key
-   The restarted agent found the charge under its key in its log, and did not repeat it.
+   The agent had written the charge's result in its intent log before the crash. After the
+   restart it found that record, used it, and did not pay again.
 
 The files of both runs are in out/<time>
 demo: as expected: 2 charges without the fix, 1 with it
 ```
 
-The payment service is a stand-in that runs on your machine: no real card is charged and no email is sent. The two runs are the first ones of the cells `sync/none/T4` and `sync/both/T4` of the experiment. Beside each `ledger.csv`, `events.jsonl` shows the crash and the restart, and `verdict.json` the checker's judgement.
+The payment service is a stand-in that runs on your machine: no real card is charged and no email is sent. The two runs are the first ones of the cells `sync/none/T4` and `sync/both/T4` of the experiment. Beside each `ledger.csv`, `events.jsonl` shows the crash and the restart, and `verdict.json` the checker's judgement. When the runs end otherwise, the script shows their rows without these explanations, and its last line starts with `demo: NOT as expected`.
 
 ```sh
 sh scripts/reproduce.sh verify
@@ -150,7 +159,7 @@ full: as published
 
 ## Clean Up
 
-Each command removes its containers itself, also after an error or Ctrl-C. After a power cut, or to be sure:
+Each command removes its containers itself, also after an error or Ctrl-C. After a power cut, or to be sure, and only when no other command of the script is running, because `clean` would end it:
 
 ```sh
 sh scripts/reproduce.sh clean
@@ -162,11 +171,12 @@ clean: the image stays: `clean --images` removes it too
 clean: the runs in ./out stay: they are yours
 ```
 
-`clean` names each thing it removes: the containers and networks of the Compose project `eoa-grader`, and the container `eoa-grader-files`. `sh scripts/reproduce.sh clean --images` also removes the image `eoa-app:<commit>`. Nothing else of your Docker is touched. The runs are in `./out`, belong to your user, and are removed with `rm -r out`.
+`clean` names each thing it removes: the containers and networks of the Compose project `eoa-grader`, and the containers `eoa-grader-files` and `eoa-grader-lock`. `sh scripts/reproduce.sh clean --images` also removes the image `eoa-app:<commit>` and, when there is a file `IMAGE`, the released image it names by its digest. After a `build`, Docker keeps its build cache, which the script does not touch. Nothing else of your Docker is touched. The runs are in `./out`, belong to your user, and are removed with `rm -r out`.
 
 ## What the Script Touches
 
-- **Files**: it writes only to `./out`, in the directory it is called from, and to a temporary directory it removes. `./out` is the one directory it shares with a container, with Docker's `:z` option, so that it also works where SELinux is on.
+- **Files**: it writes only to `./out`, in the directory it is called from, and to a temporary directory it removes. `./out` is the one directory it shares with a container, with Docker's `:z` option, so that it also works where SELinux is on. A `.gitignore` in it keeps the runs out of `git status` in a checkout.
+- **One command at a time**: `demo`, `verify`, `smoke`, `cell` and `full` first make the container `eoa-grader-lock`, which is never started, and remove it at their end. While it is there, a second one ends at once with status 2 and touches nothing.
 - **Network**: only `load`, when it pulls the image, and `build` use it. The stack's network is internal, and no port is opened.
 - **The commit**: it names the image, and every run records it. It comes from the file `COMMIT` at the top of this directory (40 hexadecimal digits), or from Git in a checkout. When neither says it, the script stops.
 
