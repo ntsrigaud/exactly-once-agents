@@ -698,6 +698,200 @@ class CommitInsideAnotherCheckout(unittest.TestCase):
         )
 
 
+# A `docker` with an image store: `image inspect` finds what STUB_STORE lists, for the platform
+# STUB_HELD, and `pull` adds to it, but for its first STUB_PULL_FAILS calls, which fail as the
+# registry did on the laptop of #188. STUB_NO_SERVER: no daemon answers.
+STORE_STUB = """#!/bin/sh
+printf '%s\\n' "$*" >> "$STUB_LOG"
+for last in "$@"; do :; done
+case "$*" in
+  "version "*)
+    if [ -n "${STUB_NO_SERVER:-}" ]; then
+      echo "Cannot connect to the Docker daemon" >&2; exit 1
+    fi
+    echo linux/arm64 ;;
+  "image inspect "*)
+    if ! grep -qxF -- "$last" "$STUB_STORE"; then
+      echo "Error response from daemon: No such image: $last" >&2; exit 1
+    fi
+    echo "${STUB_HELD:-linux/arm64}" ;;
+  "pull "*)
+    if [ "$(grep -c '^pull ' "$STUB_LOG")" -le "${STUB_PULL_FAILS:-0}" ]; then
+      echo "Error response from daemon: failed to resolve \\"$last\\": $last: not found" >&2
+      exit 1
+    fi
+    printf '%s\\n' "$last" >> "$STUB_STORE" ;;
+esac
+"""
+
+
+class TheFirstBuild(unittest.TestCase):
+    """`make image` pulls the base images that are missing, and tries again when a pull fails
+    (ticket 5b.2, #188): a registry that answers "not found" once does not end the first start."""
+
+    TRIES = 3
+    BUILD = "build -f docker/Dockerfile -t eoa-app:stub ."
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        (self.dir / "bin").mkdir()
+        docker = self.dir / "bin" / "docker"
+        docker.write_text(STORE_STUB, encoding="utf-8")
+        docker.chmod(0o755)
+        self.log = self.dir / "docker.log"
+        self.store = self.dir / "store"
+        self.store.write_text("", encoding="utf-8")
+        text = (ROOT / "docker" / "Dockerfile").read_text(encoding="utf-8")
+        # The two images docker/Dockerfile names, in the order its stages take them.
+        self.bases = [
+            re.search(rf"^ARG {name}=(\S+@sha256:[0-9a-f]{{64}})$", text, re.M).group(1)
+            for name in ("UV_IMAGE", "PYTHON_IMAGE")
+        ]
+
+    def image(self, *variables, root=ROOT, **env):
+        """`make image` against the stub: its result, and the docker commands it ran."""
+        kept = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith(("EOA_", "PULL_", "DOCKER_", "MAKE"))
+        }
+        command = ["make", "--no-print-directory", "-C", str(root), "image", "EOA_TAG=stub"]
+        result = subprocess.run(
+            [*command, f"PULL_TRIES={self.TRIES}", "PULL_WAIT=0", *variables],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+            env={
+                **kept,
+                "PATH": f"{self.dir / 'bin'}{os.pathsep}{os.environ['PATH']}",
+                "STUB_LOG": str(self.log),
+                "STUB_STORE": str(self.store),
+                **env,
+            },
+        )
+        return result, self.log.read_text(encoding="utf-8").splitlines()
+
+    @staticmethod
+    def pulls(calls):
+        return [call for call in calls if call.startswith("pull ")]
+
+    def test_each_base_image_is_pulled_by_its_digest_before_the_build(self):
+        result, calls = self.image()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.pulls(calls), [f"pull {base}" for base in self.bases])
+        self.assertEqual(calls[-1], self.BUILD)
+        # An image that is not here yet is no error to show to a reader.
+        self.assertNotIn("No such image", result.stdout + result.stderr)
+
+    def test_the_references_are_the_dockerfiles_own(self):
+        # Written nowhere else: another pin in the Dockerfile is the one that is pulled.
+        for name in ("Makefile", "docker/pull.sh"):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            self.assertNotIn("sha256:5b5f", text)
+            self.assertNotIn("astral-sh", text)
+        root = self.dir / "tree"
+        (root / "docker").mkdir(parents=True)
+        shutil.copy2(ROOT / "Makefile", root / "Makefile")
+        shutil.copy2(ROOT / "docker" / "pull.sh", root / "docker" / "pull.sh")
+        one, other = (f"registry.invalid/{name}@sha256:{name[0] * 64}" for name in ("a", "b"))
+        (root / "docker" / "Dockerfile").write_text(
+            f"ARG ONE={one}\nFROM ${{ONE}} AS first\nARG ONE\nFROM first AS second\n"
+            f"FROM {other} as third\nFROM ${{ONE}}\nCOPY --from=first /a /b\n",
+            encoding="utf-8",
+        )
+        git = {"GIT_CEILING_DIRECTORIES": str(self.dir), "EOA_GIT_SHA": STALE}
+        result, calls = self.image(root=root, **git)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.pulls(calls), [f"pull {one}", f"pull {other}"])
+
+    def test_an_image_without_a_digest_is_refused_before_any_pull(self):
+        root = self.dir / "tree"
+        (root / "docker").mkdir(parents=True)
+        shutil.copy2(ROOT / "Makefile", root / "Makefile")
+        shutil.copy2(ROOT / "docker" / "pull.sh", root / "docker" / "pull.sh")
+        git = {"GIT_CEILING_DIRECTORIES": str(self.dir), "EOA_GIT_SHA": STALE}
+        for line in ("FROM python:3.12", "FROM ${NEVER_GIVEN}", "FROM --platform=linux/amd64 x"):
+            with self.subTest(line):
+                self.log.unlink(missing_ok=True)
+                (root / "docker" / "Dockerfile").write_text(line + "\n", encoding="utf-8")
+                result, calls = self.image(root=root, **git)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.pulls(calls), [])
+                self.assertNotIn(self.BUILD, calls)
+                self.assertIn("docker/Dockerfile", result.stderr)
+
+    def test_a_pull_that_fails_once_is_tried_again_and_the_build_goes_on(self):
+        result, calls = self.image(STUB_PULL_FAILS="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first, second = self.bases
+        self.assertEqual(self.pulls(calls), [f"pull {each}" for each in (first, first, second)])
+        self.assertEqual(calls[-1], self.BUILD)
+        self.assertIn(f"try 1 of {self.TRIES}", result.stderr)
+
+    def test_a_pull_that_always_fails_stops_before_any_build_and_says_what_to_do(self):
+        result, calls = self.image(STUB_PULL_FAILS="99")
+        self.assertNotEqual(result.returncode, 0)
+        base = self.bases[0]
+        self.assertEqual(self.pulls(calls), [f"pull {base}"] * self.TRIES)
+        self.assertNotIn(self.BUILD, calls)
+        # Docker's own error, whole.
+        said = f'Error response from daemon: failed to resolve "{base}": {base}: not found'
+        self.assertIn(said, result.stderr.splitlines())
+        # The last line but make's own.
+        last = [line for line in result.stderr.splitlines() if not line.startswith("make")][-1]
+        for words in (base, "3 tries", "check the network and run the same command again"):
+            self.assertIn(words, last)
+        # 3: nothing was started, as NEED_BUILDX says it.
+        self.assertRegex(result.stderr, r"(?m)^make: \*\*\* .* Error 3$")
+
+    def test_base_images_that_are_here_need_no_pull(self):
+        self.store.write_text("\n".join(self.bases) + "\n", encoding="utf-8")
+        result, calls = self.image(STUB_PULL_FAILS="99")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.pulls(calls), [])
+        self.assertEqual(calls[-1], self.BUILD)
+        self.assertEqual(
+            [call.split()[-1] for call in calls if call.startswith("image inspect ")], self.bases
+        )
+
+    def test_an_image_that_is_here_for_another_platform_is_pulled(self):
+        # The digest names an index of several platforms, and the store may hold another one.
+        self.store.write_text("\n".join(self.bases) + "\n", encoding="utf-8")
+        _, calls = self.image(STUB_HELD="linux/amd64")
+        self.assertEqual(self.pulls(calls), [f"pull {base}" for base in self.bases])
+        # What `docker build` builds for is what counts: the caller may have named it.
+        for asked in ("linux/amd64", "linux/x86_64"):
+            with self.subTest(asked):
+                self.log.unlink()
+                _, calls = self.image(STUB_HELD="linux/amd64", DOCKER_DEFAULT_PLATFORM=asked)
+                self.assertEqual(self.pulls(calls), [])
+
+    def test_a_docker_that_does_not_answer_is_named_and_the_network_is_not_blamed(self):
+        result, calls = self.image(STUB_NO_SERVER="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.pulls(calls), [])
+        self.assertNotIn(self.BUILD, calls)
+        self.assertIn("Cannot connect to the Docker daemon", result.stderr)
+        self.assertNotIn("network", result.stderr)
+
+    def test_a_count_that_is_no_number_is_refused(self):
+        for variable in ("PULL_TRIES=", "PULL_TRIES=0", "PULL_TRIES=x", "PULL_WAIT=", "PULL_WAIT=x"):
+            with self.subTest(variable):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.image(variable, STUB_PULL_FAILS="99")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.pulls(calls), [])
+                self.assertIn("PULL_TRIES", result.stderr)
+
+    def test_the_tries_and_the_wait_are_named_once(self):
+        text = (ROOT / "Makefile").read_text(encoding="utf-8")
+        for name in ("PULL_TRIES", "PULL_WAIT"):
+            self.assertEqual(len(re.findall(rf"^{name} \?= [1-9][0-9]*$", text, re.M)), 1, name)
+
+
 class MatrixFile(unittest.TestCase):
     """experiments/matrix.yaml (ticket 3.2, AC2): the cells actually run.
 
