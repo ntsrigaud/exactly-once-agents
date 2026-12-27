@@ -21,8 +21,12 @@ since a client's read timeout starts again with each read.
 `warm_up` sends the same request once at the application's start, with a fixed text and an
 answer of one token, so that the server has read the part all requests share before a user asks.
 
-It logs the outcome (`proposal`, or the refusal's code) and the time taken, never the request
-or the model's reply (ADR 0012, Section 6).
+`take_order` asks the same service for the shop's ordering assistant: a typed order in, lines of
+the catalogue or a refusal out (`eoa.model.order` has its request and its rules). It shares the
+transport, the bounds and the codes of a service that fails with the payment's request.
+
+It logs the outcome (`proposal` or `basket`, or the refusal's code) and the time taken, never
+the request or the model's reply (ADR 0012, Section 6).
 """
 
 from __future__ import annotations
@@ -45,7 +49,8 @@ from langchain_core.runnables import Runnable
 from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
-from eoa.model import validate
+from eoa.model import order, validate
+from eoa.model.order import Basket
 from eoa.model.validate import Proposal, Refusal
 from eoa.workloads import w1
 
@@ -168,6 +173,27 @@ class LiveChatModel(BaseChatModel):
         except ValueError:
             return Refusal("model_error")
         return validate.decide(text, body)
+
+    async def take_order(self, text: str) -> Basket | order.Refusal:
+        """The basket the ordering assistant proposes for the customer's `text`, or a refusal.
+
+        One request, never sent again, over the transport and within the bounds of a payment's.
+        """
+        started = time.monotonic()
+        outcome = await self._ask_for_lines(text)
+        name = outcome.code if isinstance(outcome, order.Refusal) else "basket"
+        log.info("order %s seconds=%.3f", name, time.monotonic() - started)
+        return outcome
+
+    async def _ask_for_lines(self, text: str) -> Basket | order.Refusal:
+        response = await self._send(order.request_body(text), self.total_timeout_s)
+        if isinstance(response, Refusal):
+            return order.Refusal(response.code)
+        try:
+            body = response.json()
+        except (ValueError, RecursionError):
+            return order.Refusal("model_error")
+        return order.decide(text, body)
 
     async def warm_up(self) -> None:
         """Have the server read, before the first user does, the prompt all requests share.
