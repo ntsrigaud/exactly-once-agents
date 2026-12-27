@@ -24,6 +24,13 @@ PORT = "${EOA_APP_PORT:-8000}"
 PASSWORD = r"^\$\{EOA_PG_PASSWORD:\?[^}]+\}$"
 DSN = "postgresql://postgres@postgres:5432/postgres"
 SHARED = ("postgres", "payments", "email", "agent-host")
+# The keys of a health check that say when it runs and how often it may fail.
+TIMING = ("interval", "start_interval", "start_period", "retries")
+
+
+def seconds(duration: str) -> int:
+    assert re.fullmatch(r"\d+s", duration), duration
+    return int(duration[:-1])
 
 
 def mib(size: str) -> int:
@@ -131,7 +138,38 @@ class AppStack(unittest.TestCase):
                 self.assertRegex(password, PASSWORD)
                 self.assertEqual(env, there.pop("environment"))
                 here.pop("image"), there.pop("image")
+                # When the check runs differs (below): what it asks, and for how long, does not.
+                checks = [dict(each.pop("healthcheck")) for each in (here, there)]
+                for check in checks:
+                    for timing in TIMING:
+                        check.pop(timing, None)
+                self.assertEqual(checks[0], checks[1])
                 self.assertEqual(here, there)
+
+    # --- the health checks (#190) ----------------------------------------------------------------
+
+    def test_a_health_check_runs_often_only_while_its_service_starts(self) -> None:
+        for name, service in self.services.items():
+            with self.subTest(service=name):
+                check = service["healthcheck"]
+                self.assertEqual(check["interval"], "30s")
+                self.assertLessEqual(seconds(check["start_interval"]), 5)
+                # Docker uses `start_interval` during the start period alone.
+                self.assertGreaterEqual(seconds(check["start_period"]), 120)
+                self.assertLess(seconds(check["timeout"]), 30)
+
+    def test_the_start_of_web_covers_the_warm_up_and_leaves_time_for_the_others(self) -> None:
+        live = (ROOT / "src" / "eoa" / "model" / "live.py").read_text(encoding="utf-8")
+        (bound,) = re.findall(r"^WARM_UP_TIMEOUT_S = ([\d.]+)$", live, re.M)
+        makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+        (wait,) = re.findall(r"\$\(APP_FILE\) up --detach --wait --wait-timeout (\d+)", makefile)
+        check = self.services["web"]["healthcheck"]
+        start = seconds(check["start_period"])
+        # The process starts, the warm-up ends, and a check sees it: all in the start period.
+        self.assertGreaterEqual(start, float(bound) + 20 + seconds(check["start_interval"]))
+        # What is left of `make app-up`'s wait is for the services before `web`. The slowest of
+        # them took 23.7 s on the i5-6300U (#190).
+        self.assertGreaterEqual(int(wait) - start, 4 * 23.7)
 
     # --- the hardening ---------------------------------------------------------------------------
 
