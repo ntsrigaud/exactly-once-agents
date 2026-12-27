@@ -1,0 +1,26 @@
+{
+  "base_image": "docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+  "debian": "13.8",
+  "debian_packages": {
+    "libpq5": "19.0-2.pgdg13+1",
+    "postgresql-17": "17.12-1.pgdg13+1",
+    "postgresql-client-17": "17.12-1.pgdg13+1",
+    "postgresql-common": "297.pgdg13+1"
+  },
+  "python": "3.12.16",
+  "python_packages": {
+    "langgraph": "1.3.4",
+    "langgraph-checkpoint": "4.4.1",
+    "langgraph-checkpoint-postgres": "3.3.0",
+    "meteorjson": "3.13.0",
+    "psycopg": "3.3.10",
+    "psycopg-pool": "3.3.4"
+  },
+  "uv": "0.14.0",
+  "launcher": "allinone-buildah-run",
+  "host": "8b2e4fcc5eee",
+  "arch": "x86_64",
+  "kernel": "7.0.0-44-generic",
+  "git_sha": "8150dd90cf923454b591fa2b0e97df622aecefc5",
+  "image_id": "sha256:8805cf42d0a97557ddc2a0e9df31b15b882c51f2f77cb3530b2e6b258cc3c1b3"
+}
