@@ -19,7 +19,8 @@
 # a checkout. It is never guessed, nor taken from the environment.
 #
 # Exit status: 0 when all went well; 1 when a result is not as published; 2 when the command
-# could not be carried out, with the reason on stderr; 129, 130 or 143 after a signal.
+# could not be carried out, with the reason on stderr; 129, 130, 141 or 143 after a signal, 141
+# being output that nobody reads any more, as in `reproduce.sh demo | head -1`.
 set -eu
 
 PROJECT=eoa-grader
@@ -42,6 +43,9 @@ export COPYFILE_DISABLE=1
 
 work=
 started=no
+# Whether a result was found that is not as published, and whether nobody reads the output.
+differs=no
+unread=no
 commit=
 image=
 image_id=
@@ -71,17 +75,29 @@ fail() {
   exit 2
 }
 
-# Whatever ends the script: the stack goes, then the lock, then the temporary files.
+# Whatever ends the script: the stack goes, then the lock, then the temporary files. Each step is
+# tried whatever happened to the one before, also when a message can no longer be written.
 finish() {
   status=$?
+  set +e
   trap - EXIT
-  trap '' HUP INT TERM
+  trap '' HUP INT TERM PIPE
+  case $status:$differs in
+    0:* | 1:yes | 2:* | 129:* | 130:* | 141:* | 143:*) ;;
+    *)
+      # A tool failed, with a status of its own: 1 would say that a result is not as published.
+      status=2
+      [ "$unread" = yes ] ||
+        echo 'reproduce: the command could not be carried out: the reason is above' >&2
+      ;;
+  esac
+  [ "$unread" = no ] || status=141
   if [ "$started" = yes ]; then
     stop || status=2
   fi
   if [ -n "$work" ]; then
     release || status=2
-    rm -rf "$work"
+    rm -rf "$work" || status=2
   fi
   exit "$status"
 }
@@ -129,8 +145,16 @@ find_compose() {
   problem=
   composed=$(docker compose version --short 2> /dev/null) || composed=
   composed=${composed#v}
-  at_least "${composed%%.*}" 2 ||
-    problem="\`docker compose\` (version 2) is not there. Install the package docker-compose-v2 (Ubuntu's Docker) or docker-compose-plugin (Docker's own packages)"
+  packages="the package docker-compose-v2 (Ubuntu's Docker) or docker-compose-plugin (Docker's own packages)"
+  if ! at_least "${composed%%.*}" 2; then
+    problem="\`docker compose\` (version 2) is not there. Install $packages"
+    return
+  fi
+  # The newest option that `start` uses: Compose itself says whether it has it.
+  case $(docker compose up --help 2> /dev/null) in
+    *--wait-timeout*) ;;
+    *) problem="Docker Compose $composed is too old: its \`up\` has no --wait-timeout. Update $packages" ;;
+  esac
 }
 
 is_commit() {
@@ -159,8 +183,9 @@ find_commit() {
   commit=$(git_commit)
   from=Git
   if [ -e "$root/COMMIT" ]; then
-    given=$(cat "$root/COMMIT")
-    if ! is_commit "$given"; then
+    if ! given=$(cat "$root/COMMIT" 2> /dev/null); then
+      problem="the file $root/COMMIT cannot be read: see its permissions with: ls -l"
+    elif ! is_commit "$given"; then
       problem="the file $root/COMMIT does not hold a commit, 40 hexadecimal digits"
     elif [ -n "$commit" ] && [ "$commit" != "$given" ]; then
       problem="the file $root/COMMIT names $given, and Git $commit: remove the file, which belongs to the submitted archive"
@@ -289,13 +314,18 @@ load() {
   done
   [ -f "$root/IMAGE" ] ||
     fail "there is no images/eoa-app-$class.tar.gz here, and no file IMAGE that names a released image: run \`build\`"
-  released=$(cat "$root/IMAGE")
+  read_released
   is_released "$released" ||
     fail "the file $root/IMAGE must name one image by its digest, <name>@sha256:<64 hexadecimal digits>"
   docker pull "$released" || fail "$released was not pulled"
   docker tag "$released" "$image" || fail "$released could not be named $image"
   need image
   echo "load: $image is here, from $released"
+}
+
+read_released() {
+  released=$(cat "$root/IMAGE" 2> /dev/null) ||
+    fail "the file $root/IMAGE cannot be read: see its permissions with: ls -l"
 }
 
 is_released() {
@@ -402,10 +432,12 @@ start() {
     fail "the stack $PROJECT did not become healthy; Docker's own message is above"
 }
 
-# A signal during it finds `started` as it was, so `finish` takes the stack down again.
+# A signal during it finds `started` as it was, so `finish` takes the stack down again. What
+# Compose says is kept, and shown when it fails: writing to a closed pipe would end it half way.
 stop() {
-  if ! compose down --volumes --remove-orphans >&2 || ! left=$(leftovers) || [ -n "$left" ]; then
+  if ! said=$(compose down --volumes --remove-orphans 2>&1) || ! left=$(leftovers) || [ -n "$left" ]; then
     started=no
+    printf '%s\n' "$said" >&2
     echo "reproduce: $PROJECT was not removed whole: run: $CLEAN" >&2
     return 1
   fi
@@ -445,6 +477,7 @@ frozen() {
   on_archive "$archive" python -m eoa.checker.frozen "$@" || status=$?
   [ "$status" -le 1 ] ||
     fail "$undone: the reason is above. If it is a container that is there already, remove it with: $CLEAN"
+  [ "$status" -eq 0 ] || differs=yes
   return "$status"
 }
 
@@ -506,6 +539,7 @@ experiment() { # <what> <matrix> [options]
 verdict() {
   if [ "$bad" -ne 0 ]; then
     echo "$1: NOT as published: the lines above say where"
+    differs=yes
     return 1
   fi
   echo "$1: as published"
@@ -630,6 +664,7 @@ EOF
   if [ "$shown" = no ]; then
     [ "$crashed" = yes ] || echo 'A run was not the one crash and restart it should be.'
     echo "demo: NOT as expected: charges/emails $without without the fix, $with with it"
+    differs=yes
     return 1
   fi
   echo 'demo: as expected: 2 charges without the fix, 1 with it'
@@ -675,7 +710,7 @@ clean() {
     fi
     # What `load` pulled keeps the name it was pulled by, its digest, and with it its layers.
     if [ -f "$root/IMAGE" ]; then
-      released=$(cat "$root/IMAGE")
+      read_released
       if is_released "$released" && docker image inspect "$released" > /dev/null 2>&1; then
         echo "clean: removing the image $released"
         docker image rm "$released" > /dev/null || fail "$released was not removed"
@@ -711,5 +746,7 @@ trap finish EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# Only noted: the write that failed ends the script, so `finish` is never cut short by an `exit`.
+trap 'unread=yes' PIPE
 work=$(mktemp -d) || fail 'no temporary directory could be made'
 "$command" "$@"
