@@ -151,8 +151,8 @@ class FrozenRunsTest(unittest.TestCase):
                 ordered = sorted(texts, key=float)
                 self.assertEqual(len(ordered), method["calls"] * method["repetitions"])
                 p50, p99 = (ordered[math.ceil(p * len(ordered) / 100) - 1] for p in (50, 99))
-                count = str(len(ordered))
-                rows.append({"fix": fix, "arch": arch, "count": count, "p50_ms": p50, "p99_ms": p99})
+                row = {"fix": fix, "arch": arch, "count": str(len(ordered))}
+                rows.append({**row, "p50_ms": p50, "p99_ms": p99})
             self.assertEqual(table(directory / "bench.csv"), rows)
             versions = json.loads((directory / "versions.json").read_text(encoding="utf-8"))
             self.assertEqual(versions["arch"], ARCHES[name])
@@ -188,7 +188,7 @@ class FrozenRunsTest(unittest.TestCase):
         sources = json.loads((RESULTS / "sources.json").read_text(encoding="utf-8"))
         self.assertEqual(sources["matrix"]["ci_runs"], {"arm64": 51881692998, "amd64": 51883138572})
         self.assertTrue(sources["matrix"]["commit"].startswith("f36312e"))
-        self.assertEqual(sources["benchmark"]["ci_runs"], {"arm64": 51909117895, "amd64": 51909117895})
+        self.assertEqual(sources["benchmark"]["ci_runs"], dict.fromkeys(CLASSES, 51909117895))
         self.assertTrue(sources["benchmark"]["commit"].startswith("8150dd9"))
         # AC1: a shard that failed would have been run again, as a second attempt.
         self.assertEqual(sources["matrix"]["attempts"], {"arm64": 1, "amd64": 1})
