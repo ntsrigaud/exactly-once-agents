@@ -161,7 +161,7 @@ help:
 	@echo "  test         Run the agent policy test suite (POLICY_TESTS=<pattern> runs only those modules)"
 	@echo "  docker-test  Static checks of the image, lock, Compose stack, Makefile and CI workflow"
 	@echo "  lock         Resolve uv.lock from pyproject.toml in the image's lock stage (no host uv)"
-	@echo "  image        Build eoa-app:<commit> (EOA_TAG) from docker/Dockerfile"
+	@echo "  image        Pull the base images that are not here yet, then build eoa-app:<commit> (EOA_TAG) from docker/Dockerfile"
 	@echo "  image-check  Build the image, print versions.json and run the all-in-one hello-world in it"
 	@echo "  unit         Build the image, then pytest tests/unit and tests/property inside it"
 	@echo "  check        Build the image, then ruff on src, tests and docker and mypy on src/eoa, docker/hello.py and docker/versions.py inside it"
@@ -207,8 +207,17 @@ lock:
 # target asks for the plugin first (NEED_BUILDX, below), as the gates do. That the plugin is there
 # does not say that `docker build` uses it: DOCKER_BUILDKIT=1 does, and goes before a value the
 # shell exports and before what Docker is configured with.
+# Then docker/pull.sh pulls the base images that are not here yet, by the digests the Dockerfile
+# names, before the build looks them up: a build ends at the first lookup that fails, and one that
+# failed for a moment ended the first start on a new machine (#188). A pull that fails is tried
+# again: PULL_TRIES tries at most, PULL_WAIT seconds apart. Images that are here need no network.
+PULL_TRIES ?= 5
+PULL_WAIT ?= 10
+PULL_BASES = sh docker/pull.sh "$(PULL_TRIES)" "$(PULL_WAIT)"
+
 image:
 	@$(call NEED_BUILDX,image: the image build needs,$(README_START),3)
+	@$(PULL_BASES) docker/Dockerfile
 	DOCKER_BUILDKIT=1 docker build -f docker/Dockerfile -t eoa-app:$(EOA_TAG) .
 
 image-check: image
@@ -622,6 +631,7 @@ llm-image:
 	@python3 docker/llm/pins.py build-args > /dev/null
 	@$(call NEED_BUILDX,llm-image: the image build needs,$(README_START),3)
 	arguments="$$(python3 docker/llm/pins.py build-args)" && \
+	$(PULL_BASES) docker/llm/Dockerfile $$arguments && \
 	DOCKER_BUILDKIT=1 docker build $$arguments -f docker/llm/Dockerfile -t eoa-llm:$(EOA_TAG) docker/llm
 
 llm-eval:
