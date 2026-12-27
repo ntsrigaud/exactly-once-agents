@@ -23,6 +23,14 @@ FAULT_WORDS = {
     "T5": ("crash after", "the writes"),
     "T6": ("crash after", "checkpoint"),
 }
+# What a figure adds for its durability mode, under its verdict: under exit the columns T5 and T6
+# would otherwise read as crashes after something was saved (ADR 0002, F4).
+NOTES = {
+    "exit": (
+        "Under exit nothing is saved during a run. T5 and T6 are where async and sync have",
+        "saved the writes, then the checkpoint; here a crash there finds nothing saved.",
+    ),
+}
 LEFT = 48
 COLUMN = 67
 ROW = 44
@@ -111,8 +119,12 @@ def draw(data, durability):
     method = "rate, Wilson 95% interval, runs with a duplicate."
     canvas.text(MARGIN, 27, f"{workload}, {runs} runs per cell on each class. In a cell: {method}")
     canvas.text(MARGIN, 39, verdict)
-    canvas.shape("line", x1=MARGIN, y1=46, x2=WIDTH - MARGIN, y2=46, stroke=SOFT, stroke_width=0.6)
-    y = 50
+    y = 46
+    for line in NOTES.get(durability, ()):
+        canvas.text(MARGIN, y + 5, line)
+        y += 12
+    canvas.shape("line", x1=MARGIN, y1=y, x2=WIDTH - MARGIN, y2=y, stroke=SOFT, stroke_width=0.6)
+    y += 4
     for name, heading, grid in panels:
         if heading:
             canvas.text(MARGIN, y + 11, f"Class {heading}", NORMAL, bold=True)
