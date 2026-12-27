@@ -1,4 +1,5 @@
-"""What the application's page does (ticket 5.5, #169, AC1 and AC4), run in Node.js.
+"""What the application's page does (tickets 5.5, #169, AC1 and AC4, and 5.6, #170, AC11), run in
+Node.js.
 
 `page_harness.js` runs `src/eoa/app/static/app.js` on the page's own elements, with a stand-in
 for the document and for the server, and checks one scenario at a time: what a click sends, that
@@ -45,6 +46,27 @@ SCENARIOS = (
     "nothing_of_a_user_is_left_for_the_next",
     "a_late_list_is_not_shown_to_the_next_user",
     "an_older_list_does_not_replace_a_newer_one",
+    "an_earlier_payment_s_result_is_labelled_after_a_refusal",
+    "an_earlier_payment_s_result_is_labelled_until_the_new_one_is_confirmed",
+    "a_payment_confirmed_before_a_newer_request_is_an_earlier_one",
+    "an_application_that_cannot_be_reached_after_a_confirmation_is_said_and_tried_again",
+    "what_cannot_be_read_is_not_said_of_another_payment_or_user",
+    "a_payment_whose_confirmation_was_lost_is_an_earlier_one_after_a_new_request",
+    "without_a_request_no_payment_is_called_an_earlier_one",
+    "a_payment_whose_confirmation_was_lost_is_looked_for_and_shown",
+    "a_payment_that_does_not_show_is_given_up_and_said",
+    "another_payment_alike_is_not_taken_for_the_lost_one",
+    "a_lost_payment_is_found_whatever_a_second_confirmation_chose",
+    "a_new_request_ends_the_search_for_a_lost_payment",
+    "a_lost_payment_given_up_is_said_beside_a_new_proposal_until_the_user_has_looked",
+    "a_lost_payment_is_said_while_another_payment_is_shown_and_when_it_is_found",
+    "a_cancelled_proposal_is_not_said_to_be_there_to_confirm_again",
+    "a_payment_that_may_have_started_is_said_when_the_session_ends",
+    "a_list_that_another_read_replaced_is_not_said_to_have_been_read",
+    "a_later_answer_of_the_server_settles_a_lost_confirmation",
+    "an_error_of_the_server_does_not_say_that_no_payment_started",
+    "a_confirmation_lost_after_a_newer_request_is_said_and_takes_nothing_over",
+    "a_result_that_was_read_stays_known_when_only_the_list_fails",
 )
 
 
@@ -76,6 +98,22 @@ class PageScript(unittest.TestCase):
         listed = self.node("", "", "--list")
         self.assertEqual(listed.returncode, 0, listed.stderr)
         self.assertEqual(json.loads(listed.stdout), list(SCENARIOS))
+
+    def test_the_notices_say_what_the_scenarios_show_them_for(self) -> None:
+        # The harness has the page's elements without their text, so the words are read here.
+        page = " ".join((STATIC / "index.html").read_text(encoding="utf-8").split())
+        for name, words in (
+            ("result-earlier", ("earlier payment, not of your latest request",)),
+            ("result-unread", ("cannot be reached", "keeps trying", "Do not pay again")),
+            ("proposal-uncharged", ("Nothing has been charged for this proposal yet",)),
+            # A page that is loaded again knows nothing of the confirmation it had sent, so
+            # what to do then is always there, beside the list.
+            ("payments-hint", ("loaded again", "before you pay again", "may have started")),
+        ):
+            told = page.partition(f'id="{name}"')[2].partition("</p>")[0]
+            for each in words:
+                with self.subTest(name, words=each):
+                    self.assertIn(each, told)
 
     def test_each_scenario_of_the_page(self) -> None:
         page = Elements()

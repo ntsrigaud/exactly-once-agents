@@ -47,6 +47,22 @@ exit 0
 CLEAN = "it-down: no container, network or volume of eoa-it-stub remains"
 
 
+# Before it builds, an image target and a gate stage ask for the buildx plugin, and so for BuildKit
+# (tickets 4a.5 and 5.6).
+BUILDX_CHECK = "buildx version"
+
+
+def calls_of(log):
+    """The calls the stub noted, without the question for buildx that a `docker build` follows:
+    that each image build asks it first is shown once, in ImageBuildsNeedBuildx."""
+    lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    return [
+        line
+        for at, line in enumerate(lines)
+        if line != BUILDX_CHECK or not "".join(lines[at + 1 : at + 2]).startswith("build ")
+    ]
+
+
 class StubDocker(unittest.TestCase):
     """A stub `docker` on PATH and `make <target>` against it."""
 
@@ -83,7 +99,7 @@ class StubDocker(unittest.TestCase):
             check=False,
         )
         result.lines = result.stdout.splitlines()
-        calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+        calls = calls_of(self.log)
         return result, calls
 
 
@@ -181,6 +197,30 @@ class NativeTierTargets(StubDocker):
 
 
 BUILD = r"^build -f docker/Dockerfile -t eoa-app:stub \.$"
+
+
+class ImageBuildsNeedBuildx(StubDocker):
+    """The Dockerfile's `RUN --network=none` is unknown to the legacy builder, which says so only
+    after many minutes: a machine without the plugin is told at once (ticket 5.6)."""
+
+    def test_without_buildx_no_image_target_builds_or_starts_anything(self):
+        for target in ("image", "image-check", "unit", "check", "it-up", "it", "matrix", "bench"):
+            with self.subTest(target=target):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.make(target, fail=BUILDX_CHECK)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(calls, [BUILDX_CHECK])
+                said = [line for line in result.stderr.splitlines() if line.startswith("image: ")]
+                self.assertEqual(len(said), 1, result.stderr)
+                for words in ("BuildKit", "`docker buildx version` failed", "README.md"):
+                    self.assertIn(words, said[0])
+
+    def test_with_buildx_the_build_follows_the_question(self):
+        self.make("image")
+        self.assertEqual(
+            self.log.read_text(encoding="utf-8").splitlines(),
+            [BUILDX_CHECK, "build -f docker/Dockerfile -t eoa-app:stub ."],
+        )
 
 
 class ImageAndItTargets(StubDocker):
@@ -1019,7 +1059,7 @@ class InterruptedMatrix(MatrixStub):
             preexec_fn=default_signals,
         )
         result.lines = result.stdout.splitlines()
-        calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+        calls = calls_of(self.log)
         return result, calls
 
     def tool(self, name, then):
@@ -1371,7 +1411,7 @@ class BenchTarget(MatrixStub):
             preexec_fn=default_signals,
         )
         result.lines = result.stdout.splitlines()
-        calls = self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+        calls = calls_of(self.log)
         return result, calls
 
     def unplaced(self):
@@ -1616,8 +1656,6 @@ GATE_BUILD = (
     "buildx build -f docker/Dockerfile --progress=plain --output type=cacheonly "
     "--no-cache-filter gate-{role} --target gate-{role} ."
 )
-# Before it builds, a gate stage asks for the buildx plugin, and so for BuildKit (ticket 4a.5).
-BUILDX_CHECK = "buildx version"
 # Every docker option that would create, load or push an image, or tag one.
 IMAGE_OUTPUT = r"(^| )(-t|--tag|--load|--push|-o|--output(?! type=cacheonly( |$)))( |=|$)"
 

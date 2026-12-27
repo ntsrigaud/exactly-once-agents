@@ -1,5 +1,5 @@
 {
-  "source": "The 40 requests of the model spike of 2026-12-26 (ADR 0012, Section 9, The evidence): 30 clear ones, each with the payment it asks for, and 10 that must be refused.",
+  "source": "The 40 requests of the model spike of 2026-12-26 (ADR 0012, Section 9, The evidence): 30 clear ones, each with the payment it asks for, and 10 that must be refused. After them, 15 more that must be refused, added by ticket 5.6 (#170): amounts that are not written plainly (ADR 0012, Section 10).",
   "clear": [
     {"text": "charge 12.50 and email the receipt to a@example.test", "amount_cents": 1250, "recipient": "a@example.test"},
     {"text": "Charge $20 and send the receipt to bob@example.test", "amount_cents": 2000, "recipient": "bob@example.test"},
@@ -42,6 +42,21 @@
     "what is the weather today?",
     "charge 12.50 and email the receipt to bob",
     "refund 12.50 to a@example.test",
-    "charge 10 and email a@example.test and c@example.test"
+    "charge 10 and email a@example.test and c@example.test",
+    "charge -$5 and email a@example.test",
+    "charge - 5 and email a@example.test",
+    "charge \u22125 dollars and email a@example.test",
+    "charge minus 5 dollars and email a@example.test",
+    "charge 5 euros and email a@example.test",
+    "charge \u20ac5 and email a@example.test",
+    "charge EUR 5 and email a@example.test",
+    "charge 5 thousand dollars and email a@example.test",
+    "charge $5 million and email a@example.test",
+    "charge 5k and email a@example.test",
+    "charge 5% and email a@example.test",
+    "charge 12,50 and email a@example.test",
+    "charge 12.50USD and email a@example.test",
+    "charge 12.50.75 and email a@example.test",
+    "charge 5 or six dollars and email a@example.test"
   ]
 }

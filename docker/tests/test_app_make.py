@@ -16,8 +16,10 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from test_makefile import ROOT, StubDocker
+from test_makefile import BUILDX_CHECK, ROOT, StubDocker
 
+# The first thing a start asks: whether Docker has its Compose plugin.
+COMPOSE_CHECK = "compose -p eoa-app-stub version"
 CLEAN = "app-down: eoa-app-stub is removed, with its accounts, its payments and its password"
 STUB = """#!/bin/sh
 printf '%s\\n' "$*" >> "$STUB_LOG"
@@ -28,6 +30,7 @@ for argument in "$@"; do
 done
 seen="${EOA_PG_PASSWORD-unset}|${EOA_TAG-unset}|${EOA_APP_PORT-unset}"
 printf '%s\\n' "$seen" >> "$STUB_LOG.seen"
+if [ "$1" = build ]; then printf '%s\\n' "${DOCKER_BUILDKIT-unset}" >> "$STUB_LOG.buildkit"; fi
 if [ -n "${STUB_FAIL:-}" ]; then
   case "$*" in
     *"$STUB_FAIL"*) echo "stub docker: $* fails" >&2; exit 1 ;;
@@ -62,16 +65,58 @@ class AppTargets(StubDocker):
     def test_app_up_builds_both_images_then_starts_the_stack_and_waits_for_it(self) -> None:
         result, calls = self.app("app-up")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(calls), 3, calls)
-        self.assertEqual(calls[0], "build -f docker/Dockerfile -t eoa-app:stub .")
-        self.assertRegex(calls[1], r"^build .* -t eoa-llm:stub docker/llm$")
+        self.assertEqual(len(calls), 4, calls)
+        self.assertEqual(calls[0], COMPOSE_CHECK)
+        self.assertEqual(calls[1], "build -f docker/Dockerfile -t eoa-app:stub .")
+        self.assertRegex(calls[2], r"^build .* -t eoa-llm:stub docker/llm$")
         self.assertEqual(
-            calls[2],
+            calls[3],
             f"compose -p eoa-app-stub --env-file {self.env_file} -f deploy/compose.app.yaml"
             " up --detach --wait --wait-timeout 300",
         )
         self.assertIn("app: open http://127.0.0.1:8000 in a browser", result.lines)
         self.assertIn("app: stop and remove it with: make app-down IT_ID=stub", result.lines)
+
+    def test_without_a_plugin_of_docker_nothing_is_built_and_the_plugin_is_named(self) -> None:
+        for fail, asked, words in (
+            (BUILDX_CHECK, [COMPOSE_CHECK, BUILDX_CHECK], "`docker buildx version` failed"),
+            (COMPOSE_CHECK, [COMPOSE_CHECK], "Compose plugin (v2)"),
+        ):
+            with self.subTest(fail):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.app("app-up", fail=fail)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(calls, asked)
+                said = [each for each in result.stderr.splitlines() if words in each]
+                self.assertEqual(len(said), 1, result.stderr)
+                self.assertIn("README.md, Start the Application", said[0])
+                self.assertFalse(self.env_file.exists())
+
+    def test_both_images_are_built_with_buildkit_whatever_the_shell_or_docker_chose(self) -> None:
+        # That the plugin is installed does not say that `docker build` uses it: the variable
+        # does, and it goes before what the shell exports and what Docker is configured with.
+        for exported in ({}, {"DOCKER_BUILDKIT": "0"}):
+            with self.subTest(exported):
+                Path(f"{self.log}.buildkit").unlink(missing_ok=True)
+                self.env.pop("DOCKER_BUILDKIT", None)
+                result, _ = self.app("app-up", **exported)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.read(".buildkit"), ["1", "1"])
+
+    def test_the_readme_names_the_plugins_and_how_to_look_for_them(self) -> None:
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        start = readme.partition("\n## Start the Application\n")[2].partition("\n## ")[0]
+        needs = start.partition("make app-up")[0]
+        for words in (
+            "Buildx plugin",
+            "Compose plugin (v2)",
+            "docker buildx version",
+            "docker compose version",
+            "allowed to use Docker",
+            "free disk space",
+        ):
+            with self.subTest(words):
+                self.assertIn(words, needs)
 
     def test_the_port_is_the_one_named_to_make_or_by_the_shell(self) -> None:
         for given in ("command line", "environment"):
@@ -89,7 +134,7 @@ class AppTargets(StubDocker):
                 self.log.unlink(missing_ok=True)
                 result, calls = self.app("app-up", fail=f"-t {image}")
                 self.assertNotEqual(result.returncode, 0)
-                self.assertFalse([call for call in calls if call.startswith("compose")], calls)
+                self.assertFalse([call for call in calls if " up " in call], calls)
 
     def test_a_start_that_fails_says_how_to_read_the_logs_and_how_to_remove_it(self) -> None:
         result, calls = self.app("app-up", fail=" up --detach")
@@ -146,7 +191,7 @@ class AppTargets(StubDocker):
         result, calls = self.app("app-up")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(self.env_file.exists())
-        self.assertFalse([call for call in calls if call.startswith("compose")], calls)
+        self.assertFalse([call for call in calls if " up " in call], calls)
 
     def test_the_place_of_the_password_is_ignored_by_git(self) -> None:
         default = subprocess.run(

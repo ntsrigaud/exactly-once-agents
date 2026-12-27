@@ -53,6 +53,21 @@ def test_a_confirmation_starts_exactly_one_run_with_what_was_shown(api: Api) -> 
     assert len(api.assistant.texts) == 1
 
 
+def test_a_run_names_the_proposal_it_was_started_from_to_its_owner_only(api: Api) -> None:
+    # Two proposals alike, as two tabs of one user hold them: only their ids tell them apart, and
+    # a page whose confirmation was not answered finds its payment by that id (ticket 5.6).
+    alice, bob = api.user("alice"), api.user("bob")
+    first, second = api.proposal(alice), api.proposal(alice)
+    run_ids = {each: api.confirm(alice, each).json()["run_id"] for each in (second, first)}
+    listed = api.request("GET", "/api/runs", user=alice).json()["runs"]
+    assert {run["proposal_id"]: run["run_id"] for run in listed} == run_ids
+    for proposal_id, run_id in run_ids.items():
+        run = api.request("GET", f"/api/runs/{run_id}", user=alice).json()
+        assert run["proposal_id"] == proposal_id
+        assert proposal_id not in api.request("GET", f"/api/runs/{run_id}", user=bob).text
+    assert api.request("GET", "/api/runs", user=bob).json() == {"runs": []}
+
+
 @pytest.mark.parametrize("fix", ["both", "none"])
 @pytest.mark.parametrize("fault", ["none", "T4"])
 def test_the_fix_and_the_fault_are_those_chosen_at_the_confirmation(

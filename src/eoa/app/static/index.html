@@ -71,9 +71,14 @@
         </div>
       </section>
 
+      <div class="notice notice-wait" id="unanswered" hidden>
+        <p id="unanswered-text" role="alert"></p>
+        <button type="button" class="plain" id="unanswered-seen">I have looked at my payments</button>
+      </div>
+
       <section class="card" id="proposal" aria-labelledby="proposal-title" hidden>
         <h2 id="proposal-title" tabindex="-1"><span class="step">2</span> Confirm</h2>
-        <p>Nothing has been charged yet. This is exactly what will be charged and sent.</p>
+        <p id="proposal-uncharged">Nothing has been charged for this proposal yet. This is exactly what will be charged and sent.</p>
         <dl class="facts">
           <div><dt>Amount</dt><dd class="amount" id="proposal-amount"></dd></div>
           <div><dt>Receipt goes to</dt><dd class="address" id="proposal-recipient"></dd></div>
@@ -102,8 +107,11 @@
         </form>
       </section>
 
+      <p class="notice notice-wait" id="result-unread" role="status" hidden>The application cannot be reached just now, so the result of the confirmed payment cannot be read. This page keeps trying. Do not pay again until the result is shown.</p>
+
       <section class="card" id="result" aria-labelledby="result-title" hidden>
         <h2 id="result-title" tabindex="-1"><span class="step">3</span> Result</h2>
+        <p class="notice notice-wait" id="result-earlier" hidden>This is the result of an earlier payment, not of your latest request.</p>
         <div class="outcome" id="outcome" aria-live="polite">
           <p class="outcome-title" id="outcome-title"></p>
           <p id="outcome-text"></p>
@@ -141,6 +149,7 @@
 
       <section class="card" aria-labelledby="payments-title">
         <h2 id="payments-title">Your payments</h2>
+        <p class="hint" id="payments-hint">If this page was closed or loaded again just after you confirmed a payment, look here before you pay again: the payment may have started, and can take a few seconds to show.</p>
         <p class="hint" id="payments-none">None yet.</p>
         <div class="scroll" id="payments-table" hidden>
           <table>

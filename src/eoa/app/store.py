@@ -92,7 +92,10 @@ class ConfirmRefusedError(Exception):
 
 @dataclass(frozen=True)
 class Run:
-    """One row of `app_runs`, with the amount and the recipient of its confirmed proposal."""
+    """One row of `app_runs`, with the amount and the recipient of its confirmed proposal.
+
+    `proposal_id` tells the page which of its confirmations started the run, also when the
+    confirmation's own answer was lost."""
 
     run_id: str
     status: str
@@ -103,6 +106,7 @@ class Run:
     ended_at: datetime | None
     amount_cents: int
     recipient: str
+    proposal_id: str
 
 
 @dataclass(frozen=True)
@@ -358,6 +362,7 @@ class MemoryStore:
                 ended_at=None,
                 amount_cents=held.amount_cents,
                 recipient=held.recipient,
+                proposal_id=proposal_id,
             )
             self.run_rows[run_id] = (user_id, run)
             return Confirmed(held.amount_cents, held.recipient)
@@ -444,7 +449,18 @@ class MemoryStore:
         """A confirmed proposal of the user and its run, in `status`."""
         if status not in STATES:
             raise ValueError(f"status {status!r} is not one of {STATES}")
-        run = Run(run_id, status, fix, fault, None, self.clock(), ended_at, amount_cents, recipient)
+        run = Run(
+            run_id,
+            status,
+            fix,
+            fault,
+            restarts=None,
+            started_at=self.clock(),
+            ended_at=ended_at,
+            amount_cents=amount_cents,
+            recipient=recipient,
+            proposal_id=f"proposal-of-{run_id}",
+        )
         with self._lock:
             self.run_rows[run_id] = (user_id, run)
         return run

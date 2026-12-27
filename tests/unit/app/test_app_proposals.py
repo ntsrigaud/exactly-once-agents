@@ -162,7 +162,12 @@ def test_a_request_holding_markup_reaches_no_reply_as_markup(api: Api) -> None:
     # AC4: the page writes every value as text (`test_app_page.py`); here, that no reply is one
     # a browser reads as HTML, and that a recipient cannot hold a markup character at all.
     alice = api.user("alice")
-    markup = "<img src=x onerror=alert()> Charge 5 dollars to <b>ada@example.org</b>"
+    # Markup that touches the address is part of what was written, and is not cut off (ADR 0012,
+    # Section 10, rule 7).
+    touching = api.propose(alice, "Charge 5 dollars to <b>ada@example.org</b>")
+    assert touching.json()["refusal"] == "recipient_mismatch"
+    assert "<" not in touching.text
+    markup = "<img src=x onerror=alert()> Charge 5 dollars to ada@example.org <b>now</b>"
     reply = api.propose(alice, markup)
     assert reply.json()["recipient"] == ADDRESS
     assert reply.headers["content-type"] == "application/json"

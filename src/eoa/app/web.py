@@ -176,6 +176,7 @@ def run_json(run: Run) -> dict[str, Any]:
         "ended_at": None if run.ended_at is None else _iso(run.ended_at),
         "amount_cents": run.amount_cents,
         "recipient": run.recipient,
+        "proposal_id": run.proposal_id,
     }
 
 
