@@ -456,6 +456,8 @@ const SCENARIOS = {
       $("request-text").value = "Charge 12.50 dollars to ada@example.org";
       $("request-form").fire("submit");
       await settled();
+      // The recorded x86_64 laptop took up to 53 s for a reply, and the bound is 60 s.
+      assert.match($("request-status").textContent, /a few seconds, and up to a minute on a slow machine/);
       await logsOut();
       await logsIn("bob");
       assert.equal($("request-status").textContent, "", "bob asked for nothing");
