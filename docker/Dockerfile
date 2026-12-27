@@ -108,7 +108,9 @@ COPY docs/adr/ /app/docs/adr/
 COPY experiments/matrix.yaml /app/experiments/matrix.yaml
 COPY experiments/results/ /app/experiments/results/
 COPY scripts/reproduce.sh /app/scripts/reproduce.sh
+# COPY keeps the modes of the host: a tree unpacked with umask 077 is opened to UID 10001 here.
 RUN set -eux; \
+    chmod -R a+rX /app; \
     chmod 0755 /app/docker/entrypoint.sh /app/docker/allinone.sh; \
     mkdir -p /etc/eoa; \
     python /app/docker/versions.py > /etc/eoa/versions.json; \
