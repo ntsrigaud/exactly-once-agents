@@ -35,6 +35,14 @@ KEPT_FILE = (
     "app-down: {secrets} is kept: it still holds {file}, which app-down does not remove. If the"
     " directory is to go too, move that away and run the same command again"
 )
+KEPT_UNSEEN = (
+    "app-down: {secrets} is kept: this user cannot list what is in it. If the directory is to go"
+    " too, make it readable and run the same command again"
+)
+LEFT_EMPTY = (
+    "app-down: {secrets} is left, empty: {why}. If a start cannot use it, name another directory"
+    " with APP_SECRETS=<directory>"
+)
 DOWN_NO_RIGHTS = (
     "app-down: eoa-app-stub is removed, with its accounts and its payments, but not its password:"
     " this user cannot open {secrets} and write to it, and an earlier start with sudo most likely"
@@ -354,16 +362,85 @@ class AppTargets(AppStub):
                 self.app("app-down")
                 self.assertFalse(self.secrets.exists())
 
-    def test_app_down_keeps_a_link_to_a_directory_and_says_so(self) -> None:
+    def test_app_down_names_every_file_that_keeps_the_directory(self) -> None:
+        self.app("app-up")
+        # The second is what a start leaves that ended before it had named its password's file.
+        # Another start may be making one right now, so app-down does not remove it.
+        others = [self.secrets / name for name in ("a file", "new.a1B2c3", ".hidden")]
+        for each in others:
+            each.write_text("mine", encoding="utf-8")
+        result, _ = self.app("app-down")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        named = ", ".join(str(each) for each in others)
+        kept = KEPT_FILE.format(secrets=self.secrets, file=named)
+        self.assertEqual(result.lines[-2:], [CLEAN, kept])
+        self.assertTrue(all(each.exists() for each in others))
+
+    def test_app_down_empties_a_linked_directory_and_keeps_the_link_and_its_target(self) -> None:
         real = Path(self.tmp.name) / "real"
         real.mkdir()
         self.secrets.symlink_to(real)
+        for slashes in ("", "/", "//"):
+            with self.subTest(slashes):
+                named = f"APP_SECRETS={self.secrets}{slashes}"
+                self.app("app-up", "", named)
+                self.assertEqual(self.held(), [".gitignore", "eoa-app-stub.env"])
+                result, _ = self.app("app-down", "", named)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(self.secrets.is_symlink())
+                self.assertEqual(self.held(), [])
+                left = LEFT_EMPTY.format(secrets=self.secrets, why="it is a link")
+                self.assertEqual(result.lines[-2:], [CLEAN, left])
+
+    @NOT_AS_ROOT
+    def test_an_empty_directory_that_cannot_be_removed_is_said_and_is_no_failure(self) -> None:
+        parent = Path(self.tmp.name) / "made by an administrator"
+        self.secrets = parent / "the app"
+        self.secrets.mkdir(parents=True)
         self.app("app-up")
+        self.close(parent, 0o500)
         result, _ = self.app("app-down")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(self.env_file.exists())
-        self.assertTrue(self.secrets.is_symlink())
-        self.assertIn(f"app-down: {self.secrets} is kept: it is a link", result.lines[-1])
+        self.assertEqual(self.held(), [])
+        self.assertEqual(result.lines[-2], CLEAN)
+        # The reason is the error of rmdir, whose words differ between Linux and macOS.
+        before, after = LEFT_EMPTY.format(secrets=self.secrets, why="|").split("|")
+        self.assertTrue(result.lines[-1].startswith(f"{before}rmdir: "), result.lines[-1])
+        self.assertTrue(result.lines[-1].endswith(f"Permission denied{after}"), result.lines[-1])
+
+    def test_a_directory_that_still_holds_something_after_the_removal_is_a_failure(self) -> None:
+        bin_dir = Path(self.tmp.name) / "bin"
+        for tool, script, words in (
+            (
+                "rm",
+                'case "$*" in *.gitignore) echo "stub rm: refused" >&2; exit 1 ;; esac\n'
+                'exec /bin/rm "$@"\n',
+                "stub rm: refused",
+            ),
+            # A file that comes between the look into the directory and its removal.
+            ("rmdir", ': > "$1/late"\nexec /bin/rmdir "$1"\n', "not empty"),
+        ):
+            with self.subTest(tool):
+                self.app("app-up")
+                stub = bin_dir / tool
+                stub.write_text(f"#!/bin/sh\n{script}", encoding="utf-8")
+                stub.chmod(0o755)
+                result, _ = self.app("app-down")
+                stub.unlink()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(words, result.stderr)
+                self.assertNotIn("is left, empty", result.stdout)
+
+    @NOT_AS_ROOT
+    def test_a_directory_that_cannot_be_listed_loses_its_password_and_is_kept(self) -> None:
+        # app-up accepts it, so app-down does too, but it cannot see what else is there.
+        self.app("app-up")
+        self.close(self.secrets, 0o300)
+        result, _ = self.app("app-down")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.lines[-2:], [CLEAN, KEPT_UNSEEN.format(secrets=self.secrets)])
+        self.secrets.chmod(0o700)
+        self.assertEqual(self.held(), [".gitignore"])
 
     @NOT_AS_ROOT
     def test_app_down_without_rights_fails_and_says_what_it_removed_and_what_not(self) -> None:
@@ -437,6 +514,11 @@ KEPT_HINT = " If app-down says that it keeps the directory, do first what it say
 NO_DIRECTORY = (
     "app-up: {secrets} is no directory, and the password of the application's Postgres is kept in"
     " a directory of that name. Move it away, or name another directory with"
+    " APP_SECRETS=<directory>. Then run the same command again: nothing was built"
+)
+NO_PARENT_RIGHTS = (
+    "app-up: this user cannot make {secrets}, the directory for the password of the application's"
+    " Postgres: the directory above it cannot be written to. Name another directory with"
     " APP_SECRETS=<directory>. Then run the same command again: nothing was built"
 )
 MACHINE_SH = ROOT / "docker" / "machine.sh"
@@ -627,6 +709,28 @@ class MachineChecks(AppStub):
                 result, _ = self.app("app-down")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertFalse(self.secrets.exists())
+
+    @NOT_AS_ROOT
+    def test_the_way_out_works_for_a_linked_directory_too(self) -> None:
+        # `sudo make app-up` in a directory of this user, named by a link: root's .gitignore.
+        real = Path(self.tmp.name) / "real"
+        real.mkdir()
+        self.secrets.symlink_to(real)
+        self.app("app-up")
+        self.close(self.secrets / ".gitignore", 0o400)
+        _, said = self.stops()
+        self.assertEqual(said, self.no_rights(f"write to {self.secrets / '.gitignore'}"))
+        result, _ = self.app("app-down")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.goes_on(), [])
+
+    @NOT_AS_ROOT
+    def test_a_directory_this_user_cannot_make_stops_the_start(self) -> None:
+        parent = Path(self.tmp.name) / "made by an administrator"
+        parent.mkdir()
+        self.close(parent, 0o500)
+        self.secrets = parent / "the app"
+        self.assertEqual(self.stops()[1], NO_PARENT_RIGHTS.format(secrets=self.secrets))
 
     def test_a_path_that_is_no_directory_stops_the_start_and_is_left_as_it_is(self) -> None:
         self.secrets.write_text("mine", encoding="utf-8")
