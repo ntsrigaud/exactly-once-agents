@@ -11,6 +11,7 @@ Run: make docker-test
 from __future__ import annotations
 
 import csv
+import itertools
 import json
 import os
 import re
@@ -646,28 +647,41 @@ class TheRuns(Script):
                 self.nothing_left()
 
     def test_output_nobody_reads_any_more_still_ends_with_nothing_left(self) -> None:
-        # As in `reproduce.sh demo | head -1`, and with `2>&1` before the pipe.
-        for both in (False, True):
-            for args, status in ((("demo",), 141), (("full",), 141), (("smoke",), None)):
-                with self.subTest(args, both=both):
-                    reader, writer = os.pipe()
-                    os.close(reader)
-                    try:
-                        done = subprocess.run(
-                            ["sh", str(self.tree / "scripts" / "reproduce.sh"), *args],
-                            cwd=self.here,
-                            env=self.env,
-                            stdout=writer,
-                            stderr=writer if both else subprocess.DEVNULL,
-                            check=False,
-                        )
-                    finally:
-                        os.close(writer)
-                    # Never 1, which is a result. smoke ends in a program of its own that fails.
-                    self.assertIn(done.returncode, (status,) if status else (2, 141))
+        # As in `reproduce.sh demo | head -1`, and with `2>&1` before the pipe; also where `sh` is
+        # bash, as on Fedora and macOS, whose failed write stays in its buffer.
+        bash = self.tmp / "bash as" / "sh"
+        bash.parent.mkdir()
+        bash.symlink_to(str(shutil.which("bash")))
+        for shell, both, command in itertools.product(
+            ("sh", str(bash)), (False, True), ("demo", "full", "smoke")
+        ):
+            with self.subTest(command, shell=shell, both=both):
+                (self.state / "calls").unlink(missing_ok=True)
+                reader, writer = os.pipe()
+                os.close(reader)
+                try:
+                    done = subprocess.run(
+                        [shell, str(self.tree / "scripts" / "reproduce.sh"), command],
+                        cwd=self.here,
+                        env=self.env,
+                        stdout=writer,
+                        stderr=writer if both else subprocess.DEVNULL,
+                        check=False,
+                    )
+                finally:
+                    os.close(writer)
+                try:
+                    # Never 1, which is a result. smoke ends in a program of its own that fails,
+                    # and the bash 3.2 of macOS does not note the signal in time: both give 2.
+                    late = command == "smoke" or sys.platform == "darwin"
+                    self.assertIn(done.returncode, (2, 141) if late else (141,))
                     self.nothing_left()
-        # The one that wrote nothing before its stack was up took that stack down.
-        self.assertEqual(len([call for call in self.calls() if " down " in call]), 2)
+                    # smoke writes nothing before its stack is up, and took that stack down.
+                    down = [call for call in self.calls() if " down " in call]
+                    self.assertEqual(len(down), int(command == "smoke"))
+                finally:
+                    for name in ("stack", "lock"):
+                        (self.state / name).unlink(missing_ok=True)
 
     def test_a_tool_that_fails_is_never_a_result(self) -> None:
         # 1 says "not as published", and many a tool ends with 1.
