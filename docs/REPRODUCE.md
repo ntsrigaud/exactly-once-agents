@@ -8,18 +8,18 @@ Run every command from the top of this directory, as your normal user and withou
 |---|---|---|---|
 | 0 | `check` | whether this machine has what the rest needs | not known yet |
 | 0 | `load` | the project's image, from a file or the network | not known yet |
-| 0 | `build` | the same image, built from source | CI: 40 to 70 s on arm64, 4 to 10 minutes on x86_64 |
-| 1 | `demo` | one crash without the fix, which charges the card twice, and with it, which charges it once | calculated, the two runs alone: about 3 s on arm64, 8 s on x86_64 |
+| 0 | `build` | the same image, built from source | CI: 45 to 65 s on arm64, 3 to 9 minutes on x86_64 |
+| 1 | `demo` | one crash without the fix, which charges the card twice, and with it, which charges it once | calculated, the two runs alone: about 3 s on arm64, 7 s on x86_64 |
 | 1 | `verify` | the published tables, computed again from the published runs | CI: less than 20 s on arm64; x86_64 not known yet |
-| 2 | `smoke` | 24 new runs of 8 cells, compared with the published results | CI: 35 to 55 s on arm64; calculated: about 1.5 minutes on x86_64 |
-| 2 | `cell sync/none/T4` | 30 new runs of one cell, compared the same way | calculated, the runs alone: about 50 s on arm64, 2 minutes on x86_64 |
-| 3 | `full` | all 2160 runs of the 72 cells, compared the same way | CI: about 55 minutes on arm64, 2 hours and 5 minutes on x86_64 |
+| 2 | `smoke` | 24 new runs of 8 cells, compared with the published results | CI: 45 to 55 s on arm64; calculated: 75 to 95 s on x86_64 |
+| 2 | `cell sync/none/T4` | 30 new runs of one cell, compared the same way | calculated, the runs alone: about 50 s on arm64, 110 s on x86_64 |
+| 3 | `full` | all 2160 runs of the 72 cells, compared the same way | CI: about 53 minutes on arm64, 2 hours and 5 minutes on x86_64 |
 | | `clean` | what a stopped command left, removed | not known yet |
 
 **No time here was measured with this script on a grader's machine.** The clean-room check of the release (#22) will replace each by a measured one. Until then:
 
 - **CI** marks a time read from the project's CI runs, on CI's machines. They build the image without Docker and run the whole stack in one container, so the time Docker takes to start and remove the stack's five containers is in no figure and is not known yet. `demo`, `smoke` and `cell` do that once, `full` ten times.
-- `build` is the range of the build step in six CI runs of 2026-12-27; it depends most on the network. `smoke` is the range of the same 24 runs in the same six. `verify` is the time of all the script's integration tests together, of which it is a part. `full` is the sum of the ten parts of the published matrix (CI runs 51881692998 and 51883138572), which CI ran side by side and the script runs one after the other.
+- `build` is the range of the build step in six CI runs of 2026-12-27 (52111321094, 52111874830, 52113148362, 52115245123, 52115386984 and 52116807108); it depends most on the network. `smoke` is the range of the step that makes the same 24 runs, in the same six. `verify` is the time of all the script's integration tests together, of which it is a part: 15 and 19 s in the runs 52113148362 and 52116807108. `full` is the sum of the ten parts of the published matrix (CI runs 51881692998 and 51883138572), which CI ran side by side and the script runs one after the other.
 - **Calculated** marks a multiplication: `demo` and `cell` are the number of runs times the median time of a run of that cell in the published tables, and `smoke` on x86_64 is 24 runs at the 3.2 to 3.9 s that a run took in the published matrix.
 
 In the outputs below, `<...>` stands for what differs between two machines or two runs. Docker's own lines on starting and stopping containers are left out.
@@ -40,7 +40,7 @@ next     image: eoa-app:<commit> is not here yet: run `load`, or `build`
 check: this machine can run the experiment
 ```
 
-A line that starts with `missing` names what is not there and how to add it. The script needs Docker Engine 24 or later, its Compose plugin (version 2), 2 CPUs, 4 GB of memory and 10 GB of free disk. A Docker that runs with `userns-remap` is not supported, because your files in `./out` would belong to another user. In a Git checkout the commit's line ends with `from Git`. Once the image is there, its line reads `ok       image: eoa-app:<commit> is here`.
+A line that starts with `missing` names what is not there and how to add it. The script needs Docker Engine 24 or later, its Compose plugin (a version 2 whose `up` has `--wait-timeout`), 2 CPUs, 4 GB of memory and 10 GB of free disk. A Docker that runs with `userns-remap` is not supported, because your files in `./out` would belong to another user. In a Git checkout the commit's line ends with `from Git`. Once the image is there, its line reads `ok       image: eoa-app:<commit> is here`.
 
 ```sh
 sh scripts/reproduce.sh load
@@ -180,4 +180,4 @@ clean: the runs in ./out stay: they are yours
 - **Network**: only `load`, when it pulls the image, and `build` use it. The stack's network is internal, and no port is opened.
 - **The commit**: it names the image, and every run records it. It comes from the file `COMMIT` at the top of this directory (40 hexadecimal digits), or from Git in a checkout. When neither says it, the script stops.
 
-The exit status is 0 when all went well, 1 when a result is not as published, and 2 when a command could not be carried out, with the reason on the last lines.
+The exit status is 0 when all went well, 1 when a result is not as published, and 2 when a command could not be carried out, with the reason on the last lines. A command that is stopped ends with more than 128: 130 after Ctrl-C, 141 when its output is cut short, as by `| head -1`.
