@@ -45,6 +45,11 @@ from pathlib import Path
 args = sys.argv[1:]
 line = " ".join(args)
 state = Path(os.environ["STUB_STATE"])
+# The help starts nothing, and is not noted: a noted `up` is a stack that was started.
+if line == "compose up --help":
+    print("Usage:  docker compose up [OPTIONS] [SERVICE...]")
+    print(os.environ.get("STUB_UP_HELP", "      --wait-timeout int   Maximum duration in seconds"))
+    raise SystemExit(0)
 with (state / "calls").open("a") as log:
     log.write(json.dumps(args) + "\n")
 image, stack, released = state / "image", state / "stack", state / "released"
@@ -89,6 +94,8 @@ def compose(rest):
         if os.environ.get("STUB_HANG"):
             time.sleep(1)
     elif rest[0] == "down":
+        # As Compose does it: it says what it stops before it does, and a closed pipe ends it.
+        print(" Container eoa-grader-runner-1  Stopping", file=sys.stderr, flush=True)
         stack.unlink(missing_ok=True)
         if (state / "runs").exists():
             import shutil
@@ -214,6 +221,16 @@ class Script(unittest.TestCase):
         lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
         return [" ".join(json.loads(line)) for line in lines]
 
+    def refuses(self, tool: str, ending: str) -> None:
+        """Make `tool` fail on a path with this ending, as on a file the caller may not read."""
+        stand_in = self.bin / tool
+        stand_in.write_text(
+            f'#!/bin/sh\ncase "$*" in *{ending}) echo "{tool}: Permission denied" >&2; exit 1 ;;'
+            f' esac\nexec {shutil.which(tool)} "$@"\n',
+            encoding="utf-8",
+        )
+        stand_in.chmod(0o755)
+
     def nothing_left(self) -> None:
         self.assertFalse((self.state / "stack").exists(), "the stack is still there")
         self.assertFalse((self.state / "lock").exists(), "the lock is still there")
@@ -276,6 +293,11 @@ class Check(Script):
             ({"STUB_INFO": info.replace("seccomp", "userns")}, "userns-remap, which is not"),
             ({"STUB_COMPOSE": ""}, "docker-compose-v2 (Ubuntu's Docker) or docker-compose-plugin"),
             ({"STUB_COMPOSE": "1.29.2"}, "`docker compose` (version 2) is not there"),
+            (
+                {"STUB_COMPOSE": "2.3.3", "STUB_UP_HELP": "      --wait   Wait for services"},
+                "Docker Compose 2.3.3 is too old: its `up` has no --wait-timeout. Update the"
+                " package docker-compose-v2",
+            ),
             ({"STUB_INFO": info.replace("aarch64", "riscv64")}, "linux on riscv64 is not"),
             ({"STUB_INFO": info.replace("|linux|", "|windows|")}, "windows on aarch64 is not"),
             ({"STUB_INFO": info.replace("|8|", "|1|")}, "Docker has 1 CPU: 2 are needed"),
@@ -348,6 +370,15 @@ class TheCommit(Script):
                 self.assert_fails(result, "commit")
                 self.assertFalse([call for call in self.calls() if " up " in call])
 
+    def test_a_file_that_cannot_be_read_is_named_and_is_no_difference(self) -> None:
+        self.has_image()
+        self.refuses("cat", "/COMMIT")
+        words = f"the file {self.commit_file} cannot be read"
+        self.assert_fails(self.script("verify"), words)
+        result = self.script("check")
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn(f"missing  commit: {words}", result.stdout)
+
     def test_a_tree_inside_another_repository_does_not_take_its_commit(self) -> None:
         subprocess.run(["git", "init", "-q", str(self.tmp)], check=True, capture_output=True)
         self.commit_file.unlink()
@@ -399,6 +430,13 @@ class TheImage(Script):
                 (self.tree / "IMAGE").write_text(bad, encoding="utf-8")
                 self.assert_fails(self.script("load"), "by its digest")
                 self.assertFalse([call for call in self.calls() if bad in call])
+
+    def test_a_file_image_that_cannot_be_read_is_named_and_is_no_difference(self) -> None:
+        (self.tree / "IMAGE").write_text(RELEASED + "\n", encoding="utf-8")
+        self.refuses("cat", "/IMAGE")
+        for args in (("load",), ("clean", "--images")):
+            with self.subTest(args):
+                self.assert_fails(self.script(*args), f"the file {self.tree}/IMAGE cannot be read")
 
     def test_with_nothing_to_load_build_is_named(self) -> None:
         self.assert_fails(self.script("load"), "run `build`")
@@ -606,6 +644,38 @@ class TheRuns(Script):
                 running.send_signal(number)
                 self.assertEqual(running.wait(timeout=20), 128 + number)
                 self.nothing_left()
+
+    def test_output_nobody_reads_any_more_still_ends_with_nothing_left(self) -> None:
+        # As in `reproduce.sh demo | head -1`, and with `2>&1` before the pipe.
+        for both in (False, True):
+            for args, status in ((("demo",), 141), (("full",), 141), (("smoke",), None)):
+                with self.subTest(args, both=both):
+                    reader, writer = os.pipe()
+                    os.close(reader)
+                    try:
+                        done = subprocess.run(
+                            ["sh", str(self.tree / "scripts" / "reproduce.sh"), *args],
+                            cwd=self.here,
+                            env=self.env,
+                            stdout=writer,
+                            stderr=writer if both else subprocess.DEVNULL,
+                            check=False,
+                        )
+                    finally:
+                        os.close(writer)
+                    # Never 1, which is a result. smoke ends in a program of its own that fails.
+                    self.assertIn(done.returncode, (status,) if status else (2, 141))
+                    self.nothing_left()
+        # The one that wrote nothing before its stack was up took that stack down.
+        self.assertEqual(len([call for call in self.calls() if " down " in call]), 2)
+
+    def test_a_tool_that_fails_is_never_a_result(self) -> None:
+        # 1 says "not as published", and many a tool ends with 1.
+        self.refuses("cat", "/rows-none")
+        result = self.script("demo")
+        self.assert_fails(result, "the command could not be carried out")
+        self.assertIn("cat: Permission denied", result.stderr)
+        self.nothing_left()
 
     def test_a_stack_that_is_there_is_not_touched(self) -> None:
         (self.state / "stack").touch()
