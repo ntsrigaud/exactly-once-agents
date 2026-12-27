@@ -267,7 +267,7 @@ done
 
 ### Where the Application Has Run
 
-The runs of the whole application that the README rests on; none is in CI. Both laptops have 2 cores with 4 threads and run Ubuntu 26.04.1. The records are in the comments of #190 and of the pull requests #195, #196 and #197.
+The runs of the whole application that the README rests on; none is in CI. Both laptops have 2 cores with 4 threads and run Ubuntu 26.04.1. The records of the runs, the times and the sizes are in the comments of #190 and of the pull requests #195, #196 and #197.
 
 | Machine | Commit | What happened |
 |---|---|---|
@@ -279,9 +279,10 @@ The runs of the whole application that the README rests on; none is in CI. Both 
 | i7-7500U | `68f8fa6` | A start of 209 s with the file cache dropped; the first request was read correctly in 9.4 s |
 | i5-6300U | `71e766b` | The first request was read correctly in 15.2 s |
 
-- **The download of the weights** took 518 s on the Mac (`34425c9`) and 1877 s on the i5-6300U (`71e766b`), whose connection was slow.
-- **The images** take 1.01 GB (`eoa-app`) and 5.41 GB (`eoa-llm`), as `docker image ls` lists them on the i5-6300U at `71e766b`. The build cache comes on top.
-- **Not measured**: the time of a first build from nothing as a whole, and the disk space it needs in all. The 15 GB of the README are a recommendation: about twice the two images, to leave room for the build cache.
+- **The download of the weights** took 518 s on the Mac (`34425c9`) and 1877 s on the i5-6300U (`71e766b`).
+- **The images** take 1.01 GB (`eoa-app`) and 5.41 GB (`eoa-llm`): the disk usage that `docker image ls` gives on the i5-6300U at `71e766b`, recorded in a comment on #197.
+- **The time of a first build from nothing**, as a whole: not measured yet.
+- **The disk space of a first build**, in all: not measured yet. The build cache comes on top of the images, so the 15 GB of the README are a recommendation of about twice their size.
 
 ### What only a real start shows
 
