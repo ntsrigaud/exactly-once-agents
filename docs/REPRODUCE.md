@@ -171,7 +171,7 @@ clean: the image stays: `clean --images` removes it too
 clean: the runs in ./out stay: they are yours
 ```
 
-`clean` names each thing it removes: the containers and networks of the Compose project `eoa-grader`, and the containers `eoa-grader-files` and `eoa-grader-lock`. `sh scripts/reproduce.sh clean --images` also removes the image `eoa-app:<commit>` and, when there is a file `IMAGE`, the released image it names by its digest. After a `build`, Docker keeps its build cache, which the script does not touch. Nothing else of your Docker is touched. The runs are in `./out`, belong to your user, and are removed with `rm -r out`.
+`clean` names each thing it removes: the containers and networks of the Compose project `eoa-grader`, and the containers `eoa-grader-files` and `eoa-grader-lock`. It needs Compose only when that project is there; without Compose it still removes the two containers, then says that the project is there and ends with 2. `sh scripts/reproduce.sh clean --images` also removes the image `eoa-app:<commit>` and, when there is a file `IMAGE`, the released image it names by its digest. After a `build`, Docker keeps its build cache, which the script does not touch. Nothing else of your Docker is touched. The runs are in `./out`, belong to your user, and are removed with `rm -r out`.
 
 ## What the Script Touches
 
@@ -180,4 +180,4 @@ clean: the runs in ./out stay: they are yours
 - **Network**: only `load`, when it pulls the image, and `build` use it. The stack's network is internal, and no port is opened.
 - **The commit**: it names the image, and every run records it. It comes from the file `COMMIT` at the top of this directory (40 hexadecimal digits), or from Git in a checkout. When neither says it, the script stops.
 
-The exit status is 0 when all went well, 1 when a result is not as published, and 2 when a command could not be carried out, with the reason on the last lines. A command that is stopped ends with more than 128: 130 after Ctrl-C, 141 when its output is cut short, as by `| head -1`.
+The exit status is 0 when all went well, 1 when a result is not as published, and 2 when a command could not be carried out, with the reason on the last lines. A command that is stopped ends with more than 128: 130 after Ctrl-C. When its output is cut short, as by `| head -1`, the status is not 0, and its containers are removed all the same.
