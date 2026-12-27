@@ -21,7 +21,7 @@
 	gate-lint gate-test coverage coverage-threshold gate-check gate-unit \
 	native-check-elsewhere native-unit-elsewhere \
 	llm-pins llm-image llm-eval llm-retention \
-	app-compose app-up app-down
+	app-compose app-machine app-up app-down
 
 # eoa-app and its Compose stack (ADR 0009). Every Compose command names an `eoa-` project and
 # deploy/compose.yaml, the one form the command policy exempts (ADR 0003), but for the two
@@ -175,7 +175,7 @@ help:
 	@echo "  llm-image    Build eoa-llm:<commit> (EOA_TAG), the model service with its weights, from docker/llm/ and its pins; needs the network"
 	@echo "  llm-eval     Send the 55 requests to the model service at EOA_LLM_URL and write the result table under experiments/model/results/; no gate"
 	@echo "  llm-retention  Report what the model service at EOA_LLM_URL serves of a past request, under experiments/model/results/; no gate"
-	@echo "  app-up       Build both images and start the web application, stack eoa-app-<IT_ID>, on http://127.0.0.1:<EOA_APP_PORT> (default 8000); makes the password of its Postgres at the first start"
+	@echo "  app-up       Check that Docker, its CPUs, its memory and the port allow a start, build both images and start the web application, stack eoa-app-<IT_ID>, on http://127.0.0.1:<EOA_APP_PORT> (default 8000); makes the password of its Postgres at the first start"
 	@echo "  app-down     Remove the application's stack with its accounts, its payments and its password, then fail on any leftover"
 
 lint:
@@ -668,7 +668,21 @@ app-compose:
 	echo "app-up: the application needs Docker's Compose plugin (v2), and \`$(APP_COMPOSE) version\` failed: install or enable it ($(README_START))" >&2; \
 	exit 1; }
 
-app-up: app-compose image llm-image
+# Then what else a start needs and a build does not show, or only at its end (#189): both plugins,
+# a Docker that answers and is recent, enough CPUs and memory, and a free port. docker/machine.sh
+# asks, and says what is missing. app-machine names the project itself, since an image target
+# named before app-up runs it without app-up's variables; and the image targets wait for it when
+# app-up is asked for, which the order of app-up's prerequisites does not say to `make -j`.
+app-compose app-machine: IT_PROJECT = eoa-app-$(IT_ID)
+app-machine: app-compose
+	@$(call NEED_BUILDX,app-up: the image builds need,$(README_START),3)
+	@sh docker/machine.sh "$(IT_PROJECT)" "$(EOA_APP_PORT)" "$(IT_ID)"
+
+ifneq ($(filter app-up,$(MAKECMDGOALS)),)
+image llm-image: | app-machine
+endif
+
+app-up: app-machine image llm-image
 	@umask 077 && mkdir -p "$(APP_SECRETS)" && printf '*\n' > "$(APP_SECRETS)/.gitignore" && \
 	if [ ! -s "$(APP_ENV)" ]; then \
 	password="$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"; \
