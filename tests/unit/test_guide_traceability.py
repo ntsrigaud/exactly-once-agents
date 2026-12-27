@@ -4,7 +4,8 @@
 submit which files, tests and documents meet it, or which ticket of milestone M04 will. A test
 is named there as `<path>::<name>`, and a file by its path from the repository's root, both in
 backticks, so every name can be looked up here: a file that moves or a test that is renamed
-fails until the table follows.
+fails until the table follows. The README's messages, versions and ports are held to the
+application's in the same way (ticket 5b.4, #191).
 
 The image holds the ADRs and no other document, so these tests skip there; the native tier runs
 them on a checkout. They import nothing of `eoa`.
@@ -20,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TABLE = ROOT / "docs" / "guide-traceability.md"
 # A document beside the table: where it is missing too, this is the image and no checkout.
 GUIDE = ROOT / "docs" / "testing.md"
+README = ROOT / "README.md"
 ROW = re.compile(r"^\| ([RS]\d) \| (.*) \|$", re.M)
 M04 = ("#18", "#19", "#20", "#21", "#22", "#23")
 TOP = ("src/", "tests/", "docker/", "deploy/", "docs/", "experiments/", ".github/")
@@ -31,6 +33,11 @@ NOT_COMMITTED = ("docs/Announcement01-TermPorjectGuide.pdf",)
 def named(text: str) -> list[str]:
     """What stands in backticks, outside links' targets."""
     return re.findall(r"`([^`\n]+)`", text)
+
+
+def section(text: str, title: str) -> str:
+    """The body of the `## <title>` section of `text`."""
+    return text.partition(f"\n## {title}\n")[2].partition("\n## ")[0]
 
 
 def defined(path: Path, name: str) -> bool:
@@ -48,7 +55,7 @@ class TheTable(unittest.TestCase):
         }
 
     def section(self, title: str) -> str:
-        return self.text.partition(f"\n## {title}\n")[2].partition("\n## ")[0]
+        return section(self.text, title)
 
     def test_it_has_the_four_requirements_and_the_seven_items_once_each(self) -> None:
         self.assertEqual(
@@ -124,6 +131,67 @@ class TheTable(unittest.TestCase):
         items = re.findall(r"^- \*\*", listed, re.M)
         said = re.findall(r"^- \*\*", self.section("What Is Not Protected"), re.M)
         self.assertEqual(len(said), len(items))
+
+
+@unittest.skipUnless(README.exists() or GUIDE.exists(), "the image holds no document but the ADRs")
+class TheReadme(unittest.TestCase):
+    """What README.md tells a grader is what the application says (ticket 5b.4, #191)."""
+
+    def setUp(self) -> None:
+        self.start = section(README.read_text(encoding="utf-8"), "Start the Application")
+        self.make = (ROOT / "Makefile").read_text(encoding="utf-8")
+        self.machine = (ROOT / "docker/machine.sh").read_text(encoding="utf-8")
+
+    def value(self, form: str, text: str) -> str:
+        found = re.search(form, text, re.M)
+        self.assertIsNotNone(found, form)
+        return found.group(1)
+
+    def sources(self) -> str:
+        """The texts the messages come from, with the values of a start without arguments."""
+        pull = (ROOT / "docker/pull.sh").read_text(encoding="utf-8")
+        fetch = (ROOT / "docker/llm/fetch.py").read_text(encoding="utf-8")
+        page = (ROOT / "src/eoa/model/validate.py").read_text(encoding="utf-8")
+        port = self.value(r"^EOA_APP_PORT \?= (\d+)$", self.make)
+        return "\n".join(
+            (
+                # Its function `say` prints `app-up: ` before each message.
+                self.machine.replace("${port}", port).replace('say "', 'say "app-up: '),
+                pull.replace("${tries}", self.value(r"^PULL_TRIES \?= (\d+)$", self.make)),
+                fetch.replace("{TRIES}", self.value(r"^TRIES = (\d+)$", fetch)),
+                page,
+                self.make.replace("$(EOA_APP_PORT)", port).replace("$(IT_ID)", "local"),
+            )
+        )
+
+    def test_every_message_it_quotes_is_one_the_application_gives(self) -> None:
+        table = self.start.partition("\n### If It Does Not Work\n")[2].partition("\n### ")[0]
+        cells = re.findall(r"^\| (.*?) \| .* \|$", table, re.M)[1:]
+        messages = [message for cell in cells for message in named(cell)]
+        self.assertGreaterEqual(len(messages), 5)
+        printed = re.findall(r"^app(?:-up)?: .*$", self.start, re.M)
+        self.assertEqual(len(printed), 3)
+        sources = self.sources()
+        for message in (*messages, *printed):
+            # `...` stands for a name that differs from one machine to another.
+            for part in message.split("..."):
+                with self.subTest(message):
+                    self.assertTrue(part.strip() in sources, f"no source holds {part!r}")
+
+    def test_the_oldest_engine_it_names_is_the_one_the_start_asks_for(self) -> None:
+        needs = self.value(r"^NEEDS_ENGINE=(\d+)$", self.machine)
+        self.assertEqual(re.findall(r"Docker Engine (\d+) or later", self.start), [needs])
+
+    def test_the_longest_wait_for_the_model_is_the_adapter_s(self) -> None:
+        live = (ROOT / "src/eoa/model/live.py").read_text(encoding="utf-8")
+        bound = self.value(r"^TOTAL_TIMEOUT_S\b[^=]*= (\d+)", live)
+        self.assertEqual(re.findall(r"waits at most (\d+) seconds", self.start), [bound])
+
+    def test_the_tunnel_has_the_same_port_at_both_ends(self) -> None:
+        # The application accepts the `Host` values of EOA_APP_PORT alone.
+        port = self.value(r"^EOA_APP_PORT \?= (\d+)$", self.make)
+        ends = re.findall(r"^ssh -L (\d+):127\.0\.0\.1:(\d+) ", self.start, re.M)
+        self.assertEqual(ends, [(port, port)])
 
 
 if __name__ == "__main__":

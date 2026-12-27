@@ -50,12 +50,16 @@ CLEAN = "it-down: no container, network or volume of eoa-it-stub remains"
 # Before it builds, an image target and a gate stage ask for the buildx plugin, and so for BuildKit
 # (tickets 4a.5 and 5.6).
 BUILDX_CHECK = "buildx version"
+# What docker/pull.sh then asks and does for the base images (ticket 5b.2).
+PULL_CALLS = ("version --format ", "image inspect --format {{.Os}}/", "pull ")
 
 
 def calls_of(log):
-    """The calls the stub noted, without the question for buildx that a `docker build` follows:
-    that each image build asks it first is shown once, in ImageBuildsNeedBuildx."""
+    """The calls the stub noted, without the question for buildx and the pulls of the base images
+    that a `docker build` follows: that each image build asks for buildx first is shown once, in
+    ImageBuildsNeedBuildx, and the pulls are shown in docker/tests/test_make.py."""
     lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    lines = [line for line in lines if not line.startswith(PULL_CALLS)]
     return [
         line
         for at, line in enumerate(lines)
@@ -217,10 +221,10 @@ class ImageBuildsNeedBuildx(StubDocker):
 
     def test_with_buildx_the_build_follows_the_question(self):
         self.make("image")
-        self.assertEqual(
-            self.log.read_text(encoding="utf-8").splitlines(),
-            [BUILDX_CHECK, "build -f docker/Dockerfile -t eoa-app:stub ."],
-        )
+        first, *between, last = self.log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(first, BUILDX_CHECK)
+        self.assertEqual(last, "build -f docker/Dockerfile -t eoa-app:stub .")
+        self.assertEqual([call for call in between if not call.startswith(PULL_CALLS)], [])
 
 
 class ImageAndItTargets(StubDocker):

@@ -4,17 +4,19 @@
 
 A payment assistant on the crash-tested runtime: type a request, confirm what the model understood, crash the agent and compare the charges.
 
-- `make app-up` builds both images and starts the web application on `127.0.0.1:8000`; `make app-down` removes it with its data.
+- On an ordinary laptop with Docker, the README and one command, `make app-up`, are enough to start it; `make app-down` removes it with its data.
+- On a laptop that is not busy, the first request after a start is answered on the first try: five starts of five, in 9.1 to 116.6 s.
 - A local language model reads the request, code checks its answer against your words, and nothing is charged before you confirm.
 - With a crash just after the charge, the page shows two charges with the fix off and one with it on.
 - Accounts have a password, consent comes before anything is stored, only its owner sees a payment, and an account is deleted with its data.
 - On 55 recorded requests per architecture, no wrong payment was proposed, and all 25 unclear requests were refused.
 
-**Not in this release**: a reliable first request on x86_64 laptops: on two, idle, it hit the 60 s limit; sent again, it was read in 32.1 s and 24.7 s (#190).
+**Not in this release**: a sure answer on a busy disk or CPU: a request can end after 180 s, uncharged, and so can one sent again soon after (#201).
 
 ### Added
 
-- **Application**: `make app-up` starts the web application, six containers with one port on `127.0.0.1` (`EOA_APP_PORT`, default 8000); `make app-down` removes it with its data (#169)
+- **Application**: `make app-up` starts the web application, six containers with one port on `127.0.0.1` (`EOA_APP_PORT`, default 8000) (#169)
+- **Application**: `make app-down` removes the application with its data and its password, and the password's directory too when nothing else is in it (#169, #198)
 - **Application**: the page takes a typed payment request, shows the proposal, charges nothing before the confirmation, then shows the payment's status, charges and emails (#169)
 - **Application**: a confirmation chooses the fix on or off and, if wanted, a crash just after the charge, and the page compares the results (#169)
 - **Application**: accounts with scrypt password hashes, 8-hour sessions, forgery and `Host` checks, recorded consent, and payments that only their owner can read (#167)
@@ -24,14 +26,23 @@ A payment assistant on the crash-tested runtime: type a request, confirm what th
 - **Model**: a request whose amount or address is not written plainly is refused, whatever the model answers; ADR 0012, Section 10, lists the forms (#170)
 - **Experiments**: `make llm-eval` sends 55 requests to the model service; on arm64 and on x86_64, 26 of 30 clear ones were exact, 4 refused, none wrong, and 25 of 25 unclear ones refused (#168, #170)
 - **Experiments**: `make llm-retention` reports what the model service still serves of a past request; recorded on arm64 (#168)
+- **Experiments**: `experiments/model/first_request.py` times the first request after a start and a second, different one, and confirms neither (#190)
 - **Runtime**: `RunConfig` takes an optional `amount_cents` and `recipient`, which every attempt charges and emails and `run_start` never carries; a run without them is unchanged (#166)
 - **Docs**: `docs/guide-traceability.md` traces the course guide to files and tests, and `docs/app/recorded-run.md` records one run with the real model (#165, #170)
-- **ADRs**: ADR 0012 (the application: accounts, consent, the local model) is accepted; ADRs 0001, 0005, 0006, 0007 and 0009 are amended for it (#165, #170)
+- **ADRs**: ADR 0012 (the application: accounts, consent, the local model, slow machines) is accepted; ADRs 0001, 0005, 0006, 0007 and 0009 are amended for it (#165, #170, #190)
 
 ### Changed
 
 - **Image**: the entrypoint gains its thirteenth role, `app`, and its `postgres` role asks for a password when `EOA_PG_PASSWORD` is set and not empty (#167, #169)
 - **Make**: `make image` and the targets that build on it stop before the build, naming the Buildx plugin, when it is missing, and build with `DOCKER_BUILDKIT=1` (#170)
+- **README**: Start the Application takes a grader from a clean machine to a payment, with times, failures and what ran on arm64 and x86_64 (#191)
+
+### Fixed
+
+- **Application**: the first request has time on a slow machine: each start sends the model a request before the page is announced, and a reply may take 180 s, no longer 60 s (#190)
+- **Application**: a start has more time on a slow disk: each service has 600 s to become healthy before its failed checks count, and each wait of `make app-up` 900 s (#190)
+- **Application**: before it pulls or builds, `make app-up` checks Docker (Engine 25 or later), CPUs, memory, the port and the rights to the password's directory, and says what to do (#189, #198)
+- **Make**: a short network failure no longer ends the first build: a missing base image is pulled in up to 5 tries, and the download of the model's weights goes on in up to 10 (#188)
 
 ## [0.2.0] - 2026-12-26
 
