@@ -211,7 +211,8 @@ def test_lines_the_catalogue_refuses_are_refused_with_its_code() -> None:
     assert refusal(filling(("dark", 1), ("dark", 1))) == "repeated_product"
 
 
-VALUES: list[Any] = [None, True, 0, -1, 1.5, "", "dark", "{}", [], [None], {}, {"lines": []}, "\ud800"]
+TEXTS: list[Any] = ["", "dark", "{}", "\ud800"]
+VALUES: list[Any] = [None, True, 0, -1, 1.5, *TEXTS, [], [None], {}, {"lines": []}]
 
 
 def test_whatever_the_server_sends_gives_lines_or_one_code() -> None:
