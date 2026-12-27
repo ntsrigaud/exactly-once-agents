@@ -151,9 +151,7 @@ class Expected:
 
     def __init__(self):
         self.data = frozen.load()
-        self.bench = {
-            name: {row["fix"]: row for row in self.data.bench[name]} for name in CLASSES
-        }
+        self.bench = {name: {row["fix"]: row for row in self.data.bench[name]} for name in CLASSES}
         self.blocks = {}
         for name in CLASSES:
             for row in frozen._rows(f"bench-{name}/times.csv"):
@@ -194,12 +192,13 @@ class Expected:
         return rows
 
     def benchmark(self):
-        rows = [["Class", "Fix", "p50, ms", "p99, ms", "p50 minus none, ms", "p50 over none"]]
+        """Class, fix, p50, p99, p50 minus that of `none` (with a sign and without), p50 over it."""
+        rows = []
         for name in CLASSES:
             none = self.p50(name, "none")
             for fix in FIXES:
                 p50, p99 = self.p50(name, fix), Decimal(self.bench[name][fix]["p99_ms"])
-                more = ["0", "1"] if fix == "none" else [f"{p50 - none:+.3f}", f"{p50 / none:.2f}"]
+                more = [f"{p50 - none:+.3f}", f"{p50 - none:.3f}", f"{p50 / none:.2f}"]
                 rows.append([name, fix, f"{p50:.3f}", f"{p99:.3f}", *more])
         return rows
 
@@ -228,10 +227,11 @@ class Expected:
         for name in CLASSES:
             of_class = self.data.cells[name]
             found.update(
-                str(sum(int(cell[column]) for cell in of_class))
-                for column in frozen.COUNT_COLUMNS
+                str(sum(int(cell[column]) for cell in of_class)) for column in frozen.COUNT_COLUMNS
             )
-            recovery = [Decimal(c["recovery_ms_median"]) for c in of_class if c["recovery_ms_median"]]
+            recovery = [
+                Decimal(c["recovery_ms_median"]) for c in of_class if c["recovery_ms_median"]
+            ]
             found.update(f"{value:.3f}" for value in (min(recovery), max(recovery)))
             found.update(
                 f"{median(self.blocks[name, fix, index]):.3f}"
@@ -250,7 +250,7 @@ class Expected:
 def foreign(text, allowed):
     """The numbers of the evaluation's text that are not among `allowed`."""
     body = sections(text)["Evaluation"]
-    body = re.sub(r"!\[(.*?)\]\([^)]*\)", r"\1", body)
+    body = re.sub(r"!\[(.*?)\]\([^)]*\)(?:\{width=\d+%\})?", r"\1", body)
     body = re.sub(r"\[@[^\]]*\]|ADR \d{4}|\\(?:ref|label)\{[^}]*\}", "", body)
     return sorted({number for number in NUMBER.findall(body) if number not in allowed})
 
@@ -280,6 +280,12 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(bases[-1], "scratch")
         self.assertIn("COPY environment.yml ", dockerfile)
         self.assertIn("COPY experiments/figures/*.svg ", dockerfile)
+
+    def test_content_that_runs_off_a_page_fails_the_build(self):
+        # TeX only warns, and the lost lines are missed by who reads the PDF: it happened here.
+        dockerfile = read("Dockerfile")
+        self.assertRegex(dockerfile, r"if grep -F 'Overfull \\vbox' [^;]+; then[^;]+; \\\n +exit 1")
+        self.assertIn('SHELL ["/bin/bash", "-euo", "pipefail", "-c"]', dockerfile)
 
     def test_a_warning_of_pandoc_fails_the_build(self):
         # A figure rsvg-convert cannot turn into PDF and an unknown citation are only warnings.
@@ -415,13 +421,37 @@ class NumbersTest(unittest.TestCase):
 
     def test_the_tables_are_computed_again_from_the_frozen_files(self):
         for label, rows in (
-            ("fixes", self.expected.by_fix()),
             ("baseline", self.expected.without_a_fix()),
-            ("benchmark", self.expected.benchmark()),
             ("repetitions", self.expected.repetitions()),
         ):
             with self.subTest(label):
                 self.assertEqual(table(self.report, label), rows)
+
+    def test_the_numbers_of_each_answer_stand_where_they_belong(self):
+        # A frozen number in the wrong place is wrong too.
+        evaluation = sections(self.report)["Evaluation"]
+        none, both = ({c: self.expected.p50(c, fix) for c in CLASSES} for fix in ("none", "both"))
+        more = {name: both[name] - none[name] for name in CLASSES}
+        ratio = {name: both[name] / none[name] for name in CLASSES}
+        by_fix = {row[0]: row for row in self.expected.by_fix()[1:]}
+        runs, with_duplicate = by_fix["none"][2:4]
+        self.assertEqual(
+            {row[3:][i] for f, row in by_fix.items() if f != "none" for i in (0, 1)}, {"0"}
+        )
+        for words in (
+            f"has {runs} runs per class. Without a fix {with_duplicate} of them hold a duplicate."
+            " With `client`, `server` or `both` the number is 0.",
+            f"grows by {more['arm64']:.3f} ms on arm64 and by {more['amd64']:.3f} ms on amd64",
+            f"a plain call takes {none['amd64']:.3f} ms there,"
+            f" {none['amd64'] / none['arm64']:.1f} times the {none['arm64']:.3f} ms",
+            f"takes {ratio['arm64']:.2f} times as long on arm64 and {ratio['amd64']:.2f} times",
+            f"Holds on arm64 ({more['arm64']:+.3f} ms)."
+            f" Does not hold on amd64 ({more['amd64']:+.3f} ms)",
+        ):
+            with self.subTest(words):
+                self.assertTrue(words in evaluation)
+        self.assertLess(more["arm64"], 10)
+        self.assertGreater(more["amd64"], 10)
 
     def test_no_other_number_is_in_the_evaluation(self):
         self.assertEqual(foreign(self.report, self.expected.numbers()), [])
