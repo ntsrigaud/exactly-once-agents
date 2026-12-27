@@ -46,7 +46,7 @@ The comparison was made from public descriptions of such systems: the checkout s
 |---|---|---|
 | Which products, and how many | The customer | They type to the assistant, or use the Add buttons. They can change every quantity and remove every line before the order |
 | What a typed text means | The assistant | It proposes basket lines or refuses. It creates no order, and it names no price, no total and no address |
-| Whether a proposed line is sure | Code | A line whose product, or whose quantity above 1, is not found in the text is marked for the customer to check |
+| Whether a proposed line is sure | Code | It compares the lines with the text and marks what the customer should check: a product the text does not name, a quantity that may not be the text's, and a product the text names that has no line. The rules are those of `eoa.model.order` |
 | Every price and total | Code | From the catalogue, in whole cents. A price or a total in a request is not read |
 | Where the receipt goes | The customer | A field of the checkout. It is never taken from the assistant |
 | Whether to pay | The customer | The page shows the order as the server stored it. Nothing is charged before that order is confirmed |
@@ -91,8 +91,9 @@ Two tables are added to the four of ADR 0012, Section 3, and are created with th
 - **`name` and `price_cents` are copies**, made when the order is made. A later version of the catalogue changes no order. `price_cents` is the price of one.
 - **`position`** starts at 1 and is the order of the lines in the request.
 - **Order and lines are written in one transaction**, and `app_proposals.amount_cents` is the sum of `price_cents` times `quantity`.
-- **Both tables go with the account**, by cascade: the settings from the user's row, the lines from the user's proposals. An order that expired unconfirmed is deleted with its lines at its user's next order. `RUN_TABLES`, what a deletion removes by run, stays at its eight names.
-- **Every value is checked by code before the statement**, so the two `CHECK`s are second guards. A constraint that fails would write the row to Postgres's log (ADR 0012, Section 6).
+- **Both tables go with the account**, by cascade: the settings from the user's row, the lines from the user's proposals. `RUN_TABLES`, what a deletion removes by run, stays at its eight names.
+- **An order that expired unconfirmed is deleted with its lines at its user's next order**, by today's `EXPIRE_PROPOSALS`. That deletion stays a transaction of its own, committed before the one that writes the new order. In one transaction, the new order could wait for the user's row, held by the deletion of the account, while it holds expired orders that this deletion needs.
+- **Every value is checked by code before the statement**, so the three `CHECK`s are second guards. A constraint that fails would write the row to Postgres's log (ADR 0012, Section 6).
 - **No row of settings means the default**: `fix` `both` and `next_fault` `none`. The first change writes the row, inserted from the user's row as a proposal is, so that an account deleted meanwhile gives no error.
 
 ### 5. The routes
@@ -121,13 +122,15 @@ The rules of ADR 0012, Section 3, hold for every new route: the `Host` allowlist
 | Object | Fields |
 |---|---|
 | product | `product_id`, `name`, `description`, `price_cents` |
-| basket line | `product_id`, `name`, `price_cents`, `quantity`, `line_cents`, `check`: a list that holds `product`, `quantity`, both or nothing, for what the customer is asked to check |
+| basket line | `product_id`, `name`, `price_cents`, `quantity`, `line_cents`, `marks`: a list of `product`, `quantity` and `missing`, in this order, empty when there is nothing to check |
 | order | `order_id`, `state`, `created_at`, `expires_at`, `total_cents`, `recipient`, `lines` (order lines), `run` (`null`, or a run) |
 | order line | `product_id`, `name`, `price_cents`, `quantity`, `line_cents` |
 | run | `run_id`, `status`, `started_at`, `ended_at` |
 | `ledger` entry | `service`, `effect_id`, `tool`, `committed_at`, as `GET /api/runs/{run_id}` gives it today |
 | statement line | `effect_id`, `order_id`, `amount_cents`, `charged_at` |
 
+- **The marks** are the codes of `eoa.model.order`, which holds one fixed sentence for each. `product` and `quantity` are about their own line. `missing` is about the whole basket: the text may name another product that has no line. It belongs to no single line, so every line of the reply carries it, and the reply has no other field for it. The page says it once.
+- **`ledger`** is a list of `ledger` entries, and is empty for an order without a run.
 - **`state`** is `proposed`, `expired` (not confirmed in time) or `confirmed`. How the payment went is `run.status`: `started`, `interrupted`, `run_complete` or `run_failed`.
 - **An order names no fix and no failure**, since the customer's side knows none. The operations routes give them.
 - **`POST /api/orders` ignores every other field**, a price or a total among them. It does not read the assistant's marks: the customer has seen the basket. A request sent twice makes two orders, of which one is left to expire, and charges nothing.
@@ -135,19 +138,24 @@ The rules of ADR 0012, Section 3, hold for every new route: the `Host` allowlist
 - **The reads of an order and of the operations look up runs that are not ended**, as `GET /api/runs` does (ADR 0012, Section 2, The lookup).
 - **The assistant's refusal** has a code and one fixed sentence, both from `eoa.model.order`, which lists them. `model_unavailable`, `model_timeout` and `model_error` mean what they mean today. The model's own words are never shown.
 
-**Table 7, why an order is refused.** All are 422. The checks run in this order over the whole request, the first that fails is the answer, and nothing is stored.
+**Table 7, why an order is refused.** All are 422. The checks run in this order, the first that fails is the answer, and nothing is stored.
 
-| # | Code | When |
-|---|---|---|
-| 1 | `consent_required` | The account agreed to another version of the consent (Section 7) |
-| 2 | `invalid_lines` | `lines` is not a list of objects that each have a `product_id` of text |
-| 3 | `no_lines` | The list is empty |
-| 4 | `too_many_lines` | More than 5 lines |
-| 5 | `unknown_product` | A `product_id` is not in the catalogue |
-| 6 | `repeated_product` | Two lines name one product |
-| 7 | `invalid_quantity` | A quantity is missing or is no whole number from 1 to 10; `true` and `1.0` are none |
-| 8 | `total_out_of_range` | The total is outside 1 to 1,000,000 cents |
-| 9 | `invalid_recipient` | The address is not one email address of at most 254 characters |
+| # | Code | Checked over | When |
+|---|---|---|---|
+| 1 | `consent_required` | The account | It agreed to another version of the consent (Section 7) |
+| 2 | `invalid_lines` | The whole list | `lines` is not a list of objects that each have a `product_id` of text |
+| 3 | `no_lines` | The whole list | The list is empty |
+| 4 | `too_many_lines` | The whole list | More than 5 lines |
+| 5 | `unknown_product` | Each line in turn | Its `product_id` is not in the catalogue |
+| 6 | `repeated_product` | Each line in turn | A line before it names the same product |
+| 7 | `quantity_out_of_range` | Each line in turn | Its quantity is missing or is no whole number from 1 to 10; `true` and `1.0` are none |
+| 8 | `total_out_of_range` | The whole list | The total is outside 1 to 1,000,000 cents |
+| 9 | `invalid_recipient` | The address | It is missing or is not one email address of at most 254 characters |
+
+- **Checks 3 to 8 are `price` of `eoa.shop.catalogue`**, which the assistant's lines pass too. Checks 5 to 7 are made on the first line, then on the second, and so on: a first line with quantity 0 before a second with an unknown product gives `quantity_out_of_range`.
+- **A body that is no JSON** is refused with `invalid_request` before these checks, as on every route today. A body that is JSON but no object has no `lines`, so it gives `invalid_lines`.
+
+**The checks of `PATCH /api/operations/settings`** run in this order: `consent_required`; `invalid_request`, for a body that is no object or has neither field; `invalid_fix`, when `fix` is there and is not `both` or `none`; `invalid_fault`, when `next_fault` is there and is not `none`, `T3` or `T4`. The first that fails is the answer and nothing is stored, so one invalid field keeps the other from being stored too. Every other field is ignored.
 
 **The page's files** are `/` (the shop) and `/operations`, with `/app.js` (what both need), `/shop.js`, `/operations.js` and `/app.css`. They hold nothing of a user, so they need no session: what they show comes from the routes above.
 
@@ -203,26 +211,29 @@ This application stores information about you on this computer only. It stores y
 | `reply_lost` | `choice`: `app_runs.fault` | The run has ended, its `fault` is `T3` and it has a charge; with `fix` `none`, two charges | `null` | The payment service's answer was lost, as chosen for this order, so the agent did not know that it had paid. |
 | `crashed` | `events`: `crash` | Each such event | `ts` | With `point` `T4`: The agent crashed just after the payment. Otherwise: The agent stopped unexpectedly. |
 | `restarted` | `events`: `restart` | Each such event | `ts` | The agent was started again. |
-| `result_known` | `intent`: `effect_intents` | One charge; the intent of `payments.charge` was committed before a `crash` whose `point` is `T4` and whose `node` is `charge`; and a `restart` follows it | `null` | The agent found the result of the payment in its own record and did not pay again. |
-| `payment_found` | `intent`: `effect_intents` | One charge, `fault` `T3`, no `crash`, and the intent of `payments.charge` is committed | The intent's `committed_at` | The agent asked the payment service, found the earlier payment and did not pay again. |
+| `result_known` | `intent`: `effect_intents` | The run has ended, with one charge and a receipt; the intent of `payments.charge` was committed before a `crash` whose `point` is `T4` and whose `node` is `charge`; and a `restart` follows it | `null` | The agent found the result of the payment in its own record and did not pay again. |
+| `payment_found` | `choice`: `app_runs.fault`, beside the intent in `effect_intents` | The run has ended, its `fault` is `T3`, it has one charge and no `crash`, and the intent of `payments.charge` is committed | `null` | The agent asked the payment service, found the earlier payment and did not pay again. |
 | `charged_again` | `ledger`: `payments_ledger` | Each further row of the run | `committed_at` | The card was charged again for the same order. |
 | `receipt_sent` | `ledger`: `email_ledger` | Each row of the run | `committed_at` | The receipt was sent. |
 | `completed` | `events`: `run_complete` | The run ended so | `ts` | The order was completed. |
 | `failed` | `events`: `run_failed` | The run ended so | `ts` | The agent gave up on the order. |
 
 - **The reply** is `{"order_id", "status", "fix", "fault", "restarts", "steps", "notes"}`. A step is `{"step", "source", "at", "text"}` and a note is `{"code", "text"}`. For an order without a run, `status`, `fix`, `fault` and `restarts` are `null` and `steps` is empty.
-- **The order of the steps** is that of their times, which come from one machine's clock. Steps with one time keep the order of the table. A step without a time stands right after the step it follows: `reply_lost` after `charged`, `result_known` after `restarted`.
-- **Two steps are concluded, not read.** No record says that a reply was lost, nor that a stored result was used. The timeline concludes them from the rows named above, and gives them no time. With `T3` and the fix on, one charge looks the same whether or not the reply was really lost, so `reply_lost` rests on the choice alone.
+- **The order of the steps** is that of their times, which come from one machine's clock. Steps with one time keep the order of the table. A step without a time stands right after the step it follows: `reply_lost` after `charged`, `payment_found` after `reply_lost`, `result_known` after the first `restarted` that follows its crash.
+- **Three steps are concluded, not read**: `reply_lost`, `result_known` and `payment_found`. No record says that a reply was lost, that a stored result was used, or that a charge was read back. They are therefore shown only once the run has ended (`run_complete` or `run_failed`), and their `at` is `null`.
+  - **`reply_lost`** rests on the choice of `T3`. With the fix off the second charge supports it. With the fix on, one charge and a committed intent look the same whether or not the reply was really lost.
+  - **`payment_found`** rests on the same choice. The decorator commits the intent in the same way after a first reply and after a charge it read back, and no column of `effect_intents` tells the two apart. So a committed intent shows that the agent has the result, not how it got it, and its `committed_at` is not given as the time of this step.
+  - **`result_known`** rests on the order of the records: the intent was committed before the crash, the agent was started again, and the receipt was sent with no second charge. Without a receipt the restarted agent may have failed before it looked, so the step is left out.
 - **The timeline shows no** key, hash, process id, run id or address.
 
 **Table 10, what is shown when a source is missing.** No step is invented: a step whose source is missing is left out, and a note says so.
 
 | Note | When | What is shown |
 |---|---|---|
-| `run_not_ended` | The run is `started` or `interrupted` | The steps so far; none that is concluded from the choice |
-| `events_unavailable` | The agent host does not answer 200 within 5 s, as after it stopped alone | The charges and receipts of the ledgers. `completed` or `failed` comes from `app_runs` (`source` `run`, `at` its `ended_at`, the time the application learned it). No crash and no restart, but `restarts` when the row has it |
-| `events_incomplete` | A line is cut short, is no JSON or has an event that `contract.EVENTS` does not name | The steps of the lines that can be read |
-| `intent_unavailable` | The fix is on and there is a charge, but no intent for it | The other steps, and not why there was no second charge |
+| `run_not_ended` | The run is `started` or `interrupted` | The steps so far, without the three that are concluded: `reply_lost`, `result_known` and `payment_found` |
+| `events_unavailable` | The agent host does not answer 200 within 5 s, as after it stopped alone | The charges and receipts of the ledgers. `completed` or `failed` comes from `app_runs` (`source` `run`, `at` its `ended_at`, the time the application learned it). No crash and no restart, but `restarts` when the row has it. `reply_lost` as in Table 9, since it needs no event; not `result_known` and not `payment_found`, whose conditions name a crash |
+| `events_incomplete` | A line is cut short, is no JSON or has an event that `contract.EVENTS` does not name | The steps of the lines that can be read. Not `payment_found`: a line that cannot be read may be a crash |
+| `intent_unavailable` | The run has ended, the fix is on and there is a charge, but its intent is not there or is still `intended`, so no record says that the agent had the result | The other steps, and not why there was no second charge: neither `result_known` nor `payment_found` |
 | `failure_not_seen` | The run has ended, its events can be read, and the chosen failure left no trace: `T4` without its `crash`, or `T3` with the fix off and one charge | The steps that did happen |
 
 **The comparison** is `{"orders", "charges", "expected_cents", "charged_cents", "not_ended", "rows"}`. A row is `{"order_id", "started_at", "status", "fix", "fault", "total_cents", "charges", "over_cents", "as_expected"}`, one for each confirmed order.
@@ -302,7 +313,7 @@ The other uses of the agent are in Table 1. The alternatives inside the shop:
 | An amount in the payments ledger, for the statement | It changes a table that ADR 0005 froze, to store what the order already says |
 | A failure that stays chosen until it is switched off | The orders after it would fail too, without the user having meant it |
 | One operator who sees all shops | It needs a role, and one user's orders would be shown to another |
-| A new event for a lost reply or a stored result | It changes the runtime that the matrix measures. The timeline says instead what it concludes and from what |
+| A new event for a lost reply, a stored result or a payment read back | It changes the runtime that the matrix measures. The timeline says instead what it concludes and from what |
 
 ## Consequences
 
@@ -314,7 +325,7 @@ The other uses of the agent are in Table 1. The alternatives inside the shop:
 
 **Negative / Trade-offs**:
 - Whether the model can choose products is not known yet. Ticket 5c.1 measures it first.
-- The timeline concludes two of its steps, and loses the crash and the restart when the agent host has stopped alone.
+- The timeline concludes three of its steps, which are not seen while the order runs, and loses the crash and the restart when the agent host has stopped alone.
 - An account of consent version 1 cannot agree again: it is deleted and made anew.
 - Between 5c.3 and 5c.4 the old page is shown with the new consent text, which says that a typed text is not stored, while the old request stores the amount and the address it reads from it. Between 5d.1 and 5d.2 the page's choices of fix and failure are not read. Each pair is on one sprint branch, and neither state is released.
 - Until 5d.5 two ways to ask for a payment stand side by side, and the model is warmed up for the assistant only.
