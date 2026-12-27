@@ -92,6 +92,10 @@ finish() {
       ;;
   esac
   [ "$unread" = no ] || status=141
+  # An old bash keeps what it could not write, and would add it to the output of the next `$(...)`,
+  # which the steps below read. Nothing more goes to stdout: this drops it.
+  exec > /dev/null
+  echo
   if [ "$started" = yes ]; then
     stop || status=2
   fi
@@ -390,7 +394,8 @@ take() {
 
 release() {
   [ -s "$work/lock" ] || return 0
-  if ! docker rm "$(cat "$work/lock")" > /dev/null; then
+  read -r lock < "$work/lock"
+  if ! docker rm "$lock" > /dev/null; then
     echo "reproduce: the container $LOCK was not removed: run: $CLEAN" >&2
     return 1
   fi
