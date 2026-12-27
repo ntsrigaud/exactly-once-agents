@@ -9,10 +9,11 @@ and the UTC time of the run, and nothing already there is overwritten.
 
     EOA_LLM_URL=http://127.0.0.1:8080 python3 experiments/model/evaluate.py   (make llm-eval)
 
-It is no gate and no CI job runs it: it needs the weights. A maintainer runs it against the
-`eoa-llm` image (docs/testing.md, The Model Service). Standard library only, so it runs on a
-host with none of the project's dependencies; the adapter itself sends the same request with
-`httpx` and is tested against a stub server (`tests/unit/model/`).
+It is no gate and no CI job runs it: it needs the weights. It is run against the `eoa-llm` image
+(docs/testing.md, The Model Service), and the maintainer decides who runs it: no agent starts a
+container on its own. Standard library only, so it runs on a host with none of the project's
+dependencies; the adapter itself sends the same request with `httpx` and is tested against a
+stub server (`tests/unit/model/`).
 
 Environment: `EOA_LLM_URL`, required, the server's base URL; `EOA_LLM_MODEL`, the model's name
 for the file (default: the file name the server's `/props` route gives as `model_path`);
