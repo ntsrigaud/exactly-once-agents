@@ -1,7 +1,7 @@
 # 0013: The Shop: Orders for Products Around the Payment Agent, and an Operations Page
 
 **Date**: 2026-12-27
-**Status**: Proposed
+**Status**: Accepted
 
 ## Context
 
