@@ -64,7 +64,9 @@ elif args[0] == "run":
         host = mounts[0].removesuffix(":/out:z")
         command = [host + each[4:] if each.startswith("/out/") else each for each in command]
     carry_out(command)
-elif args[0] == "ps" or args[1] == "ls":
+elif args[0] == "create":
+    print("1" * 64)
+elif args[0] in ("ps", "rm") or args[1] == "ls":
     pass
 else:
     sys.exit("stand-in docker: not expected: " + line)
@@ -139,6 +141,10 @@ def test_ac1_demo_charges_twice_without_the_fix_and_once_with_it(grader: Grader)
         ("email.send", "with a key"),
     ], done.stdout
     assert done.stdout.endswith("demo: as expected: 2 charges without the fix, 1 with it\n")
+    assert "had written the charge's result in its intent log before" in " ".join(
+        done.stdout.split()
+    )
+    assert (grader.here / "out" / ".gitignore").read_text(encoding="utf-8") == "*\n"
     # The printed rows are those of the two ledgers, and the runs' files are all there.
     runs = sorted(path.parent for path in (grader.here / "out").rglob("verdict.json"))
     assert len(runs) == 2, runs
@@ -177,6 +183,14 @@ def test_ac3_verify_names_a_cell_that_was_changed(grader: Grader) -> None:
     named = [line for line in done.stdout.splitlines() if line.startswith("  amd64 ")]
     assert len(named) == 1, done.stdout
     assert "w1/sync/none/T4: duplicate_runs is 29 in the table, 30 from its runs" in named[0]
+
+
+def test_ac3_verify_without_a_table_says_first_what_it_could_check(grader: Grader) -> None:
+    (grader.results / "matrix-cells-amd64.csv").unlink()
+    done = grader.script("verify")
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert done.stdout.startswith("digests: 15 of 16 files are the ones SHA256SUMS lists\n")
+    assert "the published results could not be computed again" in done.stderr
 
 
 def test_ac1_a_new_run_of_a_cell_is_compared_with_the_published_one(grader: Grader) -> None:
