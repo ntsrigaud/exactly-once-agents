@@ -633,7 +633,8 @@ llm-retention:
 # --- The application (ADR 0012) --------------------------------------------------------------
 # `make app-up` builds both images and starts the application's stack, deploy/compose.app.yaml,
 # as project eoa-app-<IT_ID>; the page is then at http://127.0.0.1:<EOA_APP_PORT>. `make app-down`
-# removes it. The maintainer runs both: no agent and no CI job does (ADR 0011).
+# removes it. The maintainer decides who runs them: no CI job does (ADR 0011), and no agent on
+# its own.
 # The password of the stack's Postgres is made at the first start from /dev/urandom, 64
 # hexadecimal digits, and written to APP_ENV, which its owner alone can read, in a directory that
 # holds a .gitignore of `*`, written before the password. It is never printed and is no argument
