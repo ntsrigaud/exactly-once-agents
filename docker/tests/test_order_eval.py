@@ -242,6 +242,7 @@ class Evaluation(unittest.TestCase):
         text = "two bags of dark roast please"
         status, out, _, table = self.measure(changed({text: filling({"medium": 2})}))
         self.assertEqual(status, 0)
+        self.assertNotIn("WRONG without a mark", out)
         self.assertIn("| 29/30 | 0 | 1 | 0 | 10/10 | 0 | 0 |", table)
         self.assertIn("medium: product, missing | WRONG, marked |", self.rows(table)[0])
         self.assertIn("## Wrong without a mark\n\nNone.\n", table)
@@ -324,6 +325,7 @@ class TheHost(unittest.TestCase):
     SOURCES = (
         "experiments/model/evaluate_orders.py",
         "experiments/model/evaluate.py",
+        "src/eoa/__init__.py",
         "src/eoa/model/__init__.py",
         "src/eoa/model/order.py",
         "src/eoa/model/validate.py",
