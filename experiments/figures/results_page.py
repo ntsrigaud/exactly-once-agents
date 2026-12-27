@@ -166,6 +166,15 @@ def _shards(data):
     return " and ".join(parts)
 
 
+def _again(data):
+    """Whether the run of a class was attempted more than once, from the recorded attempts."""
+    attempts = data.sources["matrix"]["attempts"]
+    again = [name for name in frozen.CLASSES if attempts[name] != 1]
+    if not again:
+        return "None was run again."
+    return " ".join(f"The run of {name} was attempted {attempts[name]} times." for name in again)
+
+
 def draw(data):
     first, second = (frozen.class_label(data, name) for name in frozen.CLASSES)
     runs = frozen.one("the runs", (row["runs"] for name in data.cells for row in data.cells[name]))
@@ -195,9 +204,9 @@ This page is written by `experiments/figures/results_page.py` from the frozen fi
 
 {_sources(data)}
 
-- **The classes** are the runner classes of [ADR 0004](./docs/adr/0004-self-hosted-runner-classes.md): {first} and {second}. Every run was made in CI, in the image built from the commit, under the launcher `{launcher}`.
+- **The classes** are the runner classes of [ADR 0004](./docs/adr/0004-self-hosted-runner-classes.md): {first} and {second}. The amd64 class is two machines, laptops with different processors that take the jobs of one class; the arm64 class is one. Every run was made in CI, in the image built from the commit, under the launcher `{launcher}`.
 - **The image id** is the identifier of the image's configuration on the machine that built it. It is not a registry digest: the image was pushed to no registry. The base image has one, `{base}`.
-- **The shards**: {_shards(data)}. None was run again.
+- **The shards**: {_shards(data)}. {_again(data)}
 - **The frozen files** hold one row for each of the {rows} runs (`matrix-runs-*.csv`), the aggregates the matrix workflow published (`matrix-cells-*.csv`), the containers and the versions of the runs, and the benchmark's four files per class. `docker/tests/test_results.py` computes every column of both aggregates from the rows, and compares each file with `experiments/results/SHA256SUMS`; `docker/tests/test_figures.py` draws the figures and this page again and compares the bytes. Both run in `make docker-test`, with no access to CI.
 
 ## The Matrix
