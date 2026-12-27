@@ -15,7 +15,7 @@ An amount must be written once, in digits, in dollars or cents: `$12.50`, `1,250
 
 ## Start the Application
 
-One command in a terminal starts the application, and one stops it. The first start downloads a language model of 2.1 GB, so plan time for it. The model's licence allows research and evaluation only.
+One command in a terminal starts the application, and one stops it. The first start downloads a language model of 2.1 GB: plan about an hour for it, or more on a slow connection. The model's licence allows research and evaluation only.
 
 ### 1. What You Need
 
@@ -23,7 +23,7 @@ One command in a terminal starts the application, and one stops it. The first st
 - Docker Engine 25 or later, with the Buildx plugin and the Compose plugin (v2), which some installations leave out. [Docker's instructions](https://docs.docker.com/engine/install/) install all three.
 - `git`, `make` and `python3`. On Ubuntu and Debian, `sudo apt install git make python3` installs them; on a Mac, `xcode-select --install` does.
 - The network, for the first start.
-- 15 GB of free disk space where Docker keeps its images. This is our advice, not a measurement: the two images take 1.01 GB and 5.41 GB (on the i5-6300U laptop named at the end), and Docker keeps files of the build beside them.
+- 15 GB of free disk space where Docker keeps its images. A first start used about 11 GB on the i7-7500U laptop named at the end.
 
 Get the project with git, not as a ZIP file, since the start reads the version from git. Run all later commands in its folder:
 
@@ -49,7 +49,7 @@ The first command must show a part called `Server`, whose Engine has version 25 
 
 ### 3. Start It
 
-Close other programs first: on a busy machine the model answers slowly. Then run:
+Close other programs first, also what runs in the background: **a build or a CI job can make every request time out.** Then run:
 
 ```sh
 make app-up
@@ -65,19 +65,18 @@ app: stop and remove it with: make app-down IT_ID=local
 
 How long it takes:
 
-- **A whole first build**: not timed yet. The other downloads and the build come on top of the download of the model.
-- **The download of the model**: 518 seconds on a Mac, and 1877 seconds (31 minutes) on the i5-6300U laptop. It shows no progress, so a step that seems to stand still is most likely this one.
-- **A start once everything is built**: 44 to 57 seconds on that laptop, and 209 seconds on the i7-7500U laptop, from a hard disk. Between 20 and 34 seconds of it go to one short request that each start sends to the model, so that your own first request is answered sooner.
+- **The first start**: 65 min 42 s on the i7-7500U laptop, which was busy with CI jobs. The longest part is the download of the model. It shows no progress, so a step that seems to stand still is most likely this one.
+- **A start once everything is built**: 44 to 57 seconds on the i5-6300U laptop, and 209 seconds on the i7-7500U laptop, from a hard disk. Between 20 and 34 seconds of it go to one short request that each start sends to the model, so that your own first request is answered sooner.
 
 ### 4. Make a Payment
 
 1. Open `http://127.0.0.1:8000` in a browser on the same machine.
 2. Under **Create an account**, make up a username in lower-case letters and a password of at least 12 characters. Read what is stored, tick the box and press **Create the account**.
-3. Press **Use an example**, then **Read my request**. On the two laptops the first answer took between 9 and 117 seconds. The application waits at most 180 seconds for it.
+3. Press **Use an example**, then **Read my request**. On the two laptops the first answer took between 9 and 117 seconds. The application waits at most 180 seconds for it, which was not enough while one of them was busy.
 4. The page shows the amount and the address. Press the button that starts with **Confirm**.
 5. The result says **Charged once**. No real card is charged.
 
-To see what the project is about, ask for the payment again, and choose **Fix off** and **Crash the agent** before you confirm: the result is **Charged twice**. Do the same with **Fix on**: it is **Charged once**.
+To see what the project is about, ask for the payment again, and choose **Fix off** and **Crash the agent** before you confirm: the result is **Charged twice**. Then ask for it once more. The page keeps your last choices, so only choose **Fix on** and leave the crash as it is: the result is **Charged once**.
 
 ### 5. Stop It
 
@@ -85,7 +84,7 @@ To see what the project is about, ask for the payment again, and choose **Fix of
 make app-down
 ```
 
-This removes the containers with every account and payment. The two images stay, so the next start is quicker.
+This does the same as the `make app-down IT_ID=local` that the start printed. It removes the containers with every account and payment. The two images stay, so the next start is quicker.
 
 ### If the Application Runs on Another Machine
 
@@ -108,11 +107,19 @@ Running `make app-up` again is safe. It keeps the steps that were finished; only
 | `pull: ... was not pulled in 5 tries, and nothing is built.` or `fetch: ... was not downloaded in 10 tries`, or another download that fails | Check the network, then run the command again |
 | `app-up: port 8000 of 127.0.0.1 is in use by another program.` | Run the command that the message gives, with `sudo` before it if you use `sudo`. The page is then at the new port |
 | `app-up: ... did not become healthy, and is left as it is.` | Run `make app-down`, close other programs and start again. More causes are in [docs/testing.md](docs/testing.md), The Application |
-| `The assistant took too long to answer. Please try again.` | Nothing was charged. Close other programs and press **Read my request** again |
+| `The assistant took too long to answer. Please try again.` | Nothing was charged. Wait a few minutes before you press **Read my request** again, since the model may still be busy with the request that was given up. If it fails again, close what else is running, run `make app-down`, then `make app-up`, and create an account again |
 
 ### Where It Has Run
 
-The whole application ran on arm64 (a Mac with Docker Desktop, commit `10111e1`) and on x86_64 (two laptops with Ubuntu 26.04.1, an Intel Core i5-6300U with 7.1 GiB of memory and an i7-7500U with 7.2 GiB). On all three, the crash demonstration charged twice with the fix off and once with it on; on the laptops that was at commit `5669c1c`, where the first request after a start timed out at 60 seconds on both. With the longer wait and the request at the start, the first request was read correctly on the first try in 7 starts out of 7 (commits `a02c5df`, `68f8fa6` and `71e766b`). One more start, at `a02c5df`, failed on a busy hard disk; the application waits longer for the disk since. The details are in [docs/testing.md](docs/testing.md), Where the Application Has Run.
+The whole application ran on arm64 (a Mac with Docker Desktop, commit `10111e1`) and on x86_64 (two laptops with Ubuntu 26.04.1, an Intel Core i5-6300U with 7.1 GiB of memory and an i7-7500U with 7.2 GiB). On all three, the crash demonstration charged twice with the fix off and once with it on.
+
+On the laptops, the first request after a start did not always succeed:
+
+- At commit `5669c1c` it timed out on both, at 60 seconds, the limit then.
+- With the longer wait and the request at the start, it was read correctly on the first try in 7 starts (commits `a02c5df`, `68f8fa6` and `71e766b`). In one more, at `5eab2da`, the i7-7500U laptop was busy with CI jobs, and the first three requests timed out. With those jobs paused, the next three were read in 57.7, 6.0 and 6.2 seconds.
+- One start, at `a02c5df`, failed on a busy hard disk; the application waits longer for the disk since.
+
+The details are in [docs/testing.md](docs/testing.md), Where the Application Has Run.
 
 ## Where to Read More
 
