@@ -345,13 +345,18 @@ class TheMakeTargets(unittest.TestCase):
         self.root = Path(tmp.name) / "tree"
         (self.root / "docker").mkdir(parents=True)
         shutil.copy(ROOT / "Makefile", self.root / "Makefile")
+        shutil.copy2(ROOT / "docker" / "pull.sh", self.root / "docker" / "pull.sh")
         shutil.copytree(LLM, self.root / "docker" / "llm")
         self.log = Path(tmp.name) / "docker.log"
         bin_dir = Path(tmp.name) / "bin"
         bin_dir.mkdir()
         docker = bin_dir / "docker"
+        # Its image store is empty: `image inspect` finds nothing (docker/tests/test_make.py has
+        # the cases of docker/pull.sh).
         docker.write_text(
-            '#!/bin/sh\nprintf "%s\\n" "$*" >> "$STUB_LOG"\n[ "$*" != "${STUB_FAIL:-}" ]\n',
+            '#!/bin/sh\nprintf "%s\\n" "$*" >> "$STUB_LOG"\n'
+            'case "$*" in "image inspect "*) echo "No such image" >&2; exit 1 ;; esac\n'
+            '[ "$*" != "${STUB_FAIL:-}" ]\n',
             encoding="utf-8",
         )
         docker.chmod(0o755)
@@ -395,18 +400,43 @@ class TheMakeTargets(unittest.TestCase):
     def test_with_every_pin_it_builds_eoa_llm_from_docker_llm_alone(self):
         result, calls = self.make("llm-image", COMPLETE)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(calls), 2, calls)
-        self.assertEqual(calls.pop(0), "buildx version")
+        self.assertEqual(calls[0], "buildx version")
+        self.assertEqual(len([call for call in calls if call.startswith("build ")]), 1, calls)
         machine = os.uname().machine
-        words = calls[0].split()
+        words = calls[-1].split()
         self.assertEqual(words[0], "build")
         self.assertEqual(
             [word for word in words if word.startswith("--build-arg=")],
             pins.build_args(COMPLETE, machine),
         )
         self.assertTrue(
-            calls[0].endswith(f"-f docker/llm/Dockerfile -t eoa-llm:{COMMIT} docker/llm"), calls
+            calls[-1].endswith(f"-f docker/llm/Dockerfile -t eoa-llm:{COMMIT} docker/llm"), calls
         )
+
+    def base_images(self):
+        """The image the weights' stage is built on, then the server's, as the pins give it."""
+        text = DOCKERFILE.read_text(encoding="utf-8")
+        python = re.search(r"^ARG FETCH_IMAGE=(\S+)$", text, re.M).group(1)
+        server = pins.build_args(COMPLETE, os.uname().machine)[0]
+        return [python, server.removeprefix("--build-arg=LLAMA_IMAGE=")]
+
+    def test_each_base_image_is_pulled_by_its_digest_before_the_build(self):
+        # Ticket 5b.2 (#188), AC1: the server's reference is the pins file's, which this test
+        # changes, and the other is the Dockerfile's.
+        result, calls = self.make("llm-image", COMPLETE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        pulls = [call for call in calls if call.startswith("pull ")]
+        self.assertEqual(pulls, [f"pull {image}" for image in self.base_images()])
+        self.assertTrue(calls[-1].startswith("build "), calls)
+
+    def test_a_server_image_that_cannot_be_pulled_stops_before_the_build(self):
+        server = self.base_images()[1]
+        self.env.update(STUB_FAIL=f"pull {server}", PULL_TRIES="2", PULL_WAIT="0")
+        result, calls = self.make("llm-image", COMPLETE)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls.count(f"pull {server}"), 2)
+        self.assertFalse([call for call in calls if call.startswith("build ")], calls)
+        self.assertRegex(result.stderr, rf"(?m)^pull: {server} .* check the network")
 
     def test_llm_pins_checks_the_pins_of_both_architectures_and_builds_nothing(self):
         result, calls = self.make("llm-pins", COMPLETE)
