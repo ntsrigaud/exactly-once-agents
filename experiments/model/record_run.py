@@ -57,7 +57,7 @@ RUNS = "/tmp/eoa-agent-host/experiments/runs"
 APP_SERVICES = ("web", "agent-host", "payments", "email", "postgres")
 ENDED = ("run_complete", "run_failed")
 
-REPLY_TIMEOUT_S = 90.0  # above the adapter's 60 s for the model's reply
+REPLY_TIMEOUT_S = 210.0  # above the adapter's 180 s for the model's reply
 COMMAND_TIMEOUT_S = 60.0
 RUN_WAIT_S = 180.0
 POLL_S = 1.0
@@ -196,9 +196,9 @@ def problems(values: dict[str, str]) -> list[str]:
 # --- the machine --------------------------------------------------------------------------
 
 
-def stop(message: str) -> SystemExit:
-    """The exit of a recording that could not be made: the message, and status 2."""
-    print(f"record: {message}", file=sys.stderr)
+def stop(message: str, who: str = "record") -> SystemExit:
+    """The exit of a command that could not be carried out: the message, and status 2."""
+    print(f"{who}: {message}", file=sys.stderr)
     return SystemExit(2)
 
 
@@ -266,10 +266,11 @@ def what_ran(project: str) -> dict[str, str]:
 
 
 class App:
-    """The application's API for one session, as the page uses it."""
+    """The application's API for one session, as the page uses it, for the command `who`
+    (`first_request.py` uses it too)."""
 
-    def __init__(self, url: str) -> None:
-        self.url = url.rstrip("/")
+    def __init__(self, url: str, who: str = "record") -> None:
+        self.url, self.who = url.rstrip("/"), who
         self.headers: dict[str, str] = {}
         # The application is on this machine: no proxy of the environment is asked.
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -281,22 +282,25 @@ class App:
         try:
             with self.opener.open(request, timeout=REPLY_TIMEOUT_S) as reply:
                 cookie = reply.headers.get("Set-Cookie")
-                found = json.loads(reply.read())
+                found = {} if reply.status == 204 else json.loads(reply.read())
         except urllib.error.HTTPError as error:
-            raise stop(f"{method} {path} was answered {error.code}: {error.read()!r}") from None
+            said = f"{method} {path} was answered {error.code}: {error.read()!r}"
+            raise stop(said, self.who) from None
         except (OSError, ValueError) as error:
-            raise stop(f"{self.url} did not answer {method} {path}: {error}") from None
+            raise stop(f"{self.url} did not answer {method} {path}: {error}", self.who) from None
         if cookie:
             self.headers["Cookie"] = cookie.partition(";")[0]
         return dict(found)
 
-    def sign_in(self) -> None:
-        """A new account under a made-up name, with the consent the application shows."""
+    def sign_in(self) -> str:
+        """A new account under a made-up name, with the consent the application shows. It returns
+        the password, which only the deletion of the account asks for again."""
         name, password = f"demo-{secrets.token_hex(4)}", secrets.token_urlsafe(24)
         consent = self.call("GET", "/api/consent")
         account = {"username": name, "password": password}
         self.call("POST", "/api/register", {**account, "consent_version": consent["version"]})
         self.headers["X-EOA-CSRF"] = self.call("POST", "/api/login", account)["csrf"]
+        return password
 
     def pay(self, fix: str) -> dict[str, Any]:
         """Ask, compare, confirm once and wait: the proposal and the run that ended."""

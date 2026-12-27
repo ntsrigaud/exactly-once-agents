@@ -8,8 +8,8 @@
 #   make app-down    remove the stack with its volumes, then fail on any leftover
 #
 # deploy/compose.yaml, the experiment's stack, is unchanged by this file. The four services both
-# files have are the same in both but for the password, which a test holds
-# (docker/tests/test_app_compose.py), and so is the hardening: UID 10001, read-only, no
+# files have are the same in both but for the password and the health checks' timing, which a test
+# holds (docker/tests/test_app_compose.py), and so is the hardening: UID 10001, read-only, no
 # capability, no-new-privileges, an init process, a sized tmpfs for /tmp as the only writable
 # path, and CPU, memory and PID limits.
 #
@@ -39,6 +39,19 @@ x-hardening: &hardening
   init: true
   networks: [stack]
 
+# When the health checks run (ADR 0012, Section 11). Most of them start a Python process, which
+# the model pays for on a machine of 4 hardware threads. So a check runs every few seconds only
+# while its service starts, which keeps the start as quick as it was, and every 30 s once the
+# service is healthy. `start_interval` counts during `start_period` alone, and needs Docker
+# Engine 25. The start period is long for a machine that reads the images from a hard disk: the
+# model was loaded 258 s after its container's start on one (#190). A healthy service ends it, so
+# a fast machine waits no longer for it. `make app-up` waits 900 s.
+x-check: &check
+  interval: 30s
+  start_interval: 2s
+  start_period: 600s
+  retries: 3
+
 services:
   postgres:
     <<: *hardening
@@ -56,11 +69,9 @@ services:
           memory: 512m
           pids: 256
     healthcheck:
+      <<: *check
       test: ["CMD", "pg_isready", "--host=/tmp", "--username=postgres", "--dbname=postgres"]
-      interval: 2s
       timeout: 5s
-      retries: 30
-      start_period: 30s
 
   payments:
     <<: *hardening
@@ -82,11 +93,9 @@ services:
           memory: 256m
           pids: 128
     healthcheck:
+      <<: *check
       test: ["CMD", "python", "-m", "eoa.services.payments", "health"]
-      interval: 2s
       timeout: 5s
-      retries: 30
-      start_period: 10s
 
   email:
     <<: *hardening
@@ -108,11 +117,9 @@ services:
           memory: 256m
           pids: 128
     healthcheck:
+      <<: *check
       test: ["CMD", "python", "-m", "eoa.services.email", "health"]
-      interval: 2s
       timeout: 5s
-      retries: 30
-      start_period: 10s
 
   # EOA_AGENT_HOST_RUNS is not set, so it runs 4 runs at once: the count of a confirmation is
   # that number (ADR 0012, Section 2, What the count assumes). Its record of each run is on its
@@ -144,11 +151,9 @@ services:
           memory: 1g
           pids: 256
     healthcheck:
+      <<: *check
       test: ["CMD", "python", "-m", "eoa.runtime.agent_host", "health"]
-      interval: 2s
       timeout: 10s
-      retries: 30
-      start_period: 10s
 
   # The model service (docker/llm/, docs/testing.md, The Model Service). Its command is the
   # image's, with 4 threads, so it is given 4 CPUs. It held 2.116 GiB after the 40 requests of
@@ -165,11 +170,9 @@ services:
           memory: 4g
           pids: 256
     healthcheck:
+      <<: *check
       test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
-      interval: 5s
       timeout: 5s
-      retries: 30
-      start_period: 60s
 
   # The web application (src/eoa/app/). It listens on 8000 in the container; the browser's port
   # is EOA_APP_PORT, which reaches it through EOA_APP_HOSTS alone, the Host values it accepts.
@@ -203,12 +206,14 @@ services:
           cpus: "1.0"
           memory: 512m
           pids: 256
+    # It is healthy once the model's warm-up has ended, which has a bound of 150 s
+    # (WARM_UP_TIMEOUT_S, src/eoa/model/live.py): the start period covers it, after a slow start
+    # of the process itself.
     healthcheck:
+      <<: *check
       test: ["CMD", "python", "-m", "eoa.app.health"]
-      interval: 5s
+      start_interval: 5s
       timeout: 8s
-      retries: 24
-      start_period: 10s
 
 networks:
   stack:

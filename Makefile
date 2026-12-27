@@ -676,8 +676,13 @@ app-up: app-compose image llm-image
 	echo "app-up: no password could be made from /dev/urandom: nothing is started" >&2; exit 1; fi; \
 	new="$$(mktemp "$(APP_SECRETS)/new.XXXXXX")" && \
 	printf 'EOA_PG_PASSWORD=%s\n' "$$password" > "$$new" && mv "$$new" "$(APP_ENV)"; fi
+	@echo "app-up: starting; the first start can take several minutes on a slow disk"
+# The 900 s bound each wait of Compose, not the whole start. Keep them above the time in which
+# Docker calls a service unhealthy (its start period and its checks, deploy/compose.app.yaml): a
+# wait that reaches its limit may end without an error, and the address would then be printed for
+# a stack that is not healthy. docker/tests/test_app_compose.py holds this (ADR 0012, Section 11).
 	@env -u EOA_PG_PASSWORD EOA_TAG=$(EOA_TAG) EOA_APP_PORT=$(EOA_APP_PORT) \
-	$(APP_COMPOSE) --env-file "$(APP_ENV)" $(APP_FILE) up --detach --wait --wait-timeout 300 || { \
+	$(APP_COMPOSE) --env-file "$(APP_ENV)" $(APP_FILE) up --detach --wait --wait-timeout 900 || { \
 	echo "app-up: $(IT_PROJECT) did not become healthy, and is left as it is. Read why with: $(APP_COMPOSE) logs" >&2; \
 	echo "app-up: then remove it with: make app-down IT_ID=$(IT_ID)" >&2; exit 1; }
 	@echo "app: open http://127.0.0.1:$(EOA_APP_PORT) in a browser"

@@ -321,7 +321,7 @@ async function ask() {
   hideProposal();
   warn(); // what was the latest request's confirmation is an earlier one's from here on
   $("refusal").hidden = true;
-  $("request-status").textContent = "Reading your request. This takes a few seconds, and up to a minute on a slow machine.";
+  $("request-status").textContent = "Reading your request. This takes a few seconds, and up to three minutes on a slow machine.";
   try {
     const answer = await api("POST", "/api/proposals", { text: $("request-text").value });
     if (answer.refusal) {

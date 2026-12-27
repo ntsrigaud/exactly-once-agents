@@ -12,6 +12,7 @@ request and counts what it was asked. No model runs here.
   ended with the process is ended by the agent host's events alone.
 - AC3: with a crash at T4, fix `none` shows 2 charges and 1 email, and `both` 1 and 1.
 - AC10: a login, and a proposal, that race the deletion of their account.
+- #190: each start sends the model one warm-up request, which writes no row and may fail.
 - The memory of the process at rest and under 4 logins at once, printed as a warning so the
   job's log holds it (ADR 0012, Section 1, Hardening).
 
@@ -53,7 +54,7 @@ if HAVE_DEPS:
 
     from eoa.app import consent, postgres, sessions
     from eoa.app.postgres import PostgresStore
-    from eoa.model import validate
+    from eoa.model import live, validate
     from eoa.runtime.client import AgentHostClient, agent_host_url
     from eoa.services import contract, email, payments
     from eoa.services.ledger import args_hash
@@ -98,18 +99,28 @@ def dsn() -> str:
 
 
 class ModelService:
-    """A stand-in for llama.cpp's server: it copies what it finds and keeps what it was asked."""
+    """A stand-in for llama.cpp's server: it copies what it finds and keeps what it was asked.
+
+    A request for one token is the application's warm-up: it is kept apart from the users', and
+    answered with the status `warm_up_status`.
+    """
 
     def __init__(self) -> None:
         texts: list[str] = []
-        self.texts = texts
+        warm_ups: list[dict[str, Any]] = []
+        self.texts, self.warm_ups, self.warm_up_status = texts, warm_ups, 200
+        service = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:
                 sent = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                texts.append(sent["messages"][-1]["content"])
                 status = 200 if self.path == validate.COMPLETIONS_PATH else 404
-                body = json.dumps(copying(texts[-1])).encode()
+                if sent["max_tokens"] == 1:
+                    warm_ups.append(sent)
+                    status, body = service.warm_up_status, b"{}"
+                else:
+                    texts.append(sent["messages"][-1]["content"])
+                    body = json.dumps(copying(texts[-1])).encode()
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -503,6 +514,36 @@ def test_4_runs_written_before_the_application_started_make_a_confirmation_busy(
         assert never_sent(run_id)
         assert rows(app.dsn, run_id) == {"payments": 0, "email": 0}
     assert set(PostgresStore(app.dsn).not_ended()) == set(held)
+
+
+# --- the warm-up of the model (#190, AC1 and AC2) ---------------------------------------------
+
+
+@pytest.mark.parametrize(("status", "outcome"), [(200, "done"), (500, "model_error")])
+def test_a_start_warms_the_model_up_once_and_writes_no_row(
+    app: App, status: int, outcome: str
+) -> None:
+    def held() -> list[int]:
+        tables = ("app_users", "app_sessions", "app_proposals", "app_runs")
+        counts = [int(query(app.dsn, f"SELECT count(*) FROM {each}")[0][0]) for each in tables]
+        return [*counts, ledger_rows(app.dsn)]
+
+    user = app.user()
+    app.stop()
+    before, asked, lines = held(), len(app.model.warm_ups), app.output().count("warm-up ")
+    app.model.warm_up_status = status
+    try:
+        app.start()  # until `GET /health` answers 200
+    finally:
+        app.model.warm_up_status = 200
+    assert app.model.warm_ups[asked:] == [
+        {**validate.request_body(live.WARM_UP_TEXT), "max_tokens": 1}
+    ]
+    assert held() == before
+    assert app.output().count("warm-up ") == lines + 1
+    assert f"warm-up {outcome} seconds=" in app.output()
+    # The application serves as before, whatever became of the warm-up.
+    assert app.propose(user)["amount_cents"] == 4321
 
 
 # --- AC2: a restart of the application during a run -----------------------------------------------

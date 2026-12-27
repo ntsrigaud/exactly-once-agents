@@ -20,7 +20,8 @@ exception from the guard, and the caller's session from `authenticate`.
 - `POST /api/proposals/{proposal_id}/confirm` `{"fix", "fault"}`: 202 `{"run_id"}`; 404
   `not_found`; 409 `not_confirmable`; 422 `invalid_fix` or `invalid_fault`; 503 `busy`.
 - `GET /`, `GET /app.js`, `GET /app.css`: the page's three files (`static/`).
-- `GET /health`: 200 `{"status": "ok"}`; 503 `unavailable` when Postgres does not answer.
+- `GET /health`: 200 `{"status": "ok"}`; 503 `warming_up` until the model's warm-up has ended,
+  well or not, while every other route is served; 503 `unavailable` when Postgres does not answer.
 
 A route that needs a session answers 401 `unauthenticated` without one, and removes the cookie
 of a session that is unknown or has expired, so the next login is not refused for a forgery
@@ -38,6 +39,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Event
 from typing import Annotated, Any
 
 from fastapi import Body, Depends, FastAPI, Request, Response
@@ -99,13 +101,14 @@ class ApiError(Exception):
 @dataclass(frozen=True)
 class Context:
     """What the routes work with: the store, the agent host's events, the password hasher, the
-    model's adapter, and what starts a confirmed run."""
+    model's adapter, what starts a confirmed run, and whether the model's warm-up has ended."""
 
     store: Store
     events: Events
     hasher: Hasher
     model: BaseChatModel
     start: Start
+    warmed: Event
 
 
 @dataclass(frozen=True)
@@ -202,12 +205,17 @@ def create_app(
     *,
     model: BaseChatModel,
     start: Start,
+    warmed: Event | None = None,
 ) -> FastAPI:
     """The application on `store`, reading runs' events with `events`, for the `Host` values
     `hosts` (`eoa.app.guard.allowed_hosts`), asking `model` for proposals and handing each
-    confirmed run to `start`."""
+    confirmed run to `start`. `GET /health` answers 503 until `warmed` is set; without one there
+    is no warm-up to wait for."""
     app = FastAPI(title="eoa app", docs_url=None, redoc_url=None, openapi_url=None)
-    app.state.eoa = Context(store, events, hasher or Hasher(), model, start)
+    if warmed is None:
+        warmed = Event()
+        warmed.set()
+    app.state.eoa = Context(store, events, hasher or Hasher(), model, start, warmed)
 
     @app.exception_handler(ApiError)
     async def refused(request: Request, error: ApiError) -> JSONResponse:
@@ -419,6 +427,8 @@ def create_app(
 
     @app.get("/health")
     def health(request: Request) -> dict[str, str]:
+        if not context(request).warmed.is_set():
+            raise ApiError(503, "warming_up")
         if not context(request).store.ready():
             raise ApiError(503, "unavailable")
         return {"status": "ok"}
