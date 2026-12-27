@@ -15,5 +15,8 @@
 # so the image fixes the matrices its results come from. Never experiments/ itself: the run
 # directories of `make matrix` are under experiments/runs/.
 !experiments/matrix.yaml
+# The frozen results (ticket 6.2), for the tests that verify them in the image. The verification
+# a grader runs reads the files beside the script, never these.
+!experiments/results/
 **/__pycache__
 **/*.pyc
