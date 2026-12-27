@@ -47,7 +47,12 @@ line = " ".join(args)
 state = Path(os.environ["STUB_STATE"])
 with (state / "calls").open("a") as log:
     log.write(json.dumps(args) + "\n")
-image, stack, files = state / "image", state / "stack", state / "files"
+image, stack, released = state / "image", state / "stack", state / "released"
+containers = {"eoa-grader-files": state / "files", "eoa-grader-lock": state / "lock"}
+LOCK_ID = "1" * 64
+
+def ref(name):
+    return released if "@sha256:" in name else image
 
 fail = os.environ.get("STUB_FAIL")
 if fail and fail in line:
@@ -110,7 +115,7 @@ def run(rest):
         raise SystemExit(int(os.environ.get("STUB_FROZEN", "0")))
     elif "eoa.harness" in command:
         cell = command[-1]
-        raise SystemExit(0 if cell.count("/") == 2 else 2)
+        raise SystemExit(int(os.environ.get("STUB_LIST", 0 if cell.count("/") == 2 else 2)))
     else:
         mapped = [each.replace("/out/", host + "/", 1) for each in command]
         raise SystemExit(subprocess.run(mapped).returncode)
@@ -127,19 +132,34 @@ elif first == "compose":
 elif first == "run":
     run(args[1:])
 elif first == "image" and args[1] == "inspect":
-    if not image.exists():
+    if not ref(args[-1]).exists():
         raise SystemExit(1)
     print("sha256:" + "a" * 64, os.environ.get("STUB_ARCH", "arm64"))
-elif first in ("load", "build", "tag"):
-    if "STUB_OTHER" not in os.environ:
+elif first == "load":
+    loaded = os.environ.get("STUB_LOADS", "eoa-app:0123456789ab")
+    if loaded == "eoa-app:0123456789ab":
         image.touch()
+    print("Loaded image: " + loaded)
+elif first == "pull":
+    released.touch()
+elif first in ("build", "tag"):
+    image.touch()
 elif line.startswith("image rm"):
-    image.unlink()
-elif line.startswith("rm -f"):
-    files.unlink()
+    ref(args[-1]).unlink()
+elif first == "create":
+    # As Docker does it: of two that ask for one name at the same moment, one gets it.
+    try:
+        containers[args[args.index("--name") + 1]].touch(exist_ok=False)
+    except FileExistsError:
+        print("Conflict. The container name is already in use", file=sys.stderr)
+        raise SystemExit(1)
+    print(LOCK_ID)
+elif first == "rm":
+    containers["eoa-grader-lock" if args[-1] == LOCK_ID else args[-1]].unlink()
 elif first == "ps" and "name=" in line:
-    if files.exists():
-        print("eoa-grader-files")
+    for name, there in containers.items():
+        if f"name=^/{name}$" in args and there.exists():
+            print(name)
 elif first == "ps" and stack.exists():
     print("eoa-grader-runner-1")
 elif line.startswith("network ls") and stack.exists():
@@ -196,6 +216,7 @@ class Script(unittest.TestCase):
 
     def nothing_left(self) -> None:
         self.assertFalse((self.state / "stack").exists(), "the stack is still there")
+        self.assertFalse((self.state / "lock").exists(), "the lock is still there")
         self.assertEqual(list(self.temporary.iterdir()), [], "a temporary file is still there")
 
     def assert_fails(self, result: subprocess.CompletedProcess[str], words: str) -> None:
@@ -252,6 +273,7 @@ class Check(Script):
             ({"STUB_DENIED": denied}, 'sudo usermod -aG docker "$USER"'),
             ({"STUB_DENIED": "Cannot connect to the Docker daemon"}, "sudo systemctl start docker"),
             ({"STUB_INFO": info.replace("28.1.1", "20.10.7")}, "20.10.7 is too old: 24 or later"),
+            ({"STUB_INFO": info.replace("seccomp", "userns")}, "userns-remap, which is not supported"),
             ({"STUB_COMPOSE": ""}, "docker-compose-v2 (Ubuntu's Docker) or docker-compose-plugin"),
             ({"STUB_COMPOSE": "1.29.2"}, "`docker compose` (version 2) is not there"),
             ({"STUB_INFO": info.replace("aarch64", "riscv64")}, "linux on riscv64 is not"),
@@ -354,7 +376,16 @@ class TheImage(Script):
 
     def test_an_archive_of_another_commit_is_refused(self) -> None:
         self.archive(self.tree / "images" / "eoa-app-arm64.tar.gz")
-        self.assert_fails(self.script("load", STUB_OTHER="1"), f"holds another image than {IMAGE}")
+        other = "eoa-app:ffffffffffff"
+        result = self.script("load", STUB_LOADS=other)
+        self.assert_fails(result, f"holds {other}, not {IMAGE}, the image of this tree")
+        self.assertIn(f"docker image rm {other}", result.stderr)
+        self.assertNotIn("from before", result.stderr)
+        # The image of this commit was there already: it is not said to come from the archive.
+        self.has_image()
+        result = self.script("load", STUB_LOADS=other)
+        self.assert_fails(result, f"{IMAGE} is here from before, and is the one that is used")
+        self.assertNotIn("load: ", result.stdout)
 
     def test_load_pulls_the_released_image_by_its_digest_alone(self) -> None:
         (self.tree / "IMAGE").write_text(RELEASED + "\n", encoding="utf-8")
@@ -445,6 +476,30 @@ class TheRuns(Script):
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertIn("demo: NOT as expected", result.stdout)
                 self.assertNotIn("demo: as expected", result.stdout)
+                # The rows are shown, and nothing explains what did not happen.
+                self.assertIn("payments.charge  row id-1", result.stdout)
+                self.assertNotIn("killed", result.stdout)
+                self.assertNotIn("restarted agent", result.stdout)
+
+    def test_demo_says_that_only_the_fixed_agent_had_a_record_of_the_charge(self) -> None:
+        # ADR 0007: at T4 the intent log holds the reply already, and no checkpoint does.
+        said = " ".join(self.script("demo").stdout.split())
+        story, _, rest = said.partition("1. Without the fix")
+        without, _, with_fix = rest.partition("2. With the fix")
+        self.assertIn("before the agent's checkpoint of that step is saved", story)
+        self.assertNotIn("log", story + without)
+        self.assertIn("had written the charge's result in its intent log before", with_fix)
+        self.assertIn("did not pay again", with_fix)
+
+    def test_out_is_kept_out_of_git_unless_it_says_otherwise(self) -> None:
+        ignore = self.here / "out" / ".gitignore"
+        self.script("demo")
+        self.assertEqual(ignore.read_text(encoding="utf-8"), "*\n")
+        shutil.rmtree(self.here / "out")
+        ignore.parent.mkdir()
+        ignore.write_text("mine\n", encoding="utf-8")
+        self.assertEqual(self.script("demo").returncode, 0)
+        self.assertEqual(ignore.read_text(encoding="utf-8"), "mine\n")
 
     def test_the_stack_is_told_its_commit_and_its_image(self) -> None:
         self.script("demo", EOA_GIT_SHA="f" * 40, EOA_TAG="other")
@@ -464,7 +519,8 @@ class TheRuns(Script):
             for option in ("--rm", "--network none", "--read-only", "--cap-drop ALL"):
                 self.assertIn(option, call)
         files = [path for path in (self.here / "out").rglob("*") if path.is_file()]
-        self.assertEqual(sorted({path.name for path in files}), ["ledger.csv", "verdict.json"])
+        names = sorted({path.name for path in files})
+        self.assertEqual(names, [".gitignore", "ledger.csv", "verdict.json"])
         self.assertEqual({path.stat().st_uid for path in files}, {os.getuid()})
         # Nothing else of the machine is mounted, in any call.
         others = [call for call in self.calls() if "--volume " in call or "--mount" in call]
@@ -499,6 +555,14 @@ class TheRuns(Script):
     def test_a_cell_that_is_none_is_refused_before_a_stack_starts(self) -> None:
         self.assert_fails(self.script("cell", "sync"), "sync is no cell of the experiment")
         self.assertFalse([call for call in self.calls() if " up " in call])
+        self.nothing_left()
+
+    def test_a_docker_that_fails_is_not_a_cell_that_does_not_exist(self) -> None:
+        for status in ("1", "70", "125"):
+            with self.subTest(status):
+                result = self.script("cell", "sync/none/T4", STUB_LIST=status)
+                self.assert_fails(result, "the name of the cell could not be checked")
+                self.assertNotIn("is no cell", result.stderr)
 
     def test_full_runs_the_ten_parts_the_published_matrix_ran(self) -> None:
         text = (ROOT / "experiments" / "matrix.yaml").read_text(encoding="utf-8")
@@ -513,7 +577,7 @@ class TheRuns(Script):
         self.assertIn("full: as published", result.stdout)
 
     def test_the_stack_goes_whatever_fails(self) -> None:
-        for fail in (" up ", " matrix ", "runner tar ", " -v ", "ps -a"):
+        for fail in ("create ", " up ", " matrix ", "runner tar ", " -v ", "ps -a"):
             with self.subTest(fail):
                 shutil.rmtree(self.here / "out", ignore_errors=True)
                 result = self.script("smoke", STUB_FAIL=fail, STUB_STATUS="2")
@@ -548,6 +612,34 @@ class TheRuns(Script):
         self.assert_fails(self.script("demo"), "sh scripts/reproduce.sh clean")
         self.assertTrue((self.state / "stack").exists())
 
+    def test_of_two_runs_started_together_one_runs_and_the_other_touches_nothing(self) -> None:
+        both = [
+            subprocess.Popen(
+                ["sh", str(self.tree / "scripts" / "reproduce.sh"), "demo"],
+                cwd=self.here,
+                env=self.env | {"STUB_HANG": "1"},
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for _ in range(2)
+        ]
+        ended = [(each.communicate(timeout=30)[1], each.returncode) for each in both]
+        self.assertEqual(sorted(status for _, status in ended), [0, 2], ended)
+        (lost,) = [said for said, status in ended if status == 2]
+        self.assertIn("another command of this script is running", lost)
+        for word in (" up ", " down "):
+            self.assertEqual(len([call for call in self.calls() if word in call]), 1, word)
+        self.nothing_left()
+
+    def test_a_lock_that_is_there_is_never_removed_by_another_command(self) -> None:
+        (self.state / "lock").touch()
+        for args in (("demo",), ("smoke",), ("cell", "sync/none/T4"), ("full",), ("verify",)):
+            with self.subTest(args):
+                self.assert_fails(self.script(*args), "sh scripts/reproduce.sh clean")
+                self.assertTrue((self.state / "lock").exists())
+        self.assertFalse([call for call in self.calls() if call.split()[0] in ("run", "rm")])
+
     def test_a_directory_docker_cannot_mount_is_refused(self) -> None:
         self.here = self.tmp / "a:b"
         self.here.mkdir()
@@ -570,8 +662,24 @@ class Verify(Script):
             self.assertIn(path.relative_to(self.tree / "experiments").as_posix(), listed)
         # Neither Compose nor the network is asked for.
         verbs = {call.split()[0] for call in self.calls()}
-        self.assertEqual(verbs, {"info", "image", "run"})
+        self.assertEqual(verbs, {"info", "image", "create", "ps", "run", "rm"})
         self.nothing_left()
+
+    def test_a_status_of_docker_is_never_the_script_s(self) -> None:
+        self.has_image()
+        for status in ("70", "125", "137"):
+            with self.subTest(status):
+                result = self.script("verify", STUB_FROZEN=status)
+                self.assert_fails(result, "the published results could not be computed again")
+        self.nothing_left()
+
+    def test_a_container_a_stopped_command_left_is_named_with_clean(self) -> None:
+        self.has_image()
+        (self.state / "files").touch()
+        result = self.script("verify")
+        self.assert_fails(result, "eoa-grader-files is there already")
+        self.assertIn("sh scripts/reproduce.sh clean", result.stderr)
+        self.assertTrue((self.state / "files").exists())
 
     def test_the_status_of_the_verification_is_the_script_s(self) -> None:
         self.has_image()
@@ -590,6 +698,7 @@ class Clean(Script):
         self.has_image()
         (self.state / "stack").touch()
         (self.state / "files").touch()
+        (self.state / "lock").touch()
         (self.here / "out").mkdir()
         result = self.script("clean")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -599,6 +708,7 @@ class Clean(Script):
                 "clean: removing from the containers eoa-grader-runner-1",
                 "clean: removing from the networks eoa-grader_stack",
                 "clean: removing from the containers eoa-grader-files",
+                "clean: removing from the containers eoa-grader-lock",
                 "clean: the image stays: `clean --images` removes it too",
                 "clean: the runs in ./out stay: they are yours",
             ],
@@ -622,6 +732,20 @@ class Clean(Script):
         self.assertIn(f"image rm {IMAGE}", self.calls())
         again = self.script("clean", "--images")
         self.assertIn(f"clean: the image {IMAGE} is not here", again.stdout)
+
+    def test_clean_images_removes_what_load_pulled_by_its_digest(self) -> None:
+        # Docker keeps the layers as long as one name is left, and a digest is one.
+        (self.tree / "IMAGE").write_text(RELEASED + "\n", encoding="utf-8")
+        self.script("load")
+        result = self.script("clean", "--images")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"clean: removing the image {RELEASED}", result.stdout)
+        removed = [call for call in self.calls() if call.startswith("image rm")]
+        self.assertEqual(removed, [f"image rm {IMAGE}", f"image rm {RELEASED}"])
+        # Nothing is left to remove the second time.
+        self.assertEqual(self.script("clean", "--images").returncode, 0)
+        removed_twice = [call for call in self.calls() if call.startswith("image rm")]
+        self.assertEqual(removed_twice, removed)
 
     def test_the_script_never_prunes_and_never_uses_sudo(self) -> None:
         code = [
