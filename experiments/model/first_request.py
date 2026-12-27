@@ -13,7 +13,10 @@ no Docker. Standard library only. The maintainer decides who starts the stack it
 (ADR 0011). The account's password is made for the run and never printed.
 
 Status: 0 when both requests were read rightly; 1 when one was refused or misread, which its line
-says; 2 when the application did not answer.
+says; 2 when the application did not answer, or answered in a form that is not its own.
+
+An account whose login fails is left, since only a session can delete it: it goes with the stack
+at `make app-down`.
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ import argparse
 import sys
 import time
 
-from record_run import ASKED, REQUEST, App
+from record_run import ASKED, REQUEST, App, stop
 
 # Each request with what it asks for: the amount in cents and the recipient.
 REQUESTS = (
@@ -59,6 +62,8 @@ def main(argv: list[str] | None = None) -> int:
             right, line = timed(app, text, asked)
             outcomes.append(right)
             print(f"{which} request: {line}", flush=True)
+    except KeyError as missing:
+        raise stop(f"{app.url} sent a reply without {missing}", app.who) from None
     finally:
         app.call("DELETE", "/api/account", {"password": password})
     return 0 if all(outcomes) else 1
