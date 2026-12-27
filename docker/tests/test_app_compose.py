@@ -177,6 +177,20 @@ class AppStack(unittest.TestCase):
         model = seconds(self.services["llm"]["healthcheck"]["start_period"])
         self.assertGreaterEqual(int(wait), model + web)
 
+    def test_docker_gives_a_service_up_before_a_wait_of_app_up_ends(self) -> None:
+        # A wait of Compose that reaches --wait-timeout may end without an error (read in the
+        # source of Compose 2.40.0), and app-up would print the address of a stack that is not
+        # healthy. A service Docker calls unhealthy is an error, so that has to come first: after
+        # the start period, a last check begun within it, and `retries` checks that hang.
+        makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+        (wait,) = re.findall(r"\$\(APP_FILE\) up --detach --wait --wait-timeout (\d+)", makefile)
+        for name, service in self.services.items():
+            with self.subTest(service=name):
+                check = service["healthcheck"]
+                timeout = seconds(check["timeout"])
+                checks = timeout + check["retries"] * (seconds(check["interval"]) + timeout)
+                self.assertGreater(int(wait), seconds(check["start_period"]) + checks)
+
     # --- the hardening ---------------------------------------------------------------------------
 
     def test_every_service_runs_a_local_image_of_this_commit(self) -> None:
