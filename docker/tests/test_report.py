@@ -229,10 +229,7 @@ class Expected:
             found.update(
                 str(sum(int(cell[column]) for cell in of_class)) for column in frozen.COUNT_COLUMNS
             )
-            recovery = [
-                Decimal(c["recovery_ms_median"]) for c in of_class if c["recovery_ms_median"]
-            ]
-            found.update(f"{value:.3f}" for value in (min(recovery), max(recovery)))
+            found.update(self.recovery(name))
             found.update(
                 f"{median(self.blocks[name, fix, index]):.3f}"
                 for fix in FIXES
@@ -244,7 +241,27 @@ class Expected:
         found.update((str(method["repetitions"]), str(method["calls"])))
         found.add(self.bench["arm64"]["none"]["count"])
         found.add(f"{self.p50('amd64', 'none') / self.p50('arm64', 'none'):.1f}")
+        found.update(map(str, self.after_a_lost_reply()))
         return found
+
+    def after_a_lost_reply(self):
+        """The runs per class with a duplicate and no fix: those of T3, and the others."""
+        counts = set()
+        for name in CLASSES:
+            cells = [cell for cell in self.data.cells[name] if cell["fix"] == "none"]
+            lost = sum(int(c["duplicate_runs"]) for c in cells if c["fault"] == "T3")
+            counts.add((lost, sum(int(c["duplicate_runs"]) for c in cells) - lost))
+        assert len(counts) == 1, "the classes differ: the text needs a number for each"
+        return counts.pop()
+
+    def recovery(self, name):
+        """The smallest and the largest median time from the crash to the end of the run."""
+        medians = [
+            Decimal(cell["recovery_ms_median"])
+            for cell in self.data.cells[name]
+            if cell["recovery_ms_median"]
+        ]
+        return f"{min(medians):.3f}", f"{max(medians):.3f}"
 
 
 def foreign(text, allowed):
@@ -281,11 +298,49 @@ class BuildTest(unittest.TestCase):
         self.assertIn("COPY environment.yml ", dockerfile)
         self.assertIn("COPY experiments/figures/*.svg ", dockerfile)
 
-    def test_content_that_runs_off_a_page_fails_the_build(self):
-        # TeX only warns, and the lost lines are missed by who reads the PDF: it happened here.
+    def check_log(self, *lines):
+        """`check_log.sh` on a log that holds `lines`."""
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "build.log"
+            log.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+            command = ["bash", str(REPORT / "check_log.sh"), str(log)]
+            return subprocess.run(command, capture_output=True, text=True, check=False)
+
+    def test_content_that_leaves_the_text_area_fails_the_check_of_the_log(self):
+        # TeX only warns, and who reads the PDF misses the lost lines: it happened here. The lines
+        # are those of real builds: a rule of 30 cm, a long line of code, and the report itself,
+        # whose table is a tenth of a point too wide.
+        high = (
+            r"warning: texput.tex:1079: Overfull \vbox (136.57321pt too high) has occurred while"
+            r" \output is active"
+        )
+        wide = (
+            r"warning: texput.tex:1074: Overfull \hbox (348.00589pt too wide) in paragraph at"
+            r" lines 1074--1074"
+        )
+        invisible = (
+            r"warning: texput.tex:726: Overfull \hbox (0.10526pt too wide) in alignment at"
+            r" lines 706--726"
+        )
+        for lost in (high, wide):
+            with self.subTest(lost):
+                done = self.check_log(invisible, lost)
+                self.assertEqual(done.returncode, 1)
+                self.assertIn(lost, done.stderr)
+                self.assertNotIn(invisible, done.stderr)
+        done = self.check_log(invisible)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+    def test_a_log_that_cannot_be_read_is_no_pass(self):
+        command = ["bash", str(REPORT / "check_log.sh"), str(REPORT / "no-such.log")]
+        done = subprocess.run(command, capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 2)
+
+    def test_the_build_checks_its_log(self):
         dockerfile = read("Dockerfile")
-        self.assertRegex(dockerfile, r"if grep -F 'Overfull \\vbox' [^;]+; then[^;]+; \\\n +exit 1")
         self.assertIn('SHELL ["/bin/bash", "-euo", "pipefail", "-c"]', dockerfile)
+        self.assertRegex(dockerfile, r"\| tee /report/build\.log; \\\n +bash check_log\.sh ")
+        self.assertIn("!docs/report/check_log.sh", read("Dockerfile.dockerignore").splitlines())
 
     def test_a_warning_of_pandoc_fails_the_build(self):
         # A figure rsvg-convert cannot turn into PDF and an unknown citation are only warnings.
@@ -369,6 +424,27 @@ class SectionsTest(unittest.TestCase):
         evaluation = sections(read("report.md"))["Evaluation"]
         self.assertIn("late commit was not measured", evaluation)
 
+    def test_the_restart_that_breaks_the_fix_is_a_condition_and_a_known_limit(self):
+        # ADR 0007, Section 7: a service that restarts forgets that deduplication is on.
+        found = sections(read("report.md"))
+        self.assertIn("**A service that restarts.**", found["Threats to Validity of the Experiment"])
+        for title in ("The Fix", "Evaluation"):
+            with self.subTest(title):
+                self.assertRegex(found[title], r"restart[^.]*\.[^#]*\\ref\{sec:threats\}")
+
+    def test_the_retry_after_a_lost_reply_is_the_workload_s_own(self):
+        found = sections(read("report.md"))
+        attempts = re.search(
+            r"^TOOL_RETRY = RetryPolicy\(\n +max_attempts=(\d+),",
+            (ROOT / "src" / "eoa" / "workloads" / "w1.py").read_text(encoding="utf-8"),
+            re.M,
+        ).group(1)
+        words = {"3": "three"}[attempts]
+        self.assertRegex(
+            found["Harness and Docker Design"], rf"retry policy[^#]*at most {words} times"
+        )
+        self.assertIn("retry policy of the workload", found["Evaluation"])
+
 
 class ReferencesTest(unittest.TestCase):
     """AC3 and AC4: the references as they were checked against their sources."""
@@ -438,7 +514,18 @@ class NumbersTest(unittest.TestCase):
         self.assertEqual(
             {row[3:][i] for f, row in by_fix.items() if f != "none" for i in (0, 1)}, {"0"}
         )
+        lost, crashed = self.expected.after_a_lost_reply()
+        tail = {fix: Decimal(self.expected.bench["amd64"][fix]["p99_ms"]) for fix in FIXES}
+        first = {fix: median(self.expected.blocks["amd64", fix, 0]) for fix in FIXES}
+        arm64, amd64 = (" and ".join(self.expected.recovery(name)) for name in CLASSES)
         for words in (
+            f"Of the {with_duplicate} runs per class with a duplicate, {lost} are those of T3",
+            f"The other {crashed} follow a crash",
+            f"the p99 of a plain call, {tail['none']:.3f} ms, is above that of a call with"
+            f" `server`, {tail['server']:.3f} ms",
+            f"a plain call had a median of {first['none']:.3f} ms and a call with `client` one of"
+            f" {first['client']:.3f} ms",
+            f"between {arm64} ms in the cells of arm64 and between {amd64} ms in those of amd64",
             f"has {runs} runs per class. Without a fix {with_duplicate} of them hold a duplicate."
             " With `client`, `server` or `both` the number is 0.",
             f"grows by {more['arm64']:.3f} ms on arm64 and by {more['amd64']:.3f} ms on amd64",
