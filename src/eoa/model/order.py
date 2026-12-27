@@ -17,9 +17,15 @@ order has none, or customers would learn to pass over them. What the marks do no
   catalogue does not have;
 - a product the text does not want, unless a word of `_DENIALS` stands right before it ("no
   filters", "I don't need any filters"): not in "leave out the filters" or "filters? No";
+- a number that is no quantity, when it is the only one near a product: a list with one product a
+  line, numbered 1., 2., 3., is read as the quantities 1, 2 and 3, and "dark roast for 4 people"
+  is read as 4, so the right reply is marked and the wrong one is not;
 - an amount in words outside `NUMBER_WORDS`, or one that adds to another ("a mug, and one more");
 - one number meant for a whole list that has commas only: "dark roast, medium roast, 4 bags" is
   read as 1 and 4. `_read` says what is taken for one reading.
+
+And one mark too many: a denial ends at a comma, so for "a mug, no filters, decaf or grinder" the
+right reply, one mug, is marked as if the decaf and the grinder were missing.
 
 The schema of `fill_basket` gives no list of ids and no bound: the server makes a grammar of the
 schema, which would turn a product the shop lacks, or 12 mugs, into another answer of the right
