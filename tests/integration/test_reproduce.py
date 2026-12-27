@@ -1,7 +1,7 @@
 """scripts/reproduce.sh inside the built image: `check`, `demo`, `verify` and `cell` (ticket 6.2).
 
 No container of this tier can start another one (ADR 0011: no runner class runs Docker), so the
-script meets a stand-in `docker` here. The stand-in answers what the script asks about the
+script meets a stand-in `docker` here, `stand_in/docker`. It answers what the script asks about the
 machine, and carries out for real, in this image, every command the script gives to a container:
 the harness on the running stack, tar, the aggregate and `eoa.checker.frozen`. So the runs, the
 ledgers `demo` prints and the numbers `verify` computes are real.
@@ -19,7 +19,6 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -29,50 +28,10 @@ COMMIT = "0123456789abcdef0123456789abcdef01234567"
 IMAGE_ID = "sha256:" + "a" * 64
 # The script's directory in the runner; its stack ends with it, so the stand-in removes it.
 RUNS = Path("/tmp/eoa-grader")
-
-STUB = r"""
-import json, os, shutil, subprocess, sys
-
-args = sys.argv[1:]
-line = " ".join(args)
-state = os.environ["STUB_STATE"]
-
-def carry_out(command, **env):
-    raise SystemExit(subprocess.run(command, env=os.environ | env).returncode)
-
-if args[0] == "info":
-    print("28.1.1|8|16000000000|" + os.uname().machine + "|linux|/|[]")
-elif line == "compose version --short":
-    print("2.35.1")
-elif line == "compose up --help":
-    print("      --wait-timeout int   Maximum duration in seconds")
-elif args[:2] == ["image", "inspect"]:
-    print("sha256:" + "a" * 64, {"aarch64": "arm64", "x86_64": "amd64"}[os.uname().machine])
-elif args[0] == "compose" and args[5] == "up":
-    with open(state, "w") as file:
-        json.dump({name: os.environ[name] for name in ("EOA_GIT_SHA", "EOA_IMAGE_ID")}, file)
-elif args[0] == "compose" and args[5] == "down":
-    shutil.rmtree("/tmp/eoa-grader", ignore_errors=True)
-elif args[0] == "compose" and args[5:8] == ["exec", "-T", "runner"]:
-    with open(state) as file:
-        told = json.load(file)
-    # One run of a cell stands for its 30, to stay within the tier's time.
-    one = ["--shard", "1/30"] if "--cell" in args and "--shard" not in args else []
-    carry_out(args[8:] + one, **told)
-elif args[0] == "run":
-    mounts = [args[n + 1] for n, each in enumerate(args) if each == "-v"]
-    command = args[args.index("runner") + 1:]
-    if mounts:
-        host = mounts[0].removesuffix(":/out:z")
-        command = [host + each[4:] if each.startswith("/out/") else each for each in command]
-    carry_out(command)
-elif args[0] == "create":
-    print("1" * 64)
-elif args[0] in ("ps", "rm") or args[1] == "ls":
-    pass
-else:
-    sys.exit("stand-in docker: not expected: " + line)
-"""
+# The directory of the stand-in `docker`, an executable file of this tree and of the image: under
+# Compose /tmp is the one place a test can write to, and nothing there can be started (noexec).
+# tests/unit/harness/test_reproduce_stand_in.py holds this without a stack.
+STAND_IN = Path(__file__).resolve().parent / "stand_in"
 
 
 class Grader:
@@ -82,17 +41,16 @@ class Grader:
         self.tree = tmp / "tree"
         self.here = tmp / "here"
         self.temporary = tmp / "tmp"
-        for path in (self.here, self.temporary, tmp / "bin", self.tree / "experiments"):
+        for path in (self.here, self.temporary, self.tree / "scripts", self.tree / "experiments"):
             path.mkdir(parents=True)
-        shutil.copytree(APP / "scripts", self.tree / "scripts")
+        # Without its mode: nothing under `tmp` is executable, and `sh` reads the script.
+        name = Path("scripts") / "reproduce.sh"
+        shutil.copyfile(APP / name, self.tree / name)
         self.results = self.tree / "experiments" / "results"
         shutil.copytree(APP / "experiments" / "results", self.results)
         (self.tree / "COMMIT").write_text(COMMIT + "\n", encoding="utf-8")
-        docker = tmp / "bin" / "docker"
-        docker.write_text(f"#!{sys.executable}\n{STUB}", encoding="utf-8")
-        docker.chmod(0o755)
         self.env = os.environ | {
-            "PATH": f"{tmp / 'bin'}{os.pathsep}{os.environ['PATH']}",
+            "PATH": f"{STAND_IN}{os.pathsep}{os.environ['PATH']}",
             "TMPDIR": str(self.temporary),
             "STUB_STATE": str(tmp / "stack.json"),
         }
