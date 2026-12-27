@@ -128,6 +128,15 @@ class DockerfilePins(unittest.TestCase):
     def test_no_syntax_directive_pulls_an_unpinned_frontend(self):
         self.assertNotRegex(self.text, r"(?im)^#\s*syntax\s*=")
 
+    def test_uid_10001_can_read_the_project_whatever_the_umask_of_the_checkout(self):
+        # Ticket 6.2 (#216): COPY keeps the modes of the host, and a grader may have unpacked the
+        # archive with umask 077. The modes are set after the last COPY, before any USER.
+        lines = stages(self.instructions)[0]["project"][1]
+        (opens,) = [n for n, line in enumerate(lines) if "chmod -R a+rX /app;" in line]
+        self.assertTrue(lines[opens].startswith("RUN set -eux;"))
+        self.assertGreater(opens, max(n for n, line in enumerate(lines) if sources_of(line)))
+        self.assertFalse([line for line in lines if line.startswith("USER ")])
+
     def test_image_runs_as_uid_10001(self):
         users = [line for line in self.instructions if line.startswith("USER ")]
         self.assertEqual(users[-1:], ["USER 10001:10001"])
