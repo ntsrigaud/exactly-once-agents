@@ -245,6 +245,32 @@ class TheFixture(unittest.TestCase):
                 self.assertEqual(possible_proposals(text), set())
 
 
+class TheAdaptersBound(unittest.TestCase):
+    """#190, AC4: `eoa.model.live` states the bound of one call once, and whatever waits for that
+    call agrees with it. The module needs `httpx`, so it is read here as text."""
+
+    MINUTES = {60: "a minute", 120: "two minutes", 180: "three minutes", 240: "four minutes"}
+
+    def setUp(self):
+        live = (ROOT / "src/eoa/model/live.py").read_text(encoding="utf-8")
+        (bound,) = re.findall(r"^TOTAL_TIMEOUT_S = ([\d.]+)$", live, re.M)
+        self.bound = float(bound)
+
+    def test_the_evaluation_waits_as_long_as_the_adapter(self):
+        self.assertEqual(evaluate.TIMEOUT_S, self.bound)
+
+    def test_the_recording_waits_longer_than_the_application(self):
+        # So a reply past the bound is read as the application's refusal, not as no answer.
+        self.assertGreaterEqual(record_run.REPLY_TIMEOUT_S, self.bound + 10)
+
+    def test_the_page_names_the_longest_wait_and_gives_no_request_up_before_it(self):
+        page = (ROOT / "src/eoa/app/static/app.js").read_text(encoding="utf-8")
+        said = f"a few seconds, and up to {self.MINUTES[self.bound]} on a slow machine."
+        self.assertIn(said, page)
+        for limit in ("AbortController", "AbortSignal", "signal:"):
+            self.assertNotIn(limit, page)
+
+
 class Evaluation(Commands):
     def test_it_writes_the_table_under_the_model_the_architecture_and_the_time(self):
         with StubServer(eager) as server:
