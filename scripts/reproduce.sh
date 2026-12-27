@@ -9,8 +9,10 @@
 # is Python runs inside the project's image, eoa-app.
 #
 # What it touches, by exact names: the Compose project eoa-grader (deploy/compose.yaml, no port
-# published), one short-lived container eoa-grader-files, the image eoa-app:<commit>, and the
-# directory ./out of where it is called. It never prunes, and never uses sudo.
+# published), one short-lived container eoa-grader-files, the container eoa-grader-lock, which is
+# never started and is there while a command runs the image, the image eoa-app:<commit> and the
+# released one the file IMAGE names, and the directory ./out of where it is called. It never
+# prunes, and never uses sudo.
 #
 # The commit names the image and is recorded with every run. It is read from the file COMMIT at
 # the top of this tree (40 hexadecimal digits), which the submitted archive holds, or from Git in
@@ -22,6 +24,8 @@ set -eu
 
 PROJECT=eoa-grader
 FILES=eoa-grader-files
+LOCK=eoa-grader-lock
+CLEAN='sh scripts/reproduce.sh clean'
 COMPOSE_FILE_USED=deploy/compose.yaml
 # Where the runner keeps its runs: its tmpfs, which ends with the stack.
 RUNS=/tmp/eoa-grader
@@ -67,7 +71,7 @@ fail() {
   exit 2
 }
 
-# Whatever ends the script: the stack goes, then the temporary files.
+# Whatever ends the script: the stack goes, then the lock, then the temporary files.
 finish() {
   status=$?
   trap - EXIT
@@ -75,7 +79,10 @@ finish() {
   if [ "$started" = yes ]; then
     stop || status=2
   fi
-  [ -z "$work" ] || rm -rf "$work"
+  if [ -n "$work" ]; then
+    release || status=2
+    rm -rf "$work"
+  fi
   exit "$status"
 }
 
@@ -106,7 +113,14 @@ EOF
     aarch64 | arm64) class=arm64 ;;
     x86_64 | amd64) class=amd64 ;;
   esac
-  case $security in *name=rootless*) rootless=yes ;; esac
+  case $security in
+    *name=rootless*) rootless=yes ;;
+    *name=userns*)
+      # The caller's number in a container is then another user of the machine.
+      problem="Docker runs with userns-remap, which is not supported: the files in ./out would not be yours. Use a Docker without \"userns-remap\" in /etc/docker/daemon.json"
+      return
+      ;;
+  esac
   at_least "${engine%%.*}" 24 ||
     problem="Docker Engine $engine is too old: 24 or later is needed: $INSTALL"
 }
@@ -197,7 +211,7 @@ check() {
     disk=$docker_root
     df -Pk "$disk" > "$work/df" 2> /dev/null || {
       disk=$root
-      df -Pk "$disk" > "$work/df"
+      df -Pk "$disk" > "$work/df" || fail "the free space at $disk could not be read"
     }
     {
       read -r _
@@ -252,8 +266,22 @@ load() {
   [ -n "$class" ] || fail "there is no image for $machine"
   for archive in "$root/images/eoa-app-$class.tar.gz" "$root/../images/eoa-app-$class.tar.gz"; do
     if [ -f "$archive" ]; then
-      docker load --input "$archive" || fail "the image in $archive was not loaded"
-      find_image || fail "$archive holds another image than $image, the one of this tree"
+      docker load --input "$archive" > "$work/loaded" || fail "the image in $archive was not loaded"
+      # What Docker says it loaded: an image of this name may have been here before.
+      same=no
+      others=
+      while IFS= read -r line; do
+        case $line in
+          "Loaded image: $image") same=yes ;;
+          'Loaded image'*': '*) others="$others ${line#*: }" ;;
+        esac
+      done < "$work/loaded"
+      if [ "$same" = no ]; then
+        cat "$work/loaded"
+        before=
+        ! find_image || before=". $image is here from before, and is the one that is used"
+        fail "$archive holds${others:- no image that Docker names}, not $image, the image of this tree$before${others:+. To remove what was loaded now: docker image rm$others}"
+      fi
       need image
       echo "load: $image is here, from images/eoa-app-$class.tar.gz"
       return
@@ -305,6 +333,39 @@ build() {
   echo "build: $image is built from this tree"
 }
 
+# --- One command at a time -----------------------------------------------------------------------
+
+# The containers this script makes itself, those that are there of the names given.
+own() {
+  for each in "$@"; do
+    shift
+    set -- "$@" --filter "name=^/$each\$"
+  done
+  docker ps -a "$@" --format '{{.Names}}'
+}
+
+# Docker gives a container's name to one caller only, so of two commands started at the same
+# moment one makes this container, and the other ends before it has touched anything. The
+# container is never started. The one that made it knows its id, and removes it by that alone.
+take() {
+  if ! docker create --name "$LOCK" --pull never --network none "$image" > "$work/lock" 2> "$work/taken"; then
+    [ -z "$(own "$LOCK")" ] ||
+      fail "another command of this script is running, or a stopped one left the container $LOCK. If none runs, remove it with: $CLEAN"
+    cat "$work/taken" >&2
+    fail "the container $LOCK could not be made"
+  fi
+  left=$(own "$FILES") || fail 'the containers could not be listed'
+  [ -z "$left" ] || fail "$FILES is there already: a stopped command left it. Remove it with: $CLEAN"
+}
+
+release() {
+  [ -s "$work/lock" ] || return 0
+  if ! docker rm "$(cat "$work/lock")" > /dev/null; then
+    echo "reproduce: the container $LOCK was not removed: run: $CLEAN" >&2
+    return 1
+  fi
+}
+
 # --- The stack -----------------------------------------------------------------------------------
 
 compose() (
@@ -334,7 +395,8 @@ leftovers() {
 start() {
   left=$(leftovers) || fail "what $PROJECT has could not be listed"
   [ -z "$left" ] ||
-    fail "$PROJECT is there already: another run is still going, or a stopped one left it. If none runs, remove it with: sh scripts/reproduce.sh clean"
+    fail "$PROJECT is there already: a stopped run left it. Remove it with: $CLEAN"
+  # Under the lock nobody else starts it, so what `finish` takes down is this command's.
   started=yes
   compose up --detach --wait --wait-timeout 180 >&2 ||
     fail "the stack $PROJECT did not become healthy; Docker's own message is above"
@@ -344,7 +406,7 @@ start() {
 stop() {
   if ! compose down --volumes --remove-orphans >&2 || ! left=$(leftovers) || [ -n "$left" ]; then
     started=no
-    echo "reproduce: $PROJECT was not removed whole: run: sh scripts/reproduce.sh clean" >&2
+    echo "reproduce: $PROJECT was not removed whole: run: $CLEAN" >&2
     return 1
   fi
   started=no
@@ -370,13 +432,29 @@ on_archive() {
   shift
   # shellcheck disable=SC2016,SC2086 # expanded in the container; the options are words
   docker run $HARDENED --name "$FILES" "$image" runner \
-    sh -c 'dir=$(mktemp -d) && tar -C "$dir" -xf - && cd "$dir" && exec "$@"' sh "$@" < "$archive"
+    sh -c '{ dir=$(mktemp -d) && tar -C "$dir" -xf - && cd "$dir"; } || exit 2; exec "$@"' sh "$@" < "$archive"
+}
+
+# Run eoa.checker.frozen on the tar archive $1: 0 as published, 1 when something differs. Any
+# other status, Docker's own among them, ends the script; $2 says what was not done.
+frozen() {
+  archive=$1
+  undone=$2
+  shift 2
+  status=0
+  on_archive "$archive" python -m eoa.checker.frozen "$@" || status=$?
+  [ "$status" -le 1 ] ||
+    fail "$undone: the reason is above. If it is a container that is there already, remove it with: $CLEAN"
+  return "$status"
 }
 
 begin() {
   need engine compose commit image
   case $out in *:*) fail "Docker cannot mount a directory with a colon in its name: $out" ;; esac
+  take
   mkdir -p "$out" || fail "$out cannot be made"
+  # In a checkout the runs are no change of the tree.
+  [ -e "$out/.gitignore" ] || echo '*' > "$out/.gitignore" || fail "$out cannot be written"
   prefix=$(date -u +%Y%m%dT%H%M%SZ)
   [ ! -e "$out/$prefix" ] || fail "$out/$prefix is there already: try again in a second"
 }
@@ -406,8 +484,8 @@ compare() {
   tar -cf "$work/in.tar" -C "$out/$prefix" cells.csv \
     -C "$root/experiments/results" "$published" || fail 'the two tables could not be read'
   status=0
-  on_archive "$work/in.tar" python -m eoa.checker.frozen agree cells.csv "$published" || status=$?
-  [ "$status" -le 1 ] || fail 'the runs could not be compared with the published ones'
+  frozen "$work/in.tar" 'the runs could not be compared with the published ones' \
+    agree cells.csv "$published" || status=$?
   echo "The runs are in out/$prefix"
   return "$status"
 }
@@ -441,10 +519,15 @@ smoke() {
 cell() {
   begin
   # The harness itself says what is wrong with a cell's name, before a stack is started.
+  listed=0
   # shellcheck disable=SC2086 # the options are words
   docker run $HARDENED --name "$FILES" "$image" runner \
-    python -m eoa.harness list full --cell "$1" < /dev/null > "$work/listed" ||
-    fail "$1 is no cell of the experiment: <durability>/<fix>/<fault>, such as sync/none/T4"
+    python -m eoa.harness list full --cell "$1" < /dev/null > "$work/listed" || listed=$?
+  case $listed in
+    0) ;;
+    2) fail "$1 is no cell of the experiment: <durability>/<fix>/<fault>, such as sync/none/T4" ;;
+    *) fail 'the name of the cell could not be checked: the reason is above' ;;
+  esac
   experiment "cell $1" full --cell "$1"
 }
 
@@ -469,7 +552,8 @@ full() {
 
 # --- The demonstration ---------------------------------------------------------------------------
 
-# Print the ledger of the demonstration's run with the fix value $1; sets charges and emails.
+# Write the ledger of the demonstration's run with the fix value $1, as the reader sees it, to
+# rows-$1; sets charges and emails.
 ledger() {
   run=$out/$prefix/fix-$1/$prefix-w1-sync-$1-T4-s000
   charges=0
@@ -486,9 +570,14 @@ ledger() {
       [ -z "$key" ] && key='no key' || key='with a key'
       printf '   %-16s row %s, %s\n' "$tool" "$row" "$key"
     done
-  } < "$run/ledger.csv"
+  } < "$run/ledger.csv" > "$work/rows-$1"
   # The demonstration is of a crash: a run without one shows nothing.
-  grep -q '"restarts": 1,' "$run/verdict.json" || bad=1
+  grep -q '"restarts": 1,' "$run/verdict.json" || crashed=no
+}
+
+# Print the explanation on standard input, or nothing when the runs did not go that way.
+explain() {
+  if [ "$shown" = yes ]; then cat; else cat > /dev/null; fi
 }
 
 demo() {
@@ -504,27 +593,42 @@ demo() {
     keep "$fix" "fix-$fix"
   done
   stop || exit 2
-  bad=0
-  cat <<'EOF'
-
-The agent's task: charge a customer's card once, then send one email. In both runs the
-agent's process is killed just after the payment service has charged the card, before the
-agent has saved that it did. It is then started again and finishes its task. Each line below
-is one row of a service's ledger: a call the service carried out.
-
-1. Without the fix
-EOF
+  crashed=yes
   ledger none
   without=$charges/$emails
-  echo '   The restarted agent did not know that the card was charged, and charged it again.'
-  echo
-  echo '2. With the fix'
   ledger both
   with=$charges/$emails
-  echo '   The restarted agent found the charge under its key in its log, and did not repeat it.'
+  # The explanations below are of this outcome, and are printed for no other.
+  shown=no
+  [ "$crashed/$without/$with" != yes/2/1/1/1 ] || shown=yes
+  cat <<'EOF'
+
+The agent's task: charge a customer's card once, then send one email. Each line that starts
+with payments.charge or email.send is one row of that service's ledger: a call it carried out.
+EOF
+  explain <<'EOF'
+
+In both runs the agent's process is killed just after the payment service has charged the card
+and answered, before the agent's checkpoint of that step is saved. The process is then started
+again, repeats the step from its last checkpoint, and finishes its task.
+EOF
+  echo
+  echo '1. Without the fix'
+  cat "$work/rows-none"
+  explain <<'EOF'
+   Nothing told the restarted agent that the card was charged: it charged the card again.
+EOF
+  echo
+  echo '2. With the fix'
+  cat "$work/rows-both"
+  explain <<'EOF'
+   The agent had written the charge's result in its intent log before the crash. After the
+   restart it found that record, used it, and did not pay again.
+EOF
   echo
   echo "The files of both runs are in out/$prefix"
-  if [ "$bad" -ne 0 ] || [ "$without" != 2/1 ] || [ "$with" != 1/1 ]; then
+  if [ "$shown" = no ]; then
+    [ "$crashed" = yes ] || echo 'A run was not the one crash and restart it should be.'
     echo "demo: NOT as expected: charges/emails $without without the fix, $with with it"
     return 1
   fi
@@ -537,8 +641,9 @@ verify() {
   need engine commit image
   [ -f "$root/experiments/results/SHA256SUMS" ] ||
     fail "the published results are not in $root/experiments/results"
+  take
   tar -cf "$work/in.tar" -C "$root/experiments" results || fail 'the published results could not be read'
-  on_archive "$work/in.tar" python -m eoa.checker.frozen verify results
+  frozen "$work/in.tar" 'the published results could not be computed again' verify results
 }
 
 # --- The end -------------------------------------------------------------------------------------
@@ -548,19 +653,18 @@ clean() {
   commit=
   image=eoa-app:unused
   left=$(leftovers) || fail "what $PROJECT has could not be listed"
-  file_container=$(docker ps -a --filter "name=^/$FILES\$" --format '{{.Names}}') ||
-    fail 'the containers could not be listed'
-  if [ -z "$left$file_container" ]; then
+  containers=$(own "$FILES" "$LOCK") || fail 'the containers could not be listed'
+  if [ -z "$left$containers" ]; then
     echo "clean: nothing of $PROJECT is left"
   fi
   if [ -n "$left" ]; then
     printf '%s\n' "$left" | while IFS= read -r each; do echo "clean: removing from the $each"; done
     stop || exit 2
   fi
-  if [ -n "$file_container" ]; then
-    echo "clean: removing from the containers $FILES"
-    docker rm -f "$FILES" > /dev/null || fail "$FILES was not removed"
-  fi
+  for each in $containers; do
+    echo "clean: removing from the containers $each"
+    docker rm -f "$each" > /dev/null || fail "$each was not removed"
+  done
   if [ "${1:-}" = --images ]; then
     need commit
     if find_image; then
@@ -568,6 +672,14 @@ clean() {
       docker image rm "$image" > /dev/null || fail "$image was not removed"
     else
       echo "clean: the image $image is not here"
+    fi
+    # What `load` pulled keeps the name it was pulled by, its digest, and with it its layers.
+    if [ -f "$root/IMAGE" ]; then
+      released=$(cat "$root/IMAGE")
+      if is_released "$released" && docker image inspect "$released" > /dev/null 2>&1; then
+        echo "clean: removing the image $released"
+        docker image rm "$released" > /dev/null || fail "$released was not removed"
+      fi
     fi
   else
     # shellcheck disable=SC2016 # the command's name, not an expansion
@@ -599,5 +711,5 @@ trap finish EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-work=$(mktemp -d)
+work=$(mktemp -d) || fail 'no temporary directory could be made'
 "$command" "$@"
