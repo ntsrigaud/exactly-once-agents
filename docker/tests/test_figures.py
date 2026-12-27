@@ -163,7 +163,8 @@ class PlainSvgTest(unittest.TestCase):
                 self.assertEqual(root.get("version"), "1.1")
                 self.assertLessEqual({each.tag.removeprefix(SVG) for each in root.iter()}, allowed)
                 self.assertNotRegex(svg, r"\b(?:style|class|href)=|url\(|<!ENTITY|<!DOCTYPE")
-                self.assertEqual({each.get("font-family") for each in root.iter()} - {None}, {"sans-serif"})
+                fonts = {each.get("font-family") for each in root.iter()} - {None}
+                self.assertEqual(fonts, {"sans-serif"})
                 self.assertNotRegex(svg, r"\d\.\d{4,}|e-\d|nan|inf\b(?!o)")
 
     def test_text_is_at_least_8_pt_at_the_width_of_the_column(self):
@@ -282,6 +283,26 @@ class LatencyTest(unittest.TestCase):
             (low, start), (high, end) = points[0], points[-1]
             for value, x in points:
                 self.assertAlmostEqual(x, start + (value - low) * (end - start) / (high - low), 1)
+
+    def test_the_axis_reaches_every_mark_and_no_mark_meets_a_number(self):
+        for path in LATENCIES.values():
+            root = tree(path.read_text(encoding="utf-8"))
+            ticks = {
+                float(text.get("x")): float(text.text)
+                for text in root.findall(f"{SVG}text")
+                if re.fullmatch(r"[\d.]+", text.text)
+            }
+            end = max(ticks)
+            self.assertEqual(min(ticks.values()), 0)
+            for name, group in groups(root, "fix-").items():
+                circle, line = group.find(f"{SVG}circle"), group.find(f"{SVG}line")
+                with self.subTest(path.name, fix=name):
+                    self.assertLessEqual(float(line.get("x2")), end)
+                    radius, x, y = (float(circle.get(key)) for key in ("r", "cx", "cy"))
+                    self.assertGreaterEqual(x, min(ticks))
+                    marks = (x - radius, y - 5, float(line.get("x2")) + 5, y + 5)
+                    for text in group.iter(f"{SVG}text"):
+                        self.assertFalse(overlap(marks, box(text)), text.text)
 
     def test_the_chart_says_how_many_calls_and_claims_no_comparison(self):
         for path in LATENCIES.values():
