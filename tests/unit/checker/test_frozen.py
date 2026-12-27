@@ -81,9 +81,7 @@ def test_the_published_numbers_follow_from_the_published_runs(
 def test_a_changed_cell_is_named_with_both_values(
     name: str, results: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    change(
-        results / f"matrix-cells-{name}.csv", lambda rows: first(rows, run_ms_max="1.000")
-    )
+    change(results / f"matrix-cells-{name}.csv", lambda rows: first(rows, run_ms_max="1.000"))
     freeze_again(results)
     assert main(["verify", str(results)]) == 1
     lines = capsys.readouterr().out.splitlines()
@@ -199,7 +197,7 @@ def test_a_missing_or_foreign_table_ends_with_2(
 def cells(path: Path, *rows: Row) -> str:
     """An aggregate of a new execution: 3 clean runs per row, but for what the row states."""
     counts = ("failed_runs", "duplicate_runs", "missing_runs", "belief_mismatch_runs", "duplicates")
-    zero = {name: "" for name in COLUMNS} | dict.fromkeys(counts, "0")
+    zero = dict.fromkeys(COLUMNS, "") | dict.fromkeys(counts, "0")
     with path.open("w", encoding="utf-8", newline="") as target:
         writer = csv.DictWriter(target, fieldnames=COLUMNS, lineterminator="\n")
         writer.writeheader()
