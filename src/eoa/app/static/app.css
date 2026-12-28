@@ -321,6 +321,7 @@ summary h2 { display: inline; }
 .step.good .badge { color: var(--good); }
 .step .badge.badge-first { border-color: var(--ink); background: var(--ink); color: var(--card); }
 .step-time { flex: none; color: var(--quiet); font-size: 0.95rem; }
+.step-time.worked-out { flex: 0 1 7rem; } /* words in the place of a time */
 .note { margin: 0.75rem 0 0; padding: 0.5rem 0.75rem; border-left: 0.25rem solid; border-radius: 0.3rem; background: var(--wait-ground); color: var(--wait); }
 
 .difference { margin: 0 0 1rem; font-weight: 600; }
