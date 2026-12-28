@@ -82,6 +82,50 @@
           <p class="hint"><a href="/#top" target="eoa-shop">Go to the shop and pay an order</a> (opens in another tab)</p>
         </div>
       </section>
+
+      <section class="card" aria-labelledby="orders-title">
+        <h2 id="orders-title">2. What the orders cost, and what was charged</h2>
+        <p class="hint" id="orders-none" hidden>No order was paid yet. Once you have paid one in the shop, it appears here.</p>
+        <p class="compared" id="compared-text" role="status"></p>
+        <div id="compared" hidden>
+          <dl class="facts">
+            <div><dt>Orders</dt><dd class="amount" id="sum-orders"></dd></div>
+            <div><dt>Charges to the card</dt><dd class="amount" id="sum-charges"></dd></div>
+            <div><dt>The orders cost</dt><dd class="amount" id="sum-expected"></dd></div>
+            <div><dt>The customer paid</dt><dd class="amount" id="sum-charged"></dd></div>
+          </dl>
+          <ul class="lines" id="orders"></ul>
+        </div>
+        <div class="reading">
+          <p class="hint" id="reading" role="status"></p>
+          <button type="button" class="plain small" id="read-again">Read again</button>
+        </div>
+        <p class="unseen" id="story-status" role="status"></p>
+      </section>
+
+      <section class="card" aria-labelledby="story-title">
+        <h2 id="story-title" tabindex="-1">3. One order, step by step</h2>
+        <p class="hint" id="story-none" hidden>The steps of the order you pay appear here while it runs.</p>
+        <div class="story" id="story"></div>
+      </section>
+
+      <section class="card" aria-labelledby="pair-title">
+        <h2 id="pair-title">4. The same failure with the fix off and on</h2>
+        <p id="pair-missing" hidden></p>
+        <p class="difference" id="difference" role="status"></p>
+        <div class="pair" id="pair" hidden>
+          <div class="half">
+            <label for="pair-off">Order with the fix off</label>
+            <select id="pair-off"></select>
+            <div class="story" id="story-off"></div>
+          </div>
+          <div class="half">
+            <label for="pair-on">Order with the fix on</label>
+            <select id="pair-on"></select>
+            <div class="story" id="story-on"></div>
+          </div>
+        </div>
+      </section>
     </div>
 
     <noscript><p class="notice notice-bad">This page needs JavaScript.</p></noscript>
