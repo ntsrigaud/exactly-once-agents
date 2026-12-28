@@ -360,6 +360,21 @@ class TheContents(Bundle):
         found = re.findall(r'^\| S\d \| "(.+?)" \|', table, re.M)
         self.assertEqual(found, list(GUIDE))
 
+    def test_ac4_the_traceability_table_says_what_builds_the_bundle(self) -> None:
+        # The bundle hands this table in, so it may not say that the bundle's parts are not there.
+        table = (ROOT / "docs" / "guide-traceability.md").read_text(encoding="utf-8")
+        rows = {row[2:4]: row for row in table.splitlines() if re.match(r"\| S\d ", row)}
+        for number, path in {
+            "S1": "`scripts/bundle.sh`",
+            "S3": "`.github/workflows/release-image.yml`",
+            "S4": "`sh scripts/bundle.sh tests`",
+            "S5": "If You Have the Submitted Archive",
+        }.items():
+            with self.subTest(number):
+                self.assertIn(path, rows[number])
+                self.assertNotIn("#19", rows[number].partition("**Not yet**")[2])
+        self.assertTrue("| Milestone M05, the submission |" in table, "the wrong milestone")
+
     def test_ac4_each_missing_file_is_named_and_all_at_once(self) -> None:
         for option in ("--report", "--design", "--results", "--video", "--image"):
             del self.options[option]
