@@ -30,7 +30,7 @@ These words are used throughout:
 - **Checkpoint**: the saved state of a run, from which a new worker continues.
 - **Idempotency key**: a name for one intended action. A service that gets the same name twice can tell that it is the same action.
 
-No real card, email or product is involved. The payment service and the email service write a row and do nothing else.
+No real card, email or product is involved. The payment service and the email service only write rows in a database.
 
 # Requirements {#sec:requirements}
 
@@ -38,7 +38,7 @@ The course's guide states four requirements. Table \ref{tab:requirements} gives 
 
 | | What the guide asks | What the application does | Section |
 |--|------------------|------------------------------|-----|
-| R1 | A distributed application: several entities coordinate over a network | Six services, each in a container of its own, work together so that an order is charged once | \ref{sec:architecture}, \ref{sec:once} |
+| R1 | A distributed application: several entities coordinate over a network | Six services, each in a container of its own, work together so that, with the fix on, an order is charged once | \ref{sec:architecture}, \ref{sec:once} |
 | R2 | The use of AI in the application | A language model reads an order typed in plain words | \ref{sec:ai} |
 | R3 | For an application with several users: registration, user name and password | Accounts with a password, and sessions | \ref{sec:accounts} |
 | R4 | Consent before personal information is collected, and protection against disclosure | A consent that is asked for first, and rules for storing, showing and deleting | \ref{sec:consent}, \ref{sec:personal} |
@@ -95,7 +95,7 @@ The application is six services. Each runs in a container, a closed environment 
             +--------------------------------------------------+
 ```
 
-One arrow is left out of the drawing: before a run starts, `web` tells `payments` and `email` whether the fix is on for this run.
+One arrow is left out of the drawing: before a run starts, `web` tells `payments` and `email` whether the fix is on for this run, and `payments` also whether to lose a reply, when that failure was chosen.
 
 | Service | Port | Image | Networks | CPUs, memory | What it does |
 |--------------|------|----------|------------|-----------|--------------------------------------------|
@@ -112,7 +112,7 @@ One arrow is left out of the drawing: before a run starts, `web` tells `payments
 
 ## Networks and hardening
 
-All six services are on the network `stack`. Docker marks it as internal: nothing on it can reach the outside or be reached from there. Only `web` is also on the second network, `edge`, which exists so that its port can be published. That port is bound to the address 127.0.0.1, so only programs on the same computer reach it (ADR 0012, Section 1).
+All six services are on the network `stack`. Docker marks it as internal: a service that is on it alone can neither reach the outside nor be reached from there. Only `web` is also on the second network, `edge`, which exists so that its port can be published. That port is bound to the address 127.0.0.1, so only programs on the same computer reach it (ADR 0012, Section 1).
 
 Every container runs with few rights (`deploy/compose.app.yaml`). The process is an ordinary user, not the administrator. The file system can only be read, except for one directory in memory. All special rights of the Linux kernel are dropped, and the process cannot gain new ones. Processors, memory and the number of processes are limited, as Table \ref{tab:services} shows for the first two. This limits what a fault in one service can do to the others and to the computer.
 
@@ -148,7 +148,7 @@ The fix has two halves that share one key.
 - When the state is `committed`, it takes the stored answer and calls nobody.
 - When the state is `intended`, nobody knows whether the call was performed. The worker asks the service for an effect with this key. If there is one, that is the answer. If there is none, it sends the call again with the same key.
 
-**The service's half: perform a key once.** The service takes a lock on the key and looks for it in a table of the keys it has performed. If the key is there, the service answers with the stored reply and does nothing else. If not, it writes the row of the ledger and the stored reply in one transaction. A *transaction* is a group of changes to a database that happen all together or not at all. A second call with the same key that arrives meanwhile waits for at most 3 s and is then told that the first is still at work (ADR 0007, Section 4; `src/eoa/services/dedup.py`).
+**The service's half: perform a key once.** The service takes a lock on the key and looks for it in a table of the keys it has performed. If the key is there with the same arguments, the service answers with the stored reply and does nothing else. With other arguments it refuses the call. If the key is not there, it writes the row of the ledger and the stored reply in one transaction. A *transaction* is a group of changes to a database that happen all together or not at all. A second call with the same key that arrives meanwhile waits for at most 3 s and is then told that the first is still at work (ADR 0007, Section 4; `src/eoa/services/dedup.py`).
 
 **Why both halves.** The agent's half alone can be wrong: it asks "did this happen?", gets "no", and the first call may still arrive later. The service's half closes that gap, because both calls carry the same key. The service's half alone already prevents the second effect. The agent's half adds a record on the agent's side, so that a stored result is used without a new call (ADR 0007, Sections 3 and 7).
 
@@ -184,11 +184,11 @@ This section follows one order from the text a customer types to the charge on t
   7 order, statement  <--  read orders and ledgers  <-- postgres
 ```
 
-1. **The customer types.** For example: "two bags of dark roast please". The page sends the text to `POST /api/assistant`. The service `web` checks its length and asks the model once. What comes back is checked by code, and each line that may not be what was typed gets a mark. Nothing is stored.
+1. **The customer types.** For example: "two bags of dark roast please". The page sends the text to `POST /api/assistant`. The service `web` checks its length and asks the model once. What comes back is checked by code, and each line that the code doubts gets a mark. Nothing is stored in the database.
 2. **The basket is in the page only.** The customer sees the lines with their prices, changes quantities, removes lines, or adds products by hand with a button. The marked lines carry a sentence that asks to check them.
 3. **The order.** The page sends the lines and the address for the receipt to `POST /api/orders`. This is the only way to make an order, whoever filled the basket. The server checks everything again and takes every price from its own catalogue. A price in the request is not read. The order and its lines are stored in one transaction.
 4. **The confirmation.** The page shows the order as the server stored it. The customer confirms it with `POST /api/orders/{order_id}/confirm`. Of this request only the order's number counts: the amount and the address are those of the stored order. In one transaction the server checks that the order belongs to this user, is not confirmed yet and has not expired, counts the runs at work, marks the order as confirmed, and writes the run with the state `started`.
-5. **The start.** Only after that transaction does `web` send anything. It tells both tool services whether the fix is on for this run, sends the run to the agent host, and waits at most 300 s for the answer (`src/eoa/app/starts.py`).
+5. **The start.** Only after that transaction does `web` start the run. It tells both tool services whether the fix is on, and `payments` whether to lose a reply, sends the run to the agent host, and waits at most 300 s for the answer (`src/eoa/app/starts.py`).
 6. **The payment.** A worker charges the total, then sends the receipt. If it dies, the supervisor starts the next one (Section \ref{sec:architecture}).
 7. **The result.** The customer sees the order and a card statement with one line for each charge, from `GET /api/statement`. An order that was charged twice has two lines, and the page says so.
 
@@ -214,7 +214,7 @@ The web application is itself a place where a payment could be doubled. Three ru
 
 - **An order starts at most one run.** Two confirmations at the same moment wait for one lock in the database. The second one finds the order confirmed and is refused. The table of runs also accepts an order only once.
 - **A run is sent at most once.** When the answer to the sending is lost, `web` does not send again, because the run may have started. It marks the run as `interrupted`, which means "the end is not known".
-- **A run ends on evidence, never on a timer.** Its end is recorded only when the agent host reported it, when the agent host's own record of events shows it, or when the run was certainly never sent. Otherwise it stays open (`src/eoa/app/runs.py`).
+- **A run ends on evidence, never on a timer.** Its end is recorded only when the agent host reported it, when the agent host's own record of events shows it, or when the run certainly never began. Otherwise it stays open (`src/eoa/app/runs.py`).
 
 The last rule has a price, which Section \ref{sec:limits} names: a run whose end can never be shown stays open for as long as the application runs.
 
@@ -301,7 +301,7 @@ This is one run over a small set of texts, and it proves no rate for other texts
 
 # Data Model {#sec:data}
 
-All data is in one Postgres database. It has fourteen tables that hold something of a user or of a run: six of the web application, and eight that the services and the agent write.
+The accounts, the orders and the records of the payments are in one Postgres database. The agent host's own record of events is a file in its container. The database has fourteen tables that hold something of a user or of a run: six of the web application, and eight that the services and the agent write.
 
 ## The tables of the application
 
@@ -374,7 +374,7 @@ The application has many users, so it has registration and a login with a user n
 
 The guide asks for consent before any personal information is collected. The first information a user gives is the user name, at registration, so the consent stands there (ADR 0012, Section 4).
 
-- **It comes first.** The page shows the text above the form, with a box that is not ticked in advance. The registration carries the version of the text that was agreed to. The server checks it before anything else: without the right version it neither looks up the name nor stores or logs anything.
+- **It comes first.** The page shows the text above the form, with a box that is not ticked in advance. The registration carries the version of the text that was agreed to. The server checks it before it looks at the name: without the right version it stores and logs nothing.
 - **It is recorded.** The version and the time are stored with the account. Both columns must have a value, so no account can exist without its consent.
 - **It is specific.** The text names each kind of information that is stored, says that the typed text is read by a model on this computer and may stay in its memory, says who can see the data and who cannot, and says when a deletion is refused. It asks users to give only an address they are allowed to use, since the address of a receipt may be another person's.
 - **It has a version.** The present text is version `2`, which was written for the shop because the shop stores more than the application before it (ADR 0013, Section 7). An account that agreed to another version can log in, read its data and delete itself, but it can store no new order and no new setting.
@@ -390,18 +390,19 @@ Personal information here means the user name, the hash of the password, the ses
 | Where | What it holds of a person | How it goes |
 |----------------------------|------------------------------------|----------------------------|
 | `app_users` | User name, hash of the password, consent | With the account |
-| `app_sessions` | A hash of the session's token | At the logout, and with the account |
+| `app_sessions` | A hash of the session's token | At the logout, with the account, or, once expired, at the next login of any user |
 | `app_proposals`, `app_order_lines` | The address of the receipt, the total, the products, in plain text | With the account. An order that expired goes when its user makes the next one |
 | `app_runs`, `app_shop_settings` | Which runs are the user's, and the user's settings | With the account |
 | The ledgers, `payments_dedup`, `email_dedup`, `effect_intents` | A hash of a call's arguments. Who guesses the address and the amount can confirm the guess | With the account |
 | `checkpoints`, `checkpoint_blobs`, `checkpoint_writes` | The address and the amount, in plain text | With the account |
 | The memory of `llm` | The typed text while it is read, and perhaps the last one after that | When the container stops, not with the account |
 | The command line of a worker | The address and the amount | When the worker ends |
+| The browser | The session's token, in a cookie | The logout and the deletion of the account end the session. The cookie then opens nothing |
 | Logs | Nothing personal: a user is named by a number and a run by a random name | Nothing to delete |
 
 : Where personal information is (ADR 0012, Section 5; ADR 0013, Section 4). \label{tab:stored}
 
-**All of it is in memory only.** The database keeps its files in a file system that lives in the computer's memory. Removing the application with `make app-down` removes every account, order and payment. The price is that accounts do not outlive the containers, which suits a demonstration and would not suit a real shop (ADR 0012, Section 7).
+**The services keep it in memory only.** The database has its files in a file system that lives in the computer's memory. Removing the application with `make app-down` removes every account, order and payment. The price is that accounts do not outlive the containers, which suits a demonstration and would not suit a real shop (ADR 0012, Section 7).
 
 ## How an account is deleted
 
@@ -428,7 +429,7 @@ The application runs on one computer for one demonstration. Some protections tha
 
 - **The administrator of the computer sees everything.** So does anyone who may use Docker on it: the database, the memory, the password of the database and the command line of a worker. Nothing is encrypted where it is stored, and the computer can move memory to its disk.
 - **The connections are not encrypted**, neither between the browser and the application nor between the services. The first stays on one computer and the second on the internal network.
-- **All services share one user of the database**, and each could read every table.
+- **All services that use the database share one user of it**, and each of them could read every table.
 - **`web` could open connections to the outside.** Its second network allows it. The program opens none.
 - **Attempts to log in are not limited.** Only the slow hash holds them back.
 - **Another program on the same computer can get the session.** A browser sends a cookie to every port of an address. A program that serves pages on another port of this computer, and that the user visits, receives the cookie and can act as the user until the session ends.
@@ -441,7 +442,7 @@ The application runs on one computer for one demonstration. Some protections tha
 ## What is not guaranteed
 
 - **A service that restarts during a run forgets that the fix is on.** It holds this in memory only. A repeated call is then performed again, although its table still has the key, and the customer can be charged twice with the fix on (ADR 0007, Section 7). The report names this limit in its section "Threats to Validity of the Experiment".
-- **Once, or not at all.** The supervisor does not try for ever. After the last attempt a run ends as failed, and its order may have been charged once or never. The fix prevents the second charge. It does not promise the first.
+- **Once, or not at all.** The supervisor does not try for ever. After the last attempt a run ends as failed. With the fix on, and outside the case above, its order may have been charged once or never; with the fix off, also more than once. The fix prevents the second charge. It does not promise the first.
 - **An account can become impossible to delete.** When the `agent-host` container stops alone, its record of the runs is lost. A run that was at work can then never be shown to have ended. Its user cannot delete the account, and the run keeps one of the four places. The one remedy is to remove the application with all its data.
 - **A call of a dead worker can arrive very late.** If a service stands still for longer than the 60 seconds of Section \ref{sec:personal}, the row it then writes outlives the deleted account. With the fix on, it could even be a second charge, because the deletion also removed the key.
 - **One web process is assumed.** The limit of four runs counts on it (ADR 0012, Section 2).
@@ -458,7 +459,7 @@ The application runs on one computer for one demonstration. Some protections tha
 
 ## The records
 
-Each decision of the project that would be hard to reverse has a record in `docs/adr/`. Table \ref{tab:decisions} gives all of them. The records also hold the alternatives that were rejected.
+The decisions that would be hard to reverse are recorded in `docs/adr/`. Table \ref{tab:decisions} gives all the records. They also hold the alternatives that were rejected.
 
 | Record | Decision | Main reason |
 |----------|------------------------------------|----------------------------------------------|
