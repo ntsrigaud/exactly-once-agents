@@ -4,7 +4,7 @@ How to keep a crash or a lost reply from making your LangGraph agent pay, send o
 
 **The steps:**
 
-1. Decide in one node, and make one paying call in a later one.
+1. Decide in one node, save that step, and make one paying call in a later one.
 2. Write `send` and, if the service can look up a key, `read_back`. Wrap them with `Effectful`, its switches set to what the service really does.
 3. Create the tables once.
 4. Let every error of the paying tool leave the node; never hand it to the model as text.
@@ -14,18 +14,19 @@ How to keep a crash or a lost reply from making your LangGraph agent pay, send o
 
 ## When an Agent Repeats a Call
 
-A tool sends a payment. The service takes the money, but the agent never saves the answer: the connection broke, or the process died. If the agent makes the call again, it pays again.
+A tool sends a payment. The service takes the money, but the connection breaks or the process dies before the agent saves the answer. If it calls again, it pays again.
 
-LangGraph does not run a failed node again by itself. The second try comes from one of three places, all of them yours:
+LangGraph does not run a failed node again by itself. The second try comes from your side:
 
 - **A retry policy** you set on the node (`retry_policy=`). On an error the policy covers, LangGraph runs the whole node again, in the same process.
-- **A restart.** The process died or the graph raised an error, and the same thread is run again. LangGraph then runs every node whose result it had not saved. With durability `exit`, a killed process has saved nothing, so every node runs again.
+- **A restart.** The process died or the graph raised an error, and the same thread is run again. LangGraph then runs every node whose result it had not saved.
+- **A pause or an old checkpoint.** A node that stopped at `interrupt()` runs again from its first line when you resume it, and a run from an older checkpoint repeats the nodes after it. We tested neither.
 - **The model.** Your code catches the tool's error and gives it to the model as text, and the model calls the tool again. **The fix does not cover this:** the new call is at a later step, so it has a new key and can pay twice (`test_an_error_told_to_the_model_pays_twice_with_both_halves_on`). Calling again inside the node also takes a new key (`test_ac2_one_tool_called_twice_gets_two_indexes_and_a_call_that_raises_uses_its_own`). Let a failed or unknown outcome leave the node as an error: the retry policy or the next start then repeats the call with its old key.
 
 ## Which Calls Need the Fix
 
-- **Those that do harm when made twice**: a payment, an email, an order, any request that creates something new.
-- **Not those that change nothing the second time**: reading, searching, setting a value to what it already is.
+- **Those that do harm when made twice**: a payment, an email, an order.
+- **Not those that change nothing the second time**: reading, searching, setting a value.
 
 ## What the Fix Does
 
@@ -34,13 +35,13 @@ It has two halves, joined by one key. The key is made from the thread's id, the 
 - **At the agent: the intent log and read-back.** Before each call, the agent writes "I am about to make this call" to a table in Postgres, and afterwards it adds the answer. When the node runs again, the agent uses that answer and calls nobody. If there is none, the call is open, and the agent asks the service: "did you do the call with this key?"
 - **At the service: the stored reply.** The service saves its reply together with the payment. When a key comes a second time, it sends the saved reply and does not pay again.
 
-In our experiment, 30 runs of 30 without the fix paid twice after a lost reply, under each setting. With either half, or both, none of the runs did; 0 of 30 does not exclude a rate of up to about 11 % ([RESULTS.md](../RESULTS.md)). Use both if you can: the agent's half alone has a gap (Limits, below).
+In our experiment, 30 runs of 30 without the fix paid twice after a lost reply, under each setting. With either half, or both, none of the runs did; 0 of 30 does not exclude a rate of up to about 11 % ([RESULTS.md](../RESULTS.md)). Use both: the agent's half alone has a gap (Limits).
 
 ## The Example
 
 The agent takes a deposit for a booking. All the code here is from [tests/integration/example_agent.py](../tests/integration/example_agent.py), which our tests run against a payment service that loses its first reply: the plain tool pays twice, the protected one pays once.
 
-The repository is not an installable package: put its `src` on your `PYTHONPATH`, and install the versions under Limits.
+The repository is not an installable package: put its `src` on your `PYTHONPATH`, and install the versions under Limits. `psycopg` needs the system's `libpq`, or its own `binary` extra.
 
 ```python
 from collections.abc import Callable, Mapping
@@ -180,14 +181,13 @@ The example retries lost connections only. After a 409, a 500 or a timeout, the 
 
 ### With a Payment Provider
 
-**We tried no real provider.** This part compares our service with what Stripe wrote on two pages, read on 2026-12-28: [Idempotent requests](https://docs.stripe.com/api/idempotent_requests) and [its page on low-level errors](https://docs.stripe.com/error-low-level).
+**We tried no real provider.** We compare our service with two pages of Stripe, read on 2026-12-28: [Idempotent requests](https://docs.stripe.com/api/idempotent_requests) and [its page on low-level errors](https://docs.stripe.com/error-low-level).
 
-- **The key fits.** Stripe takes it in the same header, `Idempotency-Key`, and in API v1 every `POST` accepts one, of at most 255 characters. Ours has 32. Stripe suggests a random key, or one derived from an object such as a shopping cart. Ours is derived, because a restarted agent must find it again.
+- **The key fits.** Stripe takes it in the same header, `Idempotency-Key`, and in API v1 every `POST` accepts one, of at most 255 characters. Ours has 32. Ours is derived, not random, because a restarted agent must find it again.
 - **No personal data.** Stripe asks you not to use an email address or a personal identifier as a key. Our key is a hash that includes the thread's id, so do not use an email address as a thread id either.
-- **A key does not last for ever.** Stripe removes a v1 key automatically once it is at least 24 hours old, and then takes the same key for a new request; for API v2 it names a window of 30 days. Our service never removes one.
-- **A 500 is saved.** In API v1, once the first request's work has begun, a retry gets its status and body, a 500 included. Stripe says to treat the result of a 500 as unknown: find out in another way whether the payment was made. Our service saves successful replies only.
-- **A 409** can mean, as with ours, that a request with the same key is still running: wait, then send the same key and parameters.
-- **Other parameters under a known key** are an error for both. Ours is a 422; the two pages give no status for Stripe's.
+- **A key does not last for ever.** Stripe removes a v1 key automatically once it is at least 24 hours old, and then takes the same key for a new request; for API v2 it names a window of 30 days.- **A 500 is saved.** In API v1, once the first request's work has begun, a retry gets its status and body, a 500 included. So each new start of the thread meets the same 500. Stripe says to treat its result as unknown; our own advice is to look up the payment in another way. Our service saves successful replies only.
+- **A 409** can mean, as with ours, that a request with the same key is still running.
+- **Other parameters under a known key** are an error for both.
 
 If your provider cannot look up a call by its key, use `Switches(intent_log=True, read_back=False, server_dedup=True)`. The agent then sends an open call again with the same key, **however old the call is.** If the provider has forgotten the key, that is a second payment (`test_an_open_call_is_sent_again_after_the_provider_forgot_its_key`). So before a restart:
 
@@ -197,10 +197,10 @@ If your provider cannot look up a call by its key, use `Switches(intent_log=True
 
 ## Limits
 
-- **Versions.** We measured with Python 3.12 and exactly these: `langgraph` 1.3.4, `langgraph-checkpoint` 4.4.1, `langgraph-checkpoint-postgres` 3.3.0, `langchain-core` 1.9.6, `httpx` 0.29.0, `psycopg` 3.3.10. The step and the path in the key are LangGraph's internal data, so check again before you use another version.
-- **One call per node.** Every run we measured makes one call each time a node runs. Two calls get two keys, which a unit test shows, but the node must always make them in the same order. We did not try subgraphs, where two calls can share a key, `Send` or async nodes.
+- **Versions.** We measured with Python 3.12 and exactly these: `langgraph` 1.3.4, `langgraph-checkpoint` 4.4.1, `langgraph-checkpoint-postgres` 3.3.0, `langchain-core` 1.9.6, `httpx` 0.29.0, `psycopg` 3.3.10. The key uses internal data of LangGraph, so check again before you use another version.
+- **One call per node.** We measured nodes that make one call. Two calls get two keys, but the node must always make them in the same order. We did not try subgraphs, where two calls can share a key, `Send` or async nodes.
 - **A changed graph.** After you rename the paying node, or add a step before it, an unfinished thread that starts again from its beginning gives the call a new key (`test_ac1_changing_any_one_field_changes_the_key`) and can pay twice. Let unfinished threads end on the old code.
 - **The agent's half alone has a gap** (we call it `client`). The agent hears "no payment" and sends again, but the first request was only slow and is carried out later: two payments. This can happen after the agent's own timeout, or when it dies just after sending. The service's half closes it ([ADR 0007](./adr/0007-fix-protocol-intent-log-and-server-dedup.md), Section 7).
 - **Some effects cannot be read back**, such as an email handed to a mail server that knows no keys. With `read_back` and `server_dedup` both off, the agent stops with `UnknownOutcome`, and a person must look.
-- **The decision must stay the same.** If the node runs again with other arguments, the agent stops with `IntentMismatch` and sends nothing. This can happen with durability `exit`, where a killed process loses the model's decision.
+- **The decision must be saved before the payment.** A killed process can lose the model's decision, always with durability `exit`, and the model then decides again. With other arguments at the same step, the agent stops with `IntentMismatch` and sends nothing. **At another step the call has a new key and can pay twice, with both halves on** (`test_a_lost_decision_made_again_at_another_step_pays_twice`). Use `durability="sync"`, which saves each step before the next one starts.
 - **One thread, one job, one process.** Use a new thread id for each job, unique across every application and environment that shares the provider's account or the intent table: equal ids can give equal keys. Never use one again after deleting its checkpoints. Run one process per thread at a time: the intent log takes no lock.
