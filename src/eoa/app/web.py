@@ -1,4 +1,4 @@
-"""The application object and its routes (ADR 0012, Section 3, The routes).
+"""The application object and its routes (ADR 0012, Section 3, The routes; ADR 0013, Section 5).
 
 `create_app` returns the FastAPI application with `eoa.app.guard.Guard` around every route and
 the handlers that make every error `{"error": "<code>"}`. Every route has the `Host` allowlist,
@@ -19,6 +19,16 @@ exception from the guard, and the caller's session from `authenticate`.
   "expires_at"}` or 200 `{"refusal", "reason"}`; 422 `invalid_text`. It starts nothing.
 - `POST /api/proposals/{proposal_id}/confirm` `{"fix", "fault"}`: 202 `{"run_id"}`; 404
   `not_found`; 409 `not_confirmable`; 422 `invalid_fix` or `invalid_fault`; 503 `busy`.
+- `GET /api/catalogue`: 200 `{"products": [product], "max_lines", "max_quantity"}`, without a
+  session. The objects of the shop's replies are ADR 0013, Table 6.
+- `POST /api/assistant` `{"text"}`: 200 `{"lines": [basket line]}` or 200 `{"refusal",
+  "reason"}`; 422 `invalid_text`. It stores nothing.
+- `POST /api/orders` `{"lines": [{"product_id", "quantity"}], "recipient"}`: 201, the order; 422
+  with a code of ADR 0013, Table 7. The prices are the catalogue's.
+- `GET /api/orders`: 200 `{"orders": [order]}`, the caller's.
+- `GET /api/orders/{order_id}`: 200, the order with its `ledger`; 404 `not_found`.
+- `POST /api/orders/{order_id}/confirm`: as a proposal's.
+- `GET /api/statement`: 200 `{"lines": [statement line], "total_cents"}`.
 - `GET /`, `GET /app.js`, `GET /app.css`: the page's three files (`static/`).
 - `GET /health`: 200 `{"status": "ok"}`; 503 `warming_up` until the model's warm-up has ended,
   well or not, while every other route is served; 503 `unavailable` when Postgres does not answer.
@@ -46,10 +56,9 @@ from fastapi import Body, Depends, FastAPI, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from langchain_core.language_models import BaseChatModel
 from starlette.exceptions import HTTPException
 
-from eoa.app import consent, proposals, sessions
+from eoa.app import consent, orders, proposals, sessions
 from eoa.app.guard import Guard
 from eoa.app.passwords import Hasher, valid_password, valid_username
 from eoa.app.runs import Events, look_up, look_up_all
@@ -58,12 +67,18 @@ from eoa.app.store import (
     NOT_CONFIRMABLE,
     NOT_ENDED,
     NOT_FOUND,
+    Charge,
     ConfirmRefusedError,
     Entry,
+    Order,
+    OrderLine,
     Run,
     Store,
 )
+from eoa.model.live import LiveChatModel
+from eoa.model.order import BasketLine, Refusal
 from eoa.services.contract import RunConfig, check_run_id
+from eoa.shop.catalogue import CATALOGUE, LINES_MAX, QUANTITY_MAX
 
 # The quiet period of the deletion (ADR 0012, Section 5): every run of the user has been ended
 # for at least this long. It is read at each deletion, so a test sets it and waits for nothing.
@@ -106,7 +121,7 @@ class Context:
     store: Store
     events: Events
     hasher: Hasher
-    model: BaseChatModel
+    model: LiveChatModel
     start: Start
     warmed: Event
 
@@ -192,6 +207,70 @@ def entry_json(entry: Entry) -> dict[str, Any]:
     }
 
 
+# --- the objects of the shop (ADR 0013, Table 6) --------------------------------------------------
+
+
+def catalogue_json() -> dict[str, Any]:
+    products = [
+        {
+            "product_id": each.product_id,
+            "name": each.name,
+            "description": each.description,
+            "price_cents": each.price_cents,
+        }
+        for each in CATALOGUE.values()
+    ]
+    return {"products": products, "max_lines": LINES_MAX, "max_quantity": QUANTITY_MAX}
+
+
+def line_json(line: OrderLine) -> dict[str, Any]:
+    return {
+        "product_id": line.product_id,
+        "name": line.name,
+        "price_cents": line.price_cents,
+        "quantity": line.quantity,
+        "line_cents": line.line_cents,
+    }
+
+
+def basket_line_json(line: BasketLine) -> dict[str, Any]:
+    """A line the assistant proposes: its product and quantity, at the catalogue's price."""
+    product = CATALOGUE[line.product_id]
+    priced = OrderLine(product.product_id, product.name, product.price_cents, line.quantity)
+    return {**line_json(priced), "marks": list(line.marks)}
+
+
+def order_json(order: Order) -> dict[str, Any]:
+    """An order names no fix and no failure: the customer's side knows none."""
+    run = order.run
+    return {
+        "order_id": order.order_id,
+        "state": order.state,
+        "created_at": _iso(order.created_at),
+        "expires_at": _iso(order.expires_at),
+        "total_cents": order.total_cents,
+        "recipient": order.recipient,
+        "lines": [line_json(line) for line in order.lines],
+        "run": None
+        if run is None
+        else {
+            "run_id": run.run_id,
+            "status": run.status,
+            "started_at": _iso(run.started_at),
+            "ended_at": None if run.ended_at is None else _iso(run.ended_at),
+        },
+    }
+
+
+def charge_json(charge: Charge) -> dict[str, Any]:
+    return {
+        "effect_id": charge.effect_id,
+        "order_id": charge.order_id,
+        "amount_cents": charge.amount_cents,
+        "charged_at": _iso(charge.charged_at),
+    }
+
+
 JsonBody = Annotated[Any, Body()]
 # For a route that is a coroutine: the session is read from the store in a thread.
 AuthenticatedCaller = Annotated[Caller, Depends(authenticate)]
@@ -203,14 +282,14 @@ def create_app(
     hosts: frozenset[str],
     hasher: Hasher | None = None,
     *,
-    model: BaseChatModel,
+    model: LiveChatModel,
     start: Start,
     warmed: Event | None = None,
 ) -> FastAPI:
     """The application on `store`, reading runs' events with `events`, for the `Host` values
-    `hosts` (`eoa.app.guard.allowed_hosts`), asking `model` for proposals and handing each
-    confirmed run to `start`. `GET /health` answers 503 until `warmed` is set; without one there
-    is no warm-up to wait for."""
+    `hosts` (`eoa.app.guard.allowed_hosts`), asking `model` for proposals and baskets and handing
+    each confirmed run to `start`. `GET /health` answers 503 until `warmed` is set; without one
+    there is no warm-up to wait for."""
     app = FastAPI(title="eoa app", docs_url=None, redoc_url=None, openapi_url=None)
     if warmed is None:
         warmed = Event()
@@ -376,8 +455,10 @@ def create_app(
             "expires_at": _iso(stored.expires_at),
         }
 
-    @app.post("/api/proposals/{proposal_id}/confirm", status_code=202)
-    def confirm(proposal_id: str, request: Request, body: JsonBody = None) -> dict[str, str]:
+    def start_run(
+        request: Request, proposal_id: str, body: object, *, order: bool
+    ) -> dict[str, str]:
+        """Confirm a proposal, an order's or a typed payment's by `order`, and start its run."""
         caller = authenticate(request)
         held = context(request)
         if not proposals.is_proposal_id(proposal_id):
@@ -394,7 +475,9 @@ def create_app(
         look_up_all(held.store, held.events, held.store.not_ended())
         run_id = proposals.new_run_id()
         try:
-            confirmed = held.store.confirm(caller.user_id, proposal_id, run_id, fix, fault)
+            confirmed = held.store.confirm(
+                caller.user_id, proposal_id, run_id, fix, fault, order=order
+            )
         except ConfirmRefusedError as refusal:
             raise ApiError(CONFIRM_STATUS[refusal.code], refusal.code) from None
         # The row is committed. This is the only call that sends a run, and it is reached once
@@ -411,6 +494,89 @@ def create_app(
         )
         log.info("confirm: user %d started run %s", caller.user_id, run_id)
         return {"run_id": run_id}
+
+    @app.post("/api/proposals/{proposal_id}/confirm", status_code=202)
+    def confirm(proposal_id: str, request: Request, body: JsonBody = None) -> dict[str, str]:
+        return start_run(request, proposal_id, body, order=False)
+
+    # --- the shop (ADR 0013, Section 5) -------------------------------------------------------
+
+    @app.get("/api/catalogue")
+    def get_catalogue() -> dict[str, Any]:
+        return catalogue_json()
+
+    @app.post("/api/assistant")
+    async def ask_assistant(
+        request: Request, caller: AuthenticatedCaller, body: JsonBody = None
+    ) -> dict[str, Any]:
+        text = _fields(body).get("text")
+        if not proposals.valid_text(text):
+            raise ApiError(422, "invalid_text")
+        outcome = await context(request).model.take_order(text)
+        if isinstance(outcome, Refusal):
+            log.info("assistant: user %d was refused, %s", caller.user_id, outcome.code)
+            return {"refusal": outcome.code, "reason": outcome.reason}
+        log.info("assistant: user %d has a basket", caller.user_id)
+        return {"lines": [basket_line_json(line) for line in outcome.lines]}
+
+    @app.post("/api/orders", status_code=201)
+    def make_order(request: Request, body: JsonBody = None) -> dict[str, Any]:
+        caller = authenticate(request)
+        held = context(request)
+        account = held.store.account_of(caller.user_id)
+        if account is None:
+            raise ApiError(401, "unauthenticated", end_session=True)
+        # First: an account of another version stores nothing that its text does not name.
+        if account.consent_version != consent.VERSION:
+            raise ApiError(422, "consent_required")
+        try:
+            lines, recipient = orders.read(_fields(body))
+        except orders.OrderRefusedError as refusal:
+            raise ApiError(422, refusal.code) from None
+        order = held.store.make_order(
+            caller.user_id, proposals.new_proposal_id(), lines, recipient, proposals.LIFETIME_S
+        )
+        if order is None:
+            raise ApiError(401, "unauthenticated", end_session=True)
+        log.info("order: user %d has an order", caller.user_id)
+        return order_json(order)
+
+    @app.get("/api/orders")
+    def list_orders(request: Request) -> dict[str, Any]:
+        caller = authenticate(request)
+        held = context(request)
+        look_up_all(held.store, held.events, held.store.not_ended(caller.user_id))
+        return {"orders": [order_json(order) for order in held.store.orders(caller.user_id)]}
+
+    @app.get("/api/orders/{order_id}")
+    def get_order(order_id: str, request: Request) -> dict[str, Any]:
+        caller = authenticate(request)
+        held = context(request)
+        # As for a run: an id no order can have is unknown before Postgres is asked, and the
+        # order is read with the session's user.
+        if not orders.is_order_id(order_id):
+            raise ApiError(404, "not_found")
+        order = held.store.order(caller.user_id, order_id)
+        if order is not None and order.run is not None and order.run.status in NOT_ENDED:
+            look_up(held.store, held.events, order.run.run_id)
+            order = held.store.order(caller.user_id, order_id)
+        if order is None:
+            raise ApiError(404, "not_found")
+        entries = [] if order.run is None else held.store.ledger(order.run.run_id)
+        return {**order_json(order), "ledger": [entry_json(entry) for entry in entries]}
+
+    @app.post("/api/orders/{order_id}/confirm", status_code=202)
+    def confirm_order(order_id: str, request: Request, body: JsonBody = None) -> dict[str, str]:
+        return start_run(request, order_id, body, order=True)
+
+    @app.get("/api/statement")
+    def get_statement(request: Request) -> dict[str, Any]:
+        caller = authenticate(request)
+        charges = context(request).store.statement(caller.user_id)
+        return {
+            "lines": [charge_json(charge) for charge in charges],
+            "total_cents": sum(charge.amount_cents for charge in charges),
+        }
 
     def add_page_file(path: str, name: str, media_type: str) -> None:
         content = (STATIC / name).read_bytes()
