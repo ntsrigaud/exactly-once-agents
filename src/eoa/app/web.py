@@ -33,6 +33,10 @@ exception from the guard, and the caller's session from `authenticate`.
 - `GET /api/operations/settings`: 200 `{"fix", "next_fault"}`, the caller's.
 - `PATCH /api/operations/settings` `{"fix"}`, `{"next_fault"}` or both: 200 as above; 422
   `consent_required`, `invalid_request`, `invalid_fix` or `invalid_fault`.
+- `GET /api/operations/orders/{order_id}/timeline`: 200 `{"order_id", "status", "fix", "fault",
+  "restarts", "steps", "notes"}`; 404 `not_found`.
+- `GET /api/operations/comparison`: 200 `{"orders", "charges", "expected_cents",
+  "charged_cents", "not_ended", "rows"}`, a row for each of the caller's confirmed orders.
 - `GET /`, `GET /app.js`, `GET /app.css`: the page's three files (`static/`).
 - `GET /health`: 200 `{"status": "ok"}`; 503 `warming_up` until the model's warm-up has ended,
   well or not, while every other route is served; 503 `unavailable` when Postgres does not answer.
@@ -62,10 +66,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
-from eoa.app import consent, operations, orders, proposals, sessions
+from eoa.app import consent, operations, orders, proposals, sessions, timeline
 from eoa.app.guard import Guard
 from eoa.app.passwords import Hasher, valid_password, valid_username
-from eoa.app.runs import Events, look_up, look_up_all
+from eoa.app.runs import Events, end_of, look_up, look_up_all, read_events, record_end
 from eoa.app.store import (
     BUSY,
     NOT_CONFIRMABLE,
@@ -288,6 +292,51 @@ def charge_json(charge: Charge) -> dict[str, Any]:
 
 def settings_json(settings: ShopSettings) -> dict[str, str]:
     return {"fix": settings.fix, "next_fault": settings.next_fault}
+
+
+def timeline_json(order_id: str, run: Run | None, told: timeline.Timeline) -> dict[str, Any]:
+    """The story of an order; it names no run id, no key, no hash and no address."""
+    return {
+        "order_id": order_id,
+        "status": None if run is None else run.status,
+        "fix": None if run is None else run.fix,
+        "fault": None if run is None else run.fault,
+        "restarts": None if run is None else run.restarts,
+        "steps": [
+            {
+                "step": step.step,
+                "source": step.source,
+                "at": None if step.at is None else _iso(step.at),
+                "text": step.text,
+            }
+            for step in told.steps
+        ],
+        "notes": [{"code": note.code, "text": note.text} for note in told.notes],
+    }
+
+
+def comparison_json(compared: operations.Comparison) -> dict[str, Any]:
+    return {
+        "orders": compared.orders,
+        "charges": compared.charges,
+        "expected_cents": compared.expected_cents,
+        "charged_cents": compared.charged_cents,
+        "not_ended": compared.not_ended,
+        "rows": [
+            {
+                "order_id": row.order_id,
+                "started_at": _iso(row.run.started_at),
+                "status": row.run.status,
+                "fix": row.run.fix,
+                "fault": row.run.fault,
+                "total_cents": row.total_cents,
+                "charges": row.charges,
+                "over_cents": row.over_cents,
+                "as_expected": row.as_expected,
+            }
+            for row in compared.rows
+        ],
+    }
 
 
 JsonBody = Annotated[Any, Body()]
@@ -604,6 +653,44 @@ def create_app(
             raise ApiError(401, "unauthenticated", end_session=True)
         log.info("settings: user %d changed them", caller.user_id)
         return settings_json(changed)
+
+    @app.get("/api/operations/orders/{order_id}/timeline")
+    def get_timeline(order_id: str, request: Request) -> dict[str, Any]:
+        caller = authenticate(request)
+        held = context(request)
+        if not orders.is_order_id(order_id):
+            raise ApiError(404, "not_found")
+        order = held.store.order(caller.user_id, order_id)
+        if order is None:
+            raise ApiError(404, "not_found")
+        run = order.run
+        if run is None:
+            return timeline_json(order_id, None, timeline.Timeline((), ()))
+        run_id = run.run_id
+        events = read_events(held.events, run_id)
+        if run.status in NOT_ENDED:
+            # One reading serves the lookup and the story. The order is read again whoever wrote
+            # the end; when it was the wait for the run's answer, these events are too old.
+            if events is not None:
+                record_end(held.store, run_id, events)
+            order = held.store.order(caller.user_id, order_id)
+            if order is None or order.run is None:
+                raise ApiError(404, "not_found")
+            run = order.run
+            stale = events is not None and end_of(events) is None
+            if stale and run.status not in NOT_ENDED:
+                events = read_events(held.events, run_id)
+        entries, known_at = held.store.ledger(run_id), held.store.charge_known_at(run_id)
+        return timeline_json(order_id, run, timeline.tell(run, entries, known_at, events))
+
+    @app.get("/api/operations/comparison")
+    def get_comparison(request: Request) -> dict[str, Any]:
+        caller = authenticate(request)
+        store = context(request).store
+        look_up_all(store, context(request).events, store.not_ended(caller.user_id))
+        # The orders first: a run that has ended by then has all the charges it will get.
+        confirmed = store.orders(caller.user_id)
+        return comparison_json(operations.compare(confirmed, store.statement(caller.user_id)))
 
     def add_page_file(path: str, name: str, media_type: str) -> None:
         content = (STATIC / name).read_bytes()
