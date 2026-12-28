@@ -745,7 +745,7 @@ def test_another_user_s_timeline_is_answered_as_an_unknown_one(api: Api) -> None
     alice, bob = api.user("alice"), api.user("bob")
     order_id, _ = confirmed(api, alice)
     asked = list(api.events.asked)
-    typed = api.proposal(alice)
+    typed = api.older_proposal(alice)
     replies = [
         api.request("GET", path_of(name), user=bob) for name in (order_id, UNKNOWN, "%00", "a")
     ]
