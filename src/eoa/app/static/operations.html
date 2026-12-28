@@ -22,7 +22,7 @@
   </header>
 
   <main>
-    <p class="intro">Your orders from the side of who runs the shop. A program, the agent, takes each payment and sends the receipt. Here you choose what goes wrong with it, and see what it then did and what the customer paid.</p>
+    <p class="intro">Your orders, as the shop's operator sees them. A program, the agent, takes each payment and sends the receipt. Here you choose what goes wrong with it, and see what it then did and what the customer paid.</p>
 
     <div id="signed-out" hidden>
       <section class="card narrow" aria-labelledby="login-title">
@@ -40,7 +40,7 @@
 
     <div id="signed-in" hidden>
       <section class="card" aria-labelledby="settings-title">
-        <h2 id="settings-title">1. Choose what the next order meets</h2>
+        <h2 id="settings-title">1. Choose what happens to the next order</h2>
         <div class="choices">
           <fieldset>
             <legend>The fix</legend>
@@ -54,6 +54,7 @@
               <label for="fix-both">Fix on</label>
               <p class="hint" id="fix-both-about">When the agent has to try a payment again, the customer is charged only once.</p>
             </div>
+            <p class="hint" id="fix-how">How the fix works: the agent writes down each payment before it makes it, and looks up what became of it before it tries again; and the payment service charges for the same payment only once.</p>
             <p class="until">This stays as chosen for every later order, until you change it.</p>
           </fieldset>
           <fieldset>
@@ -119,6 +120,7 @@
           <p id="newer-pair" role="status"></p>
           <button type="button" class="plain small" id="show-newer-pair" hidden>Show the newer pair</button>
         </div>
+        <p class="hint">The two are easiest to compare when you order the same products both times.</p>
         <p id="pair-missing" hidden></p>
         <p class="difference" id="difference" role="status"></p>
         <div class="pair" id="pair" hidden>
