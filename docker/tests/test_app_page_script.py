@@ -163,7 +163,7 @@ class PageScript(unittest.TestCase):
         for name, words in (
             ("result-earlier", ("an earlier order",)),
             ("result-unread", ("cannot be reached", "keeps trying", "Do not pay again")),
-            ("reading-ended", ("has stopped reading", "Do not pay again")),
+            ("reading-ended", ("not known yet", "has stopped reading", "Do not pay again")),
             ("deleted", ("Your account was deleted",)),
             ("order-uncharged", ("Nothing has been charged for this order yet",)),
             ("order-changed", ("basket has changed", "what is shown here")),
