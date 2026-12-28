@@ -102,7 +102,14 @@ def test_each_file_is_served_to_anyone_with_its_type_and_the_policy(api: Api, pa
 
 
 def test_no_other_file_of_the_directory_or_above_it_is_served(api: Api) -> None:
-    for path in ("/index.html", "/operations.html", "/static/app.js", "/../server.py", "/%2e%2e/server.py", "/app.py"):
+    for path in (
+        "/index.html",
+        "/operations.html",
+        "/static/app.js",
+        "/../server.py",
+        "/%2e%2e/server.py",
+        "/app.py",
+    ):
         assert api.request("GET", path).status_code == 404, path
 
 
