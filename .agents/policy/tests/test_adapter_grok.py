@@ -11,6 +11,7 @@ wire shape of the Grok user guide's Hooks chapter (Writing Hook Scripts, Input; 
 
 Run: python3 -m unittest discover -s .agents/policy/tests -v
 """
+import copy
 import io
 import json
 import os
@@ -67,6 +68,13 @@ def without_hook_root():
     """The environment of a hook command run from the policy copy: without AGENTS_HOOK_ROOT,
     which would start that checkout's adapter instead of the copy's (#1350 AC1)."""
     return {k: v for k, v in os.environ.items() if k != "AGENTS_HOOK_ROOT"}
+
+
+def adapter_handlers(entry):
+    """The handlers of a hook-file entry that run the template adapter, in either form: a
+    project may add its own handlers beside them, which `install.sh --update` keeps (#1344)."""
+    return [handler for handler in entry["hooks"]
+            if ".agents/policy/adapter_grok.py" in handler["command"]]
 # The tools the command entry's matcher names (#1177 AC1): the shell tool, by the matcher name
 # the guide's Tool Name Aliases give it (`Bash` -> `run_terminal_command`), and the four other
 # tools that run a command. No live payload of those four is recorded.
@@ -1927,10 +1935,21 @@ class GrokProjectHookFileTest(unittest.TestCase):
     def file_tool_entry(self):
         # Found by its argument, in either form: the anchored form is asserted on its own.
         entries = [entry for entry in self.config()["hooks"]["PreToolUse"]
-                   if "adapter_grok.py" in entry["hooks"][0]["command"]
-                   and entry["hooks"][0]["command"].endswith(" file-tools")]
-        self.assertEqual(len(entries), 1, self.config())
+                   if any(handler["command"].endswith(" file-tools")
+                          for handler in adapter_handlers(entry))]
+        self.assertEqual(len(entries), 1, f"one PreToolUse entry must run the adapter with "
+                                          f"file-tools: {self.config()}")
         return entries[0]
+
+    def shell_handler(self):
+        # #1344 AC1: found by its command, wherever a project's own handlers put it.
+        found = [(entry, handler) for entry in self.config()["hooks"]["PreToolUse"]
+                 for handler in entry["hooks"] if handler["command"] == COMMAND]
+        self.assertEqual(len(found), 1, f"one PreToolUse handler must run {COMMAND}: "
+                                        f"{self.config()}")
+        entry, handler = found[0]
+        self.assertIn("Bash", entry["matcher"].split("|"), entry)
+        return handler
 
     @unittest.skipUnless((REPO_ROOT / "scripts" / "install_migrations.json").exists(),
                          "the project owns its hook file: an update adds a missing entry and "
@@ -1962,21 +1981,23 @@ class GrokProjectHookFileTest(unittest.TestCase):
     def test_the_file_tool_hook_fails_closed(self):
         # Key Fields: "A handler with `"failClosed": true` blocks when its run fails. A
         # timeout, a crash, a spawn failure, or a reply it could not read ... then denies".
-        handler = self.file_tool_entry()["hooks"]
+        # A project's own handlers in the entry are not the template's (#1344).
+        handler = adapter_handlers(self.file_tool_entry())
         self.assertEqual(handler, [{"type": "command", "command": FILE_TOOLS_COMMAND,
                                     "timeout": 10, "failClosed": True}])
 
     def test_the_hook_timeout_covers_the_evaluation_budget(self):
-        # A hook past its timeout fails open: the adapter must answer well before it.
+        # A hook past its timeout fails open: the adapter must answer well before it. A
+        # project's own handlers keep the timeouts the project gave them (#1344).
         for entry in self.config()["hooks"]["PreToolUse"]:
-            with self.subTest(matcher=entry["matcher"]):
-                timeout = entry["hooks"][0]["timeout"]
-                self.assertGreaterEqual(timeout, 3 * policy.EVALUATION_BUDGET)
+            for handler in adapter_handlers(entry):
+                with self.subTest(matcher=entry["matcher"], command=handler["command"]):
+                    self.assertGreaterEqual(handler["timeout"], 3 * policy.EVALUATION_BUDGET)
 
     def test_the_hook_command_runs_from_the_workspace(self):
         # Grok runs a command hook in the workspace root, through a shell (Hooks, Key Fields),
         # here a root holding a copy of the policy without the project's file (#1350).
-        command = self.config()["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        command = self.shell_handler()["command"]
         root = policy_isolation.policy_copy().parents[1]
         result = subprocess.run(["bash", "-c", command], input=grok_payload("git merge x"),
                                 capture_output=True, text=True, cwd=root, timeout=30,
@@ -1987,9 +2008,10 @@ class GrokProjectHookFileTest(unittest.TestCase):
         # Using variables: "Both `command` and `url` support `${VAR}` and `$VAR` expansion"):
         # with AGENTS_HOOK_ROOT set it runs that checkout's adapter, and without it the adapter
         # of the directory the hook runs in, the workspace root. Kept in this test, so the
-        # number of runtime-gated tests test_shipped_files.py counts stays the same.
+        # number of runtime-gated tests test_shipped_files.py counts stays the same. The
+        # commands are the template adapter's, beside a project's own handlers (#1344).
         commands = [handler["command"] for entry in self.config()["hooks"]["PreToolUse"]
-                    for handler in entry["hooks"]]
+                    for handler in adapter_handlers(entry)]
         self.assertEqual(commands, [COMMAND, FILE_TOOLS_COMMAND])
         with tempfile.TemporaryDirectory() as tmp:
             for root in ("hook-root", "workspace"):
@@ -2021,6 +2043,69 @@ class GrokProjectHookFileTest(unittest.TestCase):
                 with self.subTest(hook_root=hook_root), \
                         mock.patch.dict(os.environ, {"AGENTS_HOOK_ROOT": hook_root}):
                     self.test_the_hook_command_runs_from_the_workspace()
+
+
+# A project's own handler, as NeoTDF's Bash entry runs a pre-check before the template adapter
+# (ntsrigaud/NeoTDF#381): its timeout is the project's, below the adapter's budget.
+PROJECT_HANDLER = {"type": "command", "command": "python3 .grok/hooks/adapter_grok_project.py",
+                   "timeout": 5, "failClosed": True}
+
+
+class GrokProjectHandlerHookFileTest(GrokProjectHookFileTest):
+    """#1344 AC1: the hook-file tests on a project file holding a project handler before each
+    template handler. They check that the template's handlers are there, not that they are the
+    only ones, so `install.sh --update` keeps the project's handlers and its tests pass."""
+
+    def config(self):
+        config = super().config()
+        for entry in config["hooks"]["PreToolUse"]:
+            entry["hooks"].insert(0, dict(PROJECT_HANDLER))
+        return config
+
+    @unittest.skip("pins the template's own file, which holds no project handler")
+    def test_the_command_hook_fails_closed_on_every_tool_that_runs_a_command(self):
+        pass
+
+
+def without_handler(command):
+    """A change to the PreToolUse entries that drops each handler running `command`."""
+    def change(entries):
+        for entry in entries:
+            entry["hooks"] = [h for h in entry["hooks"] if h["command"] != command]
+    return change
+
+
+@runtime_table.skip_unless_listed("grok")
+class GrokHookFileMissingHandlerTest(unittest.TestCase):
+    """#1344 AC2: a project file that lacks a template handler, or holds a wrong one, still
+    fails the hook-file tests, which name what is missing."""
+
+    def assert_fails(self, test_name, change, named):
+        case = GrokProjectHandlerHookFileTest(test_name)
+        config = case.config()
+        change(config["hooks"]["PreToolUse"])
+        case.config = lambda: copy.deepcopy(config)
+        with self.assertRaises(AssertionError) as caught:
+            getattr(case, test_name)()
+        self.assertIn(named, str(caught.exception))
+
+    def test_a_file_without_the_shell_adapter_fails(self):
+        self.assert_fails("test_the_hook_command_runs_from_the_workspace",
+                          without_handler(COMMAND), COMMAND)
+
+    def test_a_file_without_the_file_tool_entry_fails(self):
+        def drop(entries):
+            entries[:] = [entry for entry in entries
+                          if FILE_TOOLS_COMMAND not in [h["command"] for h in entry["hooks"]]]
+        self.assert_fails("test_the_file_tool_hook_fails_closed", drop, "file-tools")
+
+    def test_a_file_tool_handler_that_fails_open_fails(self):
+        def fail_open(entries):
+            for entry in entries:
+                for handler in entry["hooks"]:
+                    if handler["command"] == FILE_TOOLS_COMMAND:
+                        handler["failClosed"] = False
+        self.assert_fails("test_the_file_tool_hook_fails_closed", fail_open, "failClosed")
 
 
 @runtime_table.skip_unless_listed("grok")
