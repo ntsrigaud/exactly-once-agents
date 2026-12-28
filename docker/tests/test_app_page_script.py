@@ -1,9 +1,10 @@
-"""What the shop's page and the operations page do (tickets 5.5, #169, 5.6, #170, 5c.4, #206, and
-5d.2, #208), run in Node.js.
+"""What the shop's page and the operations page do (tickets 5.5, #169, 5.6, #170, 5c.4, #206, 5d.2,
+#208, and 6c.3, #243), run in Node.js.
 
 `page_harness.js` runs `src/eoa/app/static/app.js` and the page's own script on the page's own
 elements, with a stand-in for the document and for the server, and checks one scenario at a time.
-Of the shop: how the basket is filled by hand and by the assistant, that the order shown is the
+Of the shop: how the menu is narrowed, how the basket is filled by hand, with the milk of a drink,
+by the assistant and from an earlier order, and how its last change is undone, that the order shown is the
 server's, that a double click confirms once, that a value holding markup stays text, what each
 outcome shows, and that nothing of another order or another user is left on the page. Of the
 operations page: that a choice is shown once the server has it, how orders and charges are
@@ -33,6 +34,12 @@ SCENARIOS = (
     "products_that_cannot_be_read_are_said_and_the_orders_are_still_shown",
     "a_basket_is_filled_changed_and_emptied_by_hand",
     "the_basket_keeps_within_its_limits_and_says_so",
+    "the_menu_is_narrowed_without_asking_the_server",
+    "a_drink_is_added_with_the_milk_that_was_chosen",
+    "the_same_drink_with_another_milk_is_another_line",
+    "the_last_change_of_the_basket_can_be_undone",
+    "an_earlier_order_is_put_into_the_basket_at_today_s_prices",
+    "a_wish_is_answered_with_products_and_adds_nothing",
     "the_assistant_fills_the_basket_beside_what_is_there",
     "what_does_not_fit_of_the_assistant_s_lines_is_said",
     "lines_to_check_are_marked_with_the_reason_in_words",
@@ -41,6 +48,7 @@ SCENARIOS = (
     "without_the_assistant_an_order_is_made_by_hand",
     "confirms_the_order_the_server_stored",
     "the_milk_of_a_drink_is_shown_wherever_the_order_is",
+    "the_steps_of_an_order_are_shown_as_they_are_recorded",
     "a_refused_order_says_why_and_shows_nothing_to_pay",
     "an_order_that_is_not_answered_is_said_to_have_charged_nothing",
     "an_account_of_an_earlier_consent_text_is_told_what_to_do",
