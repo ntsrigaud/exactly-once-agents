@@ -16,7 +16,6 @@ text. Standard library only, as that module.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from types import MappingProxyType
@@ -88,13 +87,14 @@ def read(given: object) -> Wish | None:
 
 def _cents(price: object) -> int | None:
     """A number of dollars in whole cents, or None when it is no price of a wish."""
-    if type(price) is float and math.isfinite(price):
-        cents = round(price * 100)
-        if abs(price * 100 - cents) > 1e-6:
-            return None
-    elif type(price) is int:
-        cents = price * 100
-    else:
+    # `type` and not `isinstance`: True is an int.
+    if type(price) is not int and type(price) is not float:
+        return None
+    # Before it is multiplied: a float can be finite while its cents are not. NaN is not in here.
+    if not 0 < price <= CENTS_MAX // 100:
+        return None
+    cents = round(price * 100)
+    if abs(price * 100 - cents) > 1e-6:
         return None
     return cents if _valid("max_cents", cents) else None
 
