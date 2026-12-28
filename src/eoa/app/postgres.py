@@ -211,8 +211,11 @@ CHANGE_SETTINGS = (
     " next_fault = COALESCE(%s::text, held.next_fault)"
     " RETURNING fix, next_fault"
 )
-# The confirmation's own: it holds the row to the end of its transaction, so a change of the
-# settings comes wholly before the order or wholly after it.
+# The confirmation's own. A row that is there is held to the end of its transaction, so a change
+# waits and is for the next order. Without a row nothing is held: the order gets the default, and
+# a first change can be committed before the transaction ends. That one is for the next order too,
+# so `USE_FAULT` runs only after `TAKE_SETTINGS` found a row. Two confirmations never meet here:
+# the second waits for the run lock, and then reads what was committed meanwhile.
 TAKE_SETTINGS = SETTINGS + " FOR UPDATE"
 USE_FAULT = "UPDATE app_shop_settings SET next_fault = 'none' WHERE user_id = %s"
 INTERRUPT_STARTED = "UPDATE app_runs SET status = 'interrupted' WHERE status = 'started'"
@@ -455,7 +458,8 @@ class PostgresStore:
             found = conn.execute(TAKE_SETTINGS, (user_id,)).fetchone()
             chosen = ShopSettings() if found is None else ShopSettings(*found)
             conn.execute(START_RUN, (run_id, user_id, proposal_id, chosen.fix, chosen.next_fault))
-            conn.execute(USE_FAULT, (user_id,))
+            if found is not None:
+                conn.execute(USE_FAULT, (user_id,))
         return Confirmed(int(held[0]), str(held[1]), chosen.fix, chosen.next_fault)
 
     def interrupt(self, run_id: str) -> bool:
