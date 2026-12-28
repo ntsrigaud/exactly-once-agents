@@ -2,7 +2,9 @@
 
 **Date**: 2026-12-22
 **Status**: Accepted
+**Amended by**: [0012](./0012-application-accounts-consent-and-live-model.md)
 **Amended**: 2026-12-26 (ticket 5.1, #165): the scripted model is the experiment's control and the model of every run; the application's live model proposes before a run, never inside one (Decision)
+**Amended**: 2026-12-28 (ticket 5d.5, #211): the live model is no LangChain model any more and is asked for an order's basket (ADR 0012, Section 12)
 
 ## Context
 
@@ -23,7 +25,7 @@ We will drive every MVP run with one model, the scripted model `eoa.model.script
 
 **The scripted model is the control, the live model is the application's** (amended 2026-12-26, ticket 5.1, #165). The decision above stands for every run, of the experiment and of the application: a run is driven by `ScriptedChatModel` alone, and no live model is called inside a run. [ADR 0012](./0012-application-accounts-consent-and-live-model.md) adds a second model beside it, not in its place.
 
-- **The live model.** `eoa.model.live.LiveChatModel` is a `BaseChatModel` too, and its `bind_tools` takes W1's `CHARGE_TOOL` and `NOTIFY_TOOL`. It asks a small language model served inside the application's stack, and its reply holds exactly one `charge` and one `notify` call, or none with the reason of the refusal (ADR 0012, Section 9). The web application calls it once for a user's typed request, before any run and outside any graph. The user then confirms the proposal or does not.
+- **The live model.** `eoa.model.live.LiveChatModel` is a `BaseChatModel` too, and its `bind_tools` takes W1's `CHARGE_TOOL` and `NOTIFY_TOOL`. It asks a small language model served inside the application's stack, and its reply holds exactly one `charge` and one `notify` call, or none with the reason of the refusal (ADR 0012, Section 9). The web application calls it once for a user's typed request, before any run and outside any graph. The user then confirms the proposal or does not. (Amended 2026-12-28, ADR 0012, Section 12: `LiveChatModel` is no `BaseChatModel` and has no `bind_tools` any more; it is asked for the basket of a typed order, which the customer checks before they make and confirm the order.)
 - **What the scripted model does in an application run.** The confirmed amount and recipient are the run's input (ADR 0005, amended 2026-12-26), and the worker builds W1's script from them, `w1.script(amount_cents, recipient)`. In the experiment the scripted model is the control: it holds the model's decision fixed, so that a difference between runs comes from the runtime and the fault. In the application it replays a decision that was already taken by the live model, checked by code and confirmed by the user.
 - **Why the live model does not replace it in the graph.** The first bullet above says that a live model replaces the scripted one without a change to the graph. That stays true of the graph, and ADR 0012 does not do it. A resumed or re-submitted run executes `plan` again; a live model asked again could decide another amount; and the idempotency key does not hold the arguments, so the call would be refused under the fix and be a second, different charge without it.
 - **What still holds.** The interface, the script keyed by node and step, the determinism for a seed and the refusal to improvise are unchanged. This ADR's title describes the MVP, v0.1.0 and v0.2.0. The trade-off below, that model-side variance is hidden, stands: no run measures a model that decides inside a run.
