@@ -242,12 +242,12 @@ The web application (ADR 0012, #169) is `eoa-app` in its role `app`, `python -m 
 - **The password of its Postgres** is made at the first start from `/dev/urandom` and written to `.eoa-app/eoa-app-<IT_ID>.env`, which its owner alone can read. The directory holds a `.gitignore` of `*`, so git never sees it. It is never printed. A second `make app-up` keeps it.
 - **When it does not start**, `make app-up` leaves the stack for its logs and prints the command that reads them. The likely causes: too little memory, or a machine so busy, its disk above all, that a service is not healthy within its start period of 600 s and the three checks after it. Stop what keeps the machine busy, run `make app-down`, then `make app-up`.
 - **When every confirmation is answered "busy"**, 4 runs are not shown ended. A run whose agent host was stopped alone stays so for the life of the stack (ADR 0012, Section 8): `make app-down`, then `make app-up`, is the one remedy.
-- **No CI job starts this stack (ADR 0011), and no agent does on its own**: the maintainer decides who runs it. The recorded run at `10111e1` was made by an agent session on the maintainer's machine, with the maintainer's approval. What the tests check without the stack: `docker/tests/test_app_compose.py` reads the Compose file, `docker/tests/test_app_make.py` runs both targets against a stand-in `docker`, and `docker/tests/test_app_page_script.py` runs the scripts of both pages on a stand-in for the browser, where `node` is installed. `tests/unit/app/` tests the routes on a store in memory. `tests/integration/test_app.py`, `test_app_accounts.py`, `test_app_orders.py` and `test_app_operations.py` run the application as a process beside the real services, Postgres and agent host, with a stub of the model's HTTP interface, under both launchers of the integration tier.
+- **No CI job starts this stack (ADR 0011), and no agent does on its own**: the maintainer decides who runs it. What the tests check without the stack: `docker/tests/test_app_compose.py` reads the Compose file, `docker/tests/test_app_make.py` runs both targets against a stand-in `docker`, and `docker/tests/test_app_page_script.py` runs the scripts of both pages on a stand-in for the browser, where `node` is installed. `tests/unit/app/` tests the routes on a store in memory. `tests/integration/test_app.py`, `test_app_accounts.py`, `test_app_orders.py` and `test_app_operations.py` run the application as a process beside the real services, Postgres and agent host, with a stub of the model's HTTP interface, under both launchers of the integration tier.
 - **Its memory**: the integration tier measures the process at rest and under 4 logins at once, and prints both as a warning of the test run. On the GB10 (arm64, eoa CI run 51953658582) it was 92 MiB at rest and 219 MiB at its peak. The Compose limit is 512 MiB.
 
 ### The Recorded Run
 
-[docs/app/recorded-run.md](./app/recorded-run.md) is for one order of the shop, made four times with the real model: the crash just after the payment and the lost reply, each with the fix off and with it on. Until the maintainer's run of the shop is committed, the page holds the run of the version before the shop, at `10111e1`, and says so at its top.
+[docs/app/recorded-run.md](./app/recorded-run.md) holds one order of the shop, made four times with the real model: the crash just after the payment and the lost reply, each with the fix off and with it on. It was recorded on 2026-12-28 at `44287e6` on the Mac (arm64), and the charges were the expected 2, 1, 2 and 1.
 
 `experiments/model/record_run.py` makes the recording on the maintainer's machine. It needs Docker, git and `python3`, a checkout of the commit to record (a detached one is enough) with no change to a file git follows, and port 8000 of the loopback address free.
 
@@ -311,7 +311,17 @@ done
 - In the log of the model service, the `prompt eval time` lines give the tokens the model read for each request: the whole prompt for the warm-up, and few for the two orders after it when the shared part of the prompt was reused. The second order is a different one to show that.
 - `vmstat` prints the load without a request: `id` is the idle share of the CPU. Its first line is the average since the machine started, so read the other two.
 
-**The two results below are of the version before the shop**, whose prompt was another one and whose script sent two payment requests. No first order of the shop has been timed on a laptop yet.
+**The shop on a laptop**, on 2026-12-28 at `44287e6` on the i5-6300U: three runs of the script in one start of the application, which took 100.7 s with the images' layers in the build cache. All six orders were read correctly, each within the bound of 180 s.
+
+| Run | First order | Second order |
+|---|---|---|
+| 1, right after the start | 94.5 s | 73.4 s |
+| 2 | 81.3 s | 45.0 s |
+| 3, with `vmstat` beside it | 25.2 s | 8.4 s |
+
+The shared part of the prompt was reused, and the time of run 1 went into writing the answers, at 0.33 and 0.62 tokens per second. In run 3 memory was not the cause; during its slow order 7 to 9 tasks wanted the 4 hardware threads, and during the quick one 4. Likely, not proven: the model service uses all 4 threads, so another busy program slows its answers far more than its own share. Which program it was is not known, and runs 1 and 2 were not measured this way.
+
+**The two results that follow are of the version before the shop**, whose prompt was another one and whose script sent two payment requests.
 
 **Five starts**, on 2026-12-27 at `a02c5df` on the i5-6300U: both requests were read correctly in five starts out of five. The first took 9.1, 9.2, 11.6, 39.4 and 116.6 s. The table is in ADR 0012, Section 11.
 
@@ -339,20 +349,23 @@ Then look at these:
 
 ### Where the Application Has Run
 
-The runs of the whole application that the README rests on; none is in CI. Both laptops have 2 cores with 4 threads and run Ubuntu 26.04.1. The records of the runs, the times and the sizes are in the comments of #190 and of the pull requests #195, #196, #197, #199, #225 and #234.
+The runs of the whole application that the README rests on; none is in CI. Both laptops have 2 cores with 4 threads and run Ubuntu 26.04.1. The records of the runs, the times and the sizes are in the comments of #190 and of the pull requests #195, #196, #197, #199, #225, #234 and #235.
 
-**The shop** has run on the Mac only:
+**The shop** has taken payments on the Mac only. On x86_64 it has started and its assistant has read orders:
 
 | Machine | Commit | What happened |
 |---|---|---|
 | Mac, arm64, Docker Desktop | `fb560e1` | A typed order was read in 4.4 s. Three payments took 1.8, 2.5 and 2.4 s: one without a failure, one with the crash and the fix off, charged twice, and one with the crash and the fix on, charged once |
 | Mac, arm64, Docker Desktop | `f863fa8` | The four orders of the check above: 2, 1, 2 and 1 charges. The orders cost $77.00, and $130.00 was charged |
+| Mac, arm64, Docker Desktop | `44287e6` | The recorded run: 2, 1, 2 and 1 charges |
+| Mac, arm64, Docker Desktop | `44287e6` | The README's steps 4 to 6, as written: 3 orders and 4 charges. The orders cost $65.00, and $77.00 was charged. The typed order was read in 4.4 s, and the two payments with the crash took 1.8 s (fix off) and 1.7 s (fix on) |
+| i5-6300U, x86_64, 7.1 GiB | `44287e6` | The application started, and six orders of six were read correctly, in 8.4 to 94.5 s (The First Request After a Start, above). No payment was made there |
 
 **The version before the shop**, in which a user typed one payment:
 
 | Machine | Commit | What happened |
 |---|---|---|
-| Mac, arm64, Docker Desktop | `10111e1` | The recorded run: two charges with the fix off, one with it on |
+| Mac, arm64, Docker Desktop | `10111e1` | The recorded run of that version, which the shop's has replaced: two charges with the fix off, one with it on |
 | i5-6300U, x86_64, 7.1 GiB | `5669c1c` | The first request after the start timed out at 60 s, the limit then. Sent again, it was read correctly and charged once. The crash demonstration charged as expected. In an earlier start, with CI jobs seen running, 6 tries of 6 timed out |
 | i7-7500U, x86_64, 7.2 GiB, a hard disk | `5669c1c` | The first request timed out at 60 s. Sent again, it was read correctly and charged once. The crash demonstration charged as expected |
 | i5-6300U | `a02c5df` | Five starts, 44 to 57 s each with the images built; the first request was read correctly on the first try in all five, in 9.1 to 116.6 s |
