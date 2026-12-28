@@ -16,8 +16,6 @@ const LOOKS = 90; // how often in a row the page is read again without finding a
 
 Object.assign(MESSAGES, {
   consent_required: "The text about what is stored has changed since you created this account, so no choice can be stored for it. You can delete the account in the shop, at the end of its page, and register again, where you read and agree to the new text.",
-  choice_unanswered: "Your choice was not answered. What is marked as chosen was read again since: that is what counts.",
-  choice_unknown: "Your choice was not answered, and what is chosen cannot be read just now.",
 });
 
 // What a failure does to an order, in the middle of a sentence.
@@ -29,10 +27,15 @@ const FAILURES = {
 
 // The names of the choices, as they stand beside them on the page.
 const CHOICES = {
-  none: "Fix off",
-  both: "Fix on",
-  T4: "The agent crashes just after the payment",
-  T3: "The payment's reply is lost",
+  fix: {
+    none: "Fix off",
+    both: "Fix on",
+  },
+  next_fault: {
+    none: "No failure",
+    T4: "The agent crashes just after the payment",
+    T3: "The payment's reply is lost",
+  },
 };
 
 // The steps that are not as in an order that goes well: the look and the word of each mark.
@@ -46,21 +49,23 @@ const STEP_MARKS = {
 };
 
 const NOTHING = { opened: "", pair: null };
+const BY_ITSELF = { opened: null, pair: null };
 
 const ops = {
   settings: null, // as the server answered last; null while they are not known
-  wanted: {}, // the choices that were not sent yet
-  saving: null, // the one loop that sends them
+  wanted: new Map(), // the choices that were not sent yet: the value of each setting, by its name
+  saving: null, // the one loop that sends them; without it, no choice waits
   changes: 0, // counts the changes sent and answered: an older reading is not shown
   follower: null, // the one loop that reads the page again
-  left: 0, // how often it still does
   whole: false, // whether it is to read the steps of ended orders again too
   last: "", // what the last reading found
   compared: null, // the comparison, as it was read last
   lines: new Map(), // the products of each order, by its id
   told: new Map(), // the timelines that were read, by the order's id
-  newest: "", // the id of the order that was confirmed last
   shown: NOTHING, // the ids of the order that is open and of the two that stand side by side
+  // For each of those that the user chose by hand, what the page would have shown by itself then
+  // (`offered`); null where the page itself chose, which goes on with what is newer.
+  byHand: BY_ITSELF,
   items: new Map(), // the elements of each order of the list, by its id
   made: new Map(), // what each part of the page was last made from, by the id of its element
 };
@@ -98,56 +103,66 @@ function showSettings() {
   $("saving").hidden = !ops.saving;
 }
 
-// Send what was chosen, and what is chosen meanwhile after it: the last choice is the one that
-// stays. Only the field that was chosen is sent, so a failure that an order has used up since does
-// not come back with a change of the fix.
-async function choose(change) {
-  Object.assign(ops.wanted, change);
+// Send what was chosen, and what is chosen meanwhile after it, one choice at a time and each alone:
+// a failure that an order has used up since does not come back with a change of the fix. Of two
+// choices for the same setting that wait, the last one counts. The first one that fails ends it:
+// those that wait are given up, and the page names them. So no choice waits once this has ended.
+async function choose({ name, value }) {
+  ops.wanted.delete(name);
+  ops.wanted.set(name, value);
   if (ops.saving) {
     showSettings();
     return;
   }
   const mine = {};
   ops.saving = mine;
-  showSettings();
   say("");
   try {
-    while (Object.keys(ops.wanted).length) {
-      const body = ops.wanted;
-      ops.wanted = {};
-      ops.changes += 1;
-      const settings = await api("PATCH", SETTINGS, body);
-      ops.changes += 1;
-      ops.settings = settings;
-      showSettings();
+    while (ops.wanted.size) {
+      await sendNext();
     }
   } catch (error) {
-    if (ops.saving !== mine) {
-      return; // the session has ended here, and what is on the page is another user's
+    if (ops.saving === mine) { // otherwise the page is another user's, or nobody's, since
+      throw error;
     }
-    ops.wanted = {};
-    ops.changes += 1;
-    await (passes(error) ? readSettings() : explain(error));
   } finally {
     if (ops.saving === mine) {
       ops.saving = null;
       showSettings();
-      ops.left = LOOKS; // the next order is paid soon
-      if (!ops.follower) {
-        follow();
-      }
+      follow(); // the next order is paid soon
     }
   }
 }
 
-// The answer to a choice was lost, not always the choice: only the server knows.
-async function readSettings() {
-  ops.settings = null;
+async function sendNext() {
+  const mine = ops.saving;
+  const [[name, value]] = ops.wanted;
+  ops.wanted.delete(name);
+  showSettings();
+  ops.changes += 1;
   try {
-    [ops.settings] = await readOwn(SETTINGS);
-    say(MESSAGES.choice_unanswered);
+    ops.settings = await api("PATCH", SETTINGS, { [name]: value });
+    ops.changes += 1;
+    return;
   } catch (error) {
-    await explain(passes(error) ? new Refused(error.status, "choice_unknown") : error);
+    if (ops.saving !== mine) {
+      throw error;
+    }
+    ops.changes += 1;
+    ops.follower = null; // what it may have to say would take the place of what is said here
+    if (passes(error)) {
+      // The answer was lost, not always the choice. Only the server knows: `follow` reads it.
+      ops.settings = null;
+      showSettings();
+      say(`“${CHOICES[name][value]}” was not answered, so it may be stored or not. What is marked as chosen is read from the application again.`);
+    } else {
+      await explain(error);
+    }
+  }
+  if (ops.saving === mine && ops.wanted.size) {
+    const unsent = [...ops.wanted].map(([each, wish]) => `“${CHOICES[each][wish]}”`);
+    ops.wanted.clear();
+    say(`${$("message").textContent} ${unsent.join(" and ")} ${unsent.length === 1 ? "was" : "were"} not sent.`);
   }
 }
 
@@ -190,7 +205,7 @@ function chargedWords({ as_expected: expected, charges, over_cents: over }) {
 }
 
 function howOf({ fix, fault }) {
-  return `Fix ${onOff(fix)}. ${fault === "none" ? "No failure" : `Failure: ${FAILURES[fault]}`}.`;
+  return `Fix ${onOff(fix)}. ${fault === "none" ? "No failure" : `Failure chosen: ${FAILURES[fault]}`}.`;
 }
 
 function linesOf(row) {
@@ -203,7 +218,7 @@ function orderItem(row) {
   show.type = "button";
   show.addEventListener("click", () => {
     say("");
-    ops.shown = { ...ops.shown, opened: row.order_id };
+    chooseShown("opened", row.order_id);
     showOrders();
     goTo($("story-title"));
     return follow();
@@ -309,11 +324,17 @@ function stepItem(step, at, start, marked) {
     make("span", "step-time", timeOf(step, start)));
 }
 
+// When the card was charged first, or, as long as no charge is known, when the order was confirmed.
+function whenOf(row, told) {
+  const paid = told && told.steps.find(({ step }) => step === "charged");
+  return paid ? `paid at ${clock(paid.at)}` : `confirmed at ${clock(row.started_at)}`;
+}
+
 // Everything of one order: what was bought and what it met, what the customer sees, why, and the
 // steps, of which the one at `first` is marked.
 function storyOf(row, told, first) {
   const about = make("div", "story-about",
-    make("p", "", make("strong", "", linesOf(row)), make("span", "", `. ${money(row.total_cents)}, paid at ${clock(row.started_at)}.`)),
+    make("p", "", make("strong", "", linesOf(row)), make("span", "", `. ${money(row.total_cents)}, ${whenOf(row, told)}.`)),
     make("p", "hint", howOf(row)));
   if (!told) {
     return [about, make("p", "hint", "The steps of this order are being read.")];
@@ -400,7 +421,7 @@ function latestPair(rows) {
 }
 
 function howToMake(fix, fault) {
-  return `choose “${CHOICES[fix]}” and “${CHOICES[fault]}” above, then pay an order in the shop.`;
+  return `choose “${CHOICES.fix[fix]}” and “${CHOICES.next_fault[fault]}” above, then pay an order in the shop.`;
 }
 
 function missingWords(rows) {
@@ -410,24 +431,32 @@ function missingWords(rows) {
   }
   const { fix, fault } = there;
   const other = fix === "none" ? "both" : "none";
-  return `You have an order with the fix ${onOff(fix)} and this failure: ${FAILURES[fault]}. One with the fix ${onOff(other)} and the same failure is missing: ${howToMake(other, fault)}`;
+  return `You have an order with the fix ${onOff(fix)} and this failure chosen: ${FAILURES[fault]}. One with the fix ${onOff(other)} and the same failure is missing: ${howToMake(other, fault)}`;
+}
+
+// Whether a part of an ended order's record is missing. Every note says so but the one on a failure
+// that was not seen. The steps that are missing may be the whole of a difference, or hide one.
+function isPartial({ status, notes }) {
+  return isOver(status) && notes.some(({ code }) => code !== "failure_not_seen");
 }
 
 function differenceWords(off, on, at) {
   const words = [];
   if (off.fault !== on.fault) {
-    words.push("These two orders had different failures, so not only the fix makes them differ.");
+    words.push("For these two orders different failures were chosen, so not only the fix can make them differ.");
   }
-  if (at === null) {
+  const partial = [[off, "the order with the fix off"], [on, "the order with the fix on"]]
+    .filter(([told]) => isPartial(told));
+  if (partial.length) {
+    const whose = partial.length === 2 ? "both orders" : partial[0][1];
+    words.push(`The record of ${whose} is incomplete, so the steps of the two cannot be compared. What could be read of each stands below.`);
+  } else if (at === null) {
     words.push("The first difference is marked once both orders have ended.");
   } else if (at === -1) {
     words.push("The two orders went through the same steps.");
   } else {
     const step = (told) => (told.steps[at] ? `“${told.steps[at].text}”` : "it had ended before.");
     words.push(`The two orders differ first at step ${at + 1}. With the fix off: ${step(off)} With the fix on: ${step(on)}`);
-    if ([...off.notes, ...on.notes].some(({ code }) => code === "events_unavailable" || code === "events_incomplete")) {
-      words.push("A record of one of them is missing, so they may differ only in what could be read.");
-    }
   }
   return words.join(" ");
 }
@@ -455,7 +484,7 @@ function showPair() {
   showChoice("pair-off", "none", pair.off);
   showChoice("pair-on", "both", pair.on);
   const [off, on] = [ops.told.get(pair.off), ops.told.get(pair.on)];
-  const at = off && on ? firstDifference(off, on) : null;
+  const at = off && on && !isPartial(off) && !isPartial(on) ? firstDifference(off, on) : null;
   showStory("story-off", rowOf(pair.off), at);
   showStory("story-on", rowOf(pair.on), at);
   write("difference", off && on ? differenceWords(off, on, at) : "");
@@ -463,8 +492,50 @@ function showPair() {
 
 for (const [id, side] of [["pair-off", "off"], ["pair-on", "on"]]) {
   $(id).addEventListener("change", () => {
-    ops.shown = { ...ops.shown, pair: { ...ops.shown.pair, [side]: $(id).value } };
-    showPair();
+    chooseShown("pair", { ...ops.shown.pair, [side]: $(id).value });
+    showOrders();
+    return follow();
+  });
+}
+
+// --- what is newer than what the user chose --------------------------------------------------------------
+
+// What the page shows when the user has not chosen: the order that was confirmed last, and the
+// latest pair.
+function offered(rows) {
+  return { opened: rows.length ? rows.at(-1).order_id : "", pair: latestPair(rows) };
+}
+
+function isSame(one, other) {
+  return JSON.stringify(one) === JSON.stringify(other);
+}
+
+// The user chose what `part` shows, so it stays when an order is paid. What was newer before and
+// was not looked at is still newer than this choice.
+function chooseShown(part, chosen) {
+  const now = offered(ops.compared.rows)[part];
+  const before = isSame(chosen, now) ? null : ops.byHand[part];
+  ops.shown = { ...ops.shown, [part]: chosen };
+  ops.byHand = { ...ops.byHand, [part]: before ?? now };
+}
+
+function showNewer() {
+  const now = offered(ops.compared.rows);
+  const isNewer = (part) => ops.byHand[part] !== null
+    && !isSame(now[part], ops.byHand[part]) && !isSame(now[part], ops.shown[part]);
+  const [order, pair] = [isNewer("opened"), isNewer("pair")];
+  write("newer-order", order ? `There is a newer order, confirmed at ${clock(rowOf(now.opened).started_at)}. The one you chose stays open.` : "");
+  write("newer-pair", pair ? "With a newer order there is a newer pair to compare. The two you chose stay." : "");
+  $("show-newer").hidden = !order;
+  $("show-newer-pair").hidden = !pair;
+}
+
+for (const [id, part, title] of [["show-newer", "opened", "story-title"], ["show-newer-pair", "pair", "pair-title"]]) {
+  $(id).addEventListener("click", () => {
+    ops.shown = { ...ops.shown, [part]: offered(ops.compared.rows)[part] };
+    ops.byHand = { ...ops.byHand, [part]: null };
+    showOrders();
+    goTo($(title));
     return follow();
   });
 }
@@ -475,6 +546,14 @@ function showOrders() {
   showCompared();
   showOpened();
   showPair();
+  showNewer();
+}
+
+// Whether the steps of an order are to be read (again): those of an order that has ended do not
+// change, unless the agent host was away when they were read.
+function isUnread(id) {
+  const told = ops.told.get(id);
+  return ops.whole || !told || !isOver(told.status) || told.notes.some(({ code }) => code === "events_unavailable");
 }
 
 // Read everything on the page and show it, unless another reading has begun since. It gives
@@ -489,19 +568,18 @@ async function look(mine) {
     ops.settings = settings;
   }
   showSettings();
-  // A newly paid order is the one to look at, whatever was opened before it.
-  const newest = compared.rows.length ? compared.rows.at(-1).order_id : "";
-  const shown = newest === ops.newest ? ops.shown : { opened: newest, pair: latestPair(compared.rows) };
-  const { opened, pair } = shown;
+  // A newly paid order is the one to look at, unless the user chose another one by hand.
+  const now = offered(compared.rows);
+  const opened = ops.byHand.opened === null ? now.opened : ops.shown.opened;
+  const pair = ops.byHand.pair === null ? now.pair : ops.shown.pair;
   const ids = [...new Set([opened, ...(pair ? [pair.off, pair.on] : [])])].filter(Boolean);
-  // The steps of an order that has ended do not change: they are read once.
-  const unread = ids.filter((id) => ops.whole || !ops.told.has(id) || !isOver(ops.told.get(id).status));
+  const unread = ids.filter(isUnread);
   const told = unread.length ? await readOwn(...unread.map((id) => `/api/operations/orders/${id}/timeline`)) : [];
   if (ops.follower !== mine) {
     return false;
   }
   told.forEach((each) => ops.told.set(each.order_id, each));
-  Object.assign(ops, { compared, newest, shown, whole: false });
+  Object.assign(ops, { compared, shown: { opened, pair }, whole: false });
   ops.lines = new Map(orders.map((order) => [order.order_id, order.lines]));
   showOrders();
   write("reading", compared.not_ended
@@ -517,27 +595,36 @@ function going() {
   return ops.compared !== null && ops.compared.not_ended > 0;
 }
 
+// Say that the page is not read any more, with the reason when there is one to give here.
+function saysStopped(reason) {
+  write("reading", `This page has stopped reading${reason}. What it shows may be out of date.`);
+}
+
 // Read the page again and again, since an order is paid on another page and runs by itself. It
-// ends after LOOKS readings without anything new, and the page says so.
+// ends after LOOKS readings without anything new, or on a refusal, and the page says so.
 async function follow() {
   const mine = {};
   ops.follower = mine;
-  ops.left = LOOKS;
-  while (ops.left > 0) {
-    ops.left -= 1;
+  let left = LOOKS;
+  let failed = false; // whether the last reading was not answered
+  while (left > 0) {
+    left -= 1;
     try {
       if (await look(mine)) {
-        ops.left = LOOKS;
+        left = LOOKS;
       }
+      failed = false;
     } catch (error) {
       if (ops.follower !== mine) {
         return;
       }
       if (!passes(error)) {
         ops.follower = null;
+        saysStopped("");
         await explain(error);
         return;
       }
+      failed = true;
       write("reading", "The application cannot be reached just now. This page keeps trying, and what it shows may be out of date.");
     }
     if (ops.follower !== mine) {
@@ -550,7 +637,9 @@ async function follow() {
     }
   }
   ops.follower = null;
-  write("reading", `This page has stopped reading: nothing has changed for a while${going() ? ", and an order has still not ended" : ""}. What it shows may be out of date.`);
+  saysStopped(failed
+    ? ": the application could not be reached"
+    : `: nothing has changed for a while${going() ? ", and an order has still not ended" : ""}`);
 }
 
 function readAgain() {
@@ -560,11 +649,11 @@ function readAgain() {
 
 // --- what each control does, and what `app.js` calls --------------------------------------------------
 
-for (const id of ["fix-both", "fix-none"]) {
-  $(id).addEventListener("change", () => choose({ fix: $(id).value }));
-}
-for (const id of ["fault-none", "fault-crash", "fault-reply"]) {
-  $(id).addEventListener("change", () => choose({ next_fault: $(id).value }));
+// What the server has stays marked while another choice is on its way. Somebody who then goes back
+// to it clicks on what is marked: a browser reports that as a click, also from the keyboard, but
+// not as a change.
+for (const id of ["fix-both", "fix-none", "fault-none", "fault-crash", "fault-reply"]) {
+  $(id).addEventListener("click", () => choose($(id)));
 }
 $("read-again").addEventListener("click", readAgain);
 
@@ -574,28 +663,27 @@ document.addEventListener("visibilitychange", () => (document.hidden || !state.c
 function forgetOperations() {
   Object.assign(ops, {
     settings: null,
-    wanted: {},
     saving: null,
     follower: null,
     whole: false,
     last: "",
     compared: null,
-    newest: "",
     shown: NOTHING,
+    byHand: BY_ITSELF,
   });
-  for (const held of [ops.lines, ops.told, ops.items, ops.made]) {
+  for (const held of [ops.wanted, ops.lines,ops.told, ops.items, ops.made]) {
     held.clear();
   }
   showSettings();
   for (const id of ["orders", "story", "story-off", "story-on", "pair-off", "pair-on"]) {
     $(id).replaceChildren();
   }
-  for (const id of ["orders-none", "compared", "story-none", "pair", "pair-missing"]) {
+  for (const id of ["orders-none", "compared", "story-none", "pair", "pair-missing", "show-newer", "show-newer-pair"]) {
     $(id).hidden = true;
   }
   for (const id of [
     "next-order", "reading", "compared-text", "sum-orders", "sum-charges", "sum-expected", "sum-charged",
-    "story-status", "pair-missing", "difference",
+    "story-status", "pair-missing", "difference", "newer-order", "newer-pair",
   ]) {
     $(id).textContent = "";
   }
