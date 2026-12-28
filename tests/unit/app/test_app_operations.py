@@ -192,6 +192,19 @@ def test_the_older_confirmation_takes_the_settings_too_and_uses_the_choice_up(ap
     assert given == [("none", "T3"), ("none", "none")]
 
 
+def test_a_first_choice_is_for_the_order_after_the_one_confirmed_without_any(api: Api) -> None:
+    alice = api.user("alice")
+    first, second = api.ordered(alice), api.ordered(alice)
+    assert api.confirm_order(alice, first).status_code == 202
+    # A confirmation writes no settings for a user who has none, here as on Postgres.
+    assert api.store.shop_settings == {}
+    api.choose(alice, next_fault="T4")
+    assert settings(api, alice) == {"fix": "both", "next_fault": "T4"}
+    assert api.confirm_order(alice, second).status_code == 202
+    assert [config.fault for config in api.started] == ["none", "T4"]
+    assert settings(api, alice) == DEFAULT
+
+
 def test_a_confirmation_that_is_refused_keeps_the_choice(api: Api) -> None:
     alice, bob = api.user("alice"), api.user("bob")
     late, paid = api.ordered(alice), api.ordered(alice)
