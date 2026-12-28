@@ -192,7 +192,7 @@ class TheReadme(unittest.TestCase):
         """The texts the messages come from, with the values of a start without arguments."""
         pull = (ROOT / "docker/pull.sh").read_text(encoding="utf-8")
         fetch = (ROOT / "docker/llm/fetch.py").read_text(encoding="utf-8")
-        page = (ROOT / "src/eoa/model/validate.py").read_text(encoding="utf-8")
+        page = (ROOT / "src/eoa/model/order.py").read_text(encoding="utf-8")
         port = self.value(r"^EOA_APP_PORT \?= (\d+)$", self.make)
         return "\n".join(
             (

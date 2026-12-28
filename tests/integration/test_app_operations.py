@@ -114,7 +114,7 @@ def comparison(app: App, user: User) -> dict[str, Any]:
 def never_sent(app: App, user: User, order_id: str) -> str:
     """Confirm the order in the store alone: a run that no agent host ever saw."""
     run_id = f"app-{secrets.token_hex(16)}"
-    PostgresStore(app.dsn).confirm(user_id_of(app.dsn, user), order_id, run_id, order=True)
+    PostgresStore(app.dsn).confirm(user_id_of(app.dsn, user), order_id, run_id)
     return run_id
 
 

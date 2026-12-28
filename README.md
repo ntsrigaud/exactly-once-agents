@@ -63,10 +63,10 @@ app: open http://127.0.0.1:8000 in a browser
 app: stop and remove it with: make app-down IT_ID=local
 ```
 
-How long it takes, measured with the version before the shop:
+How long it takes, as measured on the machines named at the end:
 
-- **The first start**: 65 min 42 s on the i7-7500U laptop, which was busy with CI jobs. The longest part is the download of the model. It shows no progress, so a step that seems to stand still is most likely this one.
-- **A start once everything is built**: 44 to 57 seconds on the i5-6300U laptop, and 209 seconds on the i7-7500U laptop, from a hard disk. A part of it goes to one short request that each start sends to the model, so that your own first request is answered sooner.
+- **The first start**: 65 min 42 s on the i7-7500U laptop, which was busy with CI jobs, with the version before the shop. The longest part is the download of the model. It shows no progress, so a step that seems to stand still is most likely this one.
+- **A start once everything is built**: 100.7 seconds on the i5-6300U laptop and 46.8 seconds on the Mac. The version before the shop took 44 to 57 seconds on the i5-6300U laptop, and 209 seconds on the i7-7500U laptop, from a hard disk. A part of it goes to one short request that each start sends to the model, so that your own first request is answered sooner.
 
 ### 4. Order With the Assistant
 

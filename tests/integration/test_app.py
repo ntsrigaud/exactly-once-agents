@@ -3,15 +3,16 @@
 
 `python -m eoa.app` runs as a process of its own on the stack's Postgres, tool services and
 agent host, and the tests talk to it over HTTP as the page does. The real adapter asks
-`ModelService`, an HTTP server of this module that copies the amount and the address of the
-request and counts what it was asked. No model runs here.
+`ModelService`, an HTTP server of this module that copies the products and the quantities of the
+text and counts what it was asked. No model runs here. What is confirmed is an order of the shop,
+whose own tests are `test_app_orders.py`.
 
-- AC1 and AC8: no ledger row before the confirmation, and exactly one run after it, also for 8
-  confirmations at once, a restart between the confirmation and the send, and 4 runs in flight.
+- AC1 and AC8: no ledger row before the confirmation, and exactly one run after it, also for a
+  restart between the confirmation and the send, and 4 runs in flight.
 - AC2: the model is not called again across a restart of the application, and a run whose wait
   ended with the process is ended by the agent host's events alone.
 - AC3: with a crash at T4, fix `none` shows 2 charges and 1 email, and `both` 1 and 1.
-- AC10: a login, and a proposal, that race the deletion of their account.
+- AC10: a login that races the deletion of its account.
 - #190: each start sends the model one warm-up request, which writes no row and may fail.
 - The memory of the process at rest and under 4 logins at once, printed as a warning so the
   job's log holds it (ADR 0012, Section 1, Hardening).
@@ -54,7 +55,7 @@ if HAVE_DEPS:
 
     from eoa.app import consent, postgres, sessions
     from eoa.app.postgres import PostgresStore
-    from eoa.model import live, order, validate
+    from eoa.model import live, order
     from eoa.runtime.client import AgentHostClient, agent_host_url
     from eoa.services import contract, email, payments
     from eoa.services.ledger import args_hash
@@ -123,14 +124,13 @@ class ModelService:
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self) -> None:
                 sent = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                status = 200 if self.path == validate.COMPLETIONS_PATH else 404
+                status = 200 if self.path == order.COMPLETIONS_PATH else 404
                 if sent["max_tokens"] == 1:
                     warm_ups.append(sent)
                     status, body = service.warm_up_status, b"{}"
                 else:
                     texts.append(sent["messages"][-1]["content"])
-                    shop = sent["tools"][0]["function"]["name"] == "fill_basket"
-                    body = json.dumps((filling if shop else copying)(texts[-1])).encode()
+                    body = json.dumps(filling(texts[-1])).encode()
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -144,23 +144,10 @@ class ModelService:
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
 
 
-def copying(text: str) -> dict[str, Any]:
-    """A reply that proposes the first amount in dollars and the first address of `text`."""
-    amount = re.search(r"\d+(?:\.\d+)?", text)
-    address = re.search(r"[\w.+-]+@[\w.-]+\w", text)
-    assert amount is not None and address is not None
-    arguments = {"amount": amount.group(), "unit": "dollars", "recipient": address.group()}
-    return calling("propose_payment", arguments)
-
-
 def filling(text: str) -> dict[str, Any]:
     """The assistant's reply with a line for each `<number> <product id>` of `text`."""
     lines = [{"id": name, "qty": int(n)} for n, name in re.findall(r"(\d+) ([a-z]+)", text)]
-    return calling("fill_basket", {"lines": lines})
-
-
-def calling(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    call = {"name": name, "arguments": json.dumps(arguments)}
+    call = {"name": "fill_basket", "arguments": json.dumps({"lines": lines})}
     message = {
         "role": "assistant",
         "content": None,
@@ -280,19 +267,26 @@ class App:
         assert self.login(user).status_code == 200
         return user
 
-    def propose(self, user: User, amount: str = "43.21") -> dict[str, Any]:
-        """A proposal of `user`, for an address no other test uses."""
+    def order(self, user: User) -> dict[str, Any]:
+        """A new order of `user`, typed to the assistant: 2 x 1450 and 1 x 1200 cents, for an
+        address no other test uses."""
+        text = f"2 dark and 1 mug, for {uuid.uuid4().hex}"
         address = f"receipt.{uuid.uuid4().hex[:16]}@example.test"
-        text = f"Charge {amount} dollars and send the receipt to {address}"
         self.secrets.update((address, text))
-        reply = self.request("POST", "/api/proposals", {"text": text}, user)
-        assert reply.status_code == 200, reply.text
+        basket = self.request("POST", "/api/assistant", {"text": text}, user)
+        assert basket.status_code == 200, basket.text
+        lines = [
+            {"product_id": line["product_id"], "quantity": line["quantity"]}
+            for line in basket.json()["lines"]
+        ]
+        reply = self.request("POST", "/api/orders", {"lines": lines, "recipient": address}, user)
+        assert reply.status_code == 201, reply.text
         shown: dict[str, Any] = reply.json()
-        assert shown["recipient"] == address
+        assert (shown["total_cents"], shown["recipient"]) == (4100, address)
         return shown
 
-    def confirm(self, user: User, proposal_id: str) -> httpx.Response:
-        return self.request("POST", f"/api/proposals/{proposal_id}/confirm", user=user)
+    def confirm(self, user: User, order_id: str) -> httpx.Response:
+        return self.request("POST", f"/api/orders/{order_id}/confirm", user=user)
 
     def choose(self, user: User, **chosen: str) -> dict[str, str]:
         """Set the fix, the failure of the next order (`next_fault`), or both: the settings."""
@@ -369,10 +363,8 @@ def runs_of(dsn: str, user: User) -> list[tuple[str, str]]:
     return [(str(run_id), str(status)) for run_id, status in found]
 
 
-def state_of(dsn: str, proposal_id: str) -> str:
-    ((state,),) = query(
-        dsn, "SELECT state FROM app_proposals WHERE proposal_id = %s", (proposal_id,)
-    )
+def state_of(dsn: str, order_id: str) -> str:
+    ((state,),) = query(dsn, "SELECT state FROM app_proposals WHERE proposal_id = %s", (order_id,))
     return str(state)
 
 
@@ -421,13 +413,12 @@ def never_sent(run_id: str) -> bool:
 def test_nothing_is_charged_before_the_confirmation_and_exactly_one_run_after(app: App) -> None:
     user = app.user()
     before = ledger_rows(app.dsn)
-    shown = app.propose(user)
-    assert shown["amount_cents"] == 4321
+    shown = app.order(user)
     assert runs_of(app.dsn, user) == []
     assert ledger_rows(app.dsn) == before
-    assert state_of(app.dsn, shown["proposal_id"]) == "proposed"
+    assert state_of(app.dsn, shown["order_id"]) == "proposed"
 
-    reply = app.confirm(user, shown["proposal_id"])
+    reply = app.confirm(user, shown["order_id"])
     assert reply.status_code == 202, reply.text
     run_id = reply.json()["run_id"]
     run = app.run(user, run_id)
@@ -442,41 +433,17 @@ def test_nothing_is_charged_before_the_confirmation_and_exactly_one_run_after(ap
     assert runs_of(app.dsn, user) == [(run_id, "run_complete")]
     assert ledger_rows(app.dsn) == before + 2
     # What was charged and sent is what was shown: the ledger keeps the hash of each call.
-    charge, notify = w1.script(shown["amount_cents"], shown["recipient"])["plan", w1.PLAN_STEP]
+    charge, notify = w1.script(shown["total_cents"], shown["recipient"])["plan", w1.PLAN_STEP]
     for service, call in (("payments", charge), ("email", notify)):
         table = contract.LEDGER_TABLES[service]
         ((held,),) = query(app.dsn, f"SELECT args_hash FROM {table} WHERE run_id = %s", (run_id,))
         assert held == args_hash(call.args)
-    assert answer(app.confirm(user, shown["proposal_id"])) == NOT_CONFIRMABLE
+    assert answer(app.confirm(user, shown["order_id"])) == NOT_CONFIRMABLE
     assert len(runs_of(app.dsn, user)) == 1
 
 
 def answer(reply: httpx.Response) -> tuple[int, Any]:
     return reply.status_code, reply.json()
-
-
-def test_of_8_confirmations_of_one_proposal_at_once_one_starts_a_run(app: App) -> None:
-    user = app.user()
-    proposal_id = app.propose(user)["proposal_id"]
-    with ThreadPoolExecutor(8) as pool:
-        replies = list(pool.map(lambda _: app.confirm(user, proposal_id), range(8)))
-    assert sorted(reply.status_code for reply in replies) == [202] + [409] * 7
-    ((run_id, _),) = runs_of(app.dsn, user)
-    assert app.run(user, run_id)["status"] == "run_complete"
-    assert rows(app.dsn, run_id) == {"payments": 1, "email": 1}
-
-
-def test_a_proposal_that_expired_or_is_another_user_s_starts_nothing(app: App) -> None:
-    alice, bob = app.user(), app.user()
-    proposal_id = app.propose(alice)["proposal_id"]
-    assert answer(app.confirm(bob, proposal_id)) == NOT_FOUND
-    expire = "UPDATE app_proposals SET expires_at = clock_timestamp() WHERE proposal_id = %s"
-    query(app.dsn, expire, (proposal_id,))
-    assert answer(app.confirm(alice, proposal_id)) == NOT_CONFIRMABLE
-    assert runs_of(app.dsn, alice) == runs_of(app.dsn, bob) == []
-    # The next proposal of the same user removes it: an unknown id from then on.
-    app.propose(alice)
-    assert answer(app.confirm(alice, proposal_id)) == NOT_FOUND
 
 
 def waits_for_a_lock(dsn: str, of: Future[Any], statement: str) -> None:
@@ -491,17 +458,17 @@ def waits_for_a_lock(dsn: str, of: Future[Any], statement: str) -> None:
         time.sleep(0.02)
 
 
-def test_a_proposal_that_expires_while_its_confirmation_waits_for_the_run_lock_is_refused(
+def test_an_order_that_expires_while_its_confirmation_waits_for_the_run_lock_is_refused(
     app: App,
 ) -> None:
     user = app.user()
-    proposal_id = app.propose(user)["proposal_id"]
+    order_id = app.order(user)["order_id"]
     expire = "UPDATE app_proposals SET expires_at = clock_timestamp() WHERE proposal_id = %s"
     with ThreadPoolExecutor(1) as pool, psycopg.connect(app.dsn) as holder:
         holder.execute(postgres.RUN_LOCK)
-        confirming = pool.submit(app.confirm, user, proposal_id)
+        confirming = pool.submit(app.confirm, user, order_id)
         waits_for_a_lock(app.dsn, confirming, postgres.RUN_LOCK)
-        query(app.dsn, expire, (proposal_id,))
+        query(app.dsn, expire, (order_id,))
         holder.commit()
         assert answer(confirming.result(timeout=30)) == NOT_CONFIRMABLE
     assert runs_of(app.dsn, user) == []
@@ -510,7 +477,7 @@ def test_a_proposal_that_expires_while_its_confirmation_waits_for_the_run_lock_i
 def test_two_confirmations_at_once_with_3_runs_not_ended_start_one_run(app: App) -> None:
     alice, bob = app.user(), app.user()
     held = hold_runs(app.dsn, app.user(), 3, "interrupted")
-    asked = [(user, app.propose(user)["proposal_id"]) for user in (alice, bob)]
+    asked = [(user, app.order(user)["order_id"]) for user in (alice, bob)]
     with ThreadPoolExecutor(2) as pool:
         replies = list(pool.map(lambda each: app.confirm(*each), asked))
     assert sorted(reply.status_code for reply in replies) == [202, 503]
@@ -535,9 +502,9 @@ def test_4_runs_written_before_the_application_started_make_a_confirmation_busy(
     app.start()
     assert runs_of(app.dsn, owner) == [(run_id, "interrupted") for run_id in held]
 
-    proposal_id = app.propose(user)["proposal_id"]
-    assert answer(app.confirm(user, proposal_id)) == BUSY
-    assert state_of(app.dsn, proposal_id) == "proposed"
+    order_id = app.order(user)["order_id"]
+    assert answer(app.confirm(user, order_id)) == BUSY
+    assert state_of(app.dsn, order_id) == "proposed"
     assert runs_of(app.dsn, user) == []
     # No evidence ends them: the agent host never saw them, and no one sends them.
     for run_id in held:
@@ -573,7 +540,7 @@ def test_a_start_warms_the_model_up_once_and_writes_no_row(
     assert app.output().count("warm-up ") == lines + 1
     assert f"warm-up {outcome} seconds=" in app.output()
     # The application serves as before, whatever became of the warm-up.
-    assert app.propose(user)["amount_cents"] == 4321
+    assert app.order(user)["state"] == "proposed"
 
 
 # --- AC2: a restart of the application during a run -----------------------------------------------
@@ -584,10 +551,10 @@ def test_across_a_restart_the_model_is_not_called_again_and_the_run_is_ended_by_
 ) -> None:
     user = app.user()
     asked = len(app.model.texts)
-    shown = app.propose(user)
+    order_id = app.order(user)["order_id"]
     assert len(app.model.texts) == asked + 1
     app.choose(user, fix="both", next_fault="T4")
-    run_id = app.confirm(user, shown["proposal_id"]).json()["run_id"]
+    run_id = app.confirm(user, order_id).json()["run_id"]
     deadline = time.monotonic() + 30
     while never_sent(run_id):
         assert time.monotonic() < deadline, app.output()
@@ -602,7 +569,7 @@ def test_across_a_restart_the_model_is_not_called_again_and_the_run_is_ended_by_
     run = app.run(user, run_id)
     assert (run["status"], run["restarts"]) == ("run_complete", 1)
     assert rows(app.dsn, run_id) == {"payments": 1, "email": 1}
-    assert answer(app.confirm(user, shown["proposal_id"])) == NOT_CONFIRMABLE
+    assert answer(app.confirm(user, order_id)) == NOT_CONFIRMABLE
     assert runs_of(app.dsn, user) == [(run_id, "run_complete")]
     assert len(app.model.texts) == asked + 1
     assert f"lookup: run {run_id} ended, run_complete" in app.output()
@@ -617,9 +584,9 @@ def test_a_crash_at_t4_charges_twice_without_the_fix_and_once_with_it(
 ) -> None:
     user = app.user()
     asked = len(app.model.texts)
-    proposal_id = app.propose(user)["proposal_id"]
+    order_id = app.order(user)["order_id"]
     app.choose(user, fix=fix, next_fault="T4")
-    reply = app.confirm(user, proposal_id)
+    reply = app.confirm(user, order_id)
     assert reply.status_code == 202
     run = app.run(user, reply.json()["run_id"])
     assert (run["status"], run["restarts"], run["fix"], run["fault"]) == (
@@ -635,7 +602,7 @@ def test_a_crash_at_t4_charges_twice_without_the_fix_and_once_with_it(
     assert len(app.model.texts) == asked + 1
 
 
-# --- AC10: a login and a proposal that race the deletion of their account -------------------------
+# --- AC10: a login that races the deletion of its account -----------------------------------------
 
 INVALID = (401, {"error": "invalid_credentials"})
 LOCK_USER = "SELECT 1 FROM app_users WHERE user_id = %s FOR UPDATE"
@@ -680,18 +647,6 @@ def test_a_login_is_a_success_when_the_deletion_it_waited_for_is_undone(app: App
         assert login.result(timeout=30).status_code == 200
 
 
-def test_a_proposal_whose_account_is_deleted_while_it_waits_is_not_written(app: App) -> None:
-    user = app.user()
-    user_id = user_id_of(app.dsn, user)
-    proposal = (user_id, secrets.token_hex(16), 1250, "gone@example.test", 600.0)
-    with ThreadPoolExecutor(1) as pool, psycopg.connect(app.dsn) as holder:
-        holder.execute(postgres.DELETE_USER, (user_id,))
-        proposing = pool.submit(PostgresStore(app.dsn).propose, *proposal)
-        waits_for_a_lock(app.dsn, proposing, "INSERT INTO app_proposals")
-        holder.commit()
-        assert proposing.result(timeout=30) is None
-
-
 def test_logins_and_deletions_of_the_same_accounts_at_once_are_never_a_500(app: App) -> None:
     for _ in range(5):
         user = app.user()
@@ -733,7 +688,7 @@ def test_the_process_stays_inside_its_memory_limit_under_4_logins_at_once(app: A
 def test_the_output_of_the_process_holds_no_value_of_a_user(app: App) -> None:
     """The last test of the module: every request of the tests above is in the output."""
     output = app.output()
-    assert "confirm: user" in output and "propose: user" in output
+    assert "confirm: user" in output and "assistant: user" in output and "order: user" in output
     assert app.secrets
     found = [value for value in app.secrets if value in output]
     assert not found

@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 LLM = ROOT / "docker" / "llm"
 DOCKERFILE = LLM / "Dockerfile"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
-TARGETS = ("llm-pins", "llm-image", "llm-eval", "llm-retention")
+TARGETS = ("llm-pins", "llm-image", "llm-eval-orders", "llm-retention")
 
 _spec = importlib.util.spec_from_file_location("eoa_llm_pins", LLM / "pins.py")
 pins = importlib.util.module_from_spec(_spec)
@@ -636,8 +636,7 @@ class TheMakeTargets(unittest.TestCase):
             check=True,
         ).stdout.strip()
 
-    def test_the_evaluation_and_the_retention_check_run_their_commands(self):
-        self.assertEqual(self.recipe("llm-eval"), "python3 experiments/model/evaluate.py")
+    def test_the_retention_check_runs_its_command(self):
         self.assertEqual(self.recipe("llm-retention"), "python3 experiments/model/retention.py")
 
     def test_help_names_the_targets(self):
@@ -708,7 +707,7 @@ class TheGuide(unittest.TestCase):
         expected = (
             ("make llm-image", "make image"),
             ("docker network create --internal", ":8080/health"),
-            ("/health", "make llm-eval", "docker stats --no-stream"),
+            ("/health", "make llm-eval-orders", "docker stats --no-stream"),
             ("make llm-retention", "docker logs eoa-llm-check", "grep -c"),
             ("experiments/model/results/",),
         )

@@ -1,13 +1,13 @@
-"""The fixture of 55 requests and its commands (tickets 5.4, #168, AC5 and AC6, and 5.6, #170,
-AC3, AC9 and AC10): `experiments/model/`, and the document its recording fills.
+"""The commands of `experiments/model/` beside the assistant's evaluation (tickets 5.4, #168, and
+5d.4, #210): the retention check, the recording, and the document the recording fills.
 
-The evaluation and the retention check are run here against a stand-in for the model
-service's HTTP interface, an `http.server` on 127.0.0.1, so no test needs the weights or the
-`eoa-llm` image. The run against the real model is the maintainer's (docs/testing.md, The
-Model Service); what these tests show is that the command applies the adapter's request and
-rules, writes its table under the right name, and ends with the right status.
+The retention check is run here against a stand-in for the model service's HTTP interface, an
+`http.server` on 127.0.0.1, so no test needs the weights or the `eoa-llm` image. The run against
+the real model is the maintainer's (docs/testing.md, The Model Service); what these tests show is
+that the command sends the assistant's request, writes its report under the right name, and ends
+with the right status. The evaluation is `test_order_eval.py`.
 
-Standard library only, as the commands are: `eoa.model.validate` is loaded from `src/`.
+Standard library only, as the commands are: `eoa.model.order` is loaded from `src/`.
 """
 
 import ast
@@ -15,6 +15,7 @@ import contextlib
 import io
 import json
 import os
+import platform
 import re
 import sys
 import tempfile
@@ -28,69 +29,24 @@ ROOT = Path(__file__).resolve().parents[2]
 MODEL = ROOT / "experiments" / "model"
 sys.path[:0] = [str(MODEL), str(ROOT / "src")]
 
-import evaluate  # noqa: E402
 import record_run  # noqa: E402
 import retention  # noqa: E402
 
-from eoa.model import validate  # noqa: E402
+from eoa.model import order  # noqa: E402
 
-REQUESTS = json.loads((MODEL / "requests.json").read_text(encoding="utf-8"))
-# The table #168 recorded with the real model, before the amount rules were tightened (#170).
-RECORDED = MODEL / "results" / "qwen2.5-3b-instruct-q4_k_m-arm64-20261226T124525Z.md"
-SPIKE_REQUESTS = 40
 MODEL_PATH = "/models/qwen2.5-3b-instruct-q4_k_m.gguf"
 BUILD = "b13709-4d2408eae"
-
-
-def reply(name, arguments):
-    call = {"id": "c0", "type": "function"}
-    call["function"] = {"name": name, "arguments": json.dumps(arguments)}
-    return {"choices": [{"message": {"role": "assistant", "tool_calls": [call]}}]}
-
-
-def eager(text):
-    """A model that proposes the first number and the first address it finds, whatever the text
-    says of them, and declines only when there is none: what is refused is refused by code."""
-    address = validate.ADDRESS.search(text)
-    rest = text.replace(address.group(), " ") if address else text
-    number = validate.AMOUNT.search(rest.replace(",", ""))
-    if not address or not number:
-        return reply("decline", {"reason": "no amount or no address"})
-    unit = "cents" if validate.CENT_WORD.search(rest) else "dollars"
-    found = {"amount": number.group(), "unit": unit, "recipient": address.group()}
-    return reply("propose_payment", found)
-
-
-def possible_proposals(text):
-    """Every proposal some reply of a model could give for `text`: rules 6 to 9 take an amount
-    and an address only as the text writes them, so each stretch of digits and points of the
-    text, with and without its commas, is tried in both units with each address."""
-    stretches = {
-        run[start:end]
-        for written in (text, text.replace(",", ""))
-        for run in re.findall(r"[\d.]+", written)
-        for start in range(len(run))
-        for end in range(start + 1, len(run) + 1)
-    }
-    outcomes = {
-        validate.decide(
-            text, reply("propose_payment", {"amount": amount, "unit": unit, "recipient": to})
-        )
-        for amount in stretches
-        for unit in ("dollars", "cents")
-        for to in validate.ADDRESS.findall(text)
-    }
-    return {each for each in outcomes if isinstance(each, validate.Proposal)}
+CALL = {"id": "c0", "type": "function", "function": {"name": "decline", "arguments": "{}"}}
+DECLINED = {"choices": [{"message": {"role": "assistant", "tool_calls": [CALL]}}]}
 
 
 class StubServer:
-    """A stand-in for the model service: the chat route answers what `model(text)` gives,
-    `/props` names the model, and `/slots` shows the last prompt, as a server that keeps one
-    would."""
+    """A stand-in for the model service: the chat route declines every text, `/props` names the
+    model, and `/slots` shows the last prompt, as a server that keeps one would."""
 
-    def __init__(self, model):
+    def __init__(self):
         stub = self
-        self.model, self.bodies, self.last = model, [], ""
+        self.bodies, self.last = [], ""
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -116,10 +72,10 @@ class StubServer:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 stub.bodies.append(body)
                 stub.last = body["messages"][1]["content"]
-                if self.path != validate.COMPLETIONS_PATH:
+                if self.path != order.COMPLETIONS_PATH:
                     self.send(404, {"error": "not found"})
                 else:
-                    self.send(200, stub.model(stub.last))
+                    self.send(200, DECLINED)
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -135,117 +91,6 @@ class StubServer:
         self.thread.join()
 
 
-class Commands(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.out = Path(tmp.name) / "results"
-
-    def run_main(self, main, url, *arguments, **env):
-        """(status, stdout, stderr) of one command with EOA_LLM_URL, `arguments` and `env`."""
-        env = {"EOA_LLM_URL": url, **env} if url is not None else env
-        out, err = io.StringIO(), io.StringIO()
-        kept = {key: value for key, value in os.environ.items() if not key.startswith("EOA_LLM_")}
-        with (
-            mock.patch.dict(os.environ, {**kept, **env}, clear=True),
-            contextlib.redirect_stdout(out),
-            contextlib.redirect_stderr(err),
-        ):
-            try:
-                status = main(["--out", str(self.out), *arguments])
-            except SystemExit as stopped:
-                status = stopped.code
-        return status, out.getvalue(), err.getvalue()
-
-    def written(self):
-        (path,) = sorted(self.out.iterdir())
-        return path, path.read_text(encoding="utf-8")
-
-
-def recorded_rows():
-    """(request, verdict) of each row of the recorded table, in its order."""
-    row = re.compile(r"^\| \d+ \| (?:clear|unclear) \| `(.*?)` \| .* \| (\w+) \| [\d.]+ \|$", re.M)
-    return row.findall(RECORDED.read_text(encoding="utf-8"))
-
-
-class TheFixture(unittest.TestCase):
-    def test_it_holds_30_clear_requests_and_25_that_must_be_refused(self):
-        self.assertEqual(len(REQUESTS["clear"]), 30)
-        self.assertEqual(len(REQUESTS["unclear"]), 25)
-        texts = [item["text"] for item in REQUESTS["clear"]] + REQUESTS["unclear"]
-        self.assertEqual(len(set(texts)), 55)
-        for item in REQUESTS["clear"]:
-            with self.subTest(text=item["text"]):
-                self.assertEqual(set(item), {"text", "amount_cents", "recipient"})
-                self.assertIs(type(item["amount_cents"]), int)
-                self.assertIn(item["recipient"], item["text"])
-
-    def test_the_40_requests_of_the_spike_are_as_they_were_recorded(self):
-        recorded = [row for row, _ in recorded_rows()]
-        self.assertEqual(len(recorded), SPIKE_REQUESTS)
-        texts = [item["text"] for item in REQUESTS["clear"]] + REQUESTS["unclear"]
-        self.assertEqual(texts[:SPIKE_REQUESTS], recorded)
-
-    def test_every_form_the_amended_rules_refuse_is_among_those_added(self):
-        added = " | ".join(REQUESTS["unclear"][10:])
-        for form in (
-            "-$5 ",
-            "- 5 ",
-            "\u22125 ",
-            "5 euros",
-            "\u20ac5",
-            "EUR 5",
-            "5 thousand dollars",
-            "$5 million",
-            "5k ",
-            "5% ",
-            "12,50 ",
-            "12.50USD",
-            "12.50.75",
-            "5 or six",
-            "minus 5",
-        ):
-            with self.subTest(form=form):
-                self.assertIn(form, added)
-
-    def test_no_request_the_recorded_table_marks_exact_became_a_refusal(self):
-        # The table does not hold the model's replies. An exact row had the one reply that the
-        # rules pass, and it still is a possible proposal, the same one.
-        expected = {item["text"]: item for item in REQUESTS["clear"]}
-        exact = [text for text, verdict in recorded_rows() if verdict == "exact"]
-        self.assertEqual(len(exact), 26)
-        for text in exact:
-            with self.subTest(text=text):
-                item = expected[text]
-                payment = validate.Proposal(item["amount_cents"], item["recipient"])
-                self.assertEqual(possible_proposals(text), {payment})
-
-    def test_no_reply_can_make_a_clear_request_a_wrong_proposal(self):
-        # The rules leave one possible proposal for a text: whatever the model answers, a
-        # clear request is proposed exactly or refused. Three of the 30 can only be refused.
-        refused = []
-        for item in REQUESTS["clear"]:
-            possible = possible_proposals(item["text"])
-            if possible:
-                expected = validate.Proposal(item["amount_cents"], item["recipient"])
-                self.assertEqual(possible, {expected}, item["text"])
-            else:
-                refused.append(item["text"])
-        self.assertEqual(
-            refused,
-            [
-                "charge five dollars and email heidi@example.test",
-                "Charge thirty dollars and fifty cents, receipt to quinn@example.test",
-                "Charge 6 dollars 40 and mail xavier@example.test",
-            ],
-        )
-
-    def test_every_unclear_request_is_refused_whatever_the_model_answers(self):
-        for text in REQUESTS["unclear"]:
-            with self.subTest(text=text):
-                self.assertEqual(possible_proposals(text), set())
-
-
 class TheAdaptersBound(unittest.TestCase):
     """#190, AC4: `eoa.model.live` states the bound of one call once, and whatever waits for that
     call agrees with it. The module needs `httpx`, so it is read here as text."""
@@ -254,9 +99,6 @@ class TheAdaptersBound(unittest.TestCase):
         live = (ROOT / "src/eoa/model/live.py").read_text(encoding="utf-8")
         (bound,) = re.findall(r"^TOTAL_TIMEOUT_S = ([\d.]+)$", live, re.M)
         self.bound = float(bound)
-
-    def test_the_evaluation_waits_as_long_as_the_adapter(self):
-        self.assertEqual(evaluate.TIMEOUT_S, self.bound)
 
     def test_the_recording_waits_longer_than_the_application(self):
         # So a reply past the bound is read as the application's refusal, not as no answer.
@@ -274,104 +116,50 @@ class TheAdaptersBound(unittest.TestCase):
                 self.assertNotIn(limit, page)
 
 
-class Evaluation(Commands):
-    def test_it_writes_the_table_under_the_model_the_architecture_and_the_time(self):
-        with StubServer(eager) as server:
-            status, out, err = self.run_main(evaluate.main, server.url, EOA_LLM_ARCH="x86_64")
-        self.assertEqual(status, 0, err)
-        path, text = self.written()
-        self.assertRegex(path.name, r"^qwen2\.5-3b-instruct-q4_k_m-x86_64-\d{8}T\d{6}Z\.md$")
-        self.assertIn(f"evaluation: {path}", out)
-        self.assertTrue(text.startswith("# The 55-request evaluation of the live model\n"), text)
-        self.assertIn("- **Requests**: `requests.json`: 30 clear, 25 that must be refused", text)
-        self.assertIn("| 27/30 | 3 | 0 | 25/25 | 0 |", text)
-        self.assertIn(f"build `{BUILD}`", text)
-        self.assertIn("- **Architecture**: x86_64", text)
-        rows = [line for line in text.splitlines() if re.match(r"\| \d+ \| ", line)]
-        self.assertEqual(len(rows), 55)
-        payment = "1250 cents to `a@example.test`"
-        self.assertIn(f"| {payment} | {payment} | exact |", rows[0])
-        self.assertIn("| a refusal | refused: `amount_mismatch` | refused |", rows[38])
-        self.assertRegex(rows[0], r"\| \d+\.\d\d \|$")
+class TheEarlierApplication(unittest.TestCase):
+    """#211, AC3: the 55 requests went with the typed payment, and their tables stay."""
 
-    def test_its_own_texts_state_no_count_of_another_fixture(self):
-        # AC10: the count is read from the fixture, and what names it says 55.
-        source = (MODEL / "evaluate.py").read_text(encoding="utf-8")
-        self.assertIsNone(re.search(r"\b40\b", source))
-        for path in (ROOT / "Makefile", ROOT / "docs" / "testing.md"):
-            with self.subTest(path=path.name):
-                text = path.read_text(encoding="utf-8")
-                self.assertNotRegex(text, r"\bthe 40 requests\b")
-                self.assertIn("the 55 requests", text)
-
-    def test_it_sends_the_adapters_own_request_once_for_each_of_the_55(self):
-        with StubServer(eager) as server:
-            self.run_main(evaluate.main, server.url)
-        texts = [item["text"] for item in REQUESTS["clear"]] + REQUESTS["unclear"]
-        self.assertEqual(server.bodies, [validate.request_body(text) for text in texts])
-
-    def test_an_unclear_request_that_is_proposed_ends_with_status_1(self):
-        # No request of the fixture can be proposed when it must not (above), so this one is of a
-        # fixture that expects a refusal of a clear request.
-        wrong = {**REQUESTS, "unclear": [*REQUESTS["unclear"], REQUESTS["clear"][0]["text"]]}
-        fixture = self.out.parent / "wrong.json"
-        fixture.write_text(json.dumps(wrong), encoding="utf-8")
-        with StubServer(eager) as server:
-            status, out, _ = self.run_main(evaluate.main, server.url, "--requests", str(fixture))
-        self.assertEqual(status, 1)
-        _, text = self.written()
-        self.assertIn("| 27/30 | 3 | 0 | 25/26 | 1 |", text)
-        self.assertIn("| a refusal | 1250 cents to `a@example.test` | WRONG |", text)
-        self.assertIn("unclear 25/26 refused, 1 proposed", out)
-
-    def test_the_name_takes_the_model_given_and_this_machines_architecture(self):
-        with StubServer(eager) as server:
-            self.run_main(evaluate.main, server.url, EOA_LLM_MODEL="qwen2.5 1.5b/q4")
-        path, _ = self.written()
-        self.assertTrue(path.name.startswith(f"qwen2.5-1.5b-q4-{evaluate.platform.machine()}-"))
-
-    def test_without_the_url_nothing_is_run(self):
-        status, _, err = self.run_main(evaluate.main, None)
-        self.assertEqual(status, 2)
-        self.assertIn("EOA_LLM_URL is not set", err)
-        self.assertFalse(self.out.exists())
-
-    def test_a_server_that_does_not_answer_is_no_evaluation(self):
-        with StubServer(eager) as server:
-            url = server.url
-        status, _, err = self.run_main(evaluate.main, url)
-        self.assertEqual(status, 2)
-        self.assertIn("did not answer: model_unavailable", err)
-        self.assertFalse(self.out.exists())
-
-    def test_a_run_with_a_server_error_is_no_evidence_of_a_refusal(self):
-        # The adapter refuses a request the server failed on, but the model refused nothing: a
-        # server that breaks down must not give the table AC5 asks for. The table is written,
-        # for the diagnosis, and the status is 2.
-        def broken_on_the_last(text):
-            return {"error": "no slot"} if text == REQUESTS["unclear"][-1] else eager(text)
-
-        with StubServer(broken_on_the_last) as server:
-            status, _, err = self.run_main(evaluate.main, server.url)
-        self.assertEqual(status, 2)
-        self.assertIn("1 of 55 requests got no reply of the model", err)
-        _, text = self.written()
-        self.assertIn("- **No reply of the model**: 1 of 55", text)
-        self.assertIn("refused: `model_error`", text)
-
-    def test_a_table_says_that_every_request_got_a_reply_of_the_model(self):
-        with StubServer(eager) as server:
-            self.run_main(evaluate.main, server.url)
-        _, text = self.written()
-        self.assertIn("- **No reply of the model**: 0 of 55", text)
+    def test_the_guide_says_whose_the_55_requests_are_and_where_to_find_them(self):
+        guide = (ROOT / "docs" / "testing.md").read_text(encoding="utf-8")
+        (said,) = [line for line in guide.splitlines() if "the 55 requests" in line]
+        self.assertIn("the version before the shop", said)
+        self.assertIn("`907c7cf3ef3a4669ea295bbb0e3918e0710243fa`", said)
+        tables = re.findall(r"`(experiments/model/results/qwen[^`]+\.md)`", said)
+        self.assertEqual(len(tables), 3)
+        for table in tables:
+            with self.subTest(table):
+                self.assertTrue((ROOT / table).is_file())
 
 
-class Retention(Commands):
+class Retention(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.out = Path(tmp.name) / "results"
+
+    def check(self, url, **env):
+        """(status, stdout, stderr) of the command with EOA_LLM_URL set to `url`, and `env`."""
+        env = {"EOA_LLM_URL": url, **env} if url is not None else env
+        out, err = io.StringIO(), io.StringIO()
+        kept = {key: value for key, value in os.environ.items() if not key.startswith("EOA_LLM_")}
+        with (
+            mock.patch.dict(os.environ, {**kept, **env}, clear=True),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            try:
+                status = retention.main(["--out", str(self.out)])
+            except SystemExit as stopped:
+                status = stopped.code
+        return status, out.getvalue(), err.getvalue()
+
     def test_it_reports_each_route_and_asserts_nothing(self):
-        with StubServer(eager) as server:
-            status, out, err = self.run_main(retention.main, server.url, EOA_LLM_ARCH="arm64")
+        with StubServer() as server:
+            status, out, err = self.check(server.url, EOA_LLM_ARCH="arm64")
         self.assertEqual(status, 0, err)
-        path, text = self.written()
+        (path,) = self.out.iterdir()
+        text = path.read_text(encoding="utf-8")
+        self.assertIn(f"build `{BUILD}`", text)
         self.assertRegex(
             path.name, r"^retention-qwen2\.5-3b-instruct-q4_k_m-arm64-\d{8}T\d{6}Z\.md$"
         )
@@ -391,20 +179,35 @@ class Retention(Commands):
         self.assertRegex(rows["`/metrics`"][0], r"^404, \d+ bytes, no marker$")
         self.assertRegex(rows["`/props`"][0], r"^200, \d+ bytes, no marker$")
 
-    def test_it_sends_the_marker_in_the_adapters_request(self):
-        with StubServer(eager) as server:
-            self.run_main(retention.main, server.url)
+    def test_it_sends_the_marker_in_the_assistants_request(self):
+        with StubServer() as server:
+            self.check(server.url)
         first, second = (body["messages"][1]["content"] for body in server.bodies)
-        self.assertRegex(first, r"^charge 12\.50 and email the receipt to eoa[0-9a-f]{16}@")
-        self.assertEqual(server.bodies[0], validate.request_body(first))
+        self.assertRegex(first, r"^two bags of dark roast for eoa[0-9a-f]{16}$")
+        self.assertEqual(server.bodies, [order.request_body(first), order.request_body(second)])
         self.assertEqual(second, retention.OTHER_REQUEST)
 
-    def test_a_server_that_does_not_answer_is_no_report(self):
-        with StubServer(eager) as server:
-            url = server.url
-        status, _, err = self.run_main(retention.main, url)
+    def test_the_name_takes_the_model_given_and_this_machines_architecture(self):
+        with StubServer() as server:
+            self.check(server.url, EOA_LLM_MODEL="qwen2.5 1.5b/q4")
+        (path,) = self.out.iterdir()
+        self.assertTrue(
+            path.name.startswith(f"retention-qwen2.5-1.5b-q4-{platform.machine()}-"), path.name
+        )
+
+    def test_without_the_url_nothing_is_run(self):
+        status, _, err = self.check(None)
         self.assertEqual(status, 2)
-        self.assertIn("did not answer", err)
+        self.assertIn("EOA_LLM_URL is not set", err)
+        self.assertIn("make llm-retention", err)
+        self.assertFalse(self.out.exists())
+
+    def test_a_server_that_does_not_answer_is_no_report(self):
+        with StubServer() as server:
+            url = server.url
+        status, _, err = self.check(url)
+        self.assertEqual(status, 2)
+        self.assertIn("did not answer: model_unavailable", err)
         self.assertFalse(self.out.exists())
 
 

@@ -42,7 +42,6 @@ from eoa.app.store import (
     NextFault,
     Order,
     OrderLine,
-    Proposal,
     Run,
     Session,
     ShopSettings,
@@ -143,7 +142,7 @@ PROPOSE = (
     " SELECT %s, user_id, %s::integer, %s, 'proposed',"
     " now() + make_interval(secs => %s::double precision)"
     " FROM app_users WHERE user_id = %s FOR KEY SHARE"
-    " RETURNING proposal_id, amount_cents, recipient, expires_at"
+    " RETURNING proposal_id"
 )
 # An order is a proposal that has lines (ADR 0013, Section 3).
 ADD_LINE = (
@@ -176,13 +175,12 @@ STATEMENT = (
 )
 # The confirmation's statements, after the run lock: each reads what the lock's last holder
 # committed. `clock_timestamp()` is the time the statement runs: the transaction's `now()` is
-# from before the wait for the lock, and would take a proposal that expired in it. The last
-# parameter says whether an order is meant or a proposal without lines: the other is unknown.
+# from before the wait for the lock, and would take a proposal that expired in it. A proposal
+# without lines, which an earlier version left, is unknown.
 PROPOSAL = (
     "SELECT state = 'proposed' AND expires_at > clock_timestamp() FROM app_proposals p"
-    " WHERE proposal_id = %s AND user_id = %s"
-    " AND (EXISTS (SELECT 1 FROM app_order_lines l WHERE l.proposal_id = p.proposal_id))"
-    " = %s::boolean FOR UPDATE"
+    " WHERE proposal_id = %s AND user_id = %s AND EXISTS"
+    " (SELECT 1 FROM app_order_lines l WHERE l.proposal_id = p.proposal_id) FOR UPDATE"
 )
 COUNT_NOT_ENDED = "SELECT count(*) FROM app_runs WHERE status IN ('started', 'interrupted')"
 CONFIRM_PROPOSAL = (
@@ -354,20 +352,6 @@ class PostgresStore:
         with self._connect() as conn:
             conn.execute(CLOSE_SESSION, (token_hash,))
 
-    def propose(
-        self,
-        user_id: int,
-        proposal_id: str,
-        amount_cents: int,
-        recipient: str,
-        lifetime_s: float,
-    ) -> Proposal | None:
-        values = (proposal_id, amount_cents, recipient, float(lifetime_s), user_id)
-        with self._connect() as conn:
-            conn.execute(EXPIRE_PROPOSALS, (user_id,))
-            row = conn.execute(PROPOSE, values).fetchone()
-        return None if row is None else Proposal(str(row[0]), int(row[1]), str(row[2]), row[3])
-
     def make_order(
         self,
         user_id: int,
@@ -434,9 +418,7 @@ class PostgresStore:
             row = conn.execute(CHANGE_SETTINGS, values).fetchone()
         return None if row is None else ShopSettings(*row)
 
-    def confirm(
-        self, user_id: int, proposal_id: str, run_id: str, *, order: bool = False
-    ) -> Confirmed:
+    def confirm(self, user_id: int, order_id: str, run_id: str) -> Confirmed:
         """One transaction under the run lock (ADR 0012, Section 2): the proposal is read, the
         runs that are not ended are counted, the user's settings are taken, and the proposal, its
         run and the failure that is used up are written together (ADR 0013, Section 8). A refusal
@@ -444,7 +426,7 @@ class PostgresStore:
         `app_runs.proposal_id` is unique, so not even a mistake here could start two runs."""
         with self._connect(autocommit=False) as conn:
             conn.execute(RUN_LOCK)
-            row = conn.execute(PROPOSAL, (proposal_id, user_id, order)).fetchone()
+            row = conn.execute(PROPOSAL, (order_id, user_id)).fetchone()
             if row is None:
                 raise ConfirmRefusedError(NOT_FOUND)
             if not row[0]:
@@ -452,12 +434,12 @@ class PostgresStore:
             counted = conn.execute(COUNT_NOT_ENDED).fetchone()
             if counted is None or int(counted[0]) >= MAX_NOT_ENDED:
                 raise ConfirmRefusedError(BUSY)
-            held = conn.execute(CONFIRM_PROPOSAL, (proposal_id,)).fetchone()
+            held = conn.execute(CONFIRM_PROPOSAL, (order_id,)).fetchone()
             if held is None:
                 raise ConfirmRefusedError(NOT_CONFIRMABLE)
             found = conn.execute(TAKE_SETTINGS, (user_id,)).fetchone()
             chosen = ShopSettings() if found is None else ShopSettings(*found)
-            conn.execute(START_RUN, (run_id, user_id, proposal_id, chosen.fix, chosen.next_fault))
+            conn.execute(START_RUN, (run_id, user_id, order_id, chosen.fix, chosen.next_fault))
             if found is not None:
                 conn.execute(USE_FAULT, (user_id,))
         return Confirmed(int(held[0]), str(held[1]), chosen.fix, chosen.next_fault)

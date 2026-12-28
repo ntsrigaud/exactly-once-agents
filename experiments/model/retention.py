@@ -3,9 +3,9 @@
 ADR 0012 does not know what llama.cpp's server keeps of a request after its answer, nor what
 it serves of it over HTTP to the stack's network, and marks it "to be verified by #168". This
 command makes the observation on a running server and asserts no answer: it sends the
-adapter's request for a text that holds a random marker, reads the server's other routes, and
-reports for each whether its reply holds the marker; then it sends a second, different
-request and reads the routes again, since a slot may keep only its last prompt.
+assistant's request (`eoa.model.order`) for an order that holds a random marker, reads the
+server's other routes, and reports for each whether its reply holds the marker; then it sends a
+second, different order and reads the routes again, since a slot may keep only its last prompt.
 
     EOA_LLM_URL=http://127.0.0.1:8080 python3 experiments/model/retention.py   (make llm-retention)
 
@@ -27,7 +27,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from evaluate import (
+from evaluate_orders import (
     RESULTS,
     UNREACHABLE,
     architecture,
@@ -39,10 +39,10 @@ from evaluate import (
     stop,
 )
 
-from eoa.model.validate import Refusal
+from eoa.model.order import Refusal
 
 ROUTES = ("/slots", "/props", "/metrics", "/health", "/v1/models", "/")
-OTHER_REQUEST = "please charge 7 dollars, receipt to carol@example.test"
+OTHER_REQUEST = "a travel mug, please"
 
 
 def probe(url: str, marker: str) -> dict[str, str]:
@@ -63,9 +63,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--out", type=Path, default=RESULTS, help="the directory of the report")
     options = parser.parse_args(argv)
-    url = server_url()
+    url = server_url("llm-retention")
     marker = "eoa" + secrets.token_hex(8)
-    outcome, _ = ask(url, f"charge 12.50 and email the receipt to {marker}@example.test")
+    outcome, _ = ask(url, f"two bags of dark roast for {marker}")
     if isinstance(outcome, Refusal) and outcome.code in UNREACHABLE:
         raise stop(f"the model service at {url} did not answer: {outcome.code}")
     after_its_request = probe(url, marker)
@@ -81,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
         f"- **Model**: {model}",
         f"- **Architecture**: {arch}",
         f"- **Server**: build `{server.get('build_info', 'not given by /props')}`",
-        f"- **Marker**: `{marker}`, sent once, as the address of a request",
+        f"- **Marker**: `{marker}`, sent once, in the text of an order",
         "",
         "| Route (`GET`) | After the marker's request | After one more request |",
         "|---|---|---|",

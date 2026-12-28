@@ -67,21 +67,24 @@ def scenario(api: Api, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     ]
     assert statuses == [200, 200, 200, 404, 404, 200, 401, 409, 403, 400]
 
-    # A request, its proposal, its confirmation and the refusals (#169).
-    proposed = api.propose(alice, f"Charge 87.65 dollars, receipt to {ADDRESS}")
-    proposal_id = proposed.json()["proposal_id"]
+    # A typed text, an order, its confirmation and the refusals (#169, #205).
+    made = api.order(alice, recipient=ADDRESS)
+    order_id = made.json()["order_id"]
+    typed = [f"2 dark for {ADDRESS}", f"Refund the harpsichord to {ADDRESS}", f"{ADDRESS} \ud83d"]
     statuses = [
-        proposed.status_code,
-        api.propose(alice, f"Refund 87.65 and 3 dollars to {ADDRESS}").status_code,
-        api.propose(alice, f"{ADDRESS} \ud83d").status_code,
-        api.confirm(bob, proposal_id).status_code,
-        api.confirm(alice, ADDRESS).status_code,
+        *(
+            api.request("POST", "/api/assistant", user=alice, body={"text": text}).status_code
+            for text in typed
+        ),
+        made.status_code,
+        api.confirm_order(bob, order_id).status_code,
+        api.confirm_order(alice, ADDRESS).status_code,
         api.choose(alice, fix=ADDRESS).status_code,
-        api.confirm(alice, proposal_id, {"fix": ADDRESS}).status_code,
-        api.confirm(alice, proposal_id).status_code,
+        api.confirm_order(alice, order_id, {"fix": ADDRESS}).status_code,
+        api.confirm_order(alice, order_id).status_code,
     ]
-    assert statuses == [200, 200, 422, 404, 404, 422, 202, 409]
-    secrets += ["87.65", "8765", "Refund"]
+    assert statuses == [200, 200, 422, 201, 404, 404, 422, 202, 409]
+    secrets += ["harpsichord", "Refund", "Lantern"]
 
     api.events.ended("app-logged-1")
     api.events.ended("app-logged-2", "run_failed")

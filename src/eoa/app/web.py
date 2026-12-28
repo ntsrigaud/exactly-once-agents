@@ -15,11 +15,6 @@ exception from the guard, and the caller's session from `authenticate`.
 - `DELETE /api/account` `{"password"}`: 204; 401 `invalid_credentials`; 409 `run_in_flight`.
 - `GET /api/runs`: 200 `{"runs": [...]}`, the caller's runs.
 - `GET /api/runs/{run_id}`: 200, the run with its ledger entries; 404 `not_found`.
-- `POST /api/proposals` `{"text"}`: 200 `{"proposal_id", "amount_cents", "recipient",
-  "expires_at"}` or 200 `{"refusal", "reason"}`; 422 `invalid_text`. It starts nothing.
-- `POST /api/proposals/{proposal_id}/confirm`: 202 `{"run_id"}`; 404 `not_found`; 409
-  `not_confirmable`; 503 `busy`. It reads nothing of its body: the fix and the failure are the
-  user's settings, and the failure is used up.
 - `GET /api/catalogue`: 200 `{"products": [product], "max_lines", "max_quantity"}`, without a
   session. The objects of the shop's replies are ADR 0013, Table 6.
 - `POST /api/assistant` `{"text"}`: 200 `{"lines": [basket line]}` or 200 `{"refusal",
@@ -28,7 +23,9 @@ exception from the guard, and the caller's session from `authenticate`.
   with a code of ADR 0013, Table 7. The prices are the catalogue's.
 - `GET /api/orders`: 200 `{"orders": [order]}`, the caller's.
 - `GET /api/orders/{order_id}`: 200, the order with its `ledger`; 404 `not_found`.
-- `POST /api/orders/{order_id}/confirm`: as a proposal's.
+- `POST /api/orders/{order_id}/confirm`: 202 `{"run_id"}`; 404 `not_found`; 409
+  `not_confirmable`; 503 `busy`. It reads nothing of its body: the fix and the failure are the
+  user's settings, and the failure is used up.
 - `GET /api/statement`: 200 `{"lines": [statement line], "total_cents"}`.
 - `GET /` and `GET /operations`: the shop's page and the operations page (`static/`), with their
   files `GET /app.js`, `GET /shop.js`, `GET /operations.js` and `GET /app.css`.
@@ -62,7 +59,6 @@ from threading import Event
 from typing import Annotated, Any
 
 from fastapi import Body, Depends, FastAPI, Request, Response
-from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
@@ -359,9 +355,9 @@ def create_app(
     warmed: Event | None = None,
 ) -> FastAPI:
     """The application on `store`, reading runs' events with `events`, for the `Host` values
-    `hosts` (`eoa.app.guard.allowed_hosts`), asking `model` for proposals and baskets and handing
-    each confirmed run to `start`. `GET /health` answers 503 until `warmed` is set; without one
-    there is no warm-up to wait for."""
+    `hosts` (`eoa.app.guard.allowed_hosts`), asking `model` for baskets and handing each
+    confirmed run to `start`. `GET /health` answers 503 until `warmed` is set; without one there
+    is no warm-up to wait for."""
     app = FastAPI(title="eoa app", docs_url=None, redoc_url=None, openapi_url=None)
     if warmed is None:
         warmed = Event()
@@ -494,74 +490,6 @@ def create_app(
         entries = held.store.ledger(run_id)
         return {**run_json(run), "ledger": [entry_json(entry) for entry in entries]}
 
-    @app.post("/api/proposals")
-    async def propose(
-        request: Request, caller: AuthenticatedCaller, body: JsonBody = None
-    ) -> dict[str, Any]:
-        text = _fields(body).get("text")
-        # Before the adapter: a text UTF-8 cannot encode would fail in its client.
-        if not proposals.valid_text(text):
-            raise ApiError(422, "invalid_text")
-        held = context(request)
-        outcome = await proposals.ask(held.model, text)
-        if isinstance(outcome, proposals.Refused):
-            log.info("propose: user %d was refused, %s", caller.user_id, outcome.code)
-            return {"refusal": outcome.code, "reason": outcome.reason}
-        # The store's calls block, so they leave the event loop to the other requests.
-        stored = await run_in_threadpool(
-            held.store.propose,
-            caller.user_id,
-            proposals.new_proposal_id(),
-            outcome.amount_cents,
-            outcome.recipient,
-            proposals.LIFETIME_S,
-        )
-        if stored is None:
-            raise ApiError(401, "unauthenticated", end_session=True)
-        log.info("propose: user %d has a proposal", caller.user_id)
-        # What is shown is the row that was written, which is also what a confirmation sends.
-        return {
-            "proposal_id": stored.proposal_id,
-            "amount_cents": stored.amount_cents,
-            "recipient": stored.recipient,
-            "expires_at": _iso(stored.expires_at),
-        }
-
-    def start_run(request: Request, proposal_id: str, *, order: bool) -> dict[str, str]:
-        """Confirm a proposal, an order's or a typed payment's by `order`, and start its run.
-
-        Nothing of the request's body is read: the amount and the recipient are the proposal's,
-        the fix and the failure the user's settings."""
-        caller = authenticate(request)
-        held = context(request)
-        if not proposals.is_proposal_id(proposal_id):
-            raise ApiError(404, "not_found")
-        # Before the transaction, which holds the run lock and must not wait for the agent host.
-        look_up_all(held.store, held.events, held.store.not_ended())
-        run_id = proposals.new_run_id()
-        try:
-            confirmed = held.store.confirm(caller.user_id, proposal_id, run_id, order=order)
-        except ConfirmRefusedError as refusal:
-            raise ApiError(CONFIRM_STATUS[refusal.code], refusal.code) from None
-        # The row is committed. This is the only call that sends a run, and it is reached once
-        # for a proposal: a second confirmation was refused above, by the store.
-        held.start(
-            RunConfig(
-                run_id=run_id,
-                durability="sync",
-                fault=confirmed.fault,
-                fix=confirmed.fix,
-                amount_cents=confirmed.amount_cents,
-                recipient=confirmed.recipient,
-            )
-        )
-        log.info("confirm: user %d started run %s", caller.user_id, run_id)
-        return {"run_id": run_id}
-
-    @app.post("/api/proposals/{proposal_id}/confirm", status_code=202)
-    def confirm(proposal_id: str, request: Request) -> dict[str, str]:
-        return start_run(request, proposal_id, order=False)
-
     # --- the shop (ADR 0013, Section 5) -------------------------------------------------------
 
     @app.get("/api/catalogue")
@@ -573,6 +501,7 @@ def create_app(
         request: Request, caller: AuthenticatedCaller, body: JsonBody = None
     ) -> dict[str, Any]:
         text = _fields(body).get("text")
+        # Before the adapter: a text UTF-8 cannot encode would fail in its client.
         if not proposals.valid_text(text):
             raise ApiError(422, "invalid_text")
         outcome = await context(request).model.take_order(text)
@@ -625,7 +554,33 @@ def create_app(
 
     @app.post("/api/orders/{order_id}/confirm", status_code=202)
     def confirm_order(order_id: str, request: Request) -> dict[str, str]:
-        return start_run(request, order_id, order=True)
+        """Nothing of the request's body is read: the amount and the recipient are the order's,
+        the fix and the failure the user's settings."""
+        caller = authenticate(request)
+        held = context(request)
+        if not orders.is_order_id(order_id):
+            raise ApiError(404, "not_found")
+        # Before the transaction, which holds the run lock and must not wait for the agent host.
+        look_up_all(held.store, held.events, held.store.not_ended())
+        run_id = proposals.new_run_id()
+        try:
+            confirmed = held.store.confirm(caller.user_id, order_id, run_id)
+        except ConfirmRefusedError as refusal:
+            raise ApiError(CONFIRM_STATUS[refusal.code], refusal.code) from None
+        # The row is committed. This is the only call that sends a run, and it is reached once
+        # for an order: a second confirmation was refused above, by the store.
+        held.start(
+            RunConfig(
+                run_id=run_id,
+                durability="sync",
+                fault=confirmed.fault,
+                fix=confirmed.fix,
+                amount_cents=confirmed.amount_cents,
+                recipient=confirmed.recipient,
+            )
+        )
+        log.info("confirm: user %d started run %s", caller.user_id, run_id)
+        return {"run_id": run_id}
 
     @app.get("/api/statement")
     def get_statement(request: Request) -> dict[str, Any]:
