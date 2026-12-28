@@ -20,13 +20,15 @@ ARG FETCH_IMAGE=docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359de
 ARG LLAMA_IMAGE
 
 # weights: download the one file at the pinned snapshot, and fail unless its SHA-256 and its
-# size are the pinned ones.
+# size are the pinned ones. fetch.py goes on after a connection that fails (#188); it judges
+# nothing, and stays out of /weights, which the final stage copies.
 FROM ${FETCH_IMAGE} AS weights
 ARG MODEL_REPOSITORY
 ARG MODEL_REVISION
 ARG MODEL_FILE
 ARG MODEL_SHA256
 ARG MODEL_SIZE_BYTES
+COPY fetch.py /fetch.py
 WORKDIR /weights
 RUN set -eu; \
     case "${MODEL_SHA256}" in \
@@ -34,7 +36,7 @@ RUN set -eu; \
         echo "eoa-llm: MODEL_SHA256 is '${MODEL_SHA256}', not a SHA-256: build with make llm-image, which reads docker/llm/pins.env" >&2; \
         exit 1 ;; \
     esac; \
-    python -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])' \
+    python /fetch.py \
       "https://huggingface.co/${MODEL_REPOSITORY}/resolve/${MODEL_REVISION}/${MODEL_FILE}" \
       "${MODEL_FILE}"; \
     echo "${MODEL_SHA256}  ${MODEL_FILE}" | sha256sum --check --strict; \

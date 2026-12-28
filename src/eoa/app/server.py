@@ -2,7 +2,9 @@
 
 It reads its settings from the environment, creates the application's four tables when they do
 not exist, and serves the application with uvicorn, with no access log, as the tool services
-are served.
+are served. Beside the first requests it sends the model one warm-up request (Section 11), and
+`GET /health` answers 503 until that one has ended, so a start that waits for a healthy
+application ends once the model has read what all requests share.
 
 - `EOA_PG_DSN`: the stack's Postgres database. It never holds the password.
 - `PGPASSWORD`: the password, which libpq reads. Unset or empty, the application refuses to
@@ -13,7 +15,8 @@ are served.
   and whose events the lookup reads.
 - `EOA_PAYMENTS_URL` and `EOA_EMAIL_URL`, or the Compose launcher: the tool services, on which
   it sets a run's variants before it sends the run.
-- `EOA_LLM_URL` (default `http://llm:8080`): the model service, asked once for each request.
+- `EOA_LLM_URL` (default `http://llm:8080`): the model service, asked once for each request
+  and once at the start.
 - `EOA_APP_BIND_HOST` (default `127.0.0.1`) and `EOA_APP_BIND_PORT` (default 8000): where it
   listens. They are not `EOA_APP_PORT`, the port Compose publishes, which only the Compose file
   knows and which reaches the application through `EOA_APP_HOSTS` alone.
@@ -21,12 +24,14 @@ are served.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from threading import Event
+from typing import Any, Protocol
 
 import uvicorn
 from fastapi import FastAPI
@@ -114,8 +119,9 @@ def config(app: ASGIApp, host: str, port: int) -> uvicorn.Config:
     )
 
 
-def application(found: Settings) -> FastAPI:
-    """The application on the stack's Postgres and agent host, its tables created."""
+def application(found: Settings, model: LiveChatModel, warmed: Event) -> FastAPI:
+    """The application on the stack's Postgres and agent host, its tables created. It is healthy
+    once `warmed` is set."""
     # psycopg needs libpq: the store imports it when it connects, never when it loads.
     from eoa.app.postgres import PostgresStore
 
@@ -141,9 +147,31 @@ def application(found: Settings) -> FastAPI:
         store,
         lookups.events,
         found.hosts,
-        model=LiveChatModel(base_url=found.llm),
+        model=model,
         start=Starter(store, set_variants, send),
+        warmed=warmed,
     )
+
+
+class Server(Protocol):
+    """What `serve_and_warm_up` needs of `uvicorn.Server`."""
+
+    async def serve(self) -> None: ...
+
+
+async def serve_and_warm_up(server: Server, model: LiveChatModel, warmed: Event) -> None:
+    """Serve until the process is stopped, with the model's warm-up beside it on the same loop.
+
+    `warmed` is set once the warm-up has ended, well or not. A stop does not wait for it.
+    """
+
+    async def warm_up() -> None:
+        await model.warm_up()
+        warmed.set()
+
+    warming = asyncio.create_task(warm_up())
+    await server.serve()
+    warming.cancel()
 
 
 def serve(env: Mapping[str, str]) -> None:
@@ -151,8 +179,9 @@ def serve(env: Mapping[str, str]) -> None:
     logging.basicConfig(level=logging.INFO, format=LOG_FORMAT, stream=sys.stderr)
     # httpx logs each request's URL at INFO; a run's id is no secret, but nothing is needed.
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    model, warmed = LiveChatModel(base_url=found.llm), Event()
     try:
-        app = application(found)
+        app = application(found, model, warmed)
     except Exception as error:
         # A driver's exception is named by its class, never by its message (Section 6).
         raise SystemExit(
@@ -160,7 +189,8 @@ def serve(env: Mapping[str, str]) -> None:
             " check EOA_PG_DSN and PGPASSWORD, and Postgres's log"
         ) from None
     log.info("serving on %s:%d", found.bind_host, found.bind_port)
-    uvicorn.Server(config(app, found.bind_host, found.bind_port)).run()
+    server = uvicorn.Server(config(app, found.bind_host, found.bind_port))
+    asyncio.run(serve_and_warm_up(server, model, warmed))
 
 
 def main(argv: Sequence[str]) -> int:

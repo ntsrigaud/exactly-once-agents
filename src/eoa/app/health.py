@@ -1,7 +1,8 @@
 """The Compose healthcheck of the web application: `python -m eoa.app.health`.
 
 It asks `GET /health` on the container's own port and exits 0 on a 200, 1 otherwise. It is
-standard library alone: it runs every few seconds beside the application, inside its limits.
+standard library alone: it runs beside the application, inside its limits, every few seconds
+while the application starts and every 30 s once it is healthy (deploy/compose.app.yaml).
 The route is exempt from the `Host` allowlist, so the check does not depend on the published
 port (ADR 0012, Section 3).
 """

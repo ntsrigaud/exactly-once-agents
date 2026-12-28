@@ -21,7 +21,7 @@
 	gate-lint gate-test coverage coverage-threshold gate-check gate-unit \
 	native-check-elsewhere native-unit-elsewhere \
 	llm-pins llm-image llm-eval llm-retention \
-	app-compose app-up app-down
+	app-compose app-machine app-up app-down
 
 # eoa-app and its Compose stack (ADR 0009). Every Compose command names an `eoa-` project and
 # deploy/compose.yaml, the one form the command policy exempts (ADR 0003), but for the two
@@ -161,7 +161,7 @@ help:
 	@echo "  test         Run the agent policy test suite (POLICY_TESTS=<pattern> runs only those modules)"
 	@echo "  docker-test  Static checks of the image, lock, Compose stack, Makefile and CI workflow"
 	@echo "  lock         Resolve uv.lock from pyproject.toml in the image's lock stage (no host uv)"
-	@echo "  image        Build eoa-app:<commit> (EOA_TAG) from docker/Dockerfile"
+	@echo "  image        Pull the base images that are not here yet, then build eoa-app:<commit> (EOA_TAG) from docker/Dockerfile"
 	@echo "  image-check  Build the image, print versions.json and run the all-in-one hello-world in it"
 	@echo "  unit         Build the image, then pytest tests/unit and tests/property inside it"
 	@echo "  check        Build the image, then ruff on src, tests and docker and mypy on src/eoa, docker/hello.py and docker/versions.py inside it"
@@ -175,7 +175,7 @@ help:
 	@echo "  llm-image    Build eoa-llm:<commit> (EOA_TAG), the model service with its weights, from docker/llm/ and its pins; needs the network"
 	@echo "  llm-eval     Send the 55 requests to the model service at EOA_LLM_URL and write the result table under experiments/model/results/; no gate"
 	@echo "  llm-retention  Report what the model service at EOA_LLM_URL serves of a past request, under experiments/model/results/; no gate"
-	@echo "  app-up       Build both images and start the web application, stack eoa-app-<IT_ID>, on http://127.0.0.1:<EOA_APP_PORT> (default 8000); makes the password of its Postgres at the first start"
+	@echo "  app-up       Check that Docker, its CPUs, its memory and the port allow a start, build both images and start the web application, stack eoa-app-<IT_ID>, on http://127.0.0.1:<EOA_APP_PORT> (default 8000); makes the password of its Postgres at the first start"
 	@echo "  app-down     Remove the application's stack with its accounts, its payments and its password, then fail on any leftover"
 
 lint:
@@ -207,8 +207,17 @@ lock:
 # target asks for the plugin first (NEED_BUILDX, below), as the gates do. That the plugin is there
 # does not say that `docker build` uses it: DOCKER_BUILDKIT=1 does, and goes before a value the
 # shell exports and before what Docker is configured with.
+# Then docker/pull.sh pulls the base images that are not here yet, by the digests the Dockerfile
+# names, before the build looks them up: a build ends at the first lookup that fails, and one that
+# failed for a moment ended the first start on a new machine (#188). A pull that fails is tried
+# again: PULL_TRIES tries at most, PULL_WAIT seconds apart. Images that are here need no network.
+PULL_TRIES ?= 5
+PULL_WAIT ?= 10
+PULL_BASES = sh docker/pull.sh "$(PULL_TRIES)" "$(PULL_WAIT)"
+
 image:
 	@$(call NEED_BUILDX,image: the image build needs,$(README_START),3)
+	@$(PULL_BASES) docker/Dockerfile
 	DOCKER_BUILDKIT=1 docker build -f docker/Dockerfile -t eoa-app:$(EOA_TAG) .
 
 image-check: image
@@ -622,6 +631,7 @@ llm-image:
 	@python3 docker/llm/pins.py build-args > /dev/null
 	@$(call NEED_BUILDX,llm-image: the image build needs,$(README_START),3)
 	arguments="$$(python3 docker/llm/pins.py build-args)" && \
+	$(PULL_BASES) docker/llm/Dockerfile $$arguments && \
 	DOCKER_BUILDKIT=1 docker build $$arguments -f docker/llm/Dockerfile -t eoa-llm:$(EOA_TAG) docker/llm
 
 llm-eval:
@@ -646,6 +656,9 @@ llm-retention:
 APP_SECRETS ?= .eoa-app
 EOA_APP_PORT ?= 8000
 APP_ENV = $(APP_SECRETS)/$(IT_PROJECT).env
+# For a command that a message prints, inside double quotes: sudo does not pass on what the shell
+# exports, so a directory of the caller's own is named in it.
+APP_SECRETS_NAMED = $(if $(filter-out .eoa-app,$(APP_SECRETS)), APP_SECRETS=\"$(APP_SECRETS)\")
 APP_COMPOSE = docker compose -p $(IT_PROJECT)
 APP_FILE = -f deploy/compose.app.yaml
 app-up app-down: IT_PROJECT = eoa-app-$(IT_ID)
@@ -658,7 +671,22 @@ app-compose:
 	echo "app-up: the application needs Docker's Compose plugin (v2), and \`$(APP_COMPOSE) version\` failed: install or enable it ($(README_START))" >&2; \
 	exit 1; }
 
-app-up: app-compose image llm-image
+# Then what else a start needs and a build does not show, or only at its end (#189): both plugins,
+# a Docker that answers and is recent, enough CPUs and memory, a free port, and a directory for the
+# password that is not another user's, as `sudo make app-up` leaves one (#198). docker/machine.sh
+# asks, and says what is missing. app-machine names the project itself, since an image target
+# named before app-up runs it without app-up's variables; and the image targets wait for it when
+# app-up is asked for, which the order of app-up's prerequisites does not say to `make -j`.
+app-compose app-machine: IT_PROJECT = eoa-app-$(IT_ID)
+app-machine: app-compose
+	@$(call NEED_BUILDX,app-up: the image builds need,$(README_START),3)
+	@sh docker/machine.sh "$(IT_PROJECT)" "$(EOA_APP_PORT)" "$(IT_ID)" "$(APP_SECRETS)" "$(APP_ENV)"
+
+ifneq ($(filter app-up,$(MAKECMDGOALS)),)
+image llm-image: | app-machine
+endif
+
+app-up: app-machine image llm-image
 	@umask 077 && mkdir -p "$(APP_SECRETS)" && printf '*\n' > "$(APP_SECRETS)/.gitignore" && \
 	if [ ! -s "$(APP_ENV)" ]; then \
 	password="$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"; \
@@ -666,15 +694,53 @@ app-up: app-compose image llm-image
 	echo "app-up: no password could be made from /dev/urandom: nothing is started" >&2; exit 1; fi; \
 	new="$$(mktemp "$(APP_SECRETS)/new.XXXXXX")" && \
 	printf 'EOA_PG_PASSWORD=%s\n' "$$password" > "$$new" && mv "$$new" "$(APP_ENV)"; fi
+	@echo "app-up: starting; the first start can take several minutes on a slow disk"
+# The 900 s bound each wait of Compose, not the whole start. Keep them above the time in which
+# Docker calls a service unhealthy (its start period and its checks, deploy/compose.app.yaml): a
+# wait that reaches its limit may end without an error, and the address would then be printed for
+# a stack that is not healthy. docker/tests/test_app_compose.py holds this (ADR 0012, Section 11).
 	@env -u EOA_PG_PASSWORD EOA_TAG=$(EOA_TAG) EOA_APP_PORT=$(EOA_APP_PORT) \
-	$(APP_COMPOSE) --env-file "$(APP_ENV)" $(APP_FILE) up --detach --wait --wait-timeout 300 || { \
+	$(APP_COMPOSE) --env-file "$(APP_ENV)" $(APP_FILE) up --detach --wait --wait-timeout 900 || { \
 	echo "app-up: $(IT_PROJECT) did not become healthy, and is left as it is. Read why with: $(APP_COMPOSE) logs" >&2; \
 	echo "app-up: then remove it with: make app-down IT_ID=$(IT_ID)" >&2; exit 1; }
 	@echo "app: open http://127.0.0.1:$(EOA_APP_PORT) in a browser"
 	@echo "app: stop and remove it with: make app-down IT_ID=$(IT_ID)"
 
+# The password's directory goes with the last password (#198): one that a start with sudo made
+# would stop every later start without it. Only what a start makes is removed, the password's
+# file and the .gitignore of `*`, and the directory only when nothing else is in it: rmdir, never
+# rm -r. What keeps it is said, with what to do. Without the rights to remove the password, the
+# recipe fails, and says what was removed before and what was not. Once the directory is empty,
+# that it stays is no failure: it is a link, whose target is not this project's, or rmdir may not
+# remove it, for example from a parent of another user. A new.XXXXXX of a start that was cut short
+# is kept and named as any other file: the start of another IT_ID may be writing it now.
 app-down:
 	$(IT_DOWN)
-	@rm -f "$(APP_ENV)"
+	@dir="$(APP_SECRETS)"; \
+	if { [ -d "$$dir" ] && ! { [ -w "$$dir" ] && [ -x "$$dir" ]; }; } || \
+	! rm -f "$(APP_ENV)"; then \
+	echo "app-down: $(IT_PROJECT) is removed, with its accounts and its payments, but not its password: this user cannot open $$dir and write to it, and an earlier start with sudo most likely made it. Remove that too with: sudo make app-down IT_ID=$(IT_ID)$(APP_SECRETS_NAMED)" >&2; \
+	exit 1; fi
 	@echo "app-down: $(IT_PROJECT) is removed, with its accounts, its payments and its password"
+	@dir="$(APP_SECRETS)"; dir="$${dir%"$${dir##*[!/]}"}"; kept=""; other=""; \
+	[ -d "$$dir" ] || exit 0; \
+	if [ ! -r "$$dir" ]; then \
+	echo "app-down: $$dir is kept: this user cannot list what is in it. If the directory is to go too, make it readable and run the same command again"; exit 0; fi; \
+	for each in "$$dir"/* "$$dir"/.[!.]* "$$dir"/..?*; do \
+	[ -e "$$each" ] || [ -L "$$each" ] || continue; \
+	name="$${each##*/}"; \
+	case "$$name" in \
+	.gitignore) [ "$$(cat "$$each")" = "*" ] || other="$${other:+$$other, }$$each" ;; \
+	eoa-app-*.env) kept=yes; name="$${name%.env}"; \
+	echo "app-down: $$dir is kept: it still holds the password of $$name, which this removes with its application: $${SUDO_USER:+sudo }make app-down IT_ID=$${name#eoa-app-}$(APP_SECRETS_NAMED)" ;; \
+	*) other="$${other:+$$other, }$$each" ;; \
+	esac; \
+	done; \
+	if [ -n "$$other" ]; then kept=yes; \
+	echo "app-down: $$dir is kept: it still holds $$other, which app-down does not remove. If the directory is to go too, move that away and run the same command again"; fi; \
+	[ -z "$$kept" ] || exit 0; \
+	rm -f "$$dir/.gitignore" || exit 1; \
+	if [ -L "$$dir" ]; then why="it is a link"; else why="$$(rmdir "$$dir" 2>&1)" && exit 0; fi; \
+	left="$$(ls -A "$$dir/")" && [ -z "$$left" ] || { echo "$$why" >&2; exit 1; }; \
+	echo "app-down: $$dir is left, empty: $$why. If a start cannot use it, name another directory with APP_SECRETS=<directory>"
 # --- End of the application ------------------------------------------------------------------

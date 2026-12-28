@@ -50,8 +50,8 @@ from eoa.model.validate import Proposal, Refusal  # noqa: E402
 
 REQUESTS = HERE / "requests.json"
 RESULTS = HERE / "results"
-# The adapter's bound for one call (`eoa.model.live.TOTAL_TIMEOUT_S`).
-TIMEOUT_S = 60.0
+# The adapter's bound for one call (`eoa.model.live.TOTAL_TIMEOUT_S`): a test holds the two equal.
+TIMEOUT_S = 180.0
 UNREACHABLE = ("model_unavailable", "model_timeout")
 # Rule 1's codes: the server gave no reply of the model to judge.
 NO_REPLY = (*UNREACHABLE, "model_error")

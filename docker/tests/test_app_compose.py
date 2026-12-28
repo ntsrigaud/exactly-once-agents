@@ -24,6 +24,13 @@ PORT = "${EOA_APP_PORT:-8000}"
 PASSWORD = r"^\$\{EOA_PG_PASSWORD:\?[^}]+\}$"
 DSN = "postgresql://postgres@postgres:5432/postgres"
 SHARED = ("postgres", "payments", "email", "agent-host")
+# The keys of a health check that say when it runs and how often it may fail.
+TIMING = ("interval", "start_interval", "start_period", "retries")
+
+
+def seconds(duration: str) -> int:
+    assert re.fullmatch(r"\d+s", duration), duration
+    return int(duration[:-1])
 
 
 def mib(size: str) -> int:
@@ -131,7 +138,58 @@ class AppStack(unittest.TestCase):
                 self.assertRegex(password, PASSWORD)
                 self.assertEqual(env, there.pop("environment"))
                 here.pop("image"), there.pop("image")
+                # When the check runs differs (below): what it asks, and for how long, does not.
+                checks = [dict(each.pop("healthcheck")) for each in (here, there)]
+                for check in checks:
+                    for timing in TIMING:
+                        check.pop(timing, None)
+                self.assertEqual(checks[0], checks[1])
                 self.assertEqual(here, there)
+
+    # --- the health checks (#190) ----------------------------------------------------------------
+
+    def test_a_health_check_runs_often_only_while_its_service_starts(self) -> None:
+        for name, service in self.services.items():
+            with self.subTest(service=name):
+                check = service["healthcheck"]
+                self.assertEqual(check["interval"], "30s")
+                self.assertLessEqual(seconds(check["start_interval"]), 5)
+                self.assertLess(seconds(check["timeout"]), 30)
+
+    def test_every_service_has_the_start_period_of_a_model_loaded_from_a_hard_disk(self) -> None:
+        # The model was loaded 258 s after its container's start on the i7-7500U, and Postgres,
+        # from the same disk, took 53.6 s (#190). Docker uses `start_interval` during the start
+        # period alone, so a longer one costs a fast start nothing.
+        for name, service in self.services.items():
+            with self.subTest(service=name):
+                self.assertEqual(service["healthcheck"]["start_period"], "600s")
+
+    def test_the_wait_of_app_up_covers_a_slow_model_and_then_the_warm_up(self) -> None:
+        live = (ROOT / "src" / "eoa" / "model" / "live.py").read_text(encoding="utf-8")
+        (bound,) = re.findall(r"^WARM_UP_TIMEOUT_S = ([\d.]+)$", live, re.M)
+        makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+        (wait,) = re.findall(r"\$\(APP_FILE\) up --detach --wait --wait-timeout (\d+)", makefile)
+        check = self.services["web"]["healthcheck"]
+        # `web` starts once `llm` is healthy: its process starts from the same slow disk (60 s,
+        # above the 53.6 s of Postgres), the warm-up takes all of its bound, and a check sees it.
+        web = 60 + float(bound) + seconds(check["start_interval"]) + seconds(check["timeout"])
+        self.assertGreaterEqual(seconds(check["start_period"]), web)
+        model = seconds(self.services["llm"]["healthcheck"]["start_period"])
+        self.assertGreaterEqual(int(wait), model + web)
+
+    def test_docker_gives_a_service_up_before_a_wait_of_app_up_ends(self) -> None:
+        # A wait of Compose that reaches --wait-timeout may end without an error (read in the
+        # source of Compose 2.40.0), and app-up would print the address of a stack that is not
+        # healthy. A service Docker calls unhealthy is an error, so that has to come first: after
+        # the start period, a last check begun within it, and `retries` checks that hang.
+        makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+        (wait,) = re.findall(r"\$\(APP_FILE\) up --detach --wait --wait-timeout (\d+)", makefile)
+        for name, service in self.services.items():
+            with self.subTest(service=name):
+                check = service["healthcheck"]
+                timeout = seconds(check["timeout"])
+                checks = timeout + check["retries"] * (seconds(check["interval"]) + timeout)
+                self.assertGreater(int(wait), seconds(check["start_period"]) + checks)
 
     # --- the hardening ---------------------------------------------------------------------------
 
