@@ -1,35 +1,46 @@
 # Adding the Fix to Your Own Agent
 
-This guide is for you if you have an agent built on LangGraph, with tools that pay, send or order something, and you do not want a crash or a lost reply to make it pay twice. You need to know LangGraph and nothing of this project.
+How to keep a crash or a lost reply from making your LangGraph agent pay, send or order something twice.
+
+**The steps:**
+
+1. Decide in one node, and make one paying call in a later one.
+2. Write `send` and, if the service can look up a key, `read_back`. Wrap them with `Effectful`, its switches set to what the service really does.
+3. Create the tables once.
+4. Let every error of the paying tool leave the node; never hand it to the model as text.
+5. Give each job its own thread id, and start a known thread with `None`.
+6. If the service forgets keys, check for old open calls before a restart.
+7. Lose a reply on purpose in a test, and count the payments.
 
 ## When an Agent Repeats a Call
 
-A tool sends a payment. The service takes the money, but the agent never saves the answer: the connection broke, or the agent's process died. From the agent's side this looks the same as a payment that never happened. If the node runs again, it pays again.
+A tool sends a payment. The service takes the money, but the agent never saves the answer: the connection broke, or the process died. If the agent makes the call again, it pays again.
 
-LangGraph does not run a failed node again by itself. The second try comes from one of two places, both of them yours:
+LangGraph does not run a failed node again by itself. The second try comes from one of three places, all of them yours:
 
-- **A retry policy** you set on the node (`retry_policy=`). When the call fails with an error the policy covers, LangGraph runs the whole node again, in the same process.
-- **A restart.** The process died or the graph raised an error, and something (you, a supervisor, your platform) runs the same thread again. LangGraph then runs every node whose result it had not saved. With durability `exit`, a process that is killed has saved nothing, so every node runs again.
+- **A retry policy** you set on the node (`retry_policy=`). On an error the policy covers, LangGraph runs the whole node again, in the same process.
+- **A restart.** The process died or the graph raised an error, and the same thread is run again. LangGraph then runs every node whose result it had not saved. With durability `exit`, a killed process has saved nothing, so every node runs again.
+- **The model.** Your code catches the tool's error and gives it to the model as text, and the model calls the tool again. **The fix does not cover this:** the new call is at a later step, so it has a new key and can pay twice (`test_an_error_told_to_the_model_pays_twice_with_both_halves_on`). Calling again inside the node also takes a new key (`test_ac2_one_tool_called_twice_gets_two_indexes_and_a_call_that_raises_uses_its_own`). Let a failed or unknown outcome leave the node as an error: the retry policy or the next start then repeats the call with its old key.
 
 ## Which Calls Need the Fix
 
-- **They need it** when doing the call twice does harm: a payment, an email, an order, a booking, any request that creates something new.
-- **They do not need it** when a second call changes nothing: reading, searching, or setting a value to what it already is.
+- **Those that do harm when made twice**: a payment, an email, an order, any request that creates something new.
+- **Not those that change nothing the second time**: reading, searching, setting a value to what it already is.
 
 ## What the Fix Does
 
-It has two halves, and one key that joins them. The key is made from the thread's id, the step, the node and the position of the call in the node. A node that runs again therefore sends the same key, and another step sends another one.
+It has two halves, joined by one key. The key is made from the thread's id, the step's number, the node's name, its path in the graph, and the position of the call in the node. A node that runs again at its step sends the same key; any other call sends another.
 
-- **At the agent: the intent log and read-back.** Before each call, the agent writes "I am about to make this call" to a table in Postgres. After the answer, it adds the answer. When the node runs again and the answer is there, the agent uses it and calls nobody. When only the first note is there, it asks the service: "did you do the call with this key?"
+- **At the agent: the intent log and read-back.** Before each call, the agent writes "I am about to make this call" to a table in Postgres, and afterwards it adds the answer. When the node runs again, the agent uses that answer and calls nobody. If there is none, the call is open, and the agent asks the service: "did you do the call with this key?"
 - **At the service: the stored reply.** The service saves its reply together with the payment. When a key comes a second time, it sends the saved reply and does not pay again.
 
-In our experiment, runs without the fix paid twice after a lost reply, in 30 runs of 30 under each setting. With either half, or with both, none of the runs did ([RESULTS.md](../RESULTS.md)). Use both if you can: the agent's half alone has a gap (Limits, below).
+In our experiment, 30 runs of 30 without the fix paid twice after a lost reply, under each setting. With either half, or both, none of the runs did; 0 of 30 does not exclude a rate of up to about 11 % ([RESULTS.md](../RESULTS.md)). Use both if you can: the agent's half alone has a gap (Limits, below).
 
 ## The Example
 
 The agent takes a deposit for a booking. All the code here is from [tests/integration/example_agent.py](../tests/integration/example_agent.py), which our tests run against a payment service that loses its first reply: the plain tool pays twice, the protected one pays once.
 
-This repository is not a package you can install. Put its `src` directory on your `PYTHONPATH`, and install the versions listed under Limits.
+The repository is not an installable package: put its `src` on your `PYTHONPATH`, and install the versions under Limits.
 
 ```python
 from collections.abc import Callable, Mapping
@@ -45,7 +56,7 @@ from eoa.runtime.postgres import ensure_intent_table, open_intents
 from eoa.services.ledger import Effect
 ```
 
-**The graph.** One node decides, and a later node pays. Keep them apart: the paying node must read its arguments from the saved state, so that it sends the same ones when it runs again. Here the retry policy covers lost connections.
+**The graph.** One node decides and a later node pays, so the paying node reads the same arguments from the saved state when it runs again.
 
 ```python
 DEPOSIT_CENTS_PER_NIGHT = 2500
@@ -84,7 +95,7 @@ def build(pay: Pay, retry: RetryPolicy | None = RETRY) -> StateGraph[Booking]:
     return graph
 ```
 
-**The tool without the fix.** After a lost reply, the retry sends a second payment.
+**The tool without the fix.**
 
 ```python
 def plain_pay(http: httpx.Client) -> Pay:
@@ -96,7 +107,7 @@ def plain_pay(http: httpx.Client) -> Pay:
     return pay
 ```
 
-**The tool with the fix.** You write two functions: `send` makes the call with the key it is given, and `read_back` asks the service for what it did under a key. `Effectful` does the rest. Make one `Effectful` when the agent starts and use it for all its tools, since it counts the calls of a node.
+**The tool with the fix.** `send` makes the call with the key it is given, and `read_back` asks the service what it did under a key. Make one `Effectful` per process for all the tools: it counts the calls of a node.
 
 ```python
 def protected_pay(http: httpx.Client, intents: IntentStore) -> Pay:
@@ -115,9 +126,9 @@ def protected_pay(http: httpx.Client, intents: IntentStore) -> Pay:
     return effectful("payments.charge", read_back)(send)
 ```
 
-The three switches say what you have. Set `read_back` or `server_dedup` to `False` when your service does not offer it. Never set `server_dedup=True` for a service that does not recognise a repeated key: the agent would then send again and pay twice.
+Set `read_back` or `server_dedup` to `False` when your service does not offer it. Never set `server_dedup=True` for a service that does not recognise a repeated key: the agent could then send again and pay twice.
 
-**Starting it.** Call `create_tables` once. `run` starts a booking or continues it: when the thread is known, it passes `None`, so LangGraph goes on from what it saved. Passing the input again to a known thread would run the graph at new steps, with new keys, and the fix would not see that the payment is the same one.
+**Starting it.** Call `create_tables` once. `run` starts a booking, or continues a known one by passing `None`. Passing the input again would run the graph at new steps, with new keys, and could pay twice.
 
 ```python
 def create_tables(dsn: str) -> None:
@@ -145,9 +156,9 @@ def take_deposit(dsn: str, service: str, booking_id: str, nights: int) -> Bookin
 
 **What the example still takes from our experiment:**
 
-- `eoa.runtime.postgres`, which holds the intent log on Postgres, also loads our crash tests and our workload. They do nothing here. To avoid them, write your own store with the two methods of `IntentStore` (`src/eoa/effects/intents.py`).
-- `send` and `read_back` must return our `Effect`, a row with six fields: `effect_id`, `tool`, `args_hash`, `idempotency_key`, `run_id` and `committed_at`. The id must be a whole number. If your service answers something else, build the `Effect` yourself; if its ids are text, `_stored_effect_id` in `src/eoa/effects/effectful.py` must be changed, as it refuses them.
-- Our payment service does its half only for runs it was told to, through `PUT /runs/{run_id}/variants`. The test does that before it starts the agent. In a service of your own, leave it always on.
+- `eoa.runtime.postgres` also loads our crash tests and workload. To avoid them, write your own store with the two methods of `IntentStore` (`src/eoa/effects/intents.py`).
+- `send` and `read_back` must return our `Effect` (`src/eoa/services/ledger.py`): build it from what your service answers. Its `effect_id` must be a whole number: for text ids, change `_stored_effect_id` in `src/eoa/effects/effectful.py`.
+- Our service does its half only for runs it was told to, through `PUT /runs/{run_id}/variants`, and forgets them when it restarts. In a service of your own, leave it always on.
 
 ## What the Service Must Do
 
@@ -155,17 +166,17 @@ A service that does its half reads the key from the `Idempotency-Key` header and
 
 | The request | The answer | What was done |
 |---|---|---|
-| A new key | 200 and the reply | The payment and the saved reply are written in one database transaction: both or neither |
+| A new key | 200 and the reply | The payment and the saved reply are written in one database transaction |
 | A known key, same arguments | 200 and the saved reply, byte for byte | Nothing |
 | A known key, other arguments or another run | 422, `key_reused` | Nothing |
-| A key whose first call is still running | 409, `in_flight`, after waiting 3 seconds | Nothing; send the same call with the same key later |
+| A key whose first call is still running | 409, `in_flight`, after waiting 3 seconds | Nothing; send the same call and key later |
 | No key | 400, `missing_key` | Nothing |
 | Arguments that are not valid | 422 and the list of errors | Nothing |
 | Any failure on the way | 500 | Both rows or none; the sender cannot tell which, and sends the same key again |
 
-For read-back it also answers `GET /effects?run_id=...&key=...` with the payments made under the key, oldest first, or an empty list. The `args_hash` of each must be the one `eoa.services.ledger.args_hash` gives for the arguments that were sent, or the agent stops with `IntentMismatch`. A 404 means "I do not offer read-back".
+For read-back it also answers `GET /effects?run_id=...&key=...` with the payments made under the key, oldest first, or an empty list. The `args_hash` of each must be the one `eoa.services.ledger.args_hash` gives for the arguments sent, or the agent stops with `IntentMismatch`. A 404 means "I do not offer read-back".
 
-The example retries lost connections only. A 409, a 500 or a timeout ends the run with an error, and the next start of the thread continues with the same key.
+The example retries lost connections only. After a 409, a 500 or a timeout, the next start of the thread continues with the same key.
 
 ### With a Payment Provider
 
@@ -173,19 +184,23 @@ The example retries lost connections only. A 409, a 500 or a timeout ends the ru
 
 - **The key fits.** Stripe takes it in the same header, `Idempotency-Key`, and in API v1 every `POST` accepts one, of at most 255 characters. Ours has 32. Stripe suggests a random key, or one derived from an object such as a shopping cart. Ours is derived, because a restarted agent must find it again.
 - **No personal data.** Stripe asks you not to use an email address or a personal identifier as a key. Our key is a hash that includes the thread's id, so do not use an email address as a thread id either.
-- **A key does not last for ever.** Stripe removes a v1 key automatically once it is at least 24 hours old, and then takes the same key for a new request; for API v2 it names a window of 30 days. Our service never removes one. If your agent can be restarted later than that, do not count on the provider's half.
-- **A 500 is saved.** In API v1, Stripe saves the status and body of the first request once its work has begun, and a retry gets the same answer, a 500 included. It says to treat the result of a 500 as unknown. Our service saves successful replies only. So with Stripe, sending the key again after a 500 may only bring the 500 back, and you must find out in another way whether the payment was made.
-- **A 409** can mean, as with ours, that a request with the same key is still running: wait, then send the same key and the same parameters. A new key could pay twice.
+- **A key does not last for ever.** Stripe removes a v1 key automatically once it is at least 24 hours old, and then takes the same key for a new request; for API v2 it names a window of 30 days. Our service never removes one.
+- **A 500 is saved.** In API v1, once the first request's work has begun, a retry gets its status and body, a 500 included. Stripe says to treat the result of a 500 as unknown: find out in another way whether the payment was made. Our service saves successful replies only.
+- **A 409** can mean, as with ours, that a request with the same key is still running: wait, then send the same key and parameters.
 - **Other parameters under a known key** are an error for both. Ours is a 422; the two pages give no status for Stripe's.
 
-If your provider has no way to look up a call by its key, use `Switches(intent_log=True, read_back=False, server_dedup=True)`: after a lost reply the agent sends the same key again and relies on the provider alone.
+If your provider cannot look up a call by its key, use `Switches(intent_log=True, read_back=False, server_dedup=True)`. The agent then sends an open call again with the same key, **however old the call is.** If the provider has forgotten the key, that is a second payment (`test_an_open_call_is_sent_again_after_the_provider_forgot_its_key`). So before a restart:
+
+1. In the table `effect_intents`, find the job's rows (`run_id`) with `state` `intended`, and compare `intended_at` with the time the provider keeps keys.
+2. If one is too old, start with `server_dedup=False`: the agent stops with `UnknownOutcome`, which names the key, and sends nothing.
+3. A person looks at the provider's records. If the payment was made, record it with `intents.commit(key, effect.to_json())` and start again (`test_without_server_dedup_an_open_call_stops_until_a_person_records_it`). If not, start with `server_dedup=True`, which sends it.
 
 ## Limits
 
-- **Versions.** We measured with Python 3.12 and exactly these: `langgraph` 1.3.4, `langgraph-checkpoint` 4.4.1, `langgraph-checkpoint-postgres` 3.3.0, `langchain-core` 1.9.6, `httpx` 0.29.0, `psycopg` 3.3.10. The step and the path in the key are LangGraph's internal data and not a promised interface, so check again before you use another version.
-- **One call per node.** Every run we measured makes one call each time a node runs. Two calls in one node get two keys, which a unit test shows, but only if the node makes them in the same order each time. We did not try the fix with subgraphs, `Send` or async nodes. Two calls of the same subgraph can get the same key.
-- **The agent's half alone has a gap** (we call it `client`). The agent asks the service, hears "no payment", and sends again. If the first request was only slow and is carried out after that, there are two payments. This can happen after the agent's own timeout, or when it dies just after sending. Our tests produce it; the service's half closes it ([ADR 0007](./adr/0007-fix-protocol-intent-log-and-server-dedup.md), Section 7).
-- **Our service forgets when it restarts.** It keeps in memory which runs it must protect. After a restart in the middle of a run it carries out a repeated call again, although the saved reply is still in its database (ADR 0007, Section 7). This is a limit of our test service; do not copy it.
-- **Some effects cannot be read back**, such as an email handed to a mail server that knows no keys. With neither read-back nor a service that recognises the key, the agent stops with `UnknownOutcome` and does not send again: a person must look. The fix then prevents the second email, but it cannot finish the run.
-- **The decision must stay the same.** If the node runs again with other arguments, the agent stops with `IntentMismatch` and sends nothing. With durability `exit`, a killed process loses the model's decision, and a model that then decides something else ends there.
-- **One thread, one job, one process.** Use a new thread id for each piece of work, and never use an old one again after deleting its checkpoints: its keys would be known already. Run at most one process per thread at a time, since the intent log takes no lock.
+- **Versions.** We measured with Python 3.12 and exactly these: `langgraph` 1.3.4, `langgraph-checkpoint` 4.4.1, `langgraph-checkpoint-postgres` 3.3.0, `langchain-core` 1.9.6, `httpx` 0.29.0, `psycopg` 3.3.10. The step and the path in the key are LangGraph's internal data, so check again before you use another version.
+- **One call per node.** Every run we measured makes one call each time a node runs. Two calls get two keys, which a unit test shows, but the node must always make them in the same order. We did not try subgraphs, where two calls can share a key, `Send` or async nodes.
+- **A changed graph.** After you rename the paying node, or add a step before it, an unfinished thread that starts again from its beginning gives the call a new key (`test_ac1_changing_any_one_field_changes_the_key`) and can pay twice. Let unfinished threads end on the old code.
+- **The agent's half alone has a gap** (we call it `client`). The agent hears "no payment" and sends again, but the first request was only slow and is carried out later: two payments. This can happen after the agent's own timeout, or when it dies just after sending. The service's half closes it ([ADR 0007](./adr/0007-fix-protocol-intent-log-and-server-dedup.md), Section 7).
+- **Some effects cannot be read back**, such as an email handed to a mail server that knows no keys. With `read_back` and `server_dedup` both off, the agent stops with `UnknownOutcome`, and a person must look.
+- **The decision must stay the same.** If the node runs again with other arguments, the agent stops with `IntentMismatch` and sends nothing. This can happen with durability `exit`, where a killed process loses the model's decision.
+- **One thread, one job, one process.** Use a new thread id for each job, unique across every application and environment that shares the provider's account or the intent table: equal ids can give equal keys. Never use one again after deleting its checkpoints. Run one process per thread at a time: the intent log takes no lock.
