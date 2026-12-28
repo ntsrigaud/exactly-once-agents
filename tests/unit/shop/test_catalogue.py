@@ -15,7 +15,6 @@ from eoa.services import contract
 from eoa.shop import catalogue
 from eoa.shop.catalogue import CATALOGUE, Line, LinesError, Product, price
 
-
 ADR = Path(__file__).resolve().parents[3] / "docs" / "adr" / "0014-the-cafe.md"
 
 
