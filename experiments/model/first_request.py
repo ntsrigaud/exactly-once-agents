@@ -42,6 +42,8 @@ def timed(app: App, text: str, asked: dict[str, int]) -> tuple[bool, str]:
     seconds = time.monotonic() - started
     if "refusal" in reply:
         right, got = False, f"refused, {reply['refusal']}"
+    elif "wish" in reply:
+        right, got = False, "taken for a wish"
     else:
         right, got = counted(reply["lines"]) == asked, in_words(reply["lines"])
     return right, f"{seconds:.1f} s, {'right' if right else 'NOT RIGHT'}: {got}"
