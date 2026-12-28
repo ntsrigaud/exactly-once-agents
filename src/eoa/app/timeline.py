@@ -44,26 +44,29 @@ TEXTS = {
 }
 RANK = {step: rank for rank, step in enumerate(TEXTS)}
 
-# What is said when a record is missing, in the order of ADR 0013, Table 10.
+# What is said when a record is missing, in the order of ADR 0013, Table 10. Each sentence is true
+# in every state its note is given in: a run that is not ended may be dead or may never have
+# started, and the row may count the restarts that the events do not show.
 NOTES = {
     "run_not_ended": (
-        "The order is still being worked on. These are the steps so far, and what the agent"
-        " concluded is not told yet."
+        "The end of this order is not known yet. These are the steps known so far, without those"
+        " that can only be concluded after the end."
     ),
     "events_unavailable": (
         "The agent's own record of its work could not be read. The charges and receipts are those"
-        " of the services, and whether the agent stopped or was started again is not known."
+        " of the services. If the agent stopped or was started again, the steps do not show it."
     ),
     "events_incomplete": (
-        "A part of the agent's own record of its work is missing or could not be read. A crash or"
-        " a restart may be missing here."
+        "A part of the agent's own record of its work is missing, could not be read or does not"
+        " fit how the order ended. If that part tells of a crash or a restart, the steps do not"
+        " show it."
     ),
     "intent_unavailable": (
         "No record says that the agent had the result of the payment, so why it did or did not pay"
         " again is not known."
     ),
     "failure_not_seen": (
-        "The failure chosen for this order left no trace in the records, so it may not have"
+        "No record shows that the failure chosen for this order happened, so it may not have"
         " happened."
     ),
 }
