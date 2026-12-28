@@ -119,7 +119,14 @@ def test_the_arguments_of_the_call_become_a_wish(arguments: Any, wish: Wish) -> 
             {"max_price": each}
             for each in (0, -5, True, "5", None, [5], 10_001, 4.999, float("nan"), float("inf"))
         ),
-        {"max_price": 10**400},
+        # Beyond every price, below every one, or too large for the cents to be a number.
+        *(
+            {"max_price": sign * each}
+            for each in (1e308, 1.7976931348623157e308, 1e306, 10**400, 10_000.01, 5e-324, 0.0)
+            for sign in (1, -1)
+        ),
+        {"max_price": float("-inf")},
+        {"max_price": False},
     ],
 )
 def test_arguments_of_another_form_become_none(arguments: Any) -> None:
