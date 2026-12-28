@@ -441,6 +441,11 @@ class TheTestResults(Bundle):
                 self.assertIn("Result: passed\n", text)
                 self.assertIn(f"ran make {target} in ", text)
 
+    def test_ac5_the_commands_it_runs_are_the_makefile_s(self) -> None:
+        text = (ROOT / "Makefile").read_text(encoding="utf-8")
+        for target in ("gate-unit", "it", "docker-test"):
+            self.assertRegex(text, rf"(?m)^{target}:")
+
     def test_ac5_what_it_writes_is_what_a_bundle_takes(self) -> None:
         self.bundle("tests", tree=self.checkout())
         self.options["--results"] = str(self.here / "out" / f"test-results-{self.commit[:12]}")
