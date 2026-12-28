@@ -199,6 +199,39 @@ def test_a_wish_of_another_form_is_refused(fields: Any) -> None:
     assert code(decide("something warm under $5", finding(**fields))) == "argument_types"
 
 
+# Numbers as JSON can write them: each is one that no wish and no line can have.
+ODD_NUMBERS = (
+    *("1e308", "-1e308", "1.7976931348623157e308", "1e999", "-1e999", "1e-320"),
+    *("NaN", "Infinity", "-Infinity", "0.0", "-0.0", "true", "false", "null"),
+)
+ODD_INTEGERS = ("0", "-1", "1" + "0" * 400, "-1" + "0" * 400)
+# More digits than Python reads as an integer.
+TOO_LONG = "1" + "0" * 5000
+
+
+def test_no_number_of_the_model_raises() -> None:
+    for number in (*ODD_NUMBERS, *ODD_INTEGERS):
+        for wished in (f'{{"max_price": {number}}}', f'{{"served": "hot", "max_price": {number}}}'):
+            outcome = decide("something warm under $5", body(call("find_products", wished)))
+            assert code(outcome) == "argument_types", number[:30]
+        line = f'{{"lines": [{{"id": "mug", "qty": {number}}}]}}'
+        expected = "quantity_out_of_range" if number in ODD_INTEGERS else "argument_types"
+        assert code(decide("a mug", body(call("fill_basket", line)))) == expected, number[:30]
+    for name, given in (
+        ("find_products", f'{{"max_price": {TOO_LONG}}}'),
+        ("fill_basket", f'{{"lines": [{{"id": "mug", "qty": {TOO_LONG}}}]}}'),
+    ):
+        assert code(decide("a mug", body(call(name, given)))) == "arguments_not_json"
+
+
+@pytest.mark.parametrize("number", ["9" * 480, "1" + ",000" * 120, "0", "-5", "1e308", "0.001"])
+def test_no_number_of_the_text_raises(number: str) -> None:
+    found = choice(f"something warm under ${number}", served="hot", max_price=7)
+    assert (found.wish, found.marks) == (Wish(served="hot"), ("price",))
+    assert "quantity" in marks(f"{number} mugs", ("mug", 7))[0]
+    assert "product" in marks(f"the {number}th", ("flat", 1), shown=("flat", "mint"))[0]
+
+
 @pytest.mark.parametrize(
     ("text", "price"),
     [
