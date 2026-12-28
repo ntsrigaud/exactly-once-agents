@@ -24,7 +24,7 @@ import pytest
 from eoa.app import health, postgres, server
 from eoa.app.starts import Starter
 from eoa.app.store import MemoryStore
-from eoa.model import live, validate
+from eoa.model import live, order
 from eoa.model.live import LiveChatModel
 from eoa.runtime.client import AgentHostClient
 from eoa.services.client import ServiceClient
@@ -202,7 +202,7 @@ def test_health_is_503_until_the_warm_up_has_ended_and_other_requests_are_served
         time.sleep(0.05)
     output = served.stopped()
     assert output.count("warm-up done seconds=") == 1
-    assert slow_model.bodies == [{**validate.request_body(live.WARM_UP_TEXT), "max_tokens": 1}]
+    assert slow_model.bodies == [{**order.request_body(live.WARM_UP_TEXT), "max_tokens": 1}]
 
 
 def test_a_stop_during_the_warm_up_is_at_once_and_prints_no_error(
