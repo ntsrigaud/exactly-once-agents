@@ -284,6 +284,30 @@ def test_another_request_is_refused_before_the_model_is_asked(
     assert api.assistant.texts == []
 
 
+@pytest.mark.parametrize(
+    "number", [1e308, -1e308, float("inf"), float("nan"), 0, -1, True, 10**400, 1e-320]
+)
+def test_a_number_that_is_no_price_is_refused_and_never_an_error(api: Api, number: Any) -> None:
+    alice = api.user("alice")
+    api.assistant.reply = tool_reply("find_products", {"served": "hot", "max_price": number})
+    refused = {"refusal": "argument_types", "reason": assistant.REASONS["argument_types"]}
+    assert answer(barista(api, alice, text="something warm under $5")) == (200, refused)
+    # The page's own wish, sent as it is: the client would refuse to write some of these.
+    headers = {"Content-Type": "application/json", **alice.headers()}
+    sent = json.dumps({"wish": {"served": "hot", "max_cents": number}})
+    reply = api.client.post("/api/assistant", content=sent, headers=headers)
+    assert answer(reply) == (422, {"error": "invalid_wish"})
+
+
+def test_a_number_that_is_too_long_to_be_read_is_refused_and_never_an_error(api: Api) -> None:
+    alice = api.user("alice")
+    headers = {"Content-Type": "application/json", **alice.headers()}
+    sent = '{"wish": {"max_cents": 1' + "0" * 5000 + "}}"
+    reply = api.client.post("/api/assistant", content=sent, headers=headers)
+    assert answer(reply) == (400, {"error": "http_400"})
+    assert api.assistant.texts == []
+
+
 def test_a_follow_up_gives_lines_with_their_milk_from_what_was_shown(api: Api) -> None:
     alice = api.user("alice")
     lines = [{"id": "flat", "qty": 1, "milk": "oat"}, {"id": "siesta", "qty": 1}]
