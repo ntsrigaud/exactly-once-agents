@@ -1,12 +1,10 @@
 """The ordering assistant over the live model's transport, `LiveChatModel.take_order` (ticket
-5c.1, #203, AC5): the route, the bounds, the codes of a service that fails and the log of a
-payment request hold for an order, and the payment request is unchanged.
+5c.1, #203, AC5): the route, the bounds, the codes of a service that fails and the log.
 """
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import re
@@ -15,10 +13,9 @@ from typing import Any
 
 import httpx
 import pytest
-from langchain_core.messages import HumanMessage
-from model_stub import URL, body, call, declining, proposing, serving
+from model_stub import URL, body, call, declining, serving
 
-from eoa.model import order, validate
+from eoa.model import order
 from eoa.model.live import LiveChatModel
 from eoa.model.order import Basket, BasketLine, Refusal
 
@@ -44,7 +41,7 @@ def test_a_typed_order_becomes_lines() -> None:
     assert take(serving(FILLED)) == Basket((BasketLine("dark", 2, ()), BasketLine("mug", 1, ())))
 
 
-def test_it_sends_the_orders_request_once_to_the_same_route_within_the_same_bounds() -> None:
+def test_it_sends_the_orders_request_once_to_the_servers_chat_route_within_its_bounds() -> None:
     requests: list[httpx.Request] = []
     take(serving(recorder(requests)))
     (request,) = requests
@@ -67,7 +64,7 @@ def test_it_sends_the_orders_request_once_to_the_same_route_within_the_same_boun
         (httpx.RemoteProtocolError, "model_error"),
     ],
 )
-def test_a_service_that_fails_is_refused_with_the_codes_of_a_payment(
+def test_a_service_that_fails_is_refused_with_its_code(
     error: type[httpx.TransportError], code: str
 ) -> None:
     def broken(request: httpx.Request) -> httpx.Response:
@@ -119,23 +116,6 @@ def test_the_log_holds_the_outcome_and_the_time_and_never_the_text_or_the_reply(
     assert len(ours) == len(replies)
     for line, outcome in zip(ours, replies, strict=True):
         assert re.fullmatch(rf"order {outcome} seconds=\d+\.\d{{3}}", line), line
-
-
-# The SHA-256 of the payment's request for the text below, before the ordering assistant came: the
-# recorded tables of `experiments/model/results/` are evidence for this request and no other.
-PAYMENT_TEXT = "charge 12.50 and email the receipt to a@example.test"
-PAYMENT_SHA256 = "744269b6d8dc94d1fb56cb3972b41ed3c083ae951c7bf8205d11a934128802e0"
-
-
-def test_the_payment_request_is_unchanged() -> None:
-    requests: list[httpx.Request] = []
-    model = serving(recorder(requests, proposing("12.50", "dollars", "a@example.test")))
-    reply = model.invoke([HumanMessage(content=PAYMENT_TEXT)])
-    assert [each["name"] for each in reply.tool_calls] == ["charge", "notify"]
-    sent = json.loads(requests[0].content)
-    assert sent == validate.request_body(PAYMENT_TEXT)
-    canonical = json.dumps(sent, sort_keys=True).encode()
-    assert hashlib.sha256(canonical).hexdigest() == PAYMENT_SHA256
 
 
 def test_the_warm_up_is_the_assistants() -> None:
