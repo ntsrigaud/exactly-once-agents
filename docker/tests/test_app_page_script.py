@@ -92,6 +92,9 @@ SCENARIOS = (
     "an_error_of_the_server_does_not_say_that_no_payment_started",
     "a_confirmation_lost_after_a_newer_order_is_said_and_takes_nothing_over",
     "a_result_that_was_read_stays_known_when_only_the_list_fails",
+    "a_list_read_for_another_session_does_not_say_that_nothing_was_done",
+    "the_result_follows_the_list_when_it_says_the_payment_has_ended",
+    "an_interrupted_payment_is_not_read_for_ever_and_can_be_read_again",
 )
 OPERATIONS = (
     "an_order_charged_more_than_once_is_marked_with_the_amount_taken_too_much",
@@ -160,6 +163,8 @@ class PageScript(unittest.TestCase):
         for name, words in (
             ("result-earlier", ("an earlier order",)),
             ("result-unread", ("cannot be reached", "keeps trying", "Do not pay again")),
+            ("reading-ended", ("has stopped reading", "Do not pay again")),
+            ("deleted", ("Your account was deleted",)),
             ("order-uncharged", ("Nothing has been charged for this order yet",)),
             ("order-changed", ("basket has changed", "what is shown here")),
             ("products-none", ("could not be read", "Reload")),
