@@ -482,6 +482,99 @@ def test_an_end_the_events_do_not_show_comes_from_the_row_and_is_noted(events: s
     assert notes(told) == ["events_incomplete"]
 
 
+# --- each note is true in the states it is given in (AC5) -----------------------------------------
+
+
+def said(told: Timeline, code: str) -> str:
+    (text,) = [note.text for note in told.notes if note.code == code]
+    return text
+
+
+@pytest.mark.parametrize("status", ["started", "interrupted"])
+@pytest.mark.parametrize("events", [None, START, START + CRASH + RESTART])
+def test_the_note_of_a_run_that_is_not_ended_claims_no_work_in_progress(
+    status: str, events: str | None
+) -> None:
+    """An `interrupted` run may be dead, or may never have started (ADR 0012, Section 2)."""
+    told = tell(a_run("T3", "both", status), ONE, at(4), events)
+    assert not {"completed", "failed", *CONCLUDED} & set(steps(told))
+    assert said(told, "run_not_ended") == (
+        "The end of this order is not known yet. These are the steps known so far, without those"
+        " that can only be concluded after the end."
+    )
+
+
+@pytest.mark.parametrize("restarts", [None, 0, 1])
+def test_the_note_without_events_agrees_with_the_restarts_the_row_gives(
+    restarts: int | None,
+) -> None:
+    run = replace(a_run("T4", "both"), restarts=restarts)
+    told = tell(run, ONE, at(4), None)
+    assert not {"crashed", "restarted"} & set(steps(told))
+    assert said(told, "events_unavailable") == (
+        "The agent's own record of its work could not be read. The charges and receipts are those"
+        " of the services. If the agent stopped or was started again, the steps do not show it."
+    )
+
+
+@pytest.mark.parametrize(
+    ("restarts", "events", "shown"),
+    [
+        # The row counts no restart, so none is missing: only the end is.
+        (0, START, 0),
+        # The row counts one, and the line that tells of it is cut short.
+        (1, START + CRASH + RESTART[:20], 0),
+        # The row counts one, and it is shown: what cannot be read is another line.
+        (1, "junk\n" + CRASHED, 1),
+        # Nothing is missing or unreadable, and the end is another than the row's.
+        (0, START + FAILED, 0),
+    ],
+)
+def test_the_note_of_events_that_are_not_whole_agrees_with_the_row(
+    restarts: int, events: str, shown: int
+) -> None:
+    told = tell(replace(a_run(), restarts=restarts), ONE, at(4), events)
+    assert steps(told).count("restarted") == shown
+    assert said(told, "events_incomplete") == (
+        "A part of the agent's own record of its work is missing, could not be read or does not"
+        " fit how the order ended. If that part tells of a crash or a restart, the steps do not"
+        " show it."
+    )
+
+
+@pytest.mark.parametrize("ledger", [ONE, TWO])
+def test_the_note_without_an_intent_explains_neither_one_charge_nor_two(
+    ledger: list[Entry],
+) -> None:
+    told = tell(a_run("T4", "both"), ledger, None, CRASHED)
+    assert not set(CONCLUDED) & set(steps(told))
+    assert said(told, "intent_unavailable") == (
+        "No record says that the agent had the result of the payment, so why it did or did not"
+        " pay again is not known."
+    )
+
+
+@pytest.mark.parametrize(
+    ("fault", "fix", "events"),
+    [
+        ("T3", "none", PLAIN),
+        ("T4", "none", PLAIN),
+        # A crash is recorded, without its point: it may be the one that was chosen, or not.
+        ("T4", "none", START + line("crash", 5, point=None, node=None) + RESTART + COMPLETE),
+    ],
+)
+def test_the_note_of_a_failure_not_seen_says_what_no_record_shows(
+    fault: str, fix: str, events: str
+) -> None:
+    told = tell(a_run(fault, fix), ONE, None, events)
+    assert "reply_lost" not in steps(told)
+    assert TEXTS["crashed"] not in [step.text for step in told.steps]
+    assert said(told, "failure_not_seen") == (
+        "No record shows that the failure chosen for this order happened, so it may not have"
+        " happened."
+    )
+
+
 # --- the route (AC4, AC5 and AC7) -----------------------------------------------------------------
 
 
@@ -611,6 +704,30 @@ def test_an_agent_host_that_does_not_answer_is_a_note_and_no_error(
         "intent_unavailable",
     ]
     assert all(note["text"] == NOTES[note["code"]] for note in failed["notes"])
+
+
+def test_an_order_whose_run_was_never_received_is_not_said_to_be_worked_on(api: Api) -> None:
+    alice = api.user("alice")
+    order_id, run_id = confirmed(api, alice)
+    assert api.store.interrupt(run_id) is True
+    told = shown(api, alice, order_id)
+    assert (told["status"], told["restarts"]) == ("interrupted", None)
+    assert [note["code"] for note in told["notes"]] == ["run_not_ended", "events_unavailable"]
+    assert told["notes"][0]["text"].startswith("The end of this order is not known yet.")
+
+
+def test_a_counted_restart_is_not_said_to_be_unknown(api: Api) -> None:
+    """The run's answer gave its restarts, and then the agent host stopped alone."""
+    alice = api.user("alice")
+    order_id, run_id = confirmed(api, alice, next_fault="T4")
+    api.store.add_entry("payments", run_id)
+    api.store.add_intent(run_id)
+    api.store.end_run(run_id, "run_complete", 1)
+    told = shown(api, alice, order_id)
+    assert told["restarts"] == 1
+    (note,) = told["notes"]
+    assert note["code"] == "events_unavailable"
+    assert "not known" not in note["text"]
 
 
 def test_another_user_s_timeline_is_answered_as_an_unknown_one(api: Api) -> None:
