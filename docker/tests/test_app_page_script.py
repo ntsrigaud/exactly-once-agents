@@ -101,6 +101,7 @@ OPERATIONS = (
     "orders_not_ended_or_not_charged_are_said_and_not_called_charged_once",
     "an_opened_order_shows_its_steps_in_the_server_s_words",
     "a_newer_order_is_opened_unless_the_user_chose_another_and_then_it_is_said",
+    "an_order_has_the_time_that_the_shop_gives_it",
     "an_order_is_called_paid_only_when_it_was_charged",
     "a_failure_is_called_chosen_and_not_said_to_have_happened",
     "steps_read_while_the_agent_host_was_away_are_read_again_by_themselves",
@@ -125,6 +126,7 @@ OPERATIONS = (
     "a_choice_is_shown_as_chosen_only_once_the_server_has_confirmed_it",
     "a_choice_made_while_another_is_on_its_way_is_sent_after_it",
     "each_choice_is_sent_alone_and_one_taken_back_is_sent_too",
+    "a_double_click_on_a_choice_sends_it_once",
     "a_choice_made_while_the_settings_are_read_after_a_lost_answer_is_sent_by_itself",
     "a_choice_that_waited_behind_one_that_failed_is_given_up_and_named",
     "an_older_reading_does_not_undo_a_choice",
@@ -133,6 +135,7 @@ OPERATIONS = (
     "without_a_session_the_operations_page_leads_to_the_login",
     "an_expired_session_leads_from_the_operations_page_to_the_login",
     "a_late_choice_changes_nothing_for_the_next_user",
+    "an_earlier_user_s_choices_send_nothing_beside_the_next_user_s",
     "another_tab_s_user_is_not_shown_under_the_old_name_on_the_operations_page",
 )
 PAGES = {"index.html": SCENARIOS, "operations.html": OPERATIONS}
