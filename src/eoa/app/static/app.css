@@ -297,6 +297,11 @@ summary h2 { display: inline; }
 .open:empty { display: none; }
 .reading { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; align-items: center; margin-top: 1rem; }
 
+/* What is newer than what the user chose, and its button. Without it, it takes no room. */
+.newer { display: flex; flex-wrap: wrap; gap: 0 1rem; align-items: center; }
+.newer p { margin: 0; }
+.newer p:not(:empty), .newer button { margin: 0 0 0.75rem; }
+
 /* An order's story: what it was, what the customer sees, why, and the steps. */
 .story-about p { margin: 0; }
 .story .outcome { margin-top: 0.75rem; }
