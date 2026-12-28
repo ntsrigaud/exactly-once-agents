@@ -16,7 +16,7 @@ The problem behind it is short. An agent asks a payment service to charge a card
 
 There are two documents. The project report describes the experiment: how often such double payments happen, when, and what the fix costs. This one describes the application around it, and points to the report where the experiment is meant. Its source is `docs/report/report.md`.
 
-**How to read the references.** The program and its documents are in one repository. A name such as `src/eoa/app/web.py` is a file in it. An *ADR* (architectural decision record) is a numbered document in `docs/adr/` that holds one decision with its reasons. "ADR 0012, Section 5" is a section of the record 0012. Every statement below rests on an ADR or on the code, and names it. A test, `docker/tests/test_design.py`, checks that what is named here exists.
+**How to read the references.** The program and its documents are in one repository. A name such as `src/eoa/app/web.py` is a file in it. An *ADR* (architectural decision record) is a numbered document in `docs/adr/` that holds one decision with its reasons. "ADR 0012, Section 5" is a section of the record 0012. The statements below rest on the ADRs, on the code, or on what was recorded of runs and tests, and each section names its sources. A test, `docker/tests/test_design.py`, checks that what is named here exists.
 
 **What will change.** This document describes version 0.3.0. Sections \ref{sec:path} and \ref{sec:ai}, on the path of an order and on the use of AI, belong to that version alone. The other sections describe parts that do not depend on what the shop sells.
 
@@ -114,7 +114,7 @@ One arrow is left out of the drawing: before a run starts, `web` tells `payments
 
 All six services are on the network `stack`. Docker marks it as internal: nothing on it can reach the outside or be reached from there. Only `web` is also on the second network, `edge`, which exists so that its port can be published. That port is bound to the address 127.0.0.1, so only programs on the same computer reach it (ADR 0012, Section 1).
 
-Every container runs with few rights. The process is an ordinary user, not the administrator. The file system can only be read, except for a small directory in memory. All special rights of the Linux kernel are dropped, and the process cannot gain new ones. Processors, memory and the number of processes are limited, as Table \ref{tab:services} shows for the first two. This limits what a fault in one service can do to the others and to the computer.
+Every container runs with few rights (`deploy/compose.app.yaml`). The process is an ordinary user, not the administrator. The file system can only be read, except for one directory in memory. All special rights of the Linux kernel are dropped, and the process cannot gain new ones. Processors, memory and the number of processes are limited, as Table \ref{tab:services} shows for the first two. This limits what a fault in one service can do to the others and to the computer.
 
 ## Two images
 
@@ -247,7 +247,7 @@ This section describes the assistant of the shop as version 0.3.0 has it. The de
 
 ## What the model does
 
-The assistant turns a typed order into lines of the basket. The model is Qwen2.5-3B-Instruct, a language model with three billion parameters. It is stored in a reduced precision (Q4_K_M), so that it fits in the memory of an ordinary computer: its file has 2,104,932,768 bytes. The program llama.cpp runs it on the processor, without a graphics card. Its licence allows research and other non-commercial use only. The build downloads the model from its publisher, and the project does not pass it on (`docs/testing.md`).
+The assistant turns a typed order into lines of the basket. The model is Qwen2.5-3B-Instruct, a language model with three billion parameters. It is stored in a reduced precision (Q4_K_M), so that it fits in the memory of an ordinary computer: its file has 2,104,932,768 bytes. The program llama.cpp runs it on the processor, without a graphics card. Its licence allows non-commercial use only, which it defines as "for research or evaluation purposes only". The build downloads the model from its publisher, and the project does not pass it on (`docs/testing.md`).
 
 The model runs inside the application's own network. What a customer types therefore goes to no other company and to no other computer.
 
@@ -281,7 +281,7 @@ A language model can be wrong, and a text can be written to mislead it. So its a
 
 ## Why no model is asked during a run
 
-It would be natural to let the model drive the agent itself. The application does not, for a reason that lies in the subject of the project. A run that crashed can execute its first step again. A language model that is asked again may decide something else, for example another amount. Without the fix, this would be a second and different payment. With the fix, the service would refuse the call, because the same key came with other arguments. So the model is asked before the run, the customer confirms, and the run repeats the confirmed decision exactly (ADR 0012, Section 2).
+It would be natural to let the model drive the agent itself. The application does not, for a reason that lies in the subject of the project. A run that crashed can execute its first step again. A language model that is asked again may decide something else, for example another amount. Without the fix, this would be a second and different payment. With the fix, the agent would refuse to send the call, because its own record holds other arguments for the same key (ADR 0007, Section 2). So the model is asked before the run, the customer confirms, and the run repeats the confirmed decision exactly (ADR 0012, Section 2).
 
 The experiment uses the scripted model for a second reason: as a control. When the model's decision never varies, a difference between two runs comes from the crash and not from the model (ADR 0006). The report explains this in its section on the harness.
 
@@ -366,7 +366,7 @@ The application has many users, so it has registration and a login with a user n
 
 **The session.** After a login the browser gets a token of 256 random bits in a cookie, `eoa_session`. The server stores only a hash of the token, so a copy of the table opens no session. Scripts in the page cannot read the cookie, and the browser does not send it with requests that another site starts. A session ends after 8 hours, however much it is used, or at the logout, which deletes it on the server (`src/eoa/app/sessions.py`).
 
-**Requests from other web sites.** A page on another site could try to make the browser send a request in the user's name. Every request that changes something must therefore pass three checks (`src/eoa/app/guard.py`): its body is declared as JSON, its origin, when the browser names one, is this application, and it carries the header `X-EOA-CSRF` with a value that only this application's own page can know. Every request, except the health check, must also name the application's own address as its host.
+**Requests from other web sites.** A page on another site could try to make the browser send a request in the user's name. Every request that changes something must therefore pass two checks (`src/eoa/app/guard.py`): its body is declared as JSON, and its origin, when the browser names one, is this application. A request that carries a session must pass a third: it has the header `X-EOA-CSRF` with a value that a page of another site cannot read. A registration, or a login without a session, needs no such header. Every request, except the health check, must also name the application's own address as its host.
 
 **Each user sees only their own.** Every request for an order or a run is looked up together with the user of the session. Another user's order is answered as if it did not exist, so the answer does not even tell that there is one (`src/eoa/app/web.py`). There is no administrator account in the application.
 
