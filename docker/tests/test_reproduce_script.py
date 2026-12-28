@@ -1253,6 +1253,50 @@ class Guide(Script):
             ],
         )
 
+    def archive_section(self) -> str:
+        text = (ROOT / "README.md").read_text(encoding="utf-8")
+        found = text.partition("\n## If You Have the Submitted Archive\n")[2]
+        self.assertTrue(found, "README.md has no section for the submitted archive")
+        return found.partition("\n## ")[0]
+
+    def test_ac3_the_readme_ends_each_level_with_the_output_of_the_guide(self) -> None:
+        # The guide's blocks are held equal to the script's output above; the README shows ends.
+        text = self.archive_section()
+        for command in ("demo", "verify", "smoke", "cell sync/none/T4", "full", "app"):
+            with self.subTest(command):
+                shown = text.partition(f"```sh\nsh scripts/reproduce.sh {command}\n```\n")[2]
+                self.assertTrue(shown, "not in the README")
+                block = shown.partition("```text\n")[2].partition("\n```")[0].splitlines()
+                self.assertTrue(block)
+                self.assertEqual(block, self.after(command)[-len(block) :])
+
+    def test_ac3_the_readme_says_what_the_machine_needs(self) -> None:
+        text = self.archive_section()
+        for words in (
+            "Linux",
+            "Docker Engine 24 or later",
+            "2 CPUs",
+            "4 GB of memory",
+            "10 GB",
+            "Windows",
+            "Podman",
+            "sh scripts/reproduce.sh app stop",
+            "sha256sum --check",
+        ):
+            with self.subTest(words):
+                self.assertIn(words, text)
+        self.assertEqual(text.splitlines().count("<!-- image digest -->"), 1)
+
+    def test_ac7_the_readme_says_what_the_first_start_downloads(self) -> None:
+        text = self.archive_section()
+        testing = (ROOT / "docs" / "testing.md").read_text(encoding="utf-8")
+        for words in ("Qwen2.5-3B-Instruct", "2.1 GB", "65 min 42 s"):
+            with self.subTest(words):
+                self.assertIn(words, text)
+        self.assertIn("65 min 42 s", testing)
+        self.assertIn("Qwen RESEARCH LICENSE AGREEMENT", text)
+        self.assertIn("research and evaluation only", text)
+
     def test_the_guide_has_every_command(self) -> None:
         text = GUIDE.read_text(encoding="utf-8")
         listed = re.findall(r"^  (\w+) ", self.script("help").stdout, flags=re.MULTILINE)
