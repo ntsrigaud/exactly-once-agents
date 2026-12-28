@@ -30,6 +30,7 @@ exception from the guard, and the caller's session from `authenticate`.
 - `POST /api/orders/{order_id}/confirm`: as a proposal's.
 - `GET /api/statement`: 200 `{"lines": [statement line], "total_cents"}`.
 - `GET /`, `GET /app.js`, `GET /app.css`: the page's three files (`static/`).
+- `GET /shop.js`: a fourth one, the script of the shop.
 - `GET /health`: 200 `{"status": "ok"}`; 503 `warming_up` until the model's warm-up has ended,
   well or not, while every other route is served; 503 `unavailable` when Postgres does not answer.
 
@@ -85,11 +86,12 @@ from eoa.shop.catalogue import CATALOGUE, LINES_MAX, QUANTITY_MAX
 DELETE_QUIET_S = 60.0
 
 HTTP_CODES = {404: "not_found", 405: "method_not_allowed"}
-# The page: these three files and no other, each read once when the application is made.
+# The page: these files and no other, each read once when the application is made.
 STATIC = Path(__file__).resolve().parent / "static"
 PAGE = {
     "/": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
+    "/shop.js": ("shop.js", "text/javascript"),
     "/app.css": ("app.css", "text/css"),
 }
 CONFIRM_STATUS = {NOT_FOUND: 404, NOT_CONFIRMABLE: 409, BUSY: 503}
