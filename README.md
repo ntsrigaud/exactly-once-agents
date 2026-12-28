@@ -93,7 +93,7 @@ The Operations tab says why, under **3. One order, step by step**. The card was 
 ### 6. The Same Crash, With the Fix On
 
 1. On the Operations page, choose **Fix on**, and again **The agent crashes just after the payment**, since a failure is for one order only.
-2. In the shop, buy the same mug again: **Add**, **Review my order**, **Pay $12.00**. Until you pay, the red **You paid twice** of the order before is still shown below, with the words "This is an earlier order, not your latest one."
+2. In the shop, buy the same mug again: **Add**, **Review my order**, **Pay $12.00**. From **Review my order** until you pay, the red **You paid twice** of the order before is still shown below, with the words "This is an earlier order, not your latest one."
 
 The shop says **Paid**: the card was charged once. The agent crashed all the same. On the Operations page, **4. The same failure with the fix off and on** shows the two orders side by side, with a mark at the **first difference**, step 5:
 
