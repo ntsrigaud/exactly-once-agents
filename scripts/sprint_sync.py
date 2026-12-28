@@ -105,7 +105,7 @@ def is_ancestor(commit, ref):
 
 def patch_sprint(sprint_number):
     """True when sprint issue `sprint_number` has no `**Sprint branch**:` line: a patch sprint,
-    whose ticket PRs go into `dev` (`agile-workflow` Section 3, Patch sprints)."""
+    whose ticket PRs go into `dev` (`agile-workflow` Section 7, Patch sprints)."""
     from sprint_issues import SPRINT_LINE, GhError, gh_json, repository
     try:
         sprint = gh_json("api", f"repos/{repository()}/issues/{sprint_number}")
