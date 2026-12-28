@@ -1885,20 +1885,20 @@ const OPERATIONS = {
   // --- two orders side by side ---------------------------------------------------------------------------
 
   async two_orders_with_the_same_failure_stand_side_by_side_with_the_first_difference_marked() {
-    for (const [fault, step, off, on] of [
-      ["T4", 5, "charged_again", "result_known"],
-      ["T3", 4, "charged_again", "payment_found"],
+    for (const [number, fault, step, off, on] of [
+      [1, "T4", 5, "charged_again", "result_known"],
+      [4, "T3", 4, "charged_again", "payment_found"],
     ]) {
-      await sees(ran(1, "none", fault), ran(2, "both", fault), ran(3, "both", "none"));
+      await sees(ran(number, "none", fault), ran(number + 1, "both", fault), ran(number + 2, "both", "none"));
       assert.equal($("pair").hidden, false);
       assert.equal($("pair-missing").hidden, true);
       assert.deepEqual(sentencesOf("story-off"), TABLE_8[`${fault} none`].map(sentence));
       assert.deepEqual(sentencesOf("story-on"), TABLE_8[`${fault} both`].map(sentence));
       for (const [id, name] of [["story-off", off], ["story-on", on]]) {
-        const marked = stepsOf(id).filter((each) => each.includes("first difference"));
-        assert.equal(marked.length, 1, id);
-        assert.equal(marked[0][0], sentence(name));
-        assert.equal(stepsOf(id).indexOf(marked[0]), step - 1);
+        const marked = stepsOf(id).map((each) => each.includes("first difference"));
+        assert.deepEqual(marked.filter(Boolean), [true], id);
+        assert.equal(marked.indexOf(true), step - 1);
+        assert.equal(sentencesOf(id)[step - 1], sentence(name));
       }
       const words = $("difference").textContent;
       assert.match(words, new RegExp(`differ first at step ${step}`));
@@ -1969,7 +1969,7 @@ const OPERATIONS = {
     assert.deepEqual([$("pair-off").value, $("pair-on").value], ["o5", "o2"]);
     assert.deepEqual(options("pair-off"), ["o5", "o3", "o1"]);
     assert.deepEqual(options("pair-on"), ["o4", "o2"]);
-    assert.match($("pair-off").children[1].textContent, /reply is lost.*\$12\.50/);
+    assert.match($("pair-off").children[1].textContent, /\$12\.50.*reply is lost/);
     $("pair-off").value = "o3";
     $("pair-off").fire("change");
     await settled();
@@ -1986,8 +1986,11 @@ const OPERATIONS = {
   // --- why the customer paid once or twice -------------------------------------------------------------------
 
   async what_went_wrong_and_what_the_customer_paid_is_said_in_one_sentence() {
-    for (const [fault, failure] of [["T4", /^The agent crashed just after the payment and was started again/], ["T3", /^The payment's reply was lost/]]) {
-      await sees(ran(1, "none", fault), ran(2, "both", fault));
+    for (const [number, fault, failure] of [
+      [1, "T4", /^The agent crashed just after the payment and was started again/],
+      [3, "T3", /^The payment's reply was lost/],
+    ]) {
+      await sees(ran(number, "none", fault), ran(number + 1, "both", fault));
       for (const id of ["story", "story-on"]) {
         assert.match(why(id), failure);
         assert.match(why(id), /fix was on.*still charged once: \$12\.50\.$/);
@@ -2002,6 +2005,7 @@ const OPERATIONS = {
 
   async why_is_not_said_when_the_records_do_not_prove_it() {
     const without = (fault, fix, ...steps) => TABLE_8[`${fault} ${fix}`].filter((step) => !steps.includes(step));
+    let number = 0;
     for (const [fix, fault, more] of [
       ["both", "none", {}],
       ["both", "T4", { notes: [note("failure_not_seen")], steps: PLAIN }],
@@ -2019,8 +2023,9 @@ const OPERATIONS = {
       ["none", "T3", { steps: PLAIN, notes: [note("failure_not_seen")] }],
       ["none", "T3", { steps: [...TABLE_8["T3 none"], "crashed"] }],
     ]) {
-      await sees(ran(1, fix, fault, more));
-      assert.ok(stepsOf("story").length > 0);
+      number += 1;
+      await sees(ran(number, fix, fault, more));
+      assert.equal(stepsOf("story").length, (more.steps || TABLE_8[`${fault} ${fix}`]).length);
       assert.equal(why("story"), "", `${fault} ${fix} ${JSON.stringify(more)}`);
     }
   },
@@ -2275,6 +2280,10 @@ const OPERATIONS = {
   },
 };
 
+function waits(work, ms) {
+  setImmediate(() => (ms > 500 ? waits(work, ms - 500) : work()));
+}
+
 const PAGES = [["shop.js", SCENARIOS], ["operations.js", OPERATIONS]];
 
 async function main() {
@@ -2286,8 +2295,8 @@ async function main() {
     document: browser,
     window: {},
     fetch,
-    // Every wait of the page is over at once.
-    setTimeout: (work) => setImmediate(work),
+    // Every wait of the page is over soon, a longer one after a shorter one.
+    setTimeout: waits,
   });
   for (const name of ["app.js", script]) {
     vm.runInContext(fs.readFileSync(path.join(folder, name), "utf8"), context, { filename: name });
