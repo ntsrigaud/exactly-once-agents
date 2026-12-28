@@ -55,7 +55,7 @@ WORKLOADS = ("w1",)
 RUN_INPUT_FIELDS = ("amount_cents", "recipient")
 AMOUNT_CENTS_MAX = 1000000
 RECIPIENT_MAX_CHARS = 254
-# One email address, matched in full. `eoa.model.validate` states the same pattern and bound.
+# One email address, matched in full.
 RECIPIENT_PATTERN = r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
 
 # --- Run directory ---------------------------------------------------------------------------
