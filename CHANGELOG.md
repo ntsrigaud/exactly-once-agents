@@ -29,11 +29,19 @@ A payment assistant on the crash-tested runtime: type a request, confirm what th
 - **Experiments**: `experiments/model/first_request.py` times the first request after a start and a second, different one, and confirms neither (#190)
 - **Runtime**: `RunConfig` takes an optional `amount_cents` and `recipient`, which every attempt charges and emails and `run_start` never carries; a run without them is unchanged (#166)
 - **Docs**: `docs/guide-traceability.md` traces the course guide to files and tests, and `docs/app/recorded-run.md` records one run with the real model (#165, #170)
+- **Experiments**: `experiments/results/` holds the frozen results: a row for each of the matrix's 4,320 runs, the aggregates and the benchmark of both architectures, with a SHA-256 list (#18)
+- **Experiments**: `RESULTS.md`, a heatmap per durability, a latency chart per architecture and a table of differences are drawn from the frozen results by script (#18, #217)
+- **Harness**: `scripts/reproduce.sh` shows the duplicate charge and the fix on a Linux machine with Docker and Compose, and compares new runs with the published ones (#216)
+- **Harness**: `scripts/reproduce.sh verify` recomputes the published tables from their runs, without a network, and names each cell that differs (#216)
+- **Docs**: `docs/REPRODUCE.md` gives each command of `scripts/reproduce.sh` with its expected output, and its time where CI's runs or a calculation give one (#216)
+- **Docs**: `docs/integrating-the-fix.md` shows how to add the fix to another LangGraph agent, with an example that runs as a test and the cases that can still pay twice (#209)
+- **Report**: `docs/report/report.md` holds the report's sections on the experiment, and `bash docs/report/build.sh` builds its PDF in Docker (#217)
 - **ADRs**: ADR 0012 (the application: accounts, consent, the local model, slow machines) is accepted; ADRs 0001, 0005, 0006, 0007 and 0009 are amended for it (#165, #170, #190)
 
 ### Changed
 
 - **Image**: the entrypoint gains its thirteenth role, `app`, and its `postgres` role asks for a password when `EOA_PG_PASSWORD` is set and not empty (#167, #169)
+- **Image**: `eoa-app` also holds the frozen results and `scripts/reproduce.sh`, and its build takes the PostgreSQL repository from the arguments `PGDG_URI` and `PGDG_SUITE` (#216)
 - **Make**: `make image` and the targets that build on it stop before the build, naming the Buildx plugin, when it is missing, and build with `DOCKER_BUILDKIT=1` (#170)
 - **README**: Start the Application takes a grader from a clean machine to a payment, with times, failures and what ran on arm64 and x86_64 (#191)
 
