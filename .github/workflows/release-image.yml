@@ -15,8 +15,8 @@ name: release-image
 # tag, the version for the list. It also keeps, for 14 days, what scripts/bundle.sh takes: the
 # file IMAGE with the list's digest, and each image as a file for the option --images.
 #
-# Only eoa-app is released. The model service, eoa-llm, holds the model's weights, whose licence
-# is not this project's to pass on: whoever starts the application builds it (ADR 0012).
+# Only eoa-app is released. The image of the model service holds the model's weights, whose
+# licence is not this project's to pass on: whoever starts the application builds it (ADR 0012).
 #
 # Each job reads its runner from a repository variable (ADR 0004; template ADR 0044), with no
 # fallback to a GitHub-hosted runner. A runner has no Docker, so buildah builds and pushes with
