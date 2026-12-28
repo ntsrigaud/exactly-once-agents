@@ -55,12 +55,13 @@ const ops = {
   settings: null, // as the server answered last; null while they are not known
   wanted: new Map(), // the choices that were not sent yet: the value of each setting, by its name
   saving: null, // the one loop that sends them; without it, no choice waits
+  sending: null, // the choice that is on its way to the server, as its name and its value
   changes: 0, // counts the changes sent and answered: an older reading is not shown
   follower: null, // the one loop that reads the page again
   whole: false, // whether it is to read the steps of ended orders again too
   last: "", // what the last reading found
   compared: null, // the comparison, as it was read last
-  lines: new Map(), // the products of each order, by its id
+  placed: new Map(), // each order as the shop shows it, by its id: its products and its time
   told: new Map(), // the timelines that were read, by the order's id
   shown: NOTHING, // the ids of the order that is open and of the two that stand side by side
   // For each of those that the user chose by hand, what the page would have shown by itself then
@@ -80,7 +81,7 @@ function remake(id, from, elements) {
   }
 }
 
-// --- what the next order meets --------------------------------------------------------------------
+// --- what happens to the next order ---------------------------------------------------------------
 
 function onOff(fix) {
   return fix === "none" ? "off" : "on";
@@ -107,7 +108,13 @@ function showSettings() {
 // a failure that an order has used up since does not come back with a change of the fix. Of two
 // choices for the same setting that wait, the last one counts. The first one that fails ends it:
 // those that wait are given up, and the page names them. So no choice waits once this has ended.
+// A second click on the choice that is on its way sends nothing: an order that is confirmed between
+// the two would otherwise use the failure up, and find it chosen again.
 async function choose({ name, value }) {
+  if (ops.sending && !ops.wanted.has(name) && ops.sending.name === name && ops.sending.value === value) {
+    showSettings();
+    return;
+  }
   ops.wanted.delete(name);
   ops.wanted.set(name, value);
   if (ops.saving) {
@@ -118,7 +125,7 @@ async function choose({ name, value }) {
   ops.saving = mine;
   say("");
   try {
-    while (ops.wanted.size) {
+    while (ops.saving === mine && ops.wanted.size) { // what waits may be the next user's by now
       await sendNext();
     }
   } catch (error) {
@@ -138,16 +145,19 @@ async function sendNext() {
   const mine = ops.saving;
   const [[name, value]] = ops.wanted;
   ops.wanted.delete(name);
+  ops.sending = { name, value };
   showSettings();
   ops.changes += 1;
   try {
     ops.settings = await api("PATCH", SETTINGS, { [name]: value });
+    ops.sending = null;
     ops.changes += 1;
     return;
   } catch (error) {
     if (ops.saving !== mine) {
       throw error;
     }
+    ops.sending = null;
     ops.changes += 1;
     ops.follower = null; // what it may have to say would take the place of what is said here
     if (passes(error)) {
@@ -208,13 +218,21 @@ function howOf({ fix, fault }) {
   return `Fix ${onOff(fix)}. ${fault === "none" ? "No failure" : `Failure chosen: ${FAILURES[fault]}`}.`;
 }
 
-function linesOf(row) {
-  return someOf(ops.lines.get(row.order_id) || []);
+function linesOf({ order_id: id }) {
+  const order = ops.placed.get(id);
+  return order ? someOf(order.lines) : "";
+}
+
+// The time by which the shop names the order, so that a person finds it on both pages: when it was
+// made. It was confirmed and paid some seconds later.
+function timeInShop({ order_id: id, started_at: confirmed }) {
+  const order = ops.placed.get(id);
+  return clock(order ? order.created_at : confirmed);
 }
 
 // The elements of an order are made once: only its status and its mark change.
 function orderItem(row) {
-  const show = make("button", "plain small", make("span", "", "Show"), unseen(`the steps of the order of ${clock(row.started_at)}`));
+  const show = make("button", "plain small", make("span", "", "Show"), unseen(`the steps of the order of ${timeInShop(row)}`));
   show.type = "button";
   show.addEventListener("click", () => {
     say("");
@@ -228,7 +246,7 @@ function orderItem(row) {
   const node = make("li", "past",
     make("div", "past-what",
       make("strong", "", linesOf(row)),
-      make("span", "hint", `${clock(row.started_at)}, ${money(row.total_cents)}. ${howOf(row)}`)),
+      make("span", "hint", `${timeInShop(row)}, ${money(row.total_cents)}. ${howOf(row)}`)),
     open,
     badge,
     show);
@@ -305,10 +323,10 @@ function whyOf(told, total) {
 }
 
 // A step's time: the first one's by the clock, the others' from there. A step that is concluded
-// has none.
+// (ADR 0013, Section 8) has none, and the page says so in plain words.
 function timeOf({ at }, start) {
   if (at === null) {
-    return "concluded";
+    return "worked out from the other steps";
   }
   return at === start ? clock(at) : `+${((new Date(at) - new Date(start)) / 1000).toFixed(1)} s`;
 }
@@ -321,7 +339,7 @@ function stepItem(step, at, start, marked) {
     make("div", "step-what",
       make("p", "step-text", step.text),
       ...marks.map((mark) => make("span", mark === word ? "badge" : "badge badge-first", mark))),
-    make("span", "step-time", timeOf(step, start)));
+    make("span", step.at === null ? "step-time worked-out" : "step-time", timeOf(step, start)));
 }
 
 // When the card was charged first, or, as long as no charge is known, when the order was confirmed.
@@ -334,7 +352,7 @@ function whenOf(row, told) {
 // steps, of which the one at `first` is marked.
 function storyOf(row, told, first) {
   const about = make("div", "story-about",
-    make("p", "", make("strong", "", linesOf(row)), make("span", "", `. ${money(row.total_cents)}, ${whenOf(row, told)}.`)),
+    make("p", "", make("strong", "", linesOf(row)), make("span", "", `. Order of ${timeInShop(row)}, ${money(row.total_cents)}, ${whenOf(row, told)}.`)),
     make("p", "hint", howOf(row)));
   if (!told) {
     return [about, make("p", "hint", "The steps of this order are being read.")];
@@ -355,13 +373,13 @@ function storyOf(row, told, first) {
     make("ol", "steps", ...told.steps.map((step, at) => stepItem(step, at, start, at === first))),
     make("div", "story-notes",
       ...told.notes.map(({ text }) => make("p", "note", text)),
-      ...(concluded ? [make("p", "hint", "“Concluded”: no record holds this step. It follows from the others, once the order has ended.")] : [])),
+      ...(concluded ? [make("p", "hint", "A step that is worked out has no time of its own, because no record says when it happened. It follows from the order's other records, once the order has ended.")] : [])),
   ];
 }
 
 function showStory(id, row, first = null) {
   const told = ops.told.get(row.order_id);
-  remake(id, [row, linesOf(row), told, first], () => storyOf(row, told, first));
+  remake(id, [row, linesOf(row), timeInShop(row), told, first], () => storyOf(row, told, first));
 }
 
 function rowOf(id) {
@@ -465,7 +483,7 @@ function showChoice(id, fix, value) {
   const rows = ops.compared.rows.filter((row) => row.fix === fix).reverse();
   remake(id, rows.map((row) => row.order_id), () => rows.map((row) => {
     const failure = row.fault === "none" ? "no failure" : FAILURES[row.fault];
-    const option = make("option", "", `${clock(row.started_at)}, ${money(row.total_cents)}: ${failure}`);
+    const option = make("option", "", `${timeInShop(row)}, ${money(row.total_cents)}: ${failure}`);
     option.value = row.order_id;
     return option;
   }));
@@ -524,7 +542,7 @@ function showNewer() {
   const isNewer = (part) => ops.byHand[part] !== null
     && !isSame(now[part], ops.byHand[part]) && !isSame(now[part], ops.shown[part]);
   const [order, pair] = [isNewer("opened"), isNewer("pair")];
-  write("newer-order", order ? `There is a newer order, confirmed at ${clock(rowOf(now.opened).started_at)}. The one you chose stays open.` : "");
+  write("newer-order", order ? `There is a newer order, the one of ${timeInShop(rowOf(now.opened))}. The one you chose stays open.` : "");
   write("newer-pair", pair ? "With a newer order there is a newer pair to compare. The two you chose stay." : "");
   $("show-newer").hidden = !order;
   $("show-newer-pair").hidden = !pair;
@@ -580,7 +598,7 @@ async function look(mine) {
   }
   told.forEach((each) => ops.told.set(each.order_id, each));
   Object.assign(ops, { compared, shown: { opened, pair }, whole: false });
-  ops.lines = new Map(orders.map((order) => [order.order_id, order.lines]));
+  ops.placed = new Map(orders.map((order) => [order.order_id, order]));
   showOrders();
   write("reading", compared.not_ended
     ? "An order has not ended yet. Its steps appear here as they happen."
@@ -664,6 +682,7 @@ function forgetOperations() {
   Object.assign(ops, {
     settings: null,
     saving: null,
+    sending: null,
     follower: null,
     whole: false,
     last: "",
@@ -671,7 +690,7 @@ function forgetOperations() {
     shown: NOTHING,
     byHand: BY_ITSELF,
   });
-  for (const held of [ops.wanted, ops.lines,ops.told, ops.items, ops.made]) {
+  for (const held of [ops.wanted, ops.placed, ops.told, ops.items, ops.made]) {
     held.clear();
   }
   showSettings();
