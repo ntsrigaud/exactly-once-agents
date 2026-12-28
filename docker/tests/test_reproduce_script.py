@@ -29,6 +29,7 @@ SCRIPT = ROOT / "scripts" / "reproduce.sh"
 GUIDE = ROOT / "docs" / "REPRODUCE.md"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 IMAGE = "eoa-app:0123456789ab"
+MODEL_IMAGE = "eoa-llm:0123456789ab"
 IMAGE_ID = "sha256:" + "a" * 64
 RELEASED = "ghcr.io/ntsrigaud/eoa-app@sha256:" + "b" * 64
 INFO = "28.1.1|8|16000000000|aarch64|linux|{root}|[name=seccomp,profile=builtin]"
@@ -54,11 +55,12 @@ if line == "compose up --help":
 with (state / "calls").open("a") as log:
     log.write(json.dumps(args) + "\n")
 image, stack, released = state / "image", state / "stack", state / "released"
+llm, application, removing = state / "llm", state / "application", state / "removing"
 containers = {"eoa-grader-files": state / "files", "eoa-grader-lock": state / "lock"}
 LOCK_ID = "1" * 64
 
 def ref(name):
-    return released if "@sha256:" in name else image
+    return released if "@sha256:" in name else llm if name.startswith("eoa-llm:") else image
 
 fail = os.environ.get("STUB_FAIL")
 if fail and fail in line:
@@ -96,6 +98,13 @@ def compose(rest):
         version = os.environ.get("STUB_COMPOSE", "2.35.1")
         print(version)
         raise SystemExit(0 if version else 1)
+    if rest[1] == "eoa-app-local":
+        if "up" in rest:
+            names = ("EOA_TAG", "EOA_APP_PORT", "EOA_PG_PASSWORD")
+            application.write_text(json.dumps([os.environ.get(name) for name in names]))
+        elif "down" in rest:
+            application.unlink(missing_ok=True)
+        return
     rest = rest[4:]
     if rest[0] == "up":
         names = ("EOA_GIT_SHA", "EOA_IMAGE_ID", "EOA_TAG")
@@ -127,6 +136,9 @@ def run(rest):
     command = rest[rest.index("runner") + 1:]
     mounts = [rest[n + 1] for n, each in enumerate(rest) if each == "-v"]
     host = mounts[0].rsplit(":", 2)[0] if mounts else None
+    if command[:2] == ["python", "/app/docker/llm/pins.py"]:
+        pins = os.environ["STUB_TREE"] + command[1].removeprefix("/app")
+        raise SystemExit(subprocess.run([sys.executable, pins, *command[2:]]).returncode)
     if "eoa.checker" in command:
         Path(command[-1].replace("/out", host, 1)).write_text("cells\n")
     elif "eoa.checker.frozen" in command:
@@ -162,8 +174,10 @@ elif first == "load":
     print("Loaded image: " + loaded)
 elif first == "pull":
     released.touch()
+elif first == "version":
+    print("linux/arm64")
 elif first in ("build", "tag"):
-    image.touch()
+    (llm if " eoa-llm:" in line else image).touch()
 elif line.startswith("image rm"):
     ref(args[-1]).unlink()
 elif first == "create":
@@ -174,12 +188,29 @@ elif first == "create":
         print("Conflict. The container name is already in use", file=sys.stderr)
         raise SystemExit(1)
     print(LOCK_ID)
+elif first == "rm" and args[-1] == "eoa-grader-files" and "STUB_REMOVING" in os.environ:
+    # As Docker does it for a container started with --rm that has just ended: it refuses a second
+    # removal, and lists the container until the first one is done, here after so many looks.
+    removing.write_text(os.environ["STUB_REMOVING"])
+    print("removal of container eoa-grader-files is already in progress", file=sys.stderr)
+    raise SystemExit(1)
 elif first == "rm":
     containers["eoa-grader-lock" if args[-1] == LOCK_ID else args[-1]].unlink()
 elif first == "ps" and "name=" in line:
+    if removing.exists():
+        looks = int(removing.read_text()) - 1
+        removing.write_text(str(looks))
+        if looks < 0:
+            containers["eoa-grader-files"].unlink(missing_ok=True)
     for name, there in containers.items():
         if f"name=^/{name}$" in args and there.exists():
             print(name)
+elif "com.docker.compose.project=eoa-app-local" in line:
+    if application.exists() and "{{.Ports}}" in line:
+        port = json.loads(application.read_text())[1]
+        print(f"127.0.0.1:{port}->8000/tcp")
+    elif application.exists() and first == "ps":
+        print("eoa-app-local-web-1")
 elif first == "ps" and stack.exists():
     print("eoa-grader-runner-1")
 elif line.startswith("network ls") and stack.exists():
@@ -212,6 +243,7 @@ class Script(unittest.TestCase):
             "HOME": str(self.tmp),
             "TMPDIR": str(self.temporary),
             "STUB_STATE": str(self.state),
+            "STUB_TREE": str(self.tree),
             "STUB_INFO": INFO.format(root=self.tmp),
         }
 
@@ -261,12 +293,22 @@ class TheCommandLine(Script):
         self.assertEqual(result.returncode, 0, result.stderr)
         listed = re.findall(r"^  (\w+) ", result.stdout, flags=re.MULTILINE)
         self.assertEqual(
-            listed, ["check", "load", "build", "demo", "smoke", "cell", "full", "verify", "clean"]
+            listed,
+            ["check", "load", "build", "demo", "smoke", "cell", "full", "verify", "app", "clean"],
         )
         self.assertEqual(self.calls(), [])
 
     def test_a_wrong_command_line_is_refused_with_the_usage(self) -> None:
-        for args in ((), ("app",), ("demo", "x"), ("cell",), ("cell", "a", "b"), ("clean", "x")):
+        for args in (
+            (),
+            ("start",),
+            ("demo", "x"),
+            ("cell",),
+            ("cell", "a", "b"),
+            ("clean", "x"),
+            ("app", "x"),
+            ("app", "stop", "x"),
+        ):
             with self.subTest(args):
                 result = self.script(*args)
                 self.assert_fails(result, "usage: sh scripts/reproduce.sh <command>")
@@ -894,6 +936,55 @@ class Clean(Script):
         removed_twice = [call for call in self.calls() if call.startswith("image rm")]
         self.assertEqual(removed_twice, removed)
 
+    def test_clean_images_removes_the_model_service_s_image_too(self) -> None:
+        for name in ("image", "llm"):
+            (self.state / name).touch()
+        result = self.script("clean", "--images")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"clean: removing the image {MODEL_IMAGE}", result.stdout)
+        self.assertFalse((self.state / "llm").exists())
+
+    def quick(self) -> None:
+        """A `sleep` that waits for nothing."""
+        (self.bin / "sleep").write_text("#!/bin/sh\n", encoding="utf-8")
+        (self.bin / "sleep").chmod(0o755)
+
+    def test_a_container_docker_is_still_removing_is_waited_for(self) -> None:
+        # #222: Docker refuses to remove what it is removing already, and lists it meanwhile.
+        self.quick()
+        (self.state / "files").touch()
+        result = self.script("clean", STUB_REMOVING="3")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("was not removed", result.stderr)
+        self.nothing_left()
+
+    def test_a_command_whose_container_is_still_being_removed_does_not_call_it_left(self) -> None:
+        self.quick()
+        self.has_image()
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            done = subprocess.run(
+                ["sh", str(self.tree / "scripts" / "reproduce.sh"), "verify"],
+                cwd=self.here,
+                env=self.env | {"STUB_CUT": "files stay", "STUB_REMOVING": "3"},
+                stdout=writer,
+                stderr=subprocess.PIPE,
+                text=True,
+                check=False,
+            )
+        finally:
+            os.close(writer)
+        self.assertNotIn("was not removed", done.stderr)
+        self.nothing_left()
+
+    def test_a_container_that_stays_is_said_with_docker_s_own_reason(self) -> None:
+        self.quick()
+        (self.state / "files").touch()
+        result = self.script("clean", STUB_REMOVING="999")
+        self.assert_fails(result, "eoa-grader-files was not removed")
+        self.assertIn("is already in progress", result.stderr)
+
     def test_the_script_never_prunes_and_never_uses_sudo(self) -> None:
         code = [
             line
@@ -903,6 +994,198 @@ class Clean(Script):
         self.assertFalse([line for line in code if " prune" in line])
         # sudo is only ever printed, for the reader to run.
         self.assertFalse([line for line in code if re.match(r"\s*(if |! )*sudo ", line)])
+
+
+class TheApplication(Script):
+    """`app`: one command starts the application from the unpacked archive (ticket 7.1, #19, AC6)."""
+
+    UP = "up --detach --wait --wait-timeout 900"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.has_image()
+        # What the archive holds of the application; it has no Git history.
+        shutil.copytree(ROOT / "docker" / "llm", self.tree / "docker" / "llm")
+        shutil.copy(ROOT / "docker" / "pull.sh", self.tree / "docker")
+        self.secrets = self.tree / ".eoa-app"
+        self.password_file = self.secrets / "eoa-app-local.env"
+
+    def password(self) -> str:
+        text = self.password_file.read_text(encoding="utf-8")
+        found = re.fullmatch(r"EOA_PG_PASSWORD=([0-9a-f]{64})\n", text)
+        self.assertIsNotNone(found, "the password's file has another form")
+        return found[1] if found else ""
+
+    def model_builds(self) -> list[str]:
+        return [call for call in self.calls() if call.startswith("build ") and " eoa-llm:" in call]
+
+    def nothing_started(self) -> None:
+        self.assertEqual(self.model_builds(), [])
+        self.assertFalse((self.state / "application").exists())
+
+    def test_one_command_builds_the_model_service_and_starts_the_stack(self) -> None:
+        result = self.script("app", EOA_PG_PASSWORD="exported", EOA_TAG="other")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            result.stdout.splitlines()[-2:],
+            [
+                "app: open http://127.0.0.1:8000 in a browser",
+                "app: stop and remove it with: sh scripts/reproduce.sh app stop",
+            ],
+        )
+        # The tag is the commit's of the file COMMIT, and Compose gets the password from the file.
+        told = json.loads((self.state / "application").read_text(encoding="utf-8"))
+        self.assertEqual(told, [IMAGE.partition(":")[2], "8000", None])
+        self.assertIn(
+            f"compose -p eoa-app-local --env-file {self.password_file}"
+            f" -f deploy/compose.app.yaml {self.UP}",
+            self.calls(),
+        )
+        (build,) = self.model_builds()
+        pins = (ROOT / "docker" / "llm" / "pins.env").read_text(encoding="utf-8")
+        for name in ("MODEL_REVISION", "MODEL_SHA256", "MODEL_LICENSE"):
+            (value,) = re.findall(rf"^{name}=(\S+)$", pins, re.M)
+            self.assertIn(f"--build-arg={name}={value}", build)
+        self.assertTrue(
+            build.endswith(f"-f docker/llm/Dockerfile -t {MODEL_IMAGE} docker/llm"), build
+        )
+        self.nothing_left()
+
+    def test_it_says_what_is_downloaded_and_the_licence_before_it_starts_to(self) -> None:
+        said = self.script("app").stdout
+        self.assertIn("2.1 GB", said)
+        self.assertIn("Qwen RESEARCH LICENSE AGREEMENT", said)
+
+    def test_the_start_is_the_one_of_the_makefile(self) -> None:
+        make = (ROOT / "Makefile").read_text(encoding="utf-8")
+        self.assertIn(f"$(APP_FILE) {self.UP} ", make)
+        for text in (
+            "APP_FILE = -f deploy/compose.app.yaml",
+            "IT_PROJECT = eoa-app-$(IT_ID)",
+            "APP_SECRETS ?= .eoa-app",
+            "APP_ENV = $(APP_SECRETS)/$(IT_PROJECT).env",
+        ):
+            self.assertIn(text, make)
+
+    def test_the_password_is_private_and_never_printed(self) -> None:
+        result = self.script("app")
+        password = self.password()
+        self.assertEqual(self.password_file.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.secrets.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((self.secrets / ".gitignore").read_text(encoding="utf-8"), "*\n")
+        self.assertNotIn(password, result.stdout + result.stderr + "\n".join(self.calls()))
+
+    def test_a_second_start_builds_nothing_and_keeps_the_password(self) -> None:
+        self.script("app")
+        password = self.password()
+        (self.state / "calls").unlink()
+        result = self.script("app")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.password(), password)
+        calls = self.calls()
+        self.assertFalse([call for call in calls if call.startswith(("build ", "pull ", "load "))])
+        # The port is in use by this very application, and is not asked for.
+        self.assertFalse([call for call in calls if " -p 127.0.0.1:" in call])
+
+    def test_without_the_image_it_loads_the_one_of_the_archive(self) -> None:
+        (self.state / "image").unlink()
+        (self.tree / "images").mkdir()
+        (self.tree / "images" / "eoa-app-arm64.tar.gz").touch()
+        result = self.script("app")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"load: {IMAGE} is here", result.stdout)
+        self.assertNotIn("build: ", result.stdout)
+
+    def test_without_an_image_to_load_it_builds_it_from_source(self) -> None:
+        for released in (False, True):
+            with self.subTest(released=released):
+                (self.state / "image").unlink(missing_ok=True)
+                if released:
+                    (self.tree / "IMAGE").write_text(RELEASED + "\n", encoding="utf-8")
+                # A released image may not be public yet: its pull then fails.
+                result = self.script("app", STUB_FAIL=f"pull {RELEASED}")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f"build: {IMAGE} is built from this tree", result.stdout)
+                self.assertEqual("was not pulled" in result.stderr, released)
+
+    def test_what_is_missing_is_named_before_anything_is_built(self) -> None:
+        info = self.env["STUB_INFO"]
+        for env, words in (
+            ({"STUB_INFO": info.replace("28.1.1", "24.0.7")}, "24.0.7 is too old"),
+            ({"STUB_INFO": info.replace("|8|", "|2|")}, "Docker has 2 CPUs"),
+            ({"STUB_COMPOSE": ""}, "docker-compose-plugin"),
+            ({"EOA_APP_PORT": "80a"}, "EOA_APP_PORT=80a is no port"),
+            ({"EOA_APP_PORT": "70000"}, "EOA_APP_PORT=70000 is no port"),
+            ({"STUB_FAIL": " -p 127.0.0.1:8000:8000 "}, "EOA_APP_PORT=9000 sh scripts/reproduce.sh"),
+            ({"STUB_FAIL": "buildx version"}, "docker-buildx-plugin"),
+        ):
+            with self.subTest(words):
+                self.assert_fails(self.script("app", **env), words)
+                self.nothing_started()
+                self.nothing_left()
+
+    def test_little_memory_is_a_warning_alone(self) -> None:
+        info = self.env["STUB_INFO"].replace("|16000000000|", "|7600000000|")
+        result = self.script("app", STUB_INFO=info)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Docker has 7600 MB of memory", result.stderr)
+
+    def test_another_port_is_the_browser_s_too(self) -> None:
+        result = self.script("app", EOA_APP_PORT="9000")
+        self.assertIn("app: open http://127.0.0.1:9000 in a browser", result.stdout)
+        told = json.loads((self.state / "application").read_text(encoding="utf-8"))
+        self.assertEqual(told[1], "9000")
+
+    def test_a_start_that_fails_is_left_for_its_logs_and_says_how_to_remove_it(self) -> None:
+        result = self.script("app", STUB_FAIL=self.UP)
+        self.assert_fails(result, "docker compose -p eoa-app-local logs")
+        self.assertIn("sh scripts/reproduce.sh app stop", result.stderr)
+        self.assertNotIn("open http", result.stdout)
+        self.assertFalse([call for call in self.calls() if " down " in call])
+        self.nothing_left()
+
+    def test_a_model_service_that_is_not_built_starts_nothing(self) -> None:
+        result = self.script("app", STUB_FAIL="-t eoa-llm:")
+        self.assert_fails(result, "the model service was not built")
+        self.assertFalse((self.state / "application").exists())
+        self.nothing_left()
+
+    def test_stop_removes_the_stack_and_its_password(self) -> None:
+        self.script("app")
+        # A checkout's or an archive's: what is there is removed without asking for the commit.
+        self.commit_file.unlink()
+        result = self.script("app", "stop")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(
+            "compose -p eoa-app-local -f deploy/compose.app.yaml down --volumes --remove-orphans",
+            self.calls(),
+        )
+        self.assertFalse((self.state / "application").exists())
+        self.assertFalse(self.secrets.exists())
+        self.assertIn("app: removed, with its accounts, its orders and its password", result.stdout)
+        self.assertEqual(self.script("app", "stop").returncode, 0)
+
+    def test_stop_keeps_what_another_start_wrote(self) -> None:
+        self.script("app")
+        other = self.secrets / "eoa-app-other.env"
+        other.write_text("EOA_PG_PASSWORD=x\n", encoding="utf-8")
+        self.assertEqual(self.script("app", "stop").returncode, 0)
+        self.assertEqual({path.name for path in self.secrets.iterdir()}, {".gitignore", other.name})
+
+    def test_a_stack_that_does_not_go_keeps_its_password(self) -> None:
+        self.script("app")
+        self.assert_fails(self.script("app", "stop", STUB_FAIL=" down "), "was not removed whole")
+        self.password()
+
+    def test_it_needs_neither_make_nor_git_nor_python3(self) -> None:
+        tools = "sh dirname mktemp rm cat grep df tar id awk od tr mkdir mv ls rmdir tail tee env"
+        for name in tools.split():
+            (self.bin / name).symlink_to(str(shutil.which(name)))
+        self.env["PATH"] = str(self.bin)
+        result = self.script("app")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("not found", result.stderr)
+        self.assertEqual(self.script("app", "stop").returncode, 0)
 
 
 class Guide(Script):
