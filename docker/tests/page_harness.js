@@ -36,7 +36,7 @@ class Element {
   }
   set textContent(value) {
     this.children = [];
-    this.text = String(value);
+    this.text = String(value).replaceAll("\u00a0", " "); // which space it is, is a matter of looks
     this.writes += 1;
   }
   // Whatever writes markup fails the scenario.
