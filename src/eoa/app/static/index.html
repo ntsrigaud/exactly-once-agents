@@ -13,7 +13,8 @@
     <div class="top-inner">
       <h1>Exactly-Once Coffee</h1>
       <div class="top-user" id="who" hidden>
-        <a class="top-basket" id="basket-link" href="#basket">Basket: empty</a>
+        <a class="top-link" id="basket-link" href="#basket">Basket: empty</a>
+        <a class="top-link" href="/operations#top" target="eoa-operations">Operations<span class="unseen"> page, opens in another tab</span></a>
         <span class="top-name"><span class="unseen">Signed in as</span> <strong id="who-name"></strong></span>
         <button type="button" class="plain small" id="logout">Log out</button>
       </div>
@@ -131,24 +132,6 @@
             <button type="submit" id="confirm-button">Pay</button>
             <button type="button" class="plain" id="cancel">Back to my basket</button>
           </div>
-          <details class="aside" id="demonstration">
-            <summary>For the demonstration: make this payment go wrong</summary>
-            <fieldset>
-              <legend>What a repeated payment does</legend>
-              <p class="check">
-                <input id="fix-both" name="fix" type="radio" value="both" checked>
-                <label for="fix-both"><strong>Fix on</strong>: a payment that is tried again is charged once</label>
-              </p>
-              <p class="check">
-                <input id="fix-none" name="fix" type="radio" value="none">
-                <label for="fix-none"><strong>Fix off</strong>: a payment that is tried again is charged again</label>
-              </p>
-            </fieldset>
-            <p class="check">
-              <input id="fault-crash" name="fault" type="checkbox">
-              <label for="fault-crash"><strong>Crash the agent</strong> just after the card is charged, before it has noted that. This is for this order only.</label>
-            </p>
-          </details>
         </form>
       </section>
 
@@ -162,6 +145,7 @@
           <p id="outcome-text"></p>
         </div>
         <p class="hint" id="result-details"></p>
+        <p class="hint"><a href="/operations#top" target="eoa-operations">See what the shop did for your orders, step by step</a> (opens in another tab)</p>
       </section>
 
       <div class="columns">
