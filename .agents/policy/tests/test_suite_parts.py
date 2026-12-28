@@ -7,9 +7,9 @@ about 4,050 tests in about 460 s, so agents ran it as eight hand-split parts. Si
 local gate is one command, `python3 scripts/run_tests.py -s .agents/policy/tests --timeout
 170`, which runs each module in its own process and needs no edit when a module is added.
 
-The Reviewer's read-only allowlist does not run the runner yet (#1641), so a Reviewer still
-runs the parts below, which `agent-delivery` Section 7 lists and which together run every
-module exactly once. `tests/test_gate_parts.py` does the same for the template's `tests/`.
+Since #1641 the Reviewer runs the runner too. The parts below stay as its fallback on a head
+without the runner: `agent-delivery` Section 7 lists them, and together they run every module
+exactly once. `tests/test_gate_parts.py` does the same for the template's `tests/`.
 
 Run: python3 -m unittest discover -s .agents/policy/tests -p 'test_s*.py'
 """
@@ -31,10 +31,10 @@ RUNNER = "python3 scripts/run_tests.py -s .agents/policy/tests"
 # The shell's foreground limit, about 180 s: the runner's `--timeout` stays under it, so a
 # stuck module is killed in the foreground instead of moving the call to the background.
 FOREGROUND_LIMIT = 180
-# The Reviewer's parts (#1641 lets it run the runner instead): each module pattern, as
-# `python3 -m unittest discover -s .agents/policy/tests -p '<pattern>'` runs it. Together they
-# run every module once, and every `test_<lowercase letter>` name has a part, so a new module
-# needs no edit here.
+# The Reviewer's fallback parts on a head without the runner (since #1641 it runs the runner):
+# each module pattern, as `python3 -m unittest discover -s .agents/policy/tests -p '<pattern>'`
+# runs it. Together they run every module once, and every `test_<lowercase letter>` name has a
+# part, so a new module needs no edit here.
 PARTS = (
     "test_a[!g]*.py",
     "test_ag*.py",
@@ -54,9 +54,10 @@ def parts_of(module, parts=PARTS):
 
 
 def runner_timeouts(text, command=RUNNER):
-    """The `--timeout` of each mention of `command` in a code span of `text`."""
+    """The `--timeout` of each mention of `command` in a code span of `text`, with or without
+    the runner's `--quiet` (#1857)."""
     return [int(value) for value in
-            re.findall(rf"`{re.escape(command)} --timeout (\d+)`", text)]
+            re.findall(rf"`{re.escape(command)} --timeout (\d+)(?: --quiet)?`", text)]
 
 
 def reviewer_parts(text, directory):
@@ -78,8 +79,8 @@ class RunnerGateTest(unittest.TestCase):
         self.assertIn(f"`{RUNNER}", SECTION_9.read_text())
 
     def test_section_7_no_longer_runs_the_suite_as_unittest_parts_for_every_role(self):
-        # The parts are the Reviewer's only, named by pattern; the old eight full commands are
-        # gone from the rule.
+        # The parts are the Reviewer's fallback only, named by pattern, and Section 7 says the
+        # Reviewer runs the runner since #1641; the old eight full commands are gone.
         section = SECTION_7.read_text()
         self.assertNotIn("python3 -m unittest discover -s .agents/policy/tests -p", section)
         self.assertIn("#1641", section)
