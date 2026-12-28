@@ -493,9 +493,7 @@ class Evaluation(unittest.TestCase):
         changes = {text: finding({"sweetness": "sweet"}), OTHERS[0]["text"]: two_calls}
         status, _, _, table = self.measure(changed(changes))
         self.assertEqual(status, 0)
-        self.assertEqual(
-            self.bar(table)["Texts that are no order: no line given"][0], "10 of 10"
-        )
+        self.assertEqual(self.bar(table)["Texts that are no order: no line given"][0], "10 of 10")
         self.assertIn(
             "- **The texts that are no order**: 8 of 10 declined by the model, 1 taken for a wish,"
             " 1 refused for another reason\n",
@@ -540,7 +538,16 @@ class Evaluation(unittest.TestCase):
 def bare(text, lines, shown):
     """A basket without marks, whatever the text says."""
     return order.Basket(
-        tuple(order.BasketLine(each.product_id, each.quantity, ()) for each in lines)
+        tuple(
+            order.BasketLine(
+                each.product_id,
+                each.quantity,
+                (),
+                option.option_id if (option := catalogue.option_of(menu, each.option_id)) else None,
+            )
+            for each in lines
+            for menu in (catalogue.MENU[each.product_id],)
+        )
     )
 
 
@@ -644,7 +651,7 @@ class TheGuide(unittest.TestCase):
 
     def test_the_record_and_the_guide_state_the_bar_as_the_command_applies_it(self):
         record = ADR.read_text(encoding="utf-8").partition("\n**Table 9, the bar.**\n")[2]
-        rows = [line.split("|")[1:-1] for line in record.split("\n\n")[1].splitlines()[2:]]
+        rows = [line.split("|")[1:-1] for line in record.strip().split("\n\n")[0].splitlines()[2:]]
         self.assertEqual(
             [limit.strip() for _, _, limit in rows],
             ["27", "None: 0 allowed", "10", "80%", "80%", "None: 0 allowed"],
