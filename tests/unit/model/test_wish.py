@@ -4,9 +4,9 @@
 
 from __future__ import annotations
 
+import functools
 import itertools
 import re
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -21,10 +21,15 @@ ADR = Path(__file__).resolve().parents[3] / "docs" / "adr" / "0014-the-cafe.md"
 PRICES = (None, 100, 290, 475, 1300, 1_000_000)
 
 
-def every_wish() -> Iterator[Wish]:
+@functools.cache
+def every_choice() -> list[tuple[Wish, Choice]]:
     values = [(None, *each) for each in wishes.VALUES.values()]
-    for given in itertools.product(*values, PRICES):
-        yield Wish(**dict(zip((*wishes.VALUES, "max_cents"), given, strict=True)))
+    made = [
+        Wish(**dict(zip((*wishes.VALUES, "max_cents"), given, strict=True)))
+        for given in itertools.product(*values, PRICES)
+    ]
+    assert len(made) > 10_000
+    return [(wish, choose(wish)) for wish in made if wish.asked]
 
 
 def ids(choice: Choice) -> list[str]:
@@ -139,39 +144,41 @@ def fits(product_id: str, field: str, value: Any) -> bool:
     return bool(getattr(facts, field) == value)
 
 
+def expected(wish: Wish) -> tuple[str | None, list[str]]:
+    """What the record's rules say: the field left out, and every product that then fits."""
+    asked = wish.asked
+    a_drink = {"served", "strength", "caffeine", "milk"} & set(asked)
+    tried = (None, "sweetness", "strength", "served", "group", "max_cents")
+    for left in tried:
+        kept = {field: value for field, value in asked.items() if field != left}
+        groups = {"coffee", "tea"} if a_drink else {"coffee", "tea", "bakery"}
+        if "group" in kept:
+            groups = {str(kept["group"])}
+        found = [
+            each
+            for each in MENU
+            if MENU[each].group in groups and all(fits(each, *one) for one in kept.items())
+        ]
+        if found and (left is None or left in asked):
+            by_price = left == "max_cents"
+            return left, sorted(found, key=lambda x, p=by_price: MENU[x].price_cents if p else 0)
+    return None, []
+
+
 def test_every_wish_gets_products_that_fit_it_or_the_nearest_with_what_was_left_out() -> None:
-    count = 0
-    for wish in every_wish():
-        if not wish.asked:
-            continue
-        count += 1
-        choice = choose(wish)
-        found = ids(choice)
-        assert len(found) == len(set(found)) <= 3
-        assert choice.more == 0 or (len(found) == 3 and choice.more > 0)
-        kept = {key: value for key, value in wish.asked.items() if key != choice.left_out}
-        for each in found:
-            assert all(fits(each, *asked) for asked in kept.items()), (wish, each)
-        if choice.left_out is None:
-            if not found:
-                assert not [
-                    each
-                    for each in MENU
-                    if all(fits(each, *asked) for asked in wish.asked.items())
-                    and (wish.group or MENU[each].group in ("coffee", "tea"))
-                ]
-        else:
-            assert choice.left_out in wish.asked
-            assert choice.left_out not in ("caffeine", "milk")
+    for wish, choice in every_choice():
+        left_out, found = expected(wish)
+        assert (choice.left_out, ids(choice)) == (left_out, found[:3]), wish
+        assert choice.more == len(found) - len(ids(choice)), wish
+        assert choice.wish == wish
+        if left_out is not None:
             # Nearest products are no fit, whatever they are.
-            left = choice.left_out
-            assert not any(fits(each, left, wish.asked[left]) for each in found), (wish, found)
-    assert count > 10_000
+            asked = wish.asked[left_out]
+            assert not any(fits(each, left_out, asked) for each in found), (wish, found)
 
 
 def test_every_reason_is_true_of_its_product_and_made_of_the_menu_s_words() -> None:
-    for wish in every_wish():
-        choice = choose(wish) if wish.asked else Choice(wish, (), 0, None)
+    for wish, choice in every_choice():
         for each in choice.products:
             product, facts = each.product, each.product.facts
             assert MENU[product.product_id] is product
@@ -193,39 +200,13 @@ def test_every_reason_is_true_of_its_product_and_made_of_the_menu_s_words() -> N
 
 
 def test_the_option_is_the_oat_milk_that_was_asked_for_or_the_default() -> None:
-    for wish in every_wish():
-        for each in choose(wish).products if wish.asked else ():
+    for wish, choice in every_choice():
+        for each in choice.products:
             if not each.product.options:
                 assert each.option is None
             else:
                 assert each.option is not None
                 assert each.option.option_id == ("oat" if wish.milk == "oat" else "whole")
-
-
-def in_order(choice: Choice) -> list[str]:
-    order, by_price = list(MENU), choice.left_out == "max_cents"
-    return sorted(
-        ids(choice),
-        key=lambda each: (MENU[each].price_cents if by_price else 0, order.index(each)),
-    )
-
-
-def test_products_are_in_the_order_of_the_menu_but_the_nearest_by_price() -> None:
-    for wish in every_wish():
-        if wish.asked:
-            choice = choose(wish)
-            assert ids(choice) == in_order(choice)
-
-
-def test_without_a_group_no_beans_and_the_bakery_only_for_what_can_be_eaten() -> None:
-    for wish in every_wish():
-        if not wish.asked or (wish.group is not None and choose(wish).left_out != "group"):
-            continue
-        groups = {each.product.group for each in choose(wish).products}
-        assert "beans" not in groups, wish
-        if wish.served or wish.strength or wish.caffeine or wish.milk:
-            assert "bakery" not in groups, wish
-    assert "cookie" in ids(choose(Wish(sweetness="sweet")))
 
 
 # The examples of ADR 0014, Section 6, and what its rules say of a few more.
@@ -276,6 +257,8 @@ def test_without_a_group_no_beans_and_the_bakery_only_for_what_can_be_eaten() ->
             None,
             ["With oat milk, sweet"],
         ),
+        # The bakery is there for a wish that can be eaten, and beans and gear are not.
+        (Wish(sweetness="little"), ["siesta", "matcha", "sunrise"], 0, None, ["A little sweet"] * 3),
         # Nothing is all of it, and no single field helps.
         (Wish(caffeine="yes", milk="yes", served="iced", max_cents=100), [], 0, None, []),
     ],
