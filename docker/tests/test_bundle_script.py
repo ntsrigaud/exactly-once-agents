@@ -278,9 +278,7 @@ class TheBundle(Bundle):
     def test_the_agents_own_files_are_not_in_it(self) -> None:
         self.built()
         self.assertFalse((self.out / "AGENTS.md").exists())
-        self.assertEqual(
-            {path.name for path in (self.out / "scripts").iterdir()}, {"reproduce.sh"}
-        )
+        self.assertEqual({path.name for path in (self.out / "scripts").iterdir()}, {"reproduce.sh"})
 
     def test_ac6_the_script_in_it_knows_the_commit_without_git(self) -> None:
         self.built()
