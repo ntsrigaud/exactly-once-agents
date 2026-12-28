@@ -99,6 +99,18 @@ async function api(method, path, body) {
   return data;
 }
 
+// Read what a list holds of the user. The browser's tabs share one login, so the answer may be of
+// a user who logged in from another tab: it is given only while the session is still the one this
+// page knows, whose forgery value no other session has.
+async function readOwn(path) {
+  const data = await api("GET", path);
+  const { csrf } = await api("GET", "/api/session");
+  if (csrf !== state.csrf) {
+    throw new Refused(403, "forgery_check_failed");
+  }
+  return data;
+}
+
 // Whether to ask again: no answer, or an error of the server's own, says nothing of what was
 // asked. An error of the page itself has no status, and is not hidden behind a new try.
 function passes(error) {
