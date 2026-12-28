@@ -11,6 +11,8 @@ use.
 - AC5: an order charged twice, by a crash at T4 without the fix, has two statement lines.
 - AC6: no table holds a trace of a deleted account's orders, and an expired order takes its lines.
 - AC7: a database of the version before starts, keeps its accounts, and stores nothing new for them.
+- Ticket 6c.1 (#241): the milk of a drink is stored with its line, and a database made by v0.3.0
+  is read as before.
 - AC9: a customer's way from the registration to the deletion leaves no value in the output of
   the process nor in Postgres's own log, which is read where `test_app_accounts.py` reads it; and
   Postgres is set to log no statement and no parameter, on every launcher.
@@ -182,9 +184,41 @@ def test_ac2_an_order_is_stored_with_its_lines_at_the_catalogue_s_prices(app: Ap
     assert {line["name"] for line in read(app, user, order_id).json()["lines"]} == {"Old"}
 
 
+def drink(option_id: str, quantity: int = 1) -> dict[str, Any]:
+    return {"product_id": "flat", "option_id": option_id, "quantity": quantity}
+
+
+OPTIONS_HELD = (
+    "SELECT position, product_id, option_id, option_name FROM app_order_lines"
+    " WHERE proposal_id = %s ORDER BY position"
+)
+
+
+def test_an_order_is_stored_with_the_milk_of_its_drinks_and_is_paid(app: App) -> None:
+    """Ticket 6c.1 (#241), AC3 and AC4."""
+    user = app.user()
+    lines = [drink("oat", 2), drink("none"), {"product_id": "mug", "quantity": 1}]
+    shown = order(app, user, lines=lines)
+    held = query(app.dsn, OPTIONS_HELD, (shown["order_id"],))
+    assert held == [
+        (1, "flat", "oat", "oat milk"),
+        (2, "flat", "none", "no milk"),
+        (3, "mug", None, None),
+    ]
+    assert shown["total_cents"] == 3 * 460 + 1200
+    assert [line["option_name"] for line in shown["lines"]] == ["oat milk", "no milk", None]
+    assert read(app, user, shown["order_id"]).json() == {**shown, "ledger": []}
+    paid(app, user, shown["order_id"])
+    assert statement(app, user)["total_cents"] == shown["total_cents"]
+    (listed,) = app.request("GET", "/api/orders", user=user).json()["orders"]
+    assert listed["lines"] == shown["lines"]
+
+
 def test_ac2_an_order_that_is_refused_stores_nothing(app: App) -> None:
     user = app.user()
     refused = {
+        "unknown_option": ([drink("oat"), drink("soy")], "a@example.test"),
+        "repeated_product": ([drink("oat"), drink("oat")], "a@example.test"),
         "unknown_product": ([{"product_id": "latte", "quantity": 1}], "a@example.test"),
         "quantity_out_of_range": ([{"product_id": "mug", "quantity": 11}], "a@example.test"),
         "invalid_recipient": (DEFAULT, "a@example.test\x00"),
@@ -458,6 +492,73 @@ def test_ac7_a_database_of_the_version_before_starts_and_keeps_its_accounts(
         assert app.request("DELETE", "/api/account", password, alice).status_code == 204
         assert tables_holding(older, alice.username) == {}
         assert read(app, bob, kept).status_code == 200
+
+
+# --- ticket 6c.1 (#241), AC5: a database made by v0.3.0 -----------------------------------------
+
+# The two tables that v0.3.0's shop added to those of `TABLES_BEFORE`, as it made them.
+TABLES_OF_V0_3_0 = (
+    "CREATE TABLE app_order_lines ("
+    "proposal_id TEXT NOT NULL REFERENCES app_proposals ON DELETE CASCADE,"
+    " position INTEGER NOT NULL, product_id TEXT NOT NULL, name TEXT NOT NULL,"
+    " price_cents INTEGER NOT NULL,"
+    " quantity INTEGER NOT NULL CHECK (quantity BETWEEN 1 AND 10),"
+    " PRIMARY KEY (proposal_id, position))",
+    "CREATE TABLE app_shop_settings ("
+    "user_id BIGINT PRIMARY KEY REFERENCES app_users ON DELETE CASCADE,"
+    " fix TEXT NOT NULL CHECK (fix IN ('both', 'none')),"
+    " next_fault TEXT NOT NULL CHECK (next_fault IN ('none', 'T3', 'T4')))",
+)
+
+
+@pytest.fixture
+def of_v0_3_0(before: tuple[str, User]) -> tuple[str, User]:
+    """The database of `before` as v0.3.0 has it: its payment is an order of two lines, and its
+    account agreed to version 2."""
+    older, user = before
+    for statement_before in TABLES_OF_V0_3_0:
+        query(older, statement_before)
+    query(older, "UPDATE app_users SET consent_version = '2'")
+    query(older, "UPDATE app_proposals SET amount_cents = 4100")
+    query(
+        older,
+        "INSERT INTO app_order_lines VALUES (%s, 1, 'dark', 'Lantern Dark Roast', 1450, 2),"
+        " (%s, 2, 'mug', 'Hearth Stoneware Mug', 1200, 1)",
+        (UNKNOWN, UNKNOWN),
+    )
+    return older, user
+
+
+def test_the_orders_of_a_database_of_v0_3_0_are_read_as_before(
+    of_v0_3_0: tuple[str, User], tmp_path: Path
+) -> None:
+    older, alice = of_v0_3_0
+    # Twice: the second start finds the columns there.
+    for start in ("first", "second"):
+        with serving(older, tmp_path / f"{start}.log") as app:
+            assert app.login(alice).status_code == 200
+            (kept,) = app.request("GET", "/api/orders", user=alice).json()["orders"]
+            assert (kept["order_id"], kept["state"]) == (UNKNOWN, "confirmed")
+            assert (kept["total_cents"], kept["run"]["run_id"]) == (4100, "app-before")
+            assert [(line["name"], line["line_cents"]) for line in kept["lines"]] == [
+                ("Lantern Dark Roast", 2900),
+                ("Hearth Stoneware Mug", 1200),
+            ]
+            for line in kept["lines"]:
+                assert (line["option_id"], line["option_name"]) == (None, None)
+            assert read(app, alice, UNKNOWN).json() == {**kept, "ledger": []}
+            # Its account agreed to a text that names no option, so it stores nothing new.
+            body = {"lines": [drink("oat")], "recipient": "a@example.test"}
+            refused = app.request("POST", "/api/orders", body, alice)
+            assert answer(refused) == (422, {"error": "consent_required"})
+            assert query(older, "SELECT count(*) FROM app_order_lines") == [(2,)]
+    # A new account of the same database orders a drink with its milk.
+    with serving(older, tmp_path / "third.log") as app:
+        (made,) = order(app, app.user(), lines=[drink("oat")])["lines"]
+        assert made["option_name"] == "oat milk"
+        password = {"password": alice.password}
+        assert app.request("DELETE", "/api/account", password, alice).status_code == 204
+        assert tables_holding(older, UNKNOWN) == {}
 
 
 # --- AC9: the logs ----------------------------------------------------------------------------

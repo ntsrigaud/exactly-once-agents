@@ -6,7 +6,7 @@ exactly-once-agents: measuring and fixing duplicate tool effects after crashes i
 
 ## Ubiquitous Language
 
-The terms of the application (ADR 0012) and of its shop (ADR 0013). The experiment's terms are defined where they are frozen: ADR 0005 (run, ledger, fault, verdict) and ADR 0007 (key, intent, dedup).
+The terms of the application (ADR 0012) and of its shop (ADR 0013 and ADR 0014). The experiment's terms are defined where they are frozen: ADR 0005 (run, ledger, fault, verdict) and ADR 0007 (key, intent, dedup).
 
 | Term | Definition | Example Usage |
 |---|---|---|
@@ -16,9 +16,12 @@ The terms of the application (ADR 0012) and of its shop (ADR 0013). The experime
 | Proposal | One amount in cents and one recipient, stored to wait for the user's confirmation; it expires. The shop makes one for each order (Order, below). | "The proposal expired before it was confirmed." |
 | Refusal | The assistant's other answer to a request: no lines for the basket, a code and a sentence the user can read. It stores and starts nothing. | "A product the shop does not sell is a refusal." |
 | Confirmation | The user's act that turns a proposal into a run. One proposal is confirmed at most once. | "Nothing is charged before the confirmation." |
-| Catalogue | The shop's fixed list of products, each with a short id, a name, a description and a price in whole cents. Every price comes from it (ADR 0013). | "The catalogue prices the basket, never the model." |
+| Catalogue | The shop's fixed list of products, each with a short id, a name, a description and a price in whole cents. Every price comes from it (ADR 0013). In the code, `CATALOGUE` is the part of the menu that the assistant knows until #242. | "The catalogue prices the basket, never the model." |
+| Menu | The catalogue as the café shows it: all the products in their four groups, each with its facts and its options (`MENU`; ADR 0014). | "The menu has drinks, pastries, beans and gear." |
+| Fact | What the menu states of a product so that code can choose by it: how it is served, its strength, caffeine, milk and sweetness (ADR 0014). | "A product with a fact missing is refused." |
+| Option | One way to have a product, such as the milk of a drink. It costs nothing and is a part of what a line is (ADR 0014). | "The same drink with another milk is another line." |
 | Basket | The products and quantities a customer has chosen and can still change. It is in the page only and is not stored. | "The assistant only fills the basket." |
-| Order | A proposal that has lines: products with the quantity, the name and the price at that time, their total and the receipt's address. Its id is the proposal's id, and once confirmed it starts exactly one run. | "One order was confirmed, and its run charged twice." |
+| Order | A proposal that has lines: products with the option chosen, the quantity, the name and the price at that time, their total and the receipt's address. Its id is the proposal's id, and once confirmed it starts exactly one run. | "One order was confirmed, and its run charged twice." |
 | Statement | What the customer's card was charged: one line for each payments ledger row of their orders' runs, each with the order's total. | "The statement shows two lines for one order." |
 | Operations page | The page `/operations`, where a user sees their own shop from the operator's side: the fix, the next failure, the timeline of each order, and orders compared with charges. | "The failure for the next order is chosen on the operations page." |
 | Run input | The confirmed amount and recipient, the optional fields `amount_cents` and `recipient` of `RunConfig` (ADR 0005, amended 2026-12-26). The matrix's runs have none. | "Every attempt of the run gets the same run input." |

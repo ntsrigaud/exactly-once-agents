@@ -19,11 +19,15 @@ const READING = "The assistant is reading your text. This takes a few seconds, a
 const BY_HAND = "You can still add products by hand, with their Add buttons.";
 
 // Why a line of the assistant is to be checked: the sentences of `MARKS` in
-// `src/eoa/model/order.py`, in its order. The reply carries the codes alone.
+// `src/eoa/model/order.py`, in its order, and after them those that the barista adds (ADR 0014,
+// Table 8; #242). The reply carries the codes alone.
 const MARKS = {
   product: "Your text does not clearly name this product. Please check it.",
   quantity: "This quantity may not be the one in your text. Please check it.",
   missing: "Your text may name another product that is not in the basket. Please check it.",
+  which: "Your text may mean another product with this name. Please check it.",
+  milk: "The milk may not be the one you asked for. Please check it.",
+  price: "The highest price in your text may not have been understood, so none was used. Please check it.",
 };
 
 const ORDER_MESSAGES = {
@@ -38,6 +42,7 @@ const ORDER_MESSAGES = {
   repeated_product: "The basket names one product twice. Reload the page and fill it again.",
   too_many_lines: "Your order can hold at most 5 different products. Remove one of them.",
   total_out_of_range: "An order's total must be from 1 cent to $10,000.",
+  unknown_option: "A drink in your basket cannot be had with this milk any more. Reload the page to see what can.",
   unknown_product: "A product in your basket is not sold any more. Reload the page to see what is.",
 };
 Object.assign(MESSAGES, ORDER_MESSAGES);
@@ -110,8 +115,10 @@ function basketTotal() {
   return shop.basket.reduce((sum, line) => sum + line.price_cents * line.quantity, 0);
 }
 
-// The elements of a line are made once and then written to, so a control keeps the focus.
-function basketLine({ product_id, name, price_cents }) {
+// The elements of a line are made once and then written to, so a control keeps the focus. A drink
+// is ordered with its first milk, which the server gives to a line that names none.
+function basketLine({ product_id, name: bare, price_cents, options = [] }) {
+  const name = named({ name: bare, ...options[0] });
   const line = { product_id, name, price_cents, quantity: 0, marks: [] };
   line.select = make("select", "", ...Array.from({ length: shop.mostOfOne }, (_, at) => {
     const option = make("option", "", String(at + 1));
@@ -319,7 +326,7 @@ async function askAssistant() {
 function showOrder(order) {
   shop.order = order;
   $("order-lines").replaceChildren(...order.lines.map((line) =>
-    row("", line.name, String(line.quantity), money(line.price_cents), money(line.line_cents))));
+    row("", named(line), String(line.quantity), money(line.price_cents), money(line.line_cents))));
   $("order-total").textContent = money(order.total_cents);
   $("order-recipient").textContent = order.recipient;
   $("order-expiry").textContent = clock(order.expires_at);

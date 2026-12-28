@@ -351,10 +351,16 @@ def test_the_fields_hold_what_the_routes_take(shop: Page) -> None:
 
 def test_the_marks_are_the_assistants_word_for_word() -> None:
     # The reply carries the codes alone, and the page says each in the words of `MARKS`.
-    assert sentences("shop.js", "MARKS") == order.MARKS
-    # And so does the record (its amendment of 2026-12-28).
+    said = sentences("shop.js", "MARKS")
+    assert {code: said.get(code) for code in order.MARKS} == order.MARKS
+    # And so do the records: the first three marks, and those the barista adds (#242).
     table = ADR.read_text(encoding="utf-8").partition("**Table 15,")[2].partition("\n\n- ")[0]
-    assert dict(re.findall(r"^\| `(\w+)` \| (.+?) \|$", table, re.M)) == order.MARKS
+    first = dict(re.findall(r"^\| `(\w+)` \| (.+?) \|$", table, re.M))
+    record = (ADR.parent / "0014-the-cafe.md").read_text(encoding="utf-8")
+    table = record.partition("**Table 8,")[2].partition("\n\nThe page")[0]
+    added = dict(re.findall(r"^\| `(\w+)` \| .+? \| (.+?) \|$", table, re.M))
+    assert list(added) == ["which", "milk", "price"]
+    assert said == {**first, **added}
 
 
 def test_the_limits_before_the_catalogue_is_read_are_the_catalogues() -> None:
@@ -368,7 +374,9 @@ def test_every_code_an_order_is_refused_with_has_a_sentence() -> None:
     codes = re.findall(r"^\| \d \| `(\w+)` \|", section, re.M)
     assert len(codes) == 9
     said = {**sentences("app.js", "MESSAGES"), **sentences("shop.js", "ORDER_MESSAGES")}
-    for code in (*codes, "invalid_text", "not_found", "not_confirmable", "busy", "unauthenticated"):
+    # `unknown_option` is the one check that ADR 0014, Section 4, adds.
+    others = ("invalid_text", "not_found", "not_confirmable", "busy", "unauthenticated")
+    for code in (*codes, "unknown_option", *others):
         assert said.get(code), code
 
 

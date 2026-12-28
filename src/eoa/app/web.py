@@ -15,12 +15,13 @@ exception from the guard, and the caller's session from `authenticate`.
 - `DELETE /api/account` `{"password"}`: 204; 401 `invalid_credentials`; 409 `run_in_flight`.
 - `GET /api/runs`: 200 `{"runs": [...]}`, the caller's runs.
 - `GET /api/runs/{run_id}`: 200, the run with its ledger entries; 404 `not_found`.
-- `GET /api/catalogue`: 200 `{"products": [product], "max_lines", "max_quantity"}`, without a
-  session. The objects of the shop's replies are ADR 0013, Table 6.
+- `GET /api/catalogue`: 200 `{"groups", "facts", "products": [product], "max_lines",
+  "max_quantity"}`, without a session. The objects of the shop's replies are ADR 0013, Table 6,
+  with what ADR 0014, Section 4, adds.
 - `POST /api/assistant` `{"text"}`: 200 `{"lines": [basket line]}` or 200 `{"refusal",
   "reason"}`; 422 `invalid_text`. It stores nothing.
-- `POST /api/orders` `{"lines": [{"product_id", "quantity"}], "recipient"}`: 201, the order; 422
-  with a code of ADR 0013, Table 7. The prices are the catalogue's.
+- `POST /api/orders` `{"lines": [{"product_id", "option_id", "quantity"}], "recipient"}`: 201, the
+  order; 422 with a code of ADR 0013, Table 7, or `unknown_option`. The prices are the menu's.
 - `GET /api/orders`: 200 `{"orders": [order]}`, the caller's.
 - `GET /api/orders/{order_id}`: 200, the order with its `ledger`; 404 `not_found`.
 - `POST /api/orders/{order_id}/confirm`: 202 `{"run_id"}`; 404 `not_found`; 409
@@ -52,7 +53,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
@@ -84,7 +85,15 @@ from eoa.app.store import (
 from eoa.model.live import LiveChatModel
 from eoa.model.order import BasketLine, Refusal
 from eoa.services.contract import RunConfig, check_run_id
-from eoa.shop.catalogue import CATALOGUE, LINES_MAX, QUANTITY_MAX
+from eoa.shop.catalogue import (
+    CATALOGUE,
+    FACTS,
+    GROUPS,
+    LINES_MAX,
+    MENU,
+    QUANTITY_MAX,
+    Product,
+)
 
 # The quiet period of the deletion (ADR 0012, Section 5): every run of the user has been ended
 # for at least this long. It is read at each deletion, so a test sets it and waits for nothing.
@@ -229,23 +238,41 @@ def entry_json(entry: Entry) -> dict[str, Any]:
 # --- the objects of the shop (ADR 0013, Table 6) --------------------------------------------------
 
 
+def product_json(product: Product) -> dict[str, Any]:
+    return {
+        "product_id": product.product_id,
+        "name": product.name,
+        "description": product.description,
+        "price_cents": product.price_cents,
+        "group": product.group,
+        "facts": asdict(product.facts),
+        "options": [
+            {"option_id": each.option_id, "option_name": each.name} for each in product.options
+        ],
+    }
+
+
 def catalogue_json() -> dict[str, Any]:
-    products = [
-        {
-            "product_id": each.product_id,
-            "name": each.name,
-            "description": each.description,
-            "price_cents": each.price_cents,
-        }
-        for each in CATALOGUE.values()
-    ]
-    return {"products": products, "max_lines": LINES_MAX, "max_quantity": QUANTITY_MAX}
+    """The menu, with the words of its groups and facts (ADR 0014, Section 4). A value that has no
+    words, for a product the question does not apply to, is left out of `facts`."""
+    return {
+        "groups": [{"group_id": key, "name": name} for key, name in GROUPS.items()],
+        "facts": {
+            fact: {value: words for value, words in values.items() if words}
+            for fact, values in FACTS.items()
+        },
+        "products": [product_json(each) for each in MENU.values()],
+        "max_lines": LINES_MAX,
+        "max_quantity": QUANTITY_MAX,
+    }
 
 
 def line_json(line: OrderLine) -> dict[str, Any]:
     return {
         "product_id": line.product_id,
         "name": line.name,
+        "option_id": line.option_id,
+        "option_name": line.option_name,
         "price_cents": line.price_cents,
         "quantity": line.quantity,
         "line_cents": line.line_cents,
@@ -253,7 +280,8 @@ def line_json(line: OrderLine) -> dict[str, Any]:
 
 
 def basket_line_json(line: BasketLine) -> dict[str, Any]:
-    """A line the assistant proposes: its product and quantity, at the catalogue's price."""
+    """A line the assistant proposes: its product and quantity, at the catalogue's price. It has
+    no option: the assistant knows no product that has any until #242."""
     product = CATALOGUE[line.product_id]
     priced = OrderLine(product.product_id, product.name, product.price_cents, line.quantity)
     return {**line_json(priced), "marks": list(line.marks)}

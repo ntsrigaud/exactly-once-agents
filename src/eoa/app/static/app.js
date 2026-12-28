@@ -249,8 +249,13 @@ function onSubmit(form, button, work) {
 
 // --- the words both pages have for an order -------------------------------------------------
 
-function some({ name, quantity }) {
-  return `${quantity}\u00a0×\u00a0${name}`; // the number is not left alone at the end of a line
+// A product with the option that was chosen for it, such as the milk of a drink.
+function named({ name, option_name: option }) {
+  return option ? `${name} with ${option}` : name;
+}
+
+function some(line) {
+  return `${line.quantity}\u00a0×\u00a0${named(line)}`; // the number is not left alone at the end of a line
 }
 
 function someOf(lines) {
