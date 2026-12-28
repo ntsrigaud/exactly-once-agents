@@ -87,6 +87,18 @@ const $ = (id) => {
   return byId[id];
 };
 
+// The document, and what the page's scripts declare as functions, once they are loaded.
+const browser = {
+  hidden: false,
+  listeners: {},
+  getElementById: $,
+  createElement: (tag) => new Element(tag),
+  addEventListener(kind, listener) {
+    this.listeners[kind] = listener;
+  },
+};
+let page = null;
+
 // Every element of `tag` below `node`, in the page's order.
 function all(node, tag) {
   return node.children.flatMap((each) => [...(each.tag === tag ? [each] : []), ...all(each, tag)]);
@@ -1641,7 +1653,443 @@ function picks(id) {
   $(id).fire("change");
 }
 
+// The steps of ADR 0013, Table 8, and those of an order that meets no failure.
+const PLAIN = ["started", "charged", "receipt_sent", "completed"];
+const TABLE_8 = {
+  "T4 none": ["started", "charged", "crashed", "restarted", "charged_again", "receipt_sent", "completed"],
+  "T4 both": ["started", "charged", "crashed", "restarted", "result_known", "receipt_sent", "completed"],
+  "T3 none": ["started", "charged", "reply_lost", "charged_again", "receipt_sent", "completed"],
+  "T3 both": ["started", "charged", "reply_lost", "payment_found", "receipt_sent", "completed"],
+  "none none": PLAIN,
+  "none both": PLAIN,
+};
+const CONCLUDED = ["reply_lost", "result_known", "payment_found"];
+const sentence = (step) => `The server's sentence of ${step}.`;
+const note = (code) => ({ code, text: `The server's note ${code}.` });
+
+// What the server holds of one confirmed order: `made`, as `GET /api/orders` gives it, `row`, as
+// the comparison does, and `told`, its timeline. The order of number n was started n minutes
+// after ten, and each step came 0.4 s after the one before.
+function ran(number, fix, fault, more = {}) {
+  const { status = "run_complete", steps = TABLE_8[`${fault} ${fix}`], notes = [], total = 1250, lines = [line("ground", 1)] } = more;
+  const order_id = `o${number}`;
+  const started = Date.parse(`2026-12-26T10:${String(number).padStart(2, "0")}:00Z`);
+  const at = (ms) => new Date(started + ms).toISOString();
+  const over = status === "run_complete" || status === "run_failed";
+  const charges = steps.filter((step) => step.startsWith("charged")).length;
+  const { restarts = over ? steps.filter((step) => step === "restarted").length : null } = more;
+  const run = { run_id: `app-${order_id}`, status, started_at: at(0), ended_at: over ? at(9000) : null };
+  return {
+    made: { ...order({ order_id, state: "confirmed", total_cents: total, lines }), created_at: at(-9000), run },
+    row: {
+      order_id, started_at: at(0), status, fix, fault, total_cents: total, charges,
+      over_cents: over ? (charges - 1) * total : null, as_expected: over ? charges === 1 : null,
+    },
+    told: {
+      order_id, status, fix, fault, restarts, notes,
+      steps: steps.map((step, index) => ({
+        step, source: "events", at: CONCLUDED.includes(step) ? null : at(index * 400), text: sentence(step),
+      })),
+    },
+  };
+}
+const RUNNING = { status: "started", notes: [note("run_not_ended")] };
+const timelineOf = (order_id) => `GET /api/operations/orders/${order_id}/timeline`;
+
+// The server's orders become `held`, the oldest first; the page finds them when it reads again.
+function runs(...held) {
+  const rows = held.map(({ row }) => row);
+  const over = rows.filter(({ as_expected }) => as_expected !== null);
+  const sum = (of) => over.reduce((all, row) => all + of(row), 0);
+  replies[COMPARISON] = [200, {
+    orders: over.length,
+    charges: sum(({ charges }) => charges),
+    expected_cents: sum(({ total_cents }) => total_cents),
+    charged_cents: sum(({ charges, total_cents }) => charges * total_cents),
+    not_ended: rows.length - over.length,
+    rows,
+  }];
+  replies[LIST] = listOf(held.map(({ made }) => made));
+  for (const { row, told: answer } of held) {
+    replies[timelineOf(row.order_id)] = [200, answer];
+  }
+}
+async function sees(...held) {
+  runs(...held);
+  await settled();
+}
+
+const within = (node, name) => all(node, "p").concat(all(node, "span"), all(node, "div"), all(node, "li"))
+  .filter(({ className }) => className.split(" ").includes(name));
+const textsOf = (node, name) => within(node, name).map(({ textContent }) => textContent);
+// The steps of a story: each its sentence and the words that mark it.
+const stepsOf = (id) => within($(id), "step").map((each) => [textsOf(each, "step-text")[0], ...textsOf(each, "badge")]);
+const sentencesOf = (id) => stepsOf(id).map(([text]) => text);
+const why = (id) => textsOf($(id), "why").join();
+const listed = () => $("orders").children.map(({ textContent }) => textContent);
+const opens = async (at) => {
+  all($("orders").children[at], "button")[0].fire("click");
+  await settled();
+};
+const options = (id) => $(id).children.map(({ value }) => value);
+
 const OPERATIONS = {
+  // --- the orders beside their charges --------------------------------------------------------------
+
+  async an_order_charged_more_than_once_is_marked_with_the_amount_taken_too_much() {
+    assert.equal($("orders-none").hidden, false);
+    assert.equal($("compared").hidden, true);
+    await sees(
+      ran(1, "both", "none"),
+      ran(2, "none", "T4", { total: 4100, lines: [line("dark", 2), line("mug", 1)] }),
+      ran(3, "both", "T4", { total: 1200 }),
+    );
+    assert.equal($("orders-none").hidden, true);
+    assert.equal($("compared").hidden, false);
+    const [third, second, one] = listed();
+    assert.match(second, /2 × Dark Roast, 1 × Stoneware Mug/);
+    assert.match(second, /\$41\.00/);
+    assert.match(second, /charged twice: \$41\.00 too much/);
+    assert.match(second, /fix off.*crashes just after the payment/i);
+    assert.match(third, /charged once/);
+    assert.match(third, /fix on.*crashes just after the payment/i);
+    assert.match(one, /charged once/);
+    assert.match(one, /no failure/i);
+    assert.equal($("sum-orders").textContent, "3");
+    assert.equal($("sum-charges").textContent, "4");
+    assert.equal($("sum-expected").textContent, "$65.50");
+    assert.equal($("sum-charged").textContent, "$106.50");
+    assert.match($("compared-text").textContent, /1 of 3 orders was charged more than once: \$41\.00 too much/);
+    await sees(ran(1, "both", "none"));
+    assert.match($("compared-text").textContent, /charged exactly once/);
+  },
+
+  async orders_not_ended_or_not_charged_are_said_and_not_called_charged_once() {
+    await sees(
+      ran(1, "both", "none", { status: "run_failed", steps: ["started", "failed"] }),
+      ran(2, "none", "T4", { ...RUNNING, steps: ["started", "charged", "crashed"] }),
+    );
+    const [second, one] = listed();
+    assert.match(one, /not charged/);
+    assert.match(second, /not ended yet/);
+    assert.doesNotMatch(second, /charged/);
+    assert.equal($("sum-orders").textContent, "1");
+    assert.match($("compared-text").textContent, /1 order was not charged/);
+    assert.match($("compared-text").textContent, /1 order has not ended.*not counted/);
+    assert.doesNotMatch($("compared-text").textContent, /exactly once/);
+  },
+
+  // --- one order, step by step ------------------------------------------------------------------------
+
+  async an_opened_order_shows_its_steps_in_the_server_s_words() {
+    await sees(ran(1, "both", "T4", { notes: [note("events_incomplete")] }), ran(2, "none", "T3"));
+    // The newest is open already.
+    assert.deepEqual(stepsOf("story"), [
+      [sentence("started")],
+      [sentence("charged")],
+      [sentence("reply_lost"), "failure"],
+      [sentence("charged_again"), "charged again"],
+      [sentence("receipt_sent")],
+      [sentence("completed")],
+    ]);
+    assert.match($("story").textContent, /1 × Ground Coffee.*\$12\.50/);
+    assert.match($("story").textContent, /You paid twice/, "what the customer sees");
+    assert.match($("story").textContent, /\$25\.00 instead of \$12\.50/);
+    const times = textsOf($("story"), "step-time");
+    assert.match(times[0], /\d:02:00/);
+    assert.deepEqual(times.slice(1), ["+0.4 s", "concluded", "+1.2 s", "+1.6 s", "+2.0 s"]);
+    assert.match($("story").textContent, /“Concluded”/, "what that word means is said");
+    // Another is opened by its button, and its notes stand with it.
+    await opens(1);
+    assert.equal(focused, $("story-title"));
+    assert.deepEqual(sentencesOf("story"), TABLE_8["T4 both"].map(sentence));
+    assert.deepEqual(stepsOf("story")[4], [sentence("result_known"), "the fix"]);
+    assert.deepEqual(textsOf($("story"), "note"), ["The server's note events_incomplete."]);
+    assert.match(listed()[1], /shown below/);
+    assert.doesNotMatch(listed()[0], /shown below/);
+    // An order that is paid now is the one to look at.
+    await sees(ran(1, "both", "T4"), ran(2, "none", "T3"), ran(3, "both", "none"));
+    assert.deepEqual(sentencesOf("story"), PLAIN.map(sentence));
+  },
+
+  async the_steps_stay_up_to_date_while_the_order_runs() {
+    const said = [];
+    const looks = (steps, more) => {
+      runs(ran(1, "none", "T4", { ...RUNNING, steps, ...more }));
+    };
+    looks(["started"]);
+    await settled();
+    assert.deepEqual(sentencesOf("story"), [sentence("started")]);
+    assert.match($("story").textContent, /Paying/);
+    assert.match($("reading").textContent, /not ended/);
+    looks(["started", "charged", "crashed"]);
+    await settled();
+    assert.equal(stepsOf("story").length, 3);
+    said.push($("story-status").textContent);
+    assert.ok(said[0].includes(sentence("crashed")), "the latest step is read out");
+    assert.equal(why("story"), "", "nothing is concluded before the end");
+    replies[timelineOf("o1")] = LOST;
+    await settled();
+    assert.equal(stepsOf("story").length, 3, "what was read stays");
+    assert.match($("reading").textContent, /cannot be reached/);
+    runs(ran(1, "none", "T4"));
+    await settled();
+    assert.equal(stepsOf("story").length, 7);
+    assert.match($("story").textContent, /You paid twice/);
+    assert.match($("story-status").textContent, /charged/);
+    const reads = asked(timelineOf("o1")).length;
+    await settled();
+    assert.equal(asked(timelineOf("o1")).length, reads, "an ended order's steps are not read again");
+  },
+
+  async reading_ends_and_a_button_reads_again() {
+    await sees(ran(1, "both", "none", { status: "interrupted", notes: [note("run_not_ended")], steps: ["started"] }));
+    for (let times = 0; times < 40; times += 1) {
+      await settled();
+    }
+    const reads = sent.length;
+    await settled();
+    assert.equal(sent.length, reads, "it is read for ever");
+    assert.match($("reading").textContent, /stopped reading/);
+    assert.match($("reading").textContent, /not ended/);
+    runs(ran(1, "both", "none"));
+    await settled();
+    assert.equal(sent.length, reads);
+    $("read-again").fire("click");
+    await settled();
+    assert.equal(stepsOf("story").length, 4);
+    assert.doesNotMatch($("reading").textContent, /stopped/);
+    // Coming back to the page from the shop's reads it too.
+    for (let times = 0; times < 40; times += 1) {
+      await settled();
+    }
+    assert.match($("reading").textContent, /stopped reading/);
+    runs(ran(1, "both", "none"), ran(2, "both", "none"));
+    browser.listeners.visibilitychange();
+    await settled();
+    assert.equal(listed().length, 2);
+  },
+
+  async a_reading_that_finds_nothing_new_writes_nothing() {
+    await sees(ran(1, "none", "T4"), ran(2, "both", "T4"));
+    const ids = ["next-order", "compared-text", "story-status", "difference", "reading"];
+    const nodes = () => [$("orders").children[0], $("story").children[0], $("story-off").children[0], $("pair-off").children[0]];
+    const [writes, held] = [ids.map((id) => $(id).writes), nodes()];
+    const reads = asked(COMPARISON).length;
+    await settled();
+    assert.ok(asked(COMPARISON).length > reads);
+    assert.deepEqual(ids.map((id) => $(id).writes), writes);
+    assert.ok(nodes().every((each, at) => each && each === held[at]), "the focus in it is kept");
+  },
+
+  // --- two orders side by side ---------------------------------------------------------------------------
+
+  async two_orders_with_the_same_failure_stand_side_by_side_with_the_first_difference_marked() {
+    for (const [fault, step, off, on] of [
+      ["T4", 5, "charged_again", "result_known"],
+      ["T3", 4, "charged_again", "payment_found"],
+    ]) {
+      await sees(ran(1, "none", fault), ran(2, "both", fault), ran(3, "both", "none"));
+      assert.equal($("pair").hidden, false);
+      assert.equal($("pair-missing").hidden, true);
+      assert.deepEqual(sentencesOf("story-off"), TABLE_8[`${fault} none`].map(sentence));
+      assert.deepEqual(sentencesOf("story-on"), TABLE_8[`${fault} both`].map(sentence));
+      for (const [id, name] of [["story-off", off], ["story-on", on]]) {
+        const marked = stepsOf(id).filter((each) => each.includes("first difference"));
+        assert.equal(marked.length, 1, id);
+        assert.equal(marked[0][0], sentence(name));
+        assert.equal(stepsOf(id).indexOf(marked[0]), step - 1);
+      }
+      const words = $("difference").textContent;
+      assert.match(words, new RegExp(`differ first at step ${step}`));
+      assert.ok(words.includes(sentence(off)) && words.includes(sentence(on)), "it is said in words too");
+      assert.match($("story-off").textContent, /You paid twice/);
+      assert.match($("story-on").textContent, /Paid/);
+    }
+  },
+
+  async the_first_difference_is_told_of_two_ended_orders_only() {
+    const { firstDifference } = page;
+    const told = (steps, status = "run_complete") => ({ status, steps: steps.map((step) => ({ step, text: sentence(step) })) });
+    const off = told(TABLE_8["T4 none"]);
+    const on = told(TABLE_8["T4 both"]);
+    assert.equal(firstDifference(off, on), 4);
+    assert.equal(firstDifference(on, off), 4);
+    assert.equal(firstDifference(on, told(TABLE_8["T4 both"])), -1, "equal");
+    assert.equal(firstDifference(told([]), told([])), -1);
+    assert.equal(firstDifference(told(["started", "charged"]), told(["started", "charged", "completed"])), 2, "one is shorter");
+    assert.equal(firstDifference(told(["started", "charged", "completed"]), told(["started", "charged"])), 2);
+    assert.equal(firstDifference(told(["failed", "charged"]), told(["started", "charged"])), 0, "at the first step");
+    assert.equal(firstDifference(told([]), told(["started"])), 0);
+    // One step may have two sentences: a crash that nobody chose is another one.
+    const stopped = told(["started", "charged", "crashed"]);
+    stopped.steps[2].text = "Another sentence.";
+    assert.equal(firstDifference(stopped, told(["started", "charged", "crashed"])), 2);
+    // While one still runs, the steps it lacks may come, and others before those it has.
+    for (const status of ["started", "interrupted"]) {
+      assert.equal(firstDifference(told(["started", "charged"], status), on), null);
+      assert.equal(firstDifference(off, told(["started", "failed"], status)), null);
+    }
+  },
+
+  async a_difference_is_not_marked_while_one_of_the_two_still_runs() {
+    await sees(ran(1, "none", "T4"), ran(2, "both", "T4", { ...RUNNING, steps: ["started", "charged", "crashed"] }));
+    assert.equal(stepsOf("story-on").length, 3);
+    assert.equal(within($("pair"), "first").length + within($("story-off"), "first").length, 0);
+    assert.match($("difference").textContent, /once both orders have ended/);
+    await sees(ran(1, "none", "T4"), ran(2, "both", "T4"));
+    assert.match($("difference").textContent, /step 5/);
+    // A record that is missing may be the whole of a difference.
+    await sees(ran(1, "none", "T4"), ran(3, "both", "T4", { notes: [note("events_unavailable")], steps: ["started", "charged", "receipt_sent", "completed"] }));
+    assert.match($("difference").textContent, /step 3.*record.*missing/);
+  },
+
+  async what_is_missing_for_a_pair_is_said_with_how_to_make_it() {
+    const missing = () => {
+      assert.equal($("pair").hidden, true);
+      assert.equal($("pair-missing").hidden, false);
+      return $("pair-missing").textContent;
+    };
+    assert.match(missing(), /two orders.*same failure.*fix off.*fix on/i);
+    assert.match(missing(), /“Fix off”.*“The agent crashes just after the payment”.*pay an order in the shop/);
+    await sees(ran(1, "none", "none"), ran(2, "both", "none"));
+    assert.match(missing(), /“Fix off”/, "orders without a failure show no difference");
+    await sees(ran(1, "none", "T3"));
+    assert.match(missing(), /order with the fix off.*payment's reply is lost/);
+    assert.match(missing(), /choose “Fix on” and “The payment's reply is lost”/);
+    await sees(ran(1, "none", "T3"), ran(2, "both", "T4"));
+    assert.match(missing(), /order with the fix on.*crashes just after the payment/);
+    assert.match(missing(), /choose “Fix off” and “The agent crashes just after the payment”/);
+  },
+
+  async the_latest_pair_is_shown_until_others_are_chosen() {
+    const held = [ran(1, "none", "T4"), ran(2, "both", "T4"), ran(3, "none", "T3"), ran(4, "both", "T3"), ran(5, "none", "T4")];
+    await sees(...held);
+    // The T4 pair is the latest one: its order without the fix was paid last.
+    assert.deepEqual([$("pair-off").value, $("pair-on").value], ["o5", "o2"]);
+    assert.deepEqual(options("pair-off"), ["o5", "o3", "o1"]);
+    assert.deepEqual(options("pair-on"), ["o4", "o2"]);
+    assert.match($("pair-off").children[1].textContent, /reply is lost.*\$12\.50/);
+    $("pair-off").value = "o3";
+    $("pair-off").fire("change");
+    await settled();
+    assert.deepEqual(sentencesOf("story-off"), TABLE_8["T3 none"].map(sentence));
+    assert.match($("difference").textContent, /different failures/);
+    $("pair-on").value = "o4";
+    $("pair-on").fire("change");
+    await settled();
+    assert.deepEqual(sentencesOf("story-on"), TABLE_8["T3 both"].map(sentence));
+    assert.doesNotMatch($("difference").textContent, /different failures/);
+    assert.deepEqual([$("pair-off").value, $("pair-on").value], ["o3", "o4"], "a later reading keeps it");
+  },
+
+  // --- why the customer paid once or twice -------------------------------------------------------------------
+
+  async what_went_wrong_and_what_the_customer_paid_is_said_in_one_sentence() {
+    for (const [fault, failure] of [["T4", /^The agent crashed just after the payment and was started again/], ["T3", /^The payment's reply was lost/]]) {
+      await sees(ran(1, "none", fault), ran(2, "both", fault));
+      for (const id of ["story", "story-on"]) {
+        assert.match(why(id), failure);
+        assert.match(why(id), /fix was on.*still charged once: \$12\.50\.$/);
+      }
+      assert.match(why("story-off"), failure);
+      assert.match(why("story-off"), /fix was off.*\$25\.00 instead of \$12\.50\.$/);
+      for (const id of ["story-on", "story-off"]) {
+        assert.equal(why(id).replace(/\$\d+\.\d\d/g, "").match(/\./g).length, 1, "one sentence");
+      }
+    }
+  },
+
+  async why_is_not_said_when_the_records_do_not_prove_it() {
+    const without = (fault, fix, ...steps) => TABLE_8[`${fault} ${fix}`].filter((step) => !steps.includes(step));
+    for (const [fix, fault, more] of [
+      ["both", "none", {}],
+      ["both", "T4", { notes: [note("failure_not_seen")], steps: PLAIN }],
+      ["both", "T4", { notes: [note("events_unavailable")] }],
+      ["both", "T4", { notes: [note("intent_unavailable")] }],
+      ["both", "T4", { steps: without("T4", "both", "result_known") }],
+      ["both", "T4", { restarts: 0 }],
+      ["both", "T4", { restarts: null }],
+      ["both", "T4", { restarts: 2 }],
+      ["both", "T4", { steps: TABLE_8["T4 none"] }],
+      ["none", "T4", { steps: without("T4", "none", "charged_again") }],
+      ["none", "T4", { ...RUNNING }],
+      ["both", "T3", { steps: without("T3", "both", "payment_found") }],
+      ["both", "T3", { restarts: 1 }],
+      ["none", "T3", { steps: PLAIN, notes: [note("failure_not_seen")] }],
+      ["none", "T3", { steps: [...TABLE_8["T3 none"], "crashed"] }],
+    ]) {
+      await sees(ran(1, fix, fault, more));
+      assert.ok(stepsOf("story").length > 0);
+      assert.equal(why("story"), "", `${fault} ${fix} ${JSON.stringify(more)}`);
+    }
+  },
+
+  // --- whose page it is ------------------------------------------------------------------------------------
+
+  async nothing_of_a_user_is_left_on_the_operations_page_for_the_next() {
+    settings = { fix: "none", next_fault: "T4" };
+    await sees(ran(1, "none", "T4"), ran(2, "both", "T4"));
+    assert.ok(stepsOf("story-on").length > 0);
+    await logsOut();
+    // The next user's page cannot be read.
+    for (const name of [SETTINGS, COMPARISON, LIST]) {
+      replies[name] = DOWN;
+    }
+    await logsIn("bob");
+    for (const id of ["orders", "story", "story-off", "story-on", "pair-off", "pair-on"]) {
+      assert.equal($(id).children.length, 0, id);
+      assert.equal($(id).textContent, "", id);
+    }
+    for (const id of ["compared", "pair", "pair-missing", "orders-none"]) {
+      assert.equal($(id).hidden, true, id);
+    }
+    for (const id of ["compared-text", "difference", "story-status", "pair-missing", "sum-orders", "sum-charges", "sum-expected", "sum-charged"]) {
+      assert.equal($(id).textContent, "", id);
+    }
+    assert.deepEqual(chosen(), []);
+    assert.match($("reading").textContent, /cannot be reached/);
+  },
+
+  async a_late_timeline_is_not_shown_to_the_next_user_or_for_another_order() {
+    runs(ran(1, "none", "T4"), ran(2, "both", "none"));
+    await settled();
+    const first = later(timelineOf("o1"));
+    await opens(1);
+    assert.deepEqual(stepsOf("story"), [], "the steps of o2 stand for o1");
+    await opens(0);
+    first.answer([200, ran(1, "none", "T4").told]);
+    await settled();
+    assert.deepEqual(sentencesOf("story"), PLAIN.map(sentence));
+    const again = later(timelineOf("o1"));
+    await opens(1);
+    await logsOut();
+    runs();
+    await logsIn("bob");
+    again.answer([200, ran(1, "none", "T4").told]);
+    await settled();
+    assert.deepEqual(stepsOf("story"), []);
+    assert.equal(listed().length, 0);
+    assert.equal($("message").hidden, true);
+  },
+
+  async every_value_on_the_operations_page_is_shown_as_text() {
+    const odd = { product_id: "dark", name: MARKUP, price_cents: 1250, quantity: 1, line_cents: 1250 };
+    const held = [ran(1, "none", "T4", { lines: [odd] }), ran(2, "both", "T4", { lines: [odd] })];
+    for (const { told: answer } of held) {
+      answer.steps[4].text = MARKUP;
+      answer.notes = [{ code: "events_incomplete", text: MARKUP }];
+    }
+    await sees(...held);
+    for (const id of ["story", "story-off", "story-on"]) {
+      assert.equal(stepsOf(id)[4][0], MARKUP);
+      assert.deepEqual(textsOf($(id), "note"), [MARKUP]);
+    }
+    assert.ok(listed()[0].includes(MARKUP));
+  },
+
+  // --- what the next order meets ----------------------------------------------------------------------------
+
   async what_the_next_order_will_meet_is_said_in_words() {
     assert.deepEqual(chosen(), ["fix-both", "fault-none"]);
     assert.match(nextOrder(), /next order you pay.*fix is on.*no failure is chosen/i);
@@ -1835,12 +2283,7 @@ async function main() {
     BEFORE[scenario]();
   }
   const context = vm.createContext({
-    document: {
-      hidden: false,
-      getElementById: $,
-      createElement: (tag) => new Element(tag),
-      addEventListener() {},
-    },
+    document: browser,
     window: {},
     fetch,
     // Every wait of the page is over at once.
@@ -1849,6 +2292,7 @@ async function main() {
   for (const name of ["app.js", script]) {
     vm.runInContext(fs.readFileSync(path.join(folder, name), "utf8"), context, { filename: name });
   }
+  page = context;
   await settled();
   assert.equal($("signed-in").hidden, replies["GET /api/session"][0] === 401);
   await scenarios[scenario]();
