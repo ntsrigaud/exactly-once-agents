@@ -18,12 +18,12 @@ rule 1 and its bounds: `CONNECT_TIMEOUT_S` to connect and `TOTAL_TIMEOUT_S` for 
 call, with no retry. The whole call is bounded by a deadline of its own (`asyncio.timeout`),
 since a client's read timeout starts again with each read.
 
-`warm_up` sends the same request once at the application's start, with a fixed text and an
-answer of one token, so that the server has read the part all requests share before a user asks.
-
 `take_order` asks the same service for the shop's ordering assistant: a typed order in, lines of
 the catalogue or a refusal out (`eoa.model.order` has its request and its rules). It shares the
 transport, the bounds and the codes of a service that fails with the payment's request.
+
+`warm_up` sends the assistant's request once at the application's start, with a fixed text and
+an answer of one token, so that the server has read the part all orders share before a user asks.
 
 It logs the outcome (`proposal` or `basket`, or the refusal's code) and the time taken, never
 the request or the model's reply (ADR 0012, Section 6).
@@ -59,7 +59,7 @@ from eoa.workloads import w1
 CONNECT_TIMEOUT_S = 2.0
 TOTAL_TIMEOUT_S = 180.0
 # The warm-up's own bound, and its text: fixed, with nothing of a user. What it is for is the
-# part of the prompt before it, which every request shares (`validate.request_body`).
+# part of the prompt before it, which every order shares (`order.request_body`).
 WARM_UP_TIMEOUT_S = 150.0
 WARM_UP_TEXT = "Say that you are ready."
 
@@ -196,12 +196,12 @@ class LiveChatModel(BaseChatModel):
         return order.decide(text, body)
 
     async def warm_up(self) -> None:
-        """Have the server read, before the first user does, the prompt all requests share.
+        """Have the server read, before the first user asks, the prompt all orders share.
 
         It never raises: whatever becomes of it is one line of the log.
         """
         started = time.monotonic()
-        body = {**validate.request_body(WARM_UP_TEXT), "max_tokens": 1}
+        body = {**order.request_body(WARM_UP_TEXT), "max_tokens": 1}
         try:
             response = await self._send(body, self.warm_up_timeout_s)
             outcome = response.code if isinstance(response, Refusal) else "done"
