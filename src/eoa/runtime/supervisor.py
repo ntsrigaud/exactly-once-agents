@@ -11,7 +11,9 @@ and reaps every live worker and starts no more, and each run it stops fails.
 `events.jsonl` (ADR 0005, Section 5) gets one JSON object per line, each with `ts` (ISO 8601,
 UTC), `run_id` and `event`:
 
-- `run_start`: the run's `RunConfig` fields.
+- `run_start`: the seven fields a `RunConfig` always had, and never the run's input
+  (`amount_cents` and `recipient`, ADR 0005, amended 2026-12-26): a recipient's address is
+  personal information, and this file is kept in the agent host's run directory.
 - `worker_start`: `attempt`, `resume` (`start`, `invoke_none` or `resubmit`: how the attempt
   enters the thread, below; `null` when the supervisor could not read the thread), `pid`.
 - `crash`: `attempt`, `exit` (the exit status, negative for a signal), `signal` (its name or
@@ -165,7 +167,12 @@ def read_events(path: Path) -> list[dict[str, Any]]:
 
 
 def worker_argv(config: RunConfig, attempt: int) -> list[str]:
-    """The command of the run's worker, attempt `attempt`."""
+    """The command of the run's worker, attempt `attempt`.
+
+    It carries the whole `RunConfig`, the run's input included when it has one, and it is the
+    same for every attempt but for the attempt's number (ADR 0005, amended 2026-12-26): the
+    command line is where the input is readable while the worker lives (ADR 0012, Section 8).
+    """
     return [sys.executable, "-m", "eoa.runtime.worker", json.dumps(config.to_json()), str(attempt)]
 
 
@@ -439,7 +446,8 @@ def supervise(
     workers = workers or Workers()
     holds_checkpoint = holds_checkpoint or checkpoint_probe(env)
     log_dir.mkdir(parents=True, exist_ok=True)
-    events.emit("run_start", **config.to_json())
+    # Never the run's input: the events are kept, and a recipient is personal information.
+    events.emit("run_start", **config.without_input())
     restarts = 0
     attempt = 0
     resume: str | None = resume_mode(attempt, False)

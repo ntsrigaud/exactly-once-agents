@@ -1,0 +1,26 @@
+{
+  "base_image": "docker.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+  "debian": "13.8",
+  "debian_packages": {
+    "libpq5": "19.0-2.pgdg13+1",
+    "postgresql-17": "17.12-1.pgdg13+1",
+    "postgresql-client-17": "17.12-1.pgdg13+1",
+    "postgresql-common": "297.pgdg13+1"
+  },
+  "python": "3.12.16",
+  "python_packages": {
+    "langgraph": "1.3.4",
+    "langgraph-checkpoint": "4.4.1",
+    "langgraph-checkpoint-postgres": "3.3.0",
+    "meteorjson": "3.13.0",
+    "psycopg": "3.3.10",
+    "psycopg-pool": "3.3.4"
+  },
+  "uv": "0.14.0",
+  "launcher": "allinone-buildah-run",
+  "arch": "aarch64",
+  "git_sha": "f36312e466a1c6565488e852ab1cc1e163025744",
+  "image_id": "sha256:0e66ea1ec7eaba4c8b09f31d181fcb11f5c9a406471a43d371f9fa95517376d2",
+  "matrix_file": "/app/experiments/matrix.yaml",
+  "matrix_sha256": "921f3d4ac6d3ab57cfefa3a3f9bee14d3c88f2d415107431220e9c48a71c3a52"
+}

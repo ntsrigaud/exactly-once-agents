@@ -1,0 +1,35 @@
+% What the report adds to pandoc's LaTeX template (report.yaml).
+% A figure goes to the top of a page or to a page of figures, never on the spot: on a page with
+% a longtable, the tables of pandoc, one set on the spot ran off the page and took text with it.
+\usepackage{float}
+\floatplacement{figure}{tp}
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\textfraction}{0.08}
+\renewcommand{\floatpagefraction}{0.8}
+\setlength{\textfloatsep}{10pt plus 2pt minus 2pt}
+\setlength{\floatsep}{8pt plus 2pt minus 2pt}
+% Headings close to their text.
+\RedeclareSectionCommand[beforeskip=12pt plus 2pt, afterskip=4pt]{section}
+\RedeclareSectionCommand[beforeskip=9pt plus 2pt, afterskip=3pt]{subsection}
+% Captions apart from the text.
+\setkomafont{caption}{\small}
+\setkomafont{captionlabel}{\small\bfseries}
+\setlength{\abovecaptionskip}{4pt}
+\setlength{\belowcaptionskip}{4pt}
+% Tables in a smaller face, with room between their rows.
+\AtBeginEnvironment{longtable}{\small}
+\renewcommand{\arraystretch}{1.08}
+\AtBeginDocument{\setlength{\LTpre}{4pt plus 2pt}\setlength{\LTpost}{0pt plus 2pt}}
+% The list of references in a smaller face, one entry close to the next. Pandoc's environment
+% sets its own space, so it is set again before each entry.
+\AtBeginEnvironment{CSLReferences}{%
+  \small
+  \let\reportbibitem\bibitem
+  \renewcommand{\bibitem}{\setlength{\itemsep}{1pt}\setlength{\parsep}{1pt}\reportbibitem}%
+}
+% No single line at the top or the bottom of a page.
+\widowpenalty=10000
+\clubpenalty=10000
+\raggedbottom
+% Long names in a line of text may stretch the spaces rather than leave the margin.
+\emergencystretch=3em

@@ -8,6 +8,7 @@
 **Amended**: 2026-12-23 (ticket 3.2, #12): `versions.json` names its fields, with the image digest and the matrix file, and a host keeps each execution's run directories under its prefix (Section 5)
 **Amended**: 2026-12-24 (ticket 4a.8, #96): what the caller of the all-in-one launcher copies out of a shard, and which CI jobs are that caller (Section 5)
 **Amended**: 2026-12-24 (ticket 4.0, #111): ADR 0007 supersedes every statement that `dedup` on answers 501: with `dedup` on a service deduplicates calls by key (Section 2)
+**Amended**: 2026-12-26 (ticket 5.1, #165): `RunConfig` gains the run's optional input, `amount_cents` and `recipient`, absent from the matrix and from its JSON (Section 4)
 
 ## Context
 
@@ -107,6 +108,8 @@ A run is one `RunConfig`, sent as JSON:
 | `fix` | `none`, `client`, `server`, `both` (`none`), the cell axes of plan Section 4.5 |
 | `seed` | 0, 1, ... (0) |
 
+(Amended 2026-12-26, below: two optional fields after these seven, the run's input.)
+
 The harness runs a run in this order, every wait bounded:
 
 1. It creates the run directory and writes `config.json` (the `RunConfig`) and `versions.json`.
@@ -123,6 +126,20 @@ The harness runs a run in this order, every wait bounded:
 | `GET` `/health` | | 200 `{"service": "agent-host", "status": "ok", "services"}` when both tool services answer their health check from the agent host, 503 otherwise |
 
 The agent host writes `events.jsonl` in its own run directory, under its state directory (`EOA_AGENT_HOST_DIR`). Under Compose the harness (the runner) and the agent host run in separate containers and share no file system, so after step 3 the harness reads the run's events from `GET /runs/{run_id}/events` and writes them as `events.jsonl` into the run directory it keeps; the file's content is the agent host's. The events endpoint is the only addition: the run request, its reply and the run directory's layout are unchanged.
+
+**The run's input** (amended 2026-12-26, ticket 5.1, #165). A run had no input: the worker gives every run `AMOUNT_CENTS = 1250` and `EMAIL = "customer@example.test"` (`src/eoa/runtime/worker.py`). The application of [ADR 0012](./0012-application-accounts-consent-and-live-model.md) starts a run with the amount and the recipient its user confirmed, so `RunConfig` gains two optional fields, after `seed`:
+
+| Field | Values (default) |
+|---|---|
+| `amount_cents` | an integer from 1 to 1000000, never a boolean (absent) |
+| `recipient` | a string of at most 254 characters that matches `[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}` in full (absent) |
+
+- **Both or neither.** A run has an input when both fields are given. A `RunConfig` with exactly one of them is refused, as is a value outside the table. Absent is `None` in the type.
+- **Absent from the JSON when absent from the run.** `to_json` emits the seven names it emitted, in the order it emitted them, and then `amount_cents` and `recipient` only for a run that has an input. A `RunConfig` without an input is therefore the JSON it was, byte for byte, and so is every request body of the matrix, whose runs have none: a test pins those bodies. `from_json` reads the two names when they are there, and still refuses any name that is no field.
+- **The message of a refusal names the field and the rule, never the value.** The agent host returns that message in its 422, and a recipient's address is personal information (ADR 0012, Section 6).
+- **What the worker does with it.** For a run with an input, the thread's input (`amount_cents` and `email` of W1's state) and W1's script, `w1.script(amount_cents, recipient)`, take the input's values; for a run without one they take the two constants, as today. The model in the worker is `ScriptedChatModel` in both cases (ADR 0006, amended 2026-12-26). The supervisor gives every attempt of a run the same `RunConfig`, so every attempt sends the same arguments under the same keys, whatever the durability and the fix value; that matters because a key does not hold the arguments, and a call sent again under its key with other arguments is refused (`IntentMismatch` in the worker, 422 `key_reused` from a service; ADR 0007).
+- **Where the input is written.** The `run_start` event of `events.jsonl` carries the seven fields it carried and never the input, so the agent host's run directory holds no recipient. The worker's command line carries the whole `RunConfig`, the input included, while the worker lives (ADR 0012, Section 8). `config.json` is the `RunConfig` as `to_json` gives it; the harness writes it, and gives no run an input.
+- **What is unchanged.** The seven fields, their values and their defaults; the steps of the run protocol; `RunConfig.service_variants()`; the agent host's API and its replies; the service API, the ledgers, the run directory's files and the verdict's six fields.
 
 ### 5. The run directory
 

@@ -1,5 +1,62 @@
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-28
+
+### Highlights
+
+A coffee shop around the crash-tested payment agent: an assistant fills the basket, and a second page shows why a failure made a customer pay twice.
+
+- With Docker, `make app-up` starts the shop on your own machine, and `make app-down` removes it with its data.
+- A local language model turns what you type into a basket, code checks it against your words, and nothing is charged before you pay.
+- The operations page sets the fix and the next failure, tells each payment step by step, and compares two orders side by side.
+- Recorded with the real model on arm64: a crash, then a lost reply, each with the fix off and on, gave 2, 1, 2 and 1 charges.
+- On an i5-6300U laptop, the assistant read six orders of six correctly, in 8 to 95 s each.
+- `docs/integrating-the-fix.md` shows how to add the fix to another LangGraph agent, and which cases can still pay twice.
+- The results of the matrix's 4,320 runs are in the repository; `scripts/reproduce.sh` checks their tables or runs the experiment again.
+
+**Not in this release**: a sure answer on a busy disk or CPU: the assistant can give up after 180 s, uncharged, and again on a quick second try (#201).
+
+### Added
+
+- **Application**: `make app-up` starts the web application, six containers with one port on `127.0.0.1` (`EOA_APP_PORT`, default 8000) (#169)
+- **Application**: `make app-up` first checks Docker (Engine 25 or later), CPUs, memory, the port and the rights to the password's directory, and says what to do (#189, #198)
+- **Application**: `make app-down` removes the application with its data and its password, and the password's directory too when nothing else is in it (#169, #198)
+- **Application**: a coffee shop: fill a basket by typing or by hand, check the order, pay, and see your orders and a card statement that marks a second charge (#205, #206)
+- **Application**: an assistant turns a typed order into basket lines and marks what to check; prices come from the catalogue, never from the model (#203, #205, #206)
+- **Application**: an operations page keeps two settings per user: the fix, on by default, and a failure for the next order, a crash after the charge or a lost reply (#207, #208)
+- **Application**: the operations page tells each payment step by step, counts orders beside charges, and marks the first difference between two orders (#207, #208)
+- **Application**: accounts with scrypt password hashes, 8-hour sessions, forgery and `Host` checks, recorded consent, and orders that only their owner can read (#167, #205)
+- **Application**: deleting an account removes its data from every table; it is refused while a payment runs and for one minute after its end (#167)
+- **Application**: when the answer to a payment is lost on its way to the page, the page says that it may have started and looks for it (#170, #206)
+- **Application**: slow machines have time: the model is warmed up before the page is announced, an answer may take 180 s, and a service 600 s to become healthy (#190)
+- **Model**: `eoa-llm`, a local model service (Qwen2.5-3B-Instruct, research and evaluation use only), built from pins by `make llm-image` (#168)
+- **Experiments**: `make llm-eval-orders` sends 40 texts to the assistant; on arm64, 27 of 30 orders were exact, 3 refused, none wrong, and all 10 other texts refused (#203)
+- **Experiments**: `make llm-retention` reports what the model service still serves of a past request; recorded on arm64 with an earlier prompt (#168)
+- **Experiments**: `experiments/model/record_run.py` makes one order four times, both failures with the fix off and on, and writes the recorded run (#210)
+- **Experiments**: `experiments/model/first_request.py` times the first two orders the assistant reads after a start, and charges nothing (#190, #210)
+- **Runtime**: `RunConfig` takes an optional `amount_cents` and `recipient`, which every attempt charges and emails and `run_start` never carries; a run without them is unchanged (#166)
+- **Docs**: `docs/guide-traceability.md` traces the course guide to files and tests, and `docs/app/recorded-run.md` records four orders with the real model (#165, #210)
+- **Experiments**: `experiments/results/` holds the frozen results: a row for each of the matrix's 4,320 runs, the aggregates and the benchmark of both architectures, with a SHA-256 list (#18)
+- **Experiments**: `RESULTS.md`, a heatmap per durability, a latency chart per architecture and a table of differences are drawn from the frozen results by script (#18, #217)
+- **Harness**: `scripts/reproduce.sh` shows the duplicate charge and the fix on a Linux machine with Docker and Compose, and compares new runs with the published ones (#216)
+- **Harness**: `scripts/reproduce.sh verify` recomputes the published tables from their runs, without a network, and names each cell that differs (#216)
+- **Docs**: `docs/REPRODUCE.md` gives each command of `scripts/reproduce.sh` with its expected output, and its time where CI's runs or a calculation give one (#216)
+- **Docs**: `docs/integrating-the-fix.md` shows how to add the fix to another LangGraph agent, with an example that runs as a test and the cases that can still pay twice (#209)
+- **Report**: `docs/report/report.md` holds the report's sections on the experiment, and `bash docs/report/build.sh` builds its PDF in Docker (#217)
+- **ADRs**: ADR 0012 (the application: accounts, consent, the local model, slow machines) is accepted; ADRs 0001, 0005, 0006, 0007 and 0009 are amended for it (#165, #170, #190)
+- **ADRs**: ADR 0013 (the shop and its operations page) is accepted, and amended after its first use; ADRs 0012 and 0006 are amended for what it replaced (#204, #210, #211)
+
+### Changed
+
+- **Image**: the entrypoint gains its thirteenth role, `app`, and its `postgres` role asks for a password when `EOA_PG_PASSWORD` is set and not empty (#167, #169)
+- **Image**: `eoa-app` also holds the frozen results and `scripts/reproduce.sh`, and its build takes the PostgreSQL repository from the arguments `PGDG_URI` and `PGDG_SUITE` (#216)
+- **Make**: `make image` and the targets that build on it stop before the build, naming the Buildx plugin, when it is missing, and build with `DOCKER_BUILDKIT=1` (#170)
+- **README**: Start the Application leads from a clean machine to a double charge and to the fix, with times, failures and what ran on arm64 and x86_64 (#191, #210)
+
+### Fixed
+
+- **Make**: a short network failure no longer ends the first build: a missing base image is pulled in up to 5 tries, and the download of the model's weights goes on in up to 10 (#188)
+
 ## [0.2.0] - 2026-12-26
 
 ### Highlights

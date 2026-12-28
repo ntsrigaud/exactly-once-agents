@@ -177,6 +177,7 @@
     "workloads",
     "effects",
     "checker",
+    "app",
     "docker",
     "experiments",
     "report",

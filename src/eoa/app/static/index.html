@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Exactly-Once Coffee</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+  <script src="/shop.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="top-inner">
+      <h1>Exactly-Once Coffee</h1>
+      <div class="top-user" id="who" hidden>
+        <a class="top-link" id="basket-link" href="#basket">Basket: empty</a>
+        <a class="top-link" href="/operations#top" target="eoa-operations">Operations<span class="unseen"> page, opens in another tab</span></a>
+        <span class="top-name"><span class="unseen">Signed in as</span> <strong id="who-name"></strong></span>
+        <button type="button" class="plain small" id="logout">Log out</button>
+      </div>
+    </div>
+    <p class="notice notice-bad" id="message" role="alert" hidden></p>
+  </header>
+
+  <main>
+    <p class="intro">Beans, brewers and mugs, with an assistant that fills your basket. This shop is a demonstration: no real card is charged, nothing is delivered and no real email is sent.</p>
+
+    <div id="deleted-region" role="status">
+      <p class="notice notice-good" id="deleted" hidden>Your account was deleted, with your orders and everything recorded for them.</p>
+    </div>
+
+    <div id="signed-out" hidden>
+      <div class="columns">
+        <section class="card" aria-labelledby="login-title">
+          <h2 id="login-title">Log in</h2>
+          <form id="login-form">
+            <label for="login-username">Username</label>
+            <input id="login-username" name="username" autocomplete="username" autocapitalize="none" required>
+            <label for="login-password">Password</label>
+            <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+            <button type="submit" id="login-button">Log in</button>
+          </form>
+        </section>
+
+        <section class="card" aria-labelledby="register-title">
+          <h2 id="register-title">Create an account</h2>
+          <form id="register-form">
+            <label for="register-username">Username</label>
+            <input id="register-username" name="username" autocomplete="username" autocapitalize="none" aria-describedby="username-rule" required>
+            <p class="hint" id="username-rule">3 to 32 characters: lower-case letters, digits, hyphens and underscores. The first is a letter or a digit.</p>
+            <label for="register-password">Password</label>
+            <input id="register-password" name="password" type="password" autocomplete="new-password" aria-describedby="password-rule" required>
+            <p class="hint" id="password-rule">12 to 128 characters. It cannot be recovered.</p>
+            <h3 id="consent-title">What is stored</h3>
+            <div class="consent" id="consent-text" tabindex="0" role="region" aria-labelledby="consent-title"></div>
+            <p class="check">
+              <input id="register-consent" name="consent" type="checkbox" required>
+              <label for="register-consent">I have read this and I agree</label>
+            </p>
+            <button type="submit" id="register-button">Create the account</button>
+          </form>
+        </section>
+      </div>
+    </div>
+
+    <div id="signed-in" hidden>
+      <div class="shop">
+        <div class="shelves">
+          <section class="card" aria-labelledby="assistant-title">
+            <h2 id="assistant-title">Tell the assistant what you would like</h2>
+            <form id="assistant-form">
+              <label class="unseen" for="assistant-text">What you would like, in your own words</label>
+              <textarea id="assistant-text" name="text" rows="2" maxlength="500" aria-describedby="assistant-hint" required></textarea>
+              <div class="example">
+                <p class="hint" id="assistant-hint">For example: <q id="example-text"></q></p>
+                <button type="button" class="plain small" id="example">Use the example</button>
+              </div>
+              <button type="submit" id="assistant-button">Add it to my basket</button>
+            </form>
+            <p class="working" id="assistant-status" role="status"></p>
+            <div id="assistant-region" role="status">
+              <div class="notice" id="assistant-answer" hidden>
+                <p id="assistant-told"></p>
+                <p id="assistant-cut" hidden></p>
+                <p id="assistant-check" hidden></p>
+                <p id="assistant-missing" hidden></p>
+                <p class="next" id="assistant-next" hidden><a href="#basket">Go to your basket</a></p>
+              </div>
+            </div>
+          </section>
+
+          <section aria-labelledby="products-title">
+            <h2 id="products-title">Our products</h2>
+            <p class="notice notice-wait" id="products-none" hidden>The products could not be read. Reload the page to try again.</p>
+            <ul class="products" id="products"></ul>
+          </section>
+        </div>
+
+        <section class="card basket" id="basket" aria-labelledby="basket-title">
+          <h2 id="basket-title" tabindex="-1">Your basket</h2>
+          <p class="hint" id="basket-empty">It is empty. Add a product, or tell the assistant what you would like.</p>
+          <ul class="lines" id="basket-lines"></ul>
+          <p class="unseen" id="basket-status" role="status"></p>
+          <form id="order-form" hidden>
+            <p class="total"><span>Total</span> <strong id="basket-total"></strong></p>
+            <label for="recipient">Email address for the receipt</label>
+            <input id="recipient" name="recipient" type="email" maxlength="254" autocomplete="email" required>
+            <button type="submit" class="wide" id="order-button">Review my order</button>
+            <p class="hint">Nothing is charged yet.</p>
+          </form>
+        </section>
+      </div>
+
+      <div class="notice notice-wait" id="unanswered" hidden>
+        <p id="unanswered-text" role="alert"></p>
+        <button type="button" class="plain small" id="unanswered-seen">I have looked at my orders</button>
+      </div>
+
+      <section class="card" id="order" aria-labelledby="order-title" hidden>
+        <h2 id="order-title" tabindex="-1">Check your order</h2>
+        <p id="order-uncharged">Nothing has been charged for this order yet. Please check it before you pay.</p>
+        <p class="notice notice-wait" id="order-changed" role="status" hidden>Your basket has changed since this order was made. If you pay now, you pay for what is shown here.</p>
+        <div class="scroll">
+          <table>
+            <thead><tr><th scope="col">Product</th><th scope="col">Quantity</th><th scope="col">Each</th><th scope="col">Price</th></tr></thead>
+            <tbody id="order-lines"></tbody>
+          </table>
+        </div>
+        <dl class="facts">
+          <div><dt>Total</dt><dd class="amount" id="order-total"></dd></div>
+          <div><dt>Receipt goes to</dt><dd class="address" id="order-recipient"></dd></div>
+          <div><dt>Can be paid until</dt><dd id="order-expiry"></dd></div>
+        </dl>
+        <form id="confirm-form">
+          <div class="actions">
+            <button type="submit" id="confirm-button">Pay</button>
+            <button type="button" class="plain" id="cancel">Back to my basket</button>
+          </div>
+        </form>
+      </section>
+
+      <p class="notice notice-wait" id="result-unread" role="status" hidden>The shop cannot be reached just now, so what became of your payment cannot be read. This page keeps trying. Do not pay again until the result is shown.</p>
+
+      <div class="notice notice-wait" id="reading-ended" hidden>
+        <p role="status">It is not known yet how your payment ended, and this page has stopped reading. Do not pay again until the result is shown.</p>
+        <button type="button" class="plain small" id="read-again">Read again</button>
+      </div>
+
+      <section class="card" id="result" aria-labelledby="result-title" hidden>
+        <h2 id="result-title" tabindex="-1">Your payment</h2>
+        <p class="notice notice-wait" id="result-earlier" hidden>This is an earlier order, not your latest one.</p>
+        <div class="outcome" id="outcome" aria-live="polite">
+          <p class="outcome-title" id="outcome-title"></p>
+          <p id="outcome-text"></p>
+        </div>
+        <p class="hint" id="result-details"></p>
+        <p class="hint"><a href="/operations#top" target="eoa-operations">See what the shop did for your orders, step by step</a> (opens in another tab)</p>
+      </section>
+
+      <div class="columns">
+        <section class="card" aria-labelledby="orders-title">
+          <h2 id="orders-title" tabindex="-1">Your orders</h2>
+          <p class="hint" id="orders-none">None yet.</p>
+          <ul class="lines" id="orders"></ul>
+          <p class="hint" id="orders-hint">If this page was closed or loaded again just after you paid, look here before you pay again: the payment may have started, and can take a few seconds to show.</p>
+        </section>
+
+        <section class="card" aria-labelledby="statement-title">
+          <h2 id="statement-title">Your card statement</h2>
+          <p class="notice notice-bad" id="statement-double" hidden></p>
+          <p class="hint" id="statement-none">Nothing was charged to your card.</p>
+          <div class="scroll" id="statement-table" hidden>
+            <table class="statement">
+              <thead><tr><th scope="col">Charged at</th><th scope="col">For</th><th scope="col">Amount</th></tr></thead>
+              <tbody id="statement"></tbody>
+              <tfoot><tr><th scope="row" colspan="2">Total charged</th><td id="statement-total"></td></tr></tfoot>
+            </table>
+          </div>
+        </section>
+      </div>
+
+      <section class="card" aria-labelledby="delete-title">
+        <details>
+          <summary><h2 id="delete-title">Delete my account</h2></summary>
+          <p>This removes your account, your sessions, your orders and everything recorded for them. It cannot be undone.</p>
+          <p>An account can be deleted from about a minute after its last payment has ended.</p>
+          <form id="delete-form">
+            <label for="delete-password">Your password, again</label>
+            <input id="delete-password" name="password" type="password" autocomplete="current-password" required>
+            <button type="submit" class="danger" id="delete-button">Delete my account</button>
+          </form>
+        </details>
+      </section>
+    </div>
+
+    <noscript><p class="notice notice-bad">This page needs JavaScript.</p></noscript>
+  </main>
+</body>
+</html>

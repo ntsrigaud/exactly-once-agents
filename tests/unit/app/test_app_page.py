@@ -1,0 +1,421 @@
+"""The shop's page and the operations page, as the application serves them (tickets 5.5, #169, AC4,
+5c.4, #206, and 5d.2, #208; ADR 0013).
+
+These tests read the files: nothing outside the host is named, no value can become markup, and
+every part the criteria name is there, the shop's in words a customer knows. What the pages do
+(what a click sends, what is shown) is run by `docker/tests/test_app_page_script.py` where the
+host has Node.js: the image and this suite have no browser and no JavaScript.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from html.parser import HTMLParser
+from pathlib import Path
+
+import pytest
+from app_fakes import Api
+
+from eoa.app import proposals, timeline, web
+from eoa.app.operations import FAULTS, FIXES
+from eoa.model import order
+from eoa.services import contract
+from eoa.shop import catalogue
+
+ADR = Path(__file__).resolve().parents[3] / "docs" / "adr" / "0013-the-shop.md"
+SCRIPTS = ("app.js", "shop.js", "operations.js")
+# Each page and the script of its own, which it loads after `app.js`.
+PAGES = {"index.html": "shop.js", "operations.html": "operations.js"}
+FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/operations": ("operations.html", "text/html; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/shop.js": ("shop.js", "text/javascript; charset=utf-8"),
+    "/operations.js": ("operations.js", "text/javascript; charset=utf-8"),
+    "/app.css": ("app.css", "text/css; charset=utf-8"),
+}
+
+
+def text_of(name: str) -> str:
+    return (web.STATIC / name).read_text(encoding="utf-8")
+
+
+def sentences(name: str, block: str) -> dict[str, str]:
+    """The entries of the object `const <block> = {...};` of a script, each on its own line."""
+    body = text_of(name).partition(f"\nconst {block} = {{\n")[2].partition("\n};\n")[0]
+    entries = re.findall(r'^  (\w+): "(.*)",$', body, re.M)
+    return {key: json.loads(f'"{text}"') for key, text in entries}
+
+
+class Page(HTMLParser):
+    """The elements of a page, each as its tag and its attributes, and the words a user reads."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__()
+        self.name = name
+        self.elements: list[tuple[str, dict[str, str | None]]] = []
+        self.words: list[str] = []
+        self.feed(text_of(name))
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.elements.append((tag, dict(attrs)))
+
+    def handle_data(self, data: str) -> None:
+        self.words.append(data)
+
+    def by_id(self) -> dict[str, dict[str, str | None]]:
+        return {str(attrs["id"]): attrs for _, attrs in self.elements if attrs.get("id")}
+
+    def text(self) -> str:
+        return " ".join(" ".join(self.words).split())
+
+
+@pytest.fixture(scope="module", params=PAGES)
+def page(request: pytest.FixtureRequest) -> Page:
+    """Each of the two pages."""
+    return Page(request.param)
+
+
+@pytest.fixture(scope="module")
+def shop() -> Page:
+    return Page("index.html")
+
+
+@pytest.fixture(scope="module")
+def operations() -> Page:
+    return Page("operations.html")
+
+
+@pytest.mark.parametrize("path", sorted(FILES))
+def test_each_file_is_served_to_anyone_with_its_type_and_the_policy(api: Api, path: str) -> None:
+    name, kind = FILES[path]
+    reply = api.request("GET", path)
+    assert reply.status_code == 200
+    assert reply.text == text_of(name)
+    assert reply.headers["content-type"] == kind
+    assert reply.headers["cache-control"] == "no-cache"
+    assert reply.headers["content-security-policy"].startswith("default-src 'self';")
+    # The guard stands before the page as before every route.
+    refused = api.request("GET", path, headers={"Host": "evil.example"})
+    assert (refused.status_code, refused.json()) == (400, {"error": "bad_host"})
+
+
+def test_no_other_file_of_the_directory_or_above_it_is_served(api: Api) -> None:
+    for path in (
+        "/index.html",
+        "/operations.html",
+        "/static/app.js",
+        "/../server.py",
+        "/%2e%2e/server.py",
+        "/app.py",
+    ):
+        assert api.request("GET", path).status_code == 404, path
+
+
+def test_the_page_names_nothing_outside_the_host(page: Page) -> None:
+    for name in (page.name, *SCRIPTS, "app.css"):
+        text = text_of(name)
+        assert not re.search(r"(?:https?:)?//[A-Za-z0-9]", text), name
+        assert "@import" not in text and "url(" not in text, name
+    loaded = [
+        attrs.get("src") or attrs.get("href")
+        for tag, attrs in page.elements
+        if tag in ("script", "link", "img", "iframe")
+    ]
+    # In this order: the page's own script uses what `app.js` declares, and `defer` keeps the order.
+    assert loaded == ["/app.css", "/app.js", f"/{PAGES[page.name]}"]
+    links = [str(attrs.get("href")) for tag, attrs in page.elements if tag == "a"]
+    assert all(each.startswith("#") or each.partition("#")[0] in FILES for each in links), links
+
+
+def test_each_page_links_to_the_other_in_a_tab_of_its_own(shop: Page, operations: Page) -> None:
+    # A basket lives in the shop's page only: a link that left the page would lose it. With a
+    # name for the tab and `#top`, a page that is open already is shown again as it is.
+    for here, there, name in (
+        (shop, "/operations#top", "eoa-operations"),
+        (operations, "/#top", "eoa-shop"),
+    ):
+        links = [attrs for tag, attrs in here.elements if tag == "a"]
+        across = [attrs for attrs in links if not str(attrs.get("href")).startswith("#")]
+        assert across, here.name
+        for attrs in across:
+            assert (attrs.get("href"), attrs.get("target")) == (there, name)
+        assert "opens in another tab" in here.text()
+    assert 'window.name = "eoa-shop";' in text_of("shop.js")
+    assert 'window.name = "eoa-operations";' in text_of("operations.js")
+
+
+def test_the_page_needs_no_inline_exception_of_the_policy(page: Page) -> None:
+    for tag, attrs in page.elements:
+        assert tag != "style", "a style element is refused by the policy"
+        assert "style" not in attrs
+        assert not [name for name in attrs if name.startswith("on")], (tag, attrs)
+        if tag == "script":
+            assert attrs.get("src") in ("/app.js", f"/{PAGES[page.name]}")
+            assert "defer" in attrs
+
+
+@pytest.mark.parametrize("name", SCRIPTS)
+def test_the_script_writes_values_as_text_and_never_as_markup(name: str) -> None:
+    script = text_of(name)
+    assert "textContent" in script
+    for forbidden in (
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "document.write",
+        "DOMParser",
+        "createContextualFragment",
+        "srcdoc",
+        "eval(",
+        "Function(",
+        "javascript:",
+        "setAttribute",
+        "localStorage",
+        "sessionStorage",
+        "document.cookie",
+        "console.",
+        ".style",
+    ):
+        assert forbidden not in script, forbidden
+
+
+def test_every_part_of_the_page_is_there(shop: Page) -> None:
+    ids = shop.by_id()
+    for part in (
+        "consent-text",
+        "register-form",
+        "login-form",
+        "products",
+        "assistant-form",
+        "example-text",
+        "basket-lines",
+        "basket-total",
+        "recipient",
+        "order",
+        "confirm-form",
+        "result",
+        "orders",
+        "statement",
+        "logout",
+        "delete-form",
+    ):
+        assert part in ids, part
+
+
+def test_every_element_the_scripts_ask_for_exists_once(page: Page) -> None:
+    ids = [attrs["id"] for _, attrs in page.elements if attrs.get("id")]
+    assert len(ids) == len(set(ids))
+    for name in ("app.js", PAGES[page.name]):
+        asked = set(re.findall(r'\$\("([a-z-]+)"\)', text_of(name)))
+        assert asked, "the script asks for its elements with $"
+        assert asked - set(ids) == set(), name
+
+
+def test_every_field_has_a_label_and_the_page_says_its_language(page: Page) -> None:
+    labelled = {attrs.get("for") for tag, attrs in page.elements if tag == "label"}
+    fields = [attrs for tag, attrs in page.elements if tag in ("input", "textarea", "select")]
+    assert len(fields) >= 8
+    for attrs in fields:
+        assert attrs.get("id") in labelled, attrs
+    html = next(attrs for tag, attrs in page.elements if tag == "html")
+    assert html.get("lang") == "en"
+
+
+def test_what_changes_is_announced_and_what_appears_can_take_the_focus(shop: Page) -> None:
+    by_id = shop.by_id()
+    for name in ("basket-status", "assistant-status", "assistant-region"):
+        assert by_id[name].get("role") == "status", name
+        # A region that is hidden when its text changes is not read out.
+        assert "hidden" not in by_id[name], name
+    assert by_id["message"].get("role") == "alert"
+    assert by_id["outcome"].get("aria-live") == "polite"
+    for name in ("basket-title", "order-title", "result-title"):
+        assert by_id[name].get("tabindex") == "-1", name
+
+
+def test_the_deletion_says_beforehand_when_it_is_possible(shop: Page) -> None:
+    part = text_of("index.html").partition('id="delete-title"')[2]
+    before = part.partition('id="delete-form"')[0]
+    assert "about a minute after its last payment has ended" in before
+    # The refusal, and what is said of a read that a changed session has spoilt.
+    said = sentences("app.js", "MESSAGES")
+    assert "is still running" in said["run_in_flight"]
+    assert "Nothing was" not in said["session_changed"]
+    region = shop.by_id()["deleted-region"]
+    assert region.get("role") == "status"
+    assert "hidden" not in region
+
+
+def test_the_consent_is_a_box_the_user_ticks_and_it_is_not_ticked(shop: Page) -> None:
+    box = shop.by_id()["register-consent"]
+    assert box.get("type") == "checkbox"
+    assert "required" in box and "checked" not in box
+
+
+def test_the_operations_page_offers_the_fix_and_each_failure_with_what_it_does(
+    operations: Page,
+) -> None:
+    by_id = operations.by_id()
+    offered = {
+        (attrs["name"], attrs["value"]): attrs
+        for tag, attrs in operations.elements
+        if tag == "input" and attrs.get("type") == "radio"
+    }
+    # Every value the settings can have (`eoa.app.operations`), and no other.
+    settings = {("fix", each) for each in FIXES} | {("next_fault", each) for each in FAULTS}
+    assert set(offered) == settings
+    for attrs in offered.values():
+        assert "checked" not in attrs, "nothing is shown as chosen before the settings are read"
+        about = str(attrs.get("aria-describedby"))
+        told = text_of("operations.html").partition(f'id="{about}">')[2].partition("<")[0]
+        assert about in by_id
+        assert told.endswith("."), told
+        assert told.count(".") == 1, "one sentence"
+    # How long each choice counts stands beside it.
+    text = operations.text()
+    assert "This stays as chosen for every later order" in text
+    assert "This is for one order only" in text
+    assert by_id["next-order"].get("role") == "status"
+
+
+def test_the_operations_page_says_in_plain_words_what_it_is_and_how_the_fix_works(
+    operations: Page,
+) -> None:
+    text = operations.text()
+    assert "Your orders, as the shop's operator sees them." in text
+    assert "1. Choose what happens to the next order" in text
+    for awkward in ("next order meets", "side of who"):
+        assert awkward not in text
+    # Both halves of the fix (ADR 0007): the agent's own record and its check, and the service.
+    html = text_of("operations.html")
+    how = html.partition('id="fix-how">')[2].partition("<")[0]
+    assert how.startswith("How the fix works: ")
+    assert "the agent writes down each payment before it makes it" in how
+    assert "the payment service" in how
+    assert how.endswith(".") and how.count(".") == 1, "one sentence"
+    pair = html.partition('id="pair-title"')[2]
+    assert "order the same products" in pair.partition('id="pair-missing"')[0]
+
+
+def test_the_operations_page_has_the_orders_one_story_and_two_side_by_side(
+    operations: Page,
+) -> None:
+    by_id = operations.by_id()
+    for part in ("orders", "compared", "story", "pair", "story-off", "story-on", "read-again"):
+        assert part in by_id, part
+    said = ("compared-text", "difference", "reading", "story-status", "newer-order", "newer-pair")
+    for name in said:
+        assert by_id[name].get("role") == "status", name
+        assert "hidden" not in by_id[name], name
+    # Each button that shows what is newer goes away once it is used, and the focus to its title.
+    for name in ("show-newer", "show-newer-pair"):
+        assert "hidden" in by_id[name], name
+    for name in ("story-title", "pair-title"):
+        assert by_id[name].get("tabindex") == "-1", name
+    # The words that name a choice, or send the user to it, are those it has on the page.
+    script = text_of("operations.js")
+    for tag, attrs in operations.elements:
+        if tag == "input" and attrs.get("name") in ("fix", "next_fault"):
+            label = text_of("operations.html").partition(f'<label for="{attrs["id"]}">')[2]
+            words = label.partition("</label>")[0]
+            assert f'"{words}"' in script, words
+
+
+def test_a_user_of_the_operations_page_can_log_in_and_is_led_to_the_shop_for_an_account(
+    operations: Page,
+) -> None:
+    by_id = operations.by_id()
+    assert "hidden" in by_id["signed-in"]
+    assert "login-form" in by_id
+    assert "create one in the shop" in operations.text()
+
+
+def test_the_customer_reads_nothing_of_how_the_shop_is_built(shop: Page) -> None:
+    names = r"\b(?:fix|fault|crash\w*|keys?|agents?|ledger|runs?|proposals?|model)\b"
+    built = re.compile(names, re.IGNORECASE)
+    assert not built.findall(shop.text())
+    assert not {"fix", "fault", "next_fault"} & {attrs.get("name") for _, attrs in shop.elements}
+    said = {**sentences("app.js", "MESSAGES"), **sentences("shop.js", "ORDER_MESSAGES")}
+    for code, sentence in said.items():
+        assert not built.findall(sentence), code
+
+
+def test_the_fields_hold_what_the_routes_take(shop: Page) -> None:
+    by_id = shop.by_id()
+    assert by_id["assistant-text"].get("maxlength") == str(proposals.TEXT_MAX)
+    assert by_id["recipient"].get("maxlength") == str(contract.RECIPIENT_MAX_CHARS)
+    assert by_id["recipient"].get("type") == "email"
+
+
+def test_the_marks_are_the_assistants_word_for_word() -> None:
+    # The reply carries the codes alone, and the page says each in the words of `MARKS`.
+    assert sentences("shop.js", "MARKS") == order.MARKS
+    # And so does the record (its amendment of 2026-12-28).
+    table = ADR.read_text(encoding="utf-8").partition("**Table 15,")[2].partition("\n\n- ")[0]
+    assert dict(re.findall(r"^\| `(\w+)` \| (.+?) \|$", table, re.M)) == order.MARKS
+
+
+def test_the_limits_before_the_catalogue_is_read_are_the_catalogues() -> None:
+    script = text_of("shop.js")
+    assert f"mostLines: {catalogue.LINES_MAX}," in script
+    assert f"mostOfOne: {catalogue.QUANTITY_MAX}," in script
+
+
+def test_every_code_an_order_is_refused_with_has_a_sentence() -> None:
+    section = ADR.read_text(encoding="utf-8").partition("**Table 7,")[2].partition("\n\n- ")[0]
+    codes = re.findall(r"^\| \d \| `(\w+)` \|", section, re.M)
+    assert len(codes) == 9
+    said = {**sentences("app.js", "MESSAGES"), **sentences("shop.js", "ORDER_MESSAGES")}
+    for code in (*codes, "invalid_text", "not_found", "not_confirmable", "busy", "unauthenticated"):
+        assert said.get(code), code
+
+
+def test_the_scripts_do_not_copy_the_refusals_the_server_words() -> None:
+    for name in SCRIPTS:
+        script = text_of(name)
+        worded = (*order.REASONS.values(), *timeline.TEXTS.values(), *timeline.NOTES.values())
+        assert not [each for each in worded if each in script], name
+
+
+def test_the_example_is_an_order_without_a_mark() -> None:
+    (example,) = re.findall(r'^const EXAMPLE = "(.*)";$', text_of("shop.js"), re.M)
+    arguments = {"lines": [{"id": "dark", "qty": 2}, {"id": "mug", "qty": 1}]}
+    call = {"function": {"name": "fill_basket", "arguments": json.dumps(arguments)}}
+    decided = order.decide(example, {"choices": [{"message": {"tool_calls": [call]}}]})
+    assert isinstance(decided, order.Basket)
+    assert not decided.marked
+
+
+def contrast(first: str, second: str) -> float:
+    """The contrast ratio of two colours, by WCAG 2's formula."""
+
+    def light(colour: str) -> float:
+        parts = [int(colour[at : at + 2], 16) / 255 for at in (1, 3, 5)]
+        linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in parts]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    high, low = sorted((light(first), light(second)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
+def test_the_text_colours_are_readable_on_their_grounds() -> None:
+    colours = dict(re.findall(r"--([a-z-]+): (#[0-9a-f]{6});", text_of("app.css")))
+    for text, ground in (
+        ("ink", "paper"),
+        ("ink", "card"),
+        ("quiet", "paper"),
+        ("quiet", "card"),
+        ("on-top", "top"),
+        ("action", "card"),
+        ("on-action", "action"),
+        ("on-action", "action-dark"),
+        ("bad", "card"),
+        ("bad", "bad-ground"),
+        ("good", "good-ground"),
+        ("wait", "wait-ground"),
+        ("on-bad", "bad"),
+        ("on-good", "good"),
+    ):
+        assert contrast(colours[text], colours[ground]) >= 4.5, (text, ground)
