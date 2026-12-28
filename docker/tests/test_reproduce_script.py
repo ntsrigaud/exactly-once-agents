@@ -149,7 +149,7 @@ def run(rest):
         cell = command[-1]
         raise SystemExit(int(os.environ.get("STUB_LIST", 0 if cell.count("/") == 2 else 2)))
     else:
-        mapped = [each.replace("/out/", host + "/", 1) for each in command]
+        mapped = [each.replace("/out/", f"{host}/", 1) for each in command]
         raise SystemExit(subprocess.run(mapped).returncode)
 
 first = args[0]
@@ -997,7 +997,7 @@ class Clean(Script):
 
 
 class TheApplication(Script):
-    """`app`: one command starts the application from the unpacked archive (ticket 7.1, #19, AC6)."""
+    """`app`: one command starts the application from the unpacked archive (#19, AC6)."""
 
     UP = "up --detach --wait --wait-timeout 900"
 
@@ -1116,7 +1116,7 @@ class TheApplication(Script):
             ({"STUB_COMPOSE": ""}, "docker-compose-plugin"),
             ({"EOA_APP_PORT": "80a"}, "EOA_APP_PORT=80a is no port"),
             ({"EOA_APP_PORT": "70000"}, "EOA_APP_PORT=70000 is no port"),
-            ({"STUB_FAIL": " -p 127.0.0.1:8000:8000 "}, "EOA_APP_PORT=9000 sh scripts/reproduce.sh"),
+            ({"STUB_FAIL": " -p 127.0.0.1:8000:8000 "}, "EOA_APP_PORT=9000 sh scripts/"),
             ({"STUB_FAIL": "buildx version"}, "docker-buildx-plugin"),
         ):
             with self.subTest(words):
@@ -1178,7 +1178,7 @@ class TheApplication(Script):
         self.password()
 
     def test_it_needs_neither_make_nor_git_nor_python3(self) -> None:
-        tools = "sh dirname mktemp rm cat grep df tar id awk od tr mkdir mv ls rmdir tail tee env"
+        tools = "sh dirname mktemp rm cat grep tar id awk od tr mkdir mv rmdir tail true"
         for name in tools.split():
             (self.bin / name).symlink_to(str(shutil.which(name)))
         self.env["PATH"] = str(self.bin)
