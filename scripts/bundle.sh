@@ -26,8 +26,9 @@
 #
 # Every file is searched as bytes, whatever it holds, and a file that cannot be searched ends the
 # script with its name. Five kinds of files have a rule of their own:
-#   the two PDFs       their text is searched. One without text is refused, and so is any other PDF.
-#                      What their pictures show and where their links lead is not searched.
+#   the two PDFs       their text, author and title are searched. One without text is refused, and so
+#                      is any other PDF. What their pictures show and where their links lead is not
+#                      searched.
 #   archives           are refused (gzip, zip, bzip2, xz, 7z, zstd, rar), but for --images.
 #   --images           each is held to its name, this commit and its machine. Its layers are not
 #                      searched: CI builds them from the same commit.
@@ -35,7 +36,7 @@
 #   the video's file   is not searched. Its address is.
 # The images, the pictures and the video's file are named at the end, to be looked at by a person.
 #
-# It runs on Linux and macOS with sh, git, tar and pdftotext (poppler), and starts no container;
+# It runs on Linux and macOS with sh, git, tar and poppler (pdftotext, pdfinfo). It starts no container;
 # `tests` needs make and Docker. Status: 0 done, 1 a suite failed, 2 not done, with the reason.
 set -eu
 umask 022
@@ -89,6 +90,7 @@ docker/llm/Dockerfile|the recipe of the model service, which downloads the model
 docker/llm/pins.env|the exact versions of the model and its server, with their licences
 uv.lock|the exact version of every package
 environment.yml|the tools that build the two PDFs
+tools/pandoc|the settings of those tools
 # "Test cases and results"
 tests/unit|the unit tests
 tests/property|the property tests
@@ -244,6 +246,8 @@ take_pdf() { # <file> <name>
     fail "the text of $1 could not be read with pdftotext, so it is not known what it holds. Install poppler-utils (Ubuntu) or poppler (Homebrew)"
   LC_ALL=C grep -aq '[^[:space:]]' "$work/text/documents/$2.pdf" ||
     fail "$1 has no text that pdftotext can read, as when its pages are pictures, so it cannot be searched"
+  pdfinfo "$1" >> "$work/text/documents/$2.pdf" ||
+    fail "the author and the title of $1 could not be read with pdfinfo, which comes with pdftotext"
 }
 
 head_of() { # <line's name> <file>
@@ -375,8 +379,9 @@ contents() {
 
 SECRETS='-----BEGIN [A-Z ]*PRIVATE KEY-----|gh[oprsu]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22}|hf_[A-Za-z0-9]{30}|sk-[A-Za-z0-9_-]{32}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10}|EOA_PG_PASSWORD=[0-9a-f]{64}'
 ADDRESS='[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
-# The domains that are reserved for examples (RFC 2606), and one made-up address of a test.
-MADE_UP='@([a-z0-9-]+\.)*(example\.(org|com|net)|test|example|invalid|localhost)(\.[a-z]+)?$|:a@b\.co$'
+# The domains that are reserved for examples (RFC 2606), and two made-up addresses: of a test, and of
+# ADR 0012, Section 10.
+MADE_UP='@([a-z0-9-]+\.)*(example\.(org|com|net)|test|example|invalid|localhost)$|:a@(b\.co|x\.test\.Thanks)$'
 HOME_OF='/(home|Users)/[A-Za-z0-9_][A-Za-z0-9._-]*'
 # The user of GitHub's own machines.
 NOBODY='/(home|Users)/runner\.?$'
@@ -541,8 +546,13 @@ build() {
     [ ! -e "$out/$each" ] || fail "$out/$each is there already: move it away first"
   done
   [ -f "$private" ] || fail 'give --private <file>, which lists what may not be handed in, one on each line: the student number, the names of the machines'
-  grep -Ev '^[[:space:]]*(#|$)' "$private" > "$work/words" ||
-    fail "$private, the file --private, lists nothing"
+  # Without what an editor may add unseen, which no file would match: the mark at the start of a
+  # UTF-8 file, the line ends of Windows, and blanks around a word.
+  LC_ALL=C awk '
+    { sub(/^\357\273\277/, ""); gsub(/\r/, ""); sub(/^[ \t]+/, ""); sub(/[ \t]+$/, "") }
+    /^[^#]/
+  ' "$private" > "$work/words" || fail "$private, the file --private, could not be read"
+  [ -s "$work/words" ] || fail "$private, the file --private, lists nothing"
 
   make_out
   mkdir "$work/text"
