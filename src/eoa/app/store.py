@@ -1,8 +1,9 @@
-"""What the web application keeps, and where (ADR 0012, Sections 3 and 5).
+"""What the web application keeps, and where (ADR 0012, Sections 3 and 5; ADR 0013, Section 4).
 
-`Store` is the operations the routes need on the application's four tables, `app_users`,
-`app_sessions`, `app_proposals` and `app_runs`, and on the eight tables that hold something of
-a run (`RUN_TABLES`). `eoa.app.postgres.PostgresStore` is the application's store;
+`Store` is the operations the routes need on the application's five tables, `app_users`,
+`app_sessions`, `app_proposals`, `app_order_lines` and `app_runs`, and on the eight tables that
+hold something of a run (`RUN_TABLES`). An order of the shop is a proposal that has lines.
+`eoa.app.postgres.PostgresStore` is the application's store;
 `MemoryStore` holds the same rows in memory for the unit tests, as `MemoryLedger` does for a
 tool service. This module imports no psycopg, so it loads where libpq is absent.
 """
@@ -11,7 +12,7 @@ from __future__ import annotations
 
 import itertools
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
@@ -49,10 +50,11 @@ RUN_TABLES: tuple[tuple[str, str], ...] = (
 
 @dataclass(frozen=True)
 class Account:
-    """What a login or a deletion verifies a password against."""
+    """What a login or a deletion verifies a password against, and the consent agreed to."""
 
     user_id: int
     password_hash: str
+    consent_version: str
 
 
 @dataclass(frozen=True)
@@ -119,11 +121,51 @@ class Entry:
     committed_at: datetime
 
 
+@dataclass(frozen=True)
+class OrderLine:
+    """One line of an order, with the name and the price of one at the time it was made."""
+
+    product_id: str
+    name: str
+    price_cents: int
+    quantity: int
+
+    @property
+    def line_cents(self) -> int:
+        return self.price_cents * self.quantity
+
+
+@dataclass(frozen=True)
+class Order:
+    """A proposal with its lines, and its run once it is confirmed.
+
+    `state` is `proposed`, `expired` (not confirmed in time) or `confirmed`."""
+
+    order_id: str
+    state: str
+    created_at: datetime
+    expires_at: datetime
+    total_cents: int
+    recipient: str
+    lines: tuple[OrderLine, ...]
+    run: Run | None
+
+
+@dataclass(frozen=True)
+class Charge:
+    """One row of the payments ledger that belongs to an order, with the order's total."""
+
+    effect_id: int
+    order_id: str
+    amount_cents: int
+    charged_at: datetime
+
+
 class Store(Protocol):
     """The application's operations on its tables. Every value is a bound parameter."""
 
     def ensure(self) -> None:
-        """Create the four tables when they do not exist."""
+        """Create the application's tables that do not exist."""
         ...
 
     def ready(self) -> bool:
@@ -163,16 +205,49 @@ class Store(Protocol):
         account was deleted meanwhile."""
         ...
 
+    def make_order(
+        self,
+        user_id: int,
+        order_id: str,
+        lines: Sequence[OrderLine],
+        recipient: str,
+        lifetime_s: float,
+    ) -> Order | None:
+        """As `propose`, for the total of `lines`, with the lines written in one step with the
+        proposal: the order as it is stored, or `None`, and nothing written, when the account
+        was deleted meanwhile. Expired orders are deleted with their lines, before that step."""
+        ...
+
+    def orders(self, user_id: int) -> list[Order]:
+        """The user's proposals that have lines, oldest first, and no other user's."""
+        ...
+
+    def order(self, user_id: int, order_id: str) -> Order | None:
+        """The order, when it is the user's and has lines; `None` otherwise."""
+        ...
+
+    def statement(self, user_id: int) -> list[Charge]:
+        """The rows of the payments ledger for the runs of the user's orders, oldest first."""
+        ...
+
     def confirm(
-        self, user_id: int, proposal_id: str, run_id: str, fix: str, fault: str
+        self,
+        user_id: int,
+        proposal_id: str,
+        run_id: str,
+        fix: str,
+        fault: str,
+        *,
+        order: bool = False,
     ) -> Confirmed:
         """Mark the user's proposal `confirmed` and write its run as `started`, in one step
         that no other confirmation and no deletion can interleave with, and return what the
         proposal holds.
 
-        A `ConfirmRefusedError`, and nothing written, when the proposal is unknown or another
-        user's (`not_found`), is not `proposed` any more or has expired (`not_confirmable`), or
-        when `MAX_NOT_ENDED` runs of all users are not ended (`busy`).
+        A `ConfirmRefusedError`, and nothing written, when the proposal is unknown, another
+        user's or, by `order`, an order where none is meant or the reverse (`not_found`), is not
+        `proposed` any more or has expired (`not_confirmable`), or when `MAX_NOT_ENDED` runs of
+        all users are not ended (`busy`).
         """
         ...
 
@@ -237,6 +312,7 @@ class _Proposal:
     amount_cents: int
     recipient: str
     state: str
+    created_at: datetime
     expires_at: datetime
 
 
@@ -256,6 +332,7 @@ class MemoryStore:
         self.users: dict[int, _User] = {}
         self.sessions: dict[str, tuple[int, datetime]] = {}
         self.proposals: dict[str, _Proposal] = {}
+        self.order_lines: dict[str, tuple[OrderLine, ...]] = {}
         self.run_rows: dict[str, tuple[int, Run]] = {}
         self.entries: list[tuple[str, Entry]] = []
         # The eight tables of `RUN_TABLES`: each row as the run it belongs to and its text.
@@ -283,13 +360,15 @@ class MemoryStore:
         with self._lock:
             for user in self.users.values():
                 if user.username == username:
-                    return Account(user.user_id, user.password_hash)
+                    return self.account_of(user.user_id)
             return None
 
     def account_of(self, user_id: int) -> Account | None:
         with self._lock:
             user = self.users.get(user_id)
-            return None if user is None else Account(user.user_id, user.password_hash)
+            if user is None:
+                return None
+            return Account(user.user_id, user.password_hash, user.consent_version)
 
     def open_session(self, user_id: int, token_hash: str, lifetime_s: float) -> datetime | None:
         with self._lock:
@@ -333,19 +412,91 @@ class MemoryStore:
                 for key, held in self.proposals.items()
                 if held.user_id != user_id or held.state != "proposed" or held.expires_at > now
             }
+            self._cascade()
             expires_at = now + timedelta(seconds=lifetime_s)
             self.proposals[proposal_id] = _Proposal(
-                user_id, amount_cents, recipient, "proposed", expires_at
+                user_id, amount_cents, recipient, "proposed", now, expires_at
             )
             return Proposal(proposal_id, amount_cents, recipient, expires_at)
 
+    def _cascade(self) -> None:
+        """The lines go with their proposal, as by the foreign key."""
+        self.order_lines = {
+            key: lines for key, lines in self.order_lines.items() if key in self.proposals
+        }
+
+    def make_order(
+        self,
+        user_id: int,
+        order_id: str,
+        lines: Sequence[OrderLine],
+        recipient: str,
+        lifetime_s: float,
+    ) -> Order | None:
+        with self._lock:
+            total = sum(line.line_cents for line in lines)
+            if self.propose(user_id, order_id, total, recipient, lifetime_s) is None:
+                return None
+            self.order_lines[order_id] = tuple(lines)
+            return self.order(user_id, order_id)
+
+    def orders(self, user_id: int) -> list[Order]:
+        with self._lock:
+            now = self.clock()
+            runs = {run.proposal_id: run for _, run in self.run_rows.values()}
+            mine = [
+                Order(
+                    key,
+                    "expired"
+                    if held.state == "proposed" and held.expires_at <= now
+                    else held.state,
+                    held.created_at,
+                    held.expires_at,
+                    held.amount_cents,
+                    held.recipient,
+                    self.order_lines[key],
+                    runs.get(key),
+                )
+                for key, held in self.proposals.items()
+                if held.user_id == user_id and key in self.order_lines
+            ]
+        return sorted(mine, key=lambda order: (order.created_at, order.order_id))
+
+    def order(self, user_id: int, order_id: str) -> Order | None:
+        found = [order for order in self.orders(user_id) if order.order_id == order_id]
+        return found[0] if found else None
+
+    def statement(self, user_id: int) -> list[Charge]:
+        with self._lock:
+            paid = {order.run.run_id: order for order in self.orders(user_id) if order.run}
+            charges = [
+                Charge(
+                    entry.effect_id,
+                    paid[run_id].order_id,
+                    paid[run_id].total_cents,
+                    entry.committed_at,
+                )
+                for run_id, entry in self.entries
+                if entry.service == "payments" and run_id in paid
+            ]
+        return sorted(charges, key=lambda charge: (charge.charged_at, charge.effect_id))
+
     def confirm(
-        self, user_id: int, proposal_id: str, run_id: str, fix: str, fault: str
+        self,
+        user_id: int,
+        proposal_id: str,
+        run_id: str,
+        fix: str,
+        fault: str,
+        *,
+        order: bool = False,
     ) -> Confirmed:
         with self._lock:
             now = self.clock()
             held = self.proposals.get(proposal_id)
             if held is None or held.user_id != user_id:
+                raise ConfirmRefusedError(NOT_FOUND)
+            if (proposal_id in self.order_lines) is not order:
                 raise ConfirmRefusedError(NOT_FOUND)
             if held.state != "proposed" or held.expires_at <= now:
                 raise ConfirmRefusedError(NOT_CONFIRMABLE)
@@ -428,6 +579,7 @@ class MemoryStore:
             self.proposals = {
                 key: held for key, held in self.proposals.items() if held.user_id != user_id
             }
+            self._cascade()
             self.sessions = {key: held for key, held in self.sessions.items() if held[0] != user_id}
             self.users.pop(user_id, None)
             return True
