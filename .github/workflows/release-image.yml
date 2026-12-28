@@ -1,0 +1,235 @@
+name: release-image
+
+# The released image, ghcr.io/ntsrigaud/eoa-app (ticket 7.1, #19): eoa-app at one commit, built
+# for arm64 on the GB10 and for amd64 on the x86_64 pair, each pushed, then the manifest list that
+# holds both, whose digest the submission names (scripts/bundle.sh, --image). A machine that
+# pulls the list by its digest gets the image for its own architecture.
+#
+# Two ways in, and never a pull request: the push of a version's tag, `v` and three numbers, and
+# `workflow_dispatch`. A tag that a workflow made with its GITHUB_TOKEN starts no other workflow
+# (release.yml), so after such a release the maintainer starts this one by hand, at the tag:
+# Actions, release-image, Run workflow, Use workflow from: Tags. A dispatch at a branch pushes the
+# same images under the commit's name and gives them no version: a rehearsal.
+#
+# The names it pushes: <commit>-arm64 and <commit>-amd64 for the two images, <commit> and, at a
+# tag, the version for the list. It also keeps, for 14 days, what scripts/bundle.sh takes: the
+# file IMAGE with the list's digest, and each image as a file for the option --images.
+#
+# Only eoa-app is released. The model service, eoa-llm, holds the model's weights, whose licence
+# is not this project's to pass on: whoever starts the application builds it (ADR 0012).
+#
+# Each job reads its runner from a repository variable (ADR 0004; template ADR 0044), with no
+# fallback to a GitHub-hosted runner. A runner has no Docker, so buildah builds and pushes with
+# `--isolation chroot --storage-driver vfs`. The one secret is the job's own GITHUB_TOKEN. It
+# reaches buildah on stdin, and the file buildah keeps it in is removed whatever happened.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Two runs of one ref would push under the same names: the second waits.
+concurrency:
+  group: release-image-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  COMMIT: ${{ github.sha }}
+  IMAGE: localhost/eoa-app:${{ github.sha }}
+  PACKAGE: ghcr.io/ntsrigaud/eoa-app
+
+jobs:
+  # The bound, 75 minutes: 30 for the build, as in bench.yml, and the rest for the push and the
+  # upload of the image from a laptop.
+  build:
+    name: build ${{ matrix.arch }}
+    strategy:
+      matrix:
+        arch: [arm64, amd64]
+    runs-on: ${{ fromJSON(vars[matrix.arch == 'amd64' && 'AMD64_RUNS_ON' || 'BUILD_RUNS_ON']) }}
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      packages: write
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      # Nothing below prints a value it refuses: a ref's name is data, also in a log.
+      - name: Check the commit, the version and the machine
+        run: |
+          set -euo pipefail
+          if [[ ! "${COMMIT}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::the commit is not 40 hexadecimal digits"
+            exit 1
+          fi
+          version='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+          if [[ "${GITHUB_REF_TYPE}" == tag && ! "${GITHUB_REF_NAME}" =~ ${version} ]]; then
+            echo "::error::the tag is no version: v and three numbers"
+            exit 1
+          fi
+          case "${ARCH}-${RUNNER_ARCH}" in
+            arm64-ARM64|amd64-X64) ;;
+            *)
+              echo "::error::the class is neither arm64 on an ARM64 runner nor amd64 on an X64 runner"
+              exit 1 ;;
+          esac
+
+      - name: Check out the commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.COMMIT }}
+          persist-credentials: false
+
+      - name: Install buildah
+        run: |
+          set -euo pipefail
+          if ! command -v buildah > /dev/null; then
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends buildah
+          fi
+          sudo buildah version
+
+      # The labels link the package to this repository and say which commit it is.
+      - name: Build eoa-app
+        run: |
+          set -euo pipefail
+          sudo buildah build --isolation chroot --storage-driver vfs --layers=false --ignorefile docker/Dockerfile.dockerignore -f docker/Dockerfile --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" --label "org.opencontainers.image.revision=${COMMIT}" -t "${IMAGE}" .
+
+      - name: Push the image
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          auth="${RUNNER_TEMP}/auth.json"
+          mkdir -p "${RUNNER_TEMP}/digest"
+          printf '%s\n' "${REGISTRY_TOKEN}" | sudo buildah login --authfile "${auth}" --username "${GITHUB_ACTOR}" --password-stdin ghcr.io
+          sudo buildah push --storage-driver vfs --authfile "${auth}" --digestfile "${RUNNER_TEMP}/pushed" "${IMAGE}" "docker://${PACKAGE}:${COMMIT}-${ARCH}"
+          digest="$(sudo cat "${RUNNER_TEMP}/pushed")"
+          if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::the push gave no digest"
+            exit 1
+          fi
+          echo "${digest}" > "${RUNNER_TEMP}/digest/${ARCH}"
+          echo "pushed ${PACKAGE}@${digest} for ${ARCH}"
+
+      - name: Remove the login
+        if: always()
+        run: |
+          set -euo pipefail
+          sudo rm -f "${RUNNER_TEMP}/auth.json"
+
+      # As `docker save` writes it, under the name scripts/reproduce.sh loads.
+      - name: Save the image as a file
+        run: |
+          set -euo pipefail
+          file="${RUNNER_TEMP}/images/eoa-app-${ARCH}.tar"
+          mkdir -p "${RUNNER_TEMP}/images"
+          sudo buildah push --storage-driver vfs "${IMAGE}" "docker-archive:${file}:eoa-app:${COMMIT:0:12}"
+          sudo cat "${file}" | gzip -n > "${file}.gz"
+          sudo rm -f "${file}"
+
+      - name: Upload the digest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digest
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload the image as a file
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: eoa-app-${{ matrix.arch }}
+          path: ${{ runner.temp }}/images
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: manifest list
+    needs: build
+    runs-on: ${{ fromJSON(vars.BUILD_RUNS_ON) }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Install buildah
+        run: |
+          set -euo pipefail
+          if ! command -v buildah > /dev/null; then
+            sudo apt-get update
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends buildah
+          fi
+          sudo buildah version
+
+      - name: Download the digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/digests
+
+      # The list names the two images by the digests of this run's own pushes, never by a tag. Its
+      # digest is the same under both names, since both pushes send the same list.
+      - name: Push the manifest list
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          auth="${RUNNER_TEMP}/auth.json"
+          list=eoa-app-release
+          printf '%s\n' "${REGISTRY_TOKEN}" | sudo buildah login --authfile "${auth}" --username "${GITHUB_ACTOR}" --password-stdin ghcr.io
+          sudo buildah manifest create --storage-driver vfs "${list}"
+          for arch in arm64 amd64; do
+            digest="$(cat "${RUNNER_TEMP}/digests/${arch}")"
+            if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::there is no digest of the ${arch} image"
+              exit 1
+            fi
+            sudo buildah manifest add --storage-driver vfs --authfile "${auth}" "${list}" "docker://${PACKAGE}@${digest}"
+          done
+          held="$(sudo buildah manifest inspect --storage-driver vfs "${list}")"
+          for arch in arm64 amd64; do
+            if ! grep -Eq "\"architecture\": *\"${arch}\"" <<< "${held}"; then
+              echo "::error::the list holds no image for ${arch}: it is not pushed"
+              exit 1
+            fi
+          done
+          names=("${COMMIT}")
+          if [[ "${GITHUB_REF_TYPE}" == tag ]]; then
+            names+=("${GITHUB_REF_NAME}")
+          fi
+          released=
+          for name in "${names[@]}"; do
+            sudo buildah manifest push --storage-driver vfs --authfile "${auth}" --all --digestfile "${RUNNER_TEMP}/pushed" "${list}" "docker://${PACKAGE}:${name}"
+            digest="$(sudo cat "${RUNNER_TEMP}/pushed")"
+            if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ || "${released:-${digest}}" != "${digest}" ]]; then
+              echo "::error::the push of the list gave no digest, or another one under its second name"
+              exit 1
+            fi
+            released="${digest}"
+          done
+          mkdir -p "${RUNNER_TEMP}/release"
+          echo "${PACKAGE}@${released}" > "${RUNNER_TEMP}/release/IMAGE"
+          echo "released ${PACKAGE}@${released} as ${names[*]}"
+          {
+            echo "### The released image"
+            echo
+            echo "\`${PACKAGE}@${released}\`, for arm64 and amd64, as: ${names[*]}"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Remove the login
+        if: always()
+        run: |
+          set -euo pipefail
+          sudo rm -f "${RUNNER_TEMP}/auth.json"
+
+      - name: Upload the image's name
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: IMAGE
+          path: ${{ runner.temp }}/release/IMAGE
+          if-no-files-found: error
+          retention-days: 14
