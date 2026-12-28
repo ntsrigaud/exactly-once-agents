@@ -108,11 +108,19 @@ class TheTable(unittest.TestCase):
                     self.assertTrue(any(ticket in later for ticket in M04), later)
 
     def test_every_place_personal_information_is_stored_is_named(self) -> None:
-        # AC2: the four tables the application creates, and the eight a run writes to.
+        # AC2: the tables the application creates, and the eight a run writes to.
         stored = self.section("Where Personal Information Is Stored")
         made = (ROOT / "src/eoa/app/postgres.py").read_text(encoding="utf-8")
         own = re.findall(r"CREATE TABLE IF NOT EXISTS (app_\w+)", made)
-        self.assertEqual(len(own), 4)
+        self.assertEqual(len(own), 5)
+        # #205, AC9: each has a row of its own, with what it holds and a test of its deletion.
+        for table in own:
+            with self.subTest(table):
+                rows = re.findall(rf"^\| `{table}` \| (.+) \| (.+) \|$", stored, re.M)
+                self.assertEqual(len(rows), 1)
+                holds, goes = rows[0]
+                self.assertGreater(len(holds.split()), 3)
+                self.assertRegex(goes, r"the deletion test|`tests/integration/\w+\.py::test_\w+`")
         deletion = (ROOT / "tests/unit/app/test_app_deletion.py").read_text(encoding="utf-8")
         of_a_run = re.findall(r'^\s+\("(\w+)", "(?:run_id|thread_id)"\),$', deletion, re.M)
         self.assertEqual(len(of_a_run), 8)
