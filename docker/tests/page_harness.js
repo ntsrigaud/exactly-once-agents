@@ -78,6 +78,7 @@ class Element {
 }
 
 let focused = null;
+const scrolled = []; // where the page moved the window to, each as [x, y]
 const byId = {};
 for (const { id, tag, attrs } of elements ? JSON.parse(fs.readFileSync(elements, "utf8")) : []) {
   byId[id] = new Element(tag, attrs);
@@ -859,7 +860,9 @@ const SCENARIOS = {
     await $("register-form").fire("submit");
     assert.equal(asked("POST /api/register")[0].body.consent_version, "", "a box not ticked is no consent");
     $("register-consent").checked = true;
+    assert.deepEqual(scrolled, []);
     await $("register-form").fire("submit");
+    assert.deepEqual(scrolled, [[0, 0]], "the shop is shown from its top, not from below the form");
     assert.equal(asked("POST /api/register")[1].body.consent_version, "2");
     assert.equal($("signed-in").hidden, false);
     assert.equal($("register-password").value, "", "no password is left in the page");
@@ -869,8 +872,9 @@ const SCENARIOS = {
     replies["DELETE /api/account"] = [409, { error: "run_in_flight" }];
     $("delete-password").value = "a long password";
     await $("delete-form").fire("submit");
-    assert.match($("message").textContent, /Nothing was deleted/);
+    assert.match($("message").textContent, /is still running.*Nothing was deleted/);
     assert.equal($("delete-password").value, "");
+    assert.equal($("deleted").hidden, true);
     replies["DELETE /api/account"] = [204, null];
     $("delete-password").value = "a long password";
     await $("delete-form").fire("submit");
@@ -878,6 +882,13 @@ const SCENARIOS = {
     assert.deepEqual(asked("DELETE /api/account")[1].body, { password: "a long password" });
     assert.equal($("signed-out").hidden, false);
     assert.equal($("signed-in").hidden, true);
+    assert.equal($("deleted").hidden, false, "the login page confirms it");
+    assert.equal($("message").hidden, true);
+    assert.deepEqual(scrolled.at(-1), [0, 0], "from its top, where it is said");
+    await logsIn("bob");
+    assert.equal($("deleted").hidden, true);
+    await logsOut();
+    assert.equal($("deleted").hidden, true, "a logout deletes nothing");
   },
 
   async the_text_is_that_of_the_order_shown_when_two_ended_alike() {
@@ -1621,6 +1632,94 @@ const SCENARIOS = {
     // The focus goes to the result once, and is not taken from the user at each new try.
     assert.equal(focus.filter((each) => each === $("result-title")).length, 1);
   },
+
+  // --- what is said and read when the session changed, or when a payment does not end ------------------
+
+  async a_list_read_for_another_session_does_not_say_that_nothing_was_done() {
+    await logsIn("alice");
+    await orders();
+    servePaid(paid(GOING, 0, 0));
+    // Alice has logged in again in another tab. Her payment was started just before it.
+    replies[CONFIRM] = () => {
+      replies["GET /api/session"] = [200, { username: "alice", csrf: "new", expires_at: EXPIRES }];
+      return [202, { run_id: "app-o1" }];
+    };
+    await confirms();
+    assert.match($("message").textContent, /another tab/);
+    assert.doesNotMatch($("message").textContent, /Nothing was/);
+    assert.match($("message").textContent, /look at your orders before you pay again/);
+    assert.match($("orders").textContent, /being paid/, "they were read again since");
+  },
+
+  async the_result_follows_the_list_when_it_says_the_payment_has_ended() {
+    await lists(paid(GOING, 0, 0));
+    // The session changed: the list cannot be read for it, which ends the reading of the result.
+    replies["GET /api/session"] = [200, { username: "alice", csrf: "new", expires_at: EXPIRES }];
+    await shows(0);
+    assert.equal(outcome()[0], "Paying");
+    answersWith(paid());
+    focused = null;
+    await settled();
+    await settled();
+    assert.match($("orders").textContent, /12\.50paid/);
+    assert.equal(outcome()[0], "Paid");
+    assert.equal(focused, null, "the focus is not taken from the user");
+    const reads = asked(READ).length;
+    await settled();
+    assert.equal(asked(READ).length, reads);
+  },
+
+  async an_interrupted_payment_is_not_read_for_ever_and_can_be_read_again() {
+    const waitsLong = async () => {
+      for (let times = 0; times < 40; times += 1) {
+        await settled();
+      }
+    };
+    const reads = () => asked(READ).length + asked(LIST).length;
+    const stopped = async () => {
+      const before = reads();
+      await settled();
+      return reads() === before;
+    };
+    await lists(paid({ status: "interrupted" }, 1, 0));
+    assert.equal($("reading-ended").hidden, true);
+    for (const answer of [replies[READ], LOST]) {
+      replies[READ] = answer;
+      await shows(0);
+      assert.equal(await stopped(), false);
+      await waitsLong();
+      assert.equal(await stopped(), true, "it is read for ever");
+      assert.equal($("reading-ended").hidden, false);
+      assert.equal($("result-unread").hidden, true, "it does not keep trying any more");
+    }
+    answersWith(paid({ status: "interrupted" }, 1, 0));
+    const before = asked(READ).length;
+    await $("read-again").fire("click");
+    await settled();
+    assert.ok(asked(READ).length > before + 1, "it is read again until it has ended");
+    assert.equal($("reading-ended").hidden, true);
+    assert.equal(focused, $("result-title"), "the focus is not lost with the button");
+    await waitsLong();
+    assert.equal($("reading-ended").hidden, false);
+    // Once more, and this time the answer to the list alone says that it has ended.
+    answersWith(paid());
+    await $("read-again").fire("click");
+    await settled();
+    assert.equal(outcome()[0], "Paid");
+    assert.equal($("reading-ended").hidden, true);
+    // With no result on the screen, the list is not read for ever either. It goes with the session.
+    await logsOut();
+    await lists(paid({ status: "interrupted" }, 1, 0));
+    await waitsLong();
+    assert.equal(await stopped(), true);
+    assert.equal($("reading-ended").hidden, false);
+    replies[LIST] = LOST;
+    await $("read-again").fire("click");
+    await settled();
+    assert.equal($("reading-ended").hidden, false, "it could not be read");
+    await logsOut();
+    assert.equal($("reading-ended").hidden, true);
+  },
 };
 
 // --- the operations page ----------------------------------------------------------------------------
@@ -2293,7 +2392,7 @@ async function main() {
   }
   const context = vm.createContext({
     document: browser,
-    window: {},
+    window: { scrollTo: (...to) => scrolled.push(to) },
     fetch,
     // Every wait of the page is over soon, a longer one after a shorter one.
     setTimeout: waits,
