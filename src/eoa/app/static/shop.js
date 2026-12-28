@@ -1,8 +1,8 @@
 "use strict";
 
-// The shop (ADR 0013): the products, the assistant, the basket, the order and its payment, the
-// user's orders and card statement, and the account: its creation with the consent, and its
-// deletion. It uses what `app.js`, loaded before it, declares.
+// The shop (ADR 0013; ADR 0014, Section 7): the menu, the assistant, the basket, the order and its
+// payment, the user's orders and card statement, and the account: its creation with the consent,
+// and its deletion. It uses what `app.js`, loaded before it, declares.
 //
 // The page decides nothing about money. The basket and its total are the page's own, for the
 // customer to look at; an order is made by the server, which prices it, and what is shown to be
@@ -30,6 +30,15 @@ const MARKS = {
   price: "The highest price in your text may not have been understood, so none was used. Please check it.",
 };
 
+// What the shop left out of a wish to find the nearest products (ADR 0014, Section 6), by its field.
+const LEFT_OUT = {
+  sweetness: "how sweet it is",
+  strength: "how strong it is",
+  served: "whether it is hot or iced",
+  group: "the part of the menu",
+  max_cents: "the highest price",
+};
+
 const ORDER_MESSAGES = {
   busy: "4 payments are being made just now, which is the most at once. Nothing was started. Try again in a few seconds.",
   invalid_lines: "The basket could not be read. Reload the page and fill it again.",
@@ -52,11 +61,18 @@ const ENDED_UNANSWERED = "The shop had not answered a payment made before that, 
 const shop = {
   mostLines: 5, // the limits of an order: those of the catalogue, once it is read
   mostOfOne: 10,
+  products: new Map(), // by its id, each product of the menu with the elements of its card
+  words: {}, // the menu's words for each value of a fact
+  filters: [], // the boxes and radios that narrow the menu
+  choosing: null, // the drink whose milk is asked for
+  milks: [], // the radios of that question
   basket: [], // the lines, each with its own elements on the page
+  before: null, // the lines as they were before the last change of the customer's, to undo it
   order: null, // the order on the screen, to be confirmed: what the server answered
   ordered: false, // whether an order was asked for on this page
   latest: "", // the id of the order asked for last, once the server has made it
   viewed: "", // the id of the order whose result is on the screen
+  steps: [], // the steps that are shown of it, each as its words and its time
   known: false, // whether that result says how its payment ended
   watching: false, // whether the page is reading that result
   shown: 0, // counts the results put on the screen: an older one's answer is dropped
@@ -81,32 +97,133 @@ function row(name, ...cells) {
   return make("tr", name, ...cells.map((cell) => make("td", "", cell)));
 }
 
-// --- the products -----------------------------------------------------------------------------
+// The names in the middle of a sentence: "A, B and C".
+function listed(names) {
+  return names.join(", ").replace(/, (?=[^,]*$)/, " and ");
+}
+
+// --- the menu ---------------------------------------------------------------------------------
+
+// A copy of the product's drawing, which stands in the page.
+function drawing({ product_id: id }) {
+  return ($(`art-${id}`) || $("art-any")).content.cloneNode(true);
+}
+
+// A radio or a box that looks like a label to press.
+function pill(type, name, value, text) {
+  const input = make("input", "");
+  Object.assign(input, { type, name, value });
+  return { input, node: make("label", "pill", input, make("span", "", text)) };
+}
 
 function productCard(product) {
-  const add = make("button", "", make("span", "", "Add"), unseen(product.name));
+  const { name, description, price_cents, options } = product;
+  const add = options.length
+    ? make("button", "plain", make("span", "", "Choose"), unseen(`the milk of ${name}`))
+    : make("button", "plain", make("span", "", "Add"), unseen(name));
   add.type = "button";
-  add.addEventListener("click", () => addByHand(product));
-  return make("li", "product",
-    make("span", `art art-${product.product_id}`, ""),
-    make("h3", "", product.name),
-    make("p", "hint", product.description),
-    make("div", "product-foot", make("strong", "price", money(product.price_cents)), add));
+  add.addEventListener("click", () => (options.length ? askMilk(product) : addByHand(product)));
+  const told = make("p", "told", "");
+  const node = make("li", "product",
+    make("div", "art", drawing(product)),
+    make("div", "product-what",
+      make("h3", "", name),
+      make("p", "hint", description),
+      told,
+      make("div", "product-foot", make("strong", "price", money(price_cents)), add)));
+  return { ...product, node, told };
+}
+
+// What a card says of a product beside its description, in the words of the menu. That a grinder
+// has no caffeine is said only while the menu is narrowed by it (`caffeine`).
+function toldOf({ group, facts }, caffeine) {
+  const thing = group === "beans" && facts.caffeine === "no";
+  const said = facts.caffeine !== "yes" && (caffeine || !thing) ? ["caffeine"] : [];
+  return ["served", "strength", ...said].map((fact) => shop.words[fact][facts[fact]]).filter(Boolean).join(", ");
+}
+
+// Show the products that fit what is ticked: hot or iced, and all the rest together. A drink that
+// is decaf fits the box for no caffeine too, and its card says which of the two it is.
+function narrow() {
+  const ticked = (fact) => shop.filters.filter(({ name, checked }) => name === fact && checked).map(({ value }) => value);
+  const [[group], served, [caffeine]] = [ticked("group"), ticked("served"), ticked("caffeine")];
+  let count = 0;
+  for (const product of shop.products.values()) {
+    const { facts, node, told } = product;
+    const fits = (!group || product.group === group)
+      && (!served.length || served.includes(facts.served))
+      && (!caffeine || facts.caffeine !== "yes");
+    node.hidden = !fits;
+    told.textContent = toldOf(product, Boolean(caffeine));
+    count += fits ? 1 : 0;
+  }
+  const all = shop.products.size;
+  // Before the menu is read there is nothing to say of it.
+  write("products-count", all ? `${count === all ? "" : `${count} of `}${all} products` : "");
+  $("nothing-fits").hidden = count > 0 || !all;
+}
+
+// Show one part of the menu, or all of it.
+function showPart(group) {
+  for (const filter of shop.filters) {
+    filter.checked = filter.name === "group" && filter.value === group;
+  }
+  narrow();
+}
+
+function showFilters(groups, { served, caffeine }) {
+  const parts = [["", "All"], ...groups.map(({ group_id: id, name }) => [id, name])].map(([id, name]) => pill("radio", "group", id, name));
+  const facts = [
+    ...Object.entries(served).map(([value, words]) => pill("checkbox", "served", value, words)),
+    pill("checkbox", "caffeine", "no", caffeine.no),
+  ];
+  shop.filters = [...parts, ...facts].map(({ input }) => input);
+  for (const input of shop.filters) {
+    input.addEventListener("change", narrow);
+  }
+  $("filter-groups").replaceChildren(...parts.map(({ node }) => node));
+  $("filter-facts").replaceChildren(...facts.map(({ node }) => node));
 }
 
 // The products are everybody's and do not change while the application runs: one read is enough.
 async function readProducts() {
-  if ($("products").children.length) {
+  if (shop.products.size) {
     return;
   }
   try {
-    const { products, max_lines: lines, max_quantity: quantity } = await api("GET", "/api/catalogue");
+    const { groups, facts, products, max_lines: lines, max_quantity: quantity } = await api("GET", "/api/catalogue");
     shop.mostLines = lines;
     shop.mostOfOne = quantity;
-    $("products").replaceChildren(...products.map(productCard));
+    shop.words = facts;
+    shop.products = new Map(products.map((product) => [product.product_id, productCard(product)]));
+    $("products").replaceChildren(...[...shop.products.values()].map(({ node }) => node));
+    showFilters(groups, facts);
+    showPart("");
   } finally {
-    $("products-none").hidden = $("products").children.length > 0;
+    $("products-none").hidden = shop.products.size > 0;
   }
+}
+
+// --- the milk of a drink ------------------------------------------------------------------------
+
+// Ask for the milk before the drink is added. The first is the default, for each drink anew.
+function askMilk(product) {
+  shop.choosing = product;
+  const milks = product.options.map(({ option_id: id, option_name: name }) => pill("radio", "milk", id, name));
+  shop.milks = milks.map(({ input }) => input);
+  shop.milks[0].checked = true;
+  $("choice-title").textContent = product.name;
+  $("choice-about").textContent = `${money(product.price_cents)}, with any of them.`;
+  $("choice-options").replaceChildren(...milks.map(({ node }) => node));
+  $("choice").showModal();
+}
+
+function addWithMilk(event) {
+  event.preventDefault();
+  const { choosing: product, milks } = shop;
+  const chosen = milks.findIndex(({ checked }) => checked);
+  $("choice").close(); // the browser gives the focus back to the button of the card
+  addByHand({ ...product, ...product.options[chosen] });
 }
 
 // --- the basket ---------------------------------------------------------------------------------
@@ -115,11 +232,21 @@ function basketTotal() {
   return shop.basket.reduce((sum, line) => sum + line.price_cents * line.quantity, 0);
 }
 
-// The elements of a line are made once and then written to, so a control keeps the focus. A drink
-// is ordered with its first milk, which the server gives to a line that names none.
-function basketLine({ product_id, name: bare, price_cents, options = [] }) {
-  const name = named({ name: bare, ...options[0] });
-  const line = { product_id, name, price_cents, quantity: 0, marks: [] };
+// Whether two lines are for the same product with the same option, such as the milk of a drink. A
+// product without any has null, or no such field.
+function isAlike(one, other) {
+  return one.product_id === other.product_id && (one.option_id ?? null) === (other.option_id ?? null);
+}
+
+function lineFor(product) {
+  return shop.basket.find((each) => isAlike(each, product));
+}
+
+// The elements of a line are made once and then written to, so a control keeps the focus.
+function basketLine(product) {
+  const { product_id, option_id = null, price_cents } = product;
+  const name = named(product);
+  const line = { product_id, option_id, name, price_cents, quantity: 0, marks: [] };
   line.select = make("select", "", ...Array.from({ length: shop.mostOfOne }, (_, at) => {
     const option = make("option", "", String(at + 1));
     option.value = String(at + 1);
@@ -154,12 +281,31 @@ function showBasket() {
   $("basket-link").textContent = items
     ? `Basket: ${items} ${items === 1 ? "item" : "items"}, ${money(basketTotal())}`
     : "Basket: empty";
+  $("undo").hidden = !shop.before;
   compareWithOrder();
+}
+
+// The lines as they are now. It is kept in `shop.before` once the customer has changed them.
+function asItIs() {
+  return shop.basket.map((line) => ({ line, quantity: line.quantity, marks: line.marks }));
+}
+
+function undo() {
+  if (!shop.before) {
+    return;
+  }
+  shop.basket = shop.before.map(({ line, quantity, marks }) => Object.assign(line, { quantity, marks }));
+  shop.before = null;
+  $("basket-lines").replaceChildren(...shop.basket.map(({ node }) => node));
+  say("");
+  showBasket();
+  announce("The last change was undone.");
+  $("basket-link").focus(); // the button is gone
 }
 
 // Add to the basket within its limits, and give the quantity that did fit.
 function put(product, quantity, marks) {
-  let line = shop.basket.find((each) => each.product_id === product.product_id);
+  let line = lineFor(product);
   if (!line) {
     if (shop.basket.length >= shop.mostLines) {
       return 0;
@@ -186,27 +332,61 @@ function mostOfOne() {
 }
 
 function mostLines() {
-  return `An order holds at most ${shop.mostLines} different products`;
+  return `An order holds at most ${shop.mostLines} different products, and a drink with another milk is one more`;
 }
 
-// Read out by a screen reader, beside the total that everybody sees.
-function announce(text) {
+// Say what is not in the basket though it was asked for, or nothing.
+function sayLeft(text) {
+  $("basket-left").textContent = text;
+  $("basket-left").hidden = !text;
+}
+
+// Say what has just changed in the basket, and what of it was left out.
+function announce(text, left = "") {
   $("basket-status").textContent = `${text} Total ${money(basketTotal())}.`;
+  sayLeft(left);
 }
 
 function addByHand(product) {
-  const there = shop.basket.find((each) => each.product_id === product.product_id);
+  const [there, before, name] = [lineFor(product), asItIs(), named(product)];
   if (!put(product, 1, [])) {
-    say(there ? `${mostOfOne()}: ${product.name} stays at ${there.quantity}.`
-      : `${mostLines()}: remove one before you add ${product.name}.`);
+    say(there ? `${mostOfOne()}: ${name} stays at ${there.quantity}.`
+      : `${mostLines()}: remove one before you add ${name}.`);
     return;
   }
+  shop.before = before;
   say("");
   showBasket();
-  announce(`${product.name} added: ${there ? there.quantity : 1} in your basket.`);
+  announce(`${name} added: ${there ? there.quantity : 1} in your basket.`);
+}
+
+// Add as many of the lines as fit: what was added, and what is said of the rest. All of it is one
+// change of the basket.
+function putAll(lines) {
+  const [added, full, beyond, before] = [[], [], [], asItIs()];
+  for (const line of lines) {
+    const known = lineFor(line);
+    const quantity = put(line, line.quantity, line.marks.filter((mark) => mark !== "missing"));
+    if (quantity) {
+      added.push({ name: named(line), quantity, marks: line.marks });
+    }
+    if (quantity < line.quantity) {
+      (known || quantity ? full : beyond).push(named(line));
+    }
+  }
+  if (added.length) {
+    shop.before = before;
+  }
+  showBasket();
+  const cut = [
+    full.length ? `${mostOfOne()}, so not all was added of: ${full.join(", ")}.` : "",
+    beyond.length ? `${mostLines()}, so this was not added: ${beyond.join(", ")}.` : "",
+  ].filter(Boolean).join(" ");
+  return { added, cut };
 }
 
 function changeQuantity(line, quantity) {
+  shop.before = asItIs();
   line.quantity = quantity;
   line.marks = line.marks.filter((each) => each !== "quantity"); // the customer has chosen it now
   showBasket();
@@ -215,6 +395,7 @@ function changeQuantity(line, quantity) {
 
 function removeByHand(line) {
   const at = shop.basket.indexOf(line);
+  shop.before = asItIs();
   drop(line);
   showBasket();
   announce(`${line.name} removed.`);
@@ -222,23 +403,50 @@ function removeByHand(line) {
   (next ? next.remove : $("basket-title")).focus();
 }
 
-// Take what was paid out of the basket, once: what was added since is for another order.
+// Take what was paid out of the basket, once: what was added since is for another order. No change
+// from before that can be undone any more, or what was paid would come back.
 function takeOut(order) {
   if (shop.bought.has(order.order_id)) {
     return;
   }
   shop.bought.add(order.order_id);
-  for (const { product_id, quantity } of order.lines) {
-    const line = shop.basket.find((each) => each.product_id === product_id);
+  for (const bought of order.lines) {
+    const line = lineFor(bought);
     if (line) {
-      line.quantity -= quantity;
+      line.quantity -= bought.quantity;
       if (line.quantity < 1) {
         drop(line);
       }
     }
   }
+  shop.before = null;
   $("basket-status").textContent = "";
+  sayLeft("");
   showBasket();
+}
+
+// Put what was ordered once into the basket, at the prices of today, for the customer to check.
+// What the menu does not have any more, or not with this option, is named and left out.
+async function orderAgain(order) {
+  await readProducts();
+  const [lines, gone] = [[], []];
+  for (const line of order.lines) {
+    const product = shop.products.get(line.product_id);
+    const option = product && product.options.find((each) => each.option_id === line.option_id);
+    if (product && (option || !line.option_id)) {
+      const { product_id, name, price_cents, options } = product;
+      lines.push({ product_id, name, price_cents, ...(option || options[0]), quantity: line.quantity, marks: [] });
+    } else {
+      gone.push(named(line));
+    }
+  }
+  const { added, cut } = putAll(lines);
+  const left = gone.length ? `Not sold any more, so it was left out: ${listed(gone)}.` : "";
+  const from = `from your order of ${clock(order.created_at)}`;
+  announce(added.length
+    ? `Added ${from}, at today's prices: ${someOf(added)}. Please check it.`
+    : `Nothing was added ${from}.`, [left, cut].filter(Boolean).join(" "));
+  goTo($("basket-title"));
 }
 
 // --- the assistant --------------------------------------------------------------------------------
@@ -259,37 +467,41 @@ function answered(kind, text, { cut = "", check = "", missing = "", filled = fal
 // it, and a mark there is not read out. The lines themselves carry the sentences of `MARKS`.
 function toCheck(added) {
   const marked = (mark) => added.filter(({ marks }) => marks.includes(mark)).map(({ name }) => name);
-  const [unclear, counts] = [marked("product"), marked("quantity")];
-  const names = (each) => each.join(", ").replace(/, (?=[^,]*$)/, " and ");
+  const [unclear, counts, two, milks] = ["product", "quantity", "which", "milk"].map(marked);
   return [
-    unclear.length ? `Please check ${names(unclear)}: your text does not clearly name ${unclear.length > 1 ? "them" : "it"}.` : "",
-    counts.length ? `Please check the quantity of ${names(counts)}: it may not be the one in your text.` : "",
+    unclear.length ? `Please check ${listed(unclear)}: your text does not clearly name ${unclear.length > 1 ? "them" : "it"}.` : "",
+    counts.length ? `Please check the quantity of ${listed(counts)}: it may not be the one in your text.` : "",
+    two.length ? `Please check ${listed(two)}: your text may mean another product with this name.` : "",
+    milks.length ? `Please check the milk of ${listed(milks)}: it may not be the one you asked for.` : "",
   ].filter(Boolean).join(" ");
 }
 
 function addLines(text, lines) {
-  const [added, full, beyond] = [[], [], []];
-  for (const line of lines) {
-    const known = shop.basket.some((each) => each.product_id === line.product_id);
-    const quantity = put(line, line.quantity, line.marks.filter((mark) => mark !== "missing"));
-    if (quantity) {
-      added.push({ name: line.name, quantity, marks: line.marks });
-    }
-    if (quantity < line.quantity) {
-      (known || quantity ? full : beyond).push(line.name);
-    }
-  }
-  const cut = [
-    full.length ? `${mostOfOne()}, so not all was added of: ${full.join(", ")}.` : "",
-    beyond.length ? `${mostLines()}, so this was not added: ${beyond.join(", ")}.` : "",
-  ].filter(Boolean).join(" ");
+  const { added, cut } = putAll(lines);
   const missing = lines.some(({ marks }) => marks.includes("missing")) ? MARKS.missing : "";
   const check = toCheck(added);
   $("basket-status").textContent = "";
-  showBasket();
+  sayLeft("");
   answered(missing || cut || check ? "notice-wait" : "notice-good", added.length
     ? `From “${text}”, added to your basket: ${someOf(added)}.`
     : `Nothing was added to your basket from “${text}”.`, { cut, check, missing, filled: added.length > 0 });
+}
+
+// A wish (ADR 0014, Section 6): name the products in one sentence, and put nothing into the basket.
+// The nearest products are not said to be what was asked for.
+function showWish({ wish, marks, products, more, left_out: left }) {
+  const names = listed(products.map((each) => (wish.milk === "oat" ? named(each) : each.name)));
+  let text = "Nothing on the menu fits what you asked for.";
+  if (left) {
+    text = `Nothing on the menu is all of what you asked for. The nearest, leaving out ${LEFT_OUT[left]}: ${names}.`;
+  } else if (products.length) {
+    text = `On the menu, this is what you asked for: ${names}.`;
+  }
+  if (more) {
+    text = `${text} There ${more === 1 ? "is" : "are"} ${more} more like ${products.length === 1 ? "it" : "them"}.`;
+  }
+  const check = marks.includes("price") ? MARKS.price : "";
+  answered(check || left || !products.length ? "notice-wait" : "notice-good", text, { check });
 }
 
 async function askAssistant() {
@@ -313,6 +525,10 @@ async function askAssistant() {
   if (answer.refusal) {
     const failed = answer.refusal.startsWith("model_"); // the assistant's failure, not the text's
     answered("notice-wait", failed ? `${answer.reason} ${BY_HAND}` : answer.reason);
+    return;
+  }
+  if (answer.wish) {
+    showWish(answer);
     return;
   }
   addLines(text, answer.lines);
@@ -348,7 +564,7 @@ function hideOrder(which = shop.order) {
 
 // Say it when the basket is not what the order on the screen holds.
 function compareWithOrder() {
-  const of = (lines) => lines.map(({ product_id, quantity }) => `${product_id} ${quantity}`).sort().join();
+  const of = (lines) => lines.map(({ product_id, option_id, quantity }) => `${product_id} ${option_id ?? ""} ${quantity}`).sort().join();
   $("order-changed").hidden = !shop.order || of(shop.order.lines) === of(shop.basket);
 }
 
@@ -364,7 +580,7 @@ async function placeOrder() {
   labelResult();
   hideOrder();
   warn(); // what was the latest order's confirmation is an earlier one's from here on
-  const lines = shop.basket.map(({ product_id, quantity }) => ({ product_id, quantity }));
+  const lines = shop.basket.map(({ product_id, option_id, quantity }) => ({ product_id, option_id, quantity }));
   try {
     const order = await api("POST", "/api/orders", { lines, recipient: $("recipient").value });
     shop.latest = order.order_id;
@@ -550,6 +766,38 @@ function outcomeOf(order) {
   return ["bad", title, `Your card ${charges ? `was charged once, ${total}` : "was not charged"}. ${sent}`];
 }
 
+// What is recorded of an order, in the order of its times: each step with its look, its words and
+// its time. What has not happened yet is not shown, and nothing is said of a drink being made,
+// since nobody makes one (ADR 0014, Section 7).
+function stepsOf(order) {
+  let charges = 0;
+  const kept = [...order.ledger].sort((one, other) => new Date(one.committed_at) - new Date(other.committed_at));
+  const steps = kept.map(({ service, committed_at: at }) => {
+    if (service !== "payments") {
+      return ["", "Receipt sent", at];
+    }
+    charges += 1;
+    const total = money(order.total_cents);
+    return charges > 1 ? ["bad", `Paid again ${total}`, at] : ["", `Paid ${total}`, at];
+  });
+  const stopped = statusOf(order) === "run_failed" ? [["bad", "Stopped", order.run.ended_at]] : [];
+  return [["", "Order made", order.created_at], ...steps, ...stopped];
+}
+
+// A step that is there already stays: the list is a live region, so what is new is read out alone.
+function showSteps(steps) {
+  const told = steps.map((each) => each.join());
+  const goesOn = shop.steps.every((each, at) => each === told[at]);
+  const items = steps.slice(goesOn ? shop.steps.length : 0).map(([kind, words, at]) =>
+    make("li", kind, make("strong", "", words), make("span", "hint", at ? clock(at) : "")));
+  if (goesOn) {
+    $("result-steps").append(...items);
+  } else {
+    $("result-steps").replaceChildren(...items);
+  }
+  shop.steps = told;
+}
+
 function showResult(order) {
   const [kind, title, text] = outcomeOf(order);
   $("outcome").className = `outcome ${kind}`.trim();
@@ -559,6 +807,7 @@ function showResult(order) {
     $("outcome-title").textContent = title;
     $("outcome-text").textContent = text;
   }
+  showSteps(stepsOf(order));
   $("result-details").textContent = `Order of ${clock(order.created_at)}: ${someOf(order.lines)}. Total ${money(order.total_cents)}. Receipt to ${order.recipient}.`;
   $("result").hidden = false;
 }
@@ -669,13 +918,16 @@ function orderItem(order) {
     say(""); // what it says is about something before this
     return watch(order.order_id, true);
   });
+  const again = make("button", "plain small", make("span", "", "Order again"), unseen(`what you ordered at ${clock(order.created_at)}`));
+  again.type = "button";
+  again.addEventListener("click", () => during(again, () => orderAgain(order)));
   const badge = make("span", "badge", "");
   const node = make("li", "past",
     make("div", "past-what",
       make("strong", "", someOf(order.lines)),
       make("span", "hint", `${clock(order.created_at)}, ${money(order.total_cents)}`)),
     badge,
-    show);
+    make("div", "past-do", show, again));
   return { node, badge };
 }
 
@@ -821,6 +1073,16 @@ $("example").addEventListener("click", () => {
   $("assistant-text").focus();
 });
 
+$("nav-menu").addEventListener("click", () => showPart(""));
+$("nav-beans").addEventListener("click", () => showPart("beans"));
+$("show-all").addEventListener("click", () => {
+  showPart("");
+  goTo($("products-title")); // the button is gone
+});
+$("choice-form").addEventListener("submit", addWithMilk);
+$("choice-cancel").addEventListener("click", () => $("choice").close());
+$("undo").addEventListener("click", undo);
+
 $("cancel").addEventListener("click", () => {
   hideOrder();
   goTo($("basket-title"));
@@ -836,7 +1098,11 @@ $("unanswered-seen").addEventListener("click", () => {
 });
 
 function forgetShop() {
+  $("choice").close();
+  showPart("");
   shop.basket = [];
+  shop.before = null;
+  shop.steps = [];
   shop.ordered = false;
   shop.latest = "";
   shop.viewed = "";
@@ -854,7 +1120,8 @@ function forgetShop() {
   hideOrder();
   labelResult();
   answered("", "");
-  for (const id of ["basket-lines", "order-lines", "orders", "statement"]) {
+  sayLeft("");
+  for (const id of ["basket-lines", "order-lines", "orders", "statement", "result-steps"]) {
     $(id).replaceChildren();
   }
   for (const id of ["deleted", "result", "result-unread", "reading-ended", "orders-none", "statement-table", "statement-none", "statement-double"]) {
