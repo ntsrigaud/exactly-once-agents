@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-28
+
 ### Highlights
 
 A coffee shop around the crash-tested payment agent: an assistant fills the basket, and a second page shows why a failure made a customer pay twice.
