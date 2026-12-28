@@ -298,6 +298,13 @@ class Store(Protocol):
         It takes no user: its caller has read the run with its user first (`run`)."""
         ...
 
+    def charge_known_at(self, run_id: str) -> datetime | None:
+        """When the intent of the run's charge was committed: from then on the agent's own
+        record holds the payment's result. `None` when there is none or it is still `intended`.
+
+        Of the user it is as `ledger`."""
+        ...
+
     def not_ended(self, user_id: int | None = None) -> list[str]:
         """The ids of the runs that are `started` or `interrupted`: the user's, or with
         `None` those of every user."""
@@ -348,7 +355,7 @@ class MemoryStore:
     """A store held in memory, for the unit tests.
 
     `clock` is its time, which a test moves. The rows are public, so a test reads what was
-    stored and seeds what other parts write: `add_run`, `add_entry`, `add_row`.
+    stored and seeds what other parts write: `add_run`, `add_entry`, `add_intent`, `add_row`.
     """
 
     def __init__(self, clock: Callable[[], datetime] = _now) -> None:
@@ -360,6 +367,8 @@ class MemoryStore:
         self.run_rows: dict[str, tuple[int, Run]] = {}
         self.shop_settings: dict[int, ShopSettings] = {}
         self.entries: list[tuple[str, Entry]] = []
+        # When the intent of each run's charge was committed, for those that have one.
+        self.intents: dict[str, datetime] = {}
         # The eight tables of `RUN_TABLES`: each row as the run it belongs to and its text.
         self.rows: dict[str, list[tuple[str, str]]] = {table: [] for table, _ in RUN_TABLES}
         self._ids = itertools.count(1)
@@ -584,6 +593,10 @@ class MemoryStore:
             mine = [entry for owner, entry in self.entries if owner == run_id]
         return sorted(mine, key=lambda entry: (SERVICES.index(entry.service), entry.effect_id))
 
+    def charge_known_at(self, run_id: str) -> datetime | None:
+        with self._lock:
+            return self.intents.get(run_id)
+
     def not_ended(self, user_id: int | None = None) -> list[str]:
         with self._lock:
             return [
@@ -614,6 +627,7 @@ class MemoryStore:
             for table, kept in self.rows.items():
                 self.rows[table] = [row for row in kept if row[0] not in gone]
             self.entries = [held for held in self.entries if held[0] not in gone]
+            self.intents = {key: at for key, at in self.intents.items() if key not in gone}
             self.run_rows = {key: held for key, held in self.run_rows.items() if key not in gone}
             self.proposals = {
                 key: held for key, held in self.proposals.items() if held.user_id != user_id
@@ -663,6 +677,11 @@ class MemoryStore:
             entry = Entry(service, next(self._ids), TOOLS[service], self.clock())
             self.entries.append((run_id, entry))
         return entry
+
+    def add_intent(self, run_id: str) -> None:
+        """The intent of the run's charge, committed now."""
+        with self._lock:
+            self.intents[run_id] = self.clock()
 
     def add_row(self, table: str, run_id: str, text: str) -> None:
         """One row of a table of `RUN_TABLES` that belongs to the run."""
