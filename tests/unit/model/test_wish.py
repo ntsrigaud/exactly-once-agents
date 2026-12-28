@@ -258,7 +258,13 @@ def test_the_option_is_the_oat_milk_that_was_asked_for_or_the_default() -> None:
             ["With oat milk, sweet"],
         ),
         # The bakery is there for a wish that can be eaten, and beans and gear are not.
-        (Wish(sweetness="little"), ["siesta", "matcha", "sunrise"], 0, None, ["A little sweet"] * 3),
+        (
+            Wish(sweetness="little"),
+            ["siesta", "matcha", "sunrise"],
+            0,
+            None,
+            ["A little sweet"] * 3,
+        ),
         # Nothing is all of it, and no single field helps.
         (Wish(caffeine="yes", milk="yes", served="iced", max_cents=100), [], 0, None, []),
     ],
