@@ -1,0 +1,6 @@
+#!/bin/sh
+# The stand-in `docker` of tests/integration/test_reproduce.py, which puts this directory first on
+# the PATH of scripts/reproduce.sh. It is a file of the image, not one the test writes: under
+# Compose the runner can write only to /tmp, a tmpfs that Docker mounts noexec. The Python is in a
+# file of its own, with the ending by which ruff finds it.
+exec python3 "${0%/*}/stand_in.py" "$@"
