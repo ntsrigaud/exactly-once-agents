@@ -47,7 +47,8 @@ from eoa.app.store import (
     Session,
     ShopSettings,
 )
-from eoa.services.contract import LEDGER_TABLES, SERVICES
+from eoa.effects.intents import COMMITTED, INTENT_TABLE
+from eoa.services.contract import LEDGER_TABLES, SERVICES, TOOLS
 
 if TYPE_CHECKING:
     import psycopg
@@ -191,6 +192,12 @@ CONFIRM_PROPOSAL = (
 START_RUN = (
     "INSERT INTO app_runs (run_id, user_id, proposal_id, fix, fault, status)"
     " VALUES (%s, %s, %s, %s, %s, 'started')"
+)
+# When the agent's own record held the result of the run's payment, for its timeline. A run has
+# one charge step, so at most one such intent.
+CHARGE_KNOWN_AT = (
+    f"SELECT min(committed_at) FROM {INTENT_TABLE}"
+    f" WHERE run_id = %s AND tool = %s AND state = '{COMMITTED}'"
 )
 # The settings of the operations page (ADR 0013, Sections 4 and 8). No row means the default. The
 # first change inserts from the user's row, as `PROPOSE` does, so an account deleted meanwhile
@@ -479,6 +486,13 @@ class PostgresStore:
                 rows = conn.execute(_ledger_rows(table), (run_id,)).fetchall()
                 entries.extend(Entry(service, int(row[0]), str(row[1]), row[2]) for row in rows)
         return entries
+
+    def charge_known_at(self, run_id: str) -> datetime | None:
+        with self._connect() as conn:
+            if not _exists(conn, INTENT_TABLE):
+                return None
+            row = conn.execute(CHARGE_KNOWN_AT, (run_id, TOOLS["payments"])).fetchone()
+        return None if row is None else row[0]
 
     def not_ended(self, user_id: int | None = None) -> list[str]:
         query = NOT_ENDED_RUNS + NOT_ENDED_ORDER
