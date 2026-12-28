@@ -29,15 +29,20 @@ class Element {
     this.parent = null;
     this.text = "";
     this.writes = 0; // how often its text was written: a live region is read out each time
+    this.said = []; // every text it was given, but the empty one
     this.listeners = {};
   }
+  // As in a browser: nothing stands between the texts of two elements that is not in one of them.
   get textContent() {
-    return this.children.length ? this.children.map((each) => each.textContent).join(" ") : this.text;
+    return this.children.length ? this.children.map((each) => each.textContent).join("") : this.text;
   }
   set textContent(value) {
     this.children = [];
     this.text = String(value).replaceAll("\u00a0", " "); // which space it is, is a matter of looks
     this.writes += 1;
+    if (this.text) {
+      this.said.push(this.text);
+    }
   }
   // Whatever writes markup fails the scenario.
   set innerHTML(value) {
@@ -310,6 +315,9 @@ const BEFORE = {
     replies["GET /api/catalogue"] = DOWN;
     answersWith(paid());
   },
+  a_payment_that_was_going_when_the_page_was_loaded_is_read_until_it_has_ended() {
+    answersWith(paid(GOING, 0, 0));
+  },
 };
 
 const SCENARIOS = {
@@ -336,6 +344,7 @@ const SCENARIOS = {
     assert.equal($("orders").children.length, 1);
     assert.match($("orders").textContent, /1 × Ground Coffee/);
     assert.match($("orders").textContent, /\$12\.50/);
+    assert.match(all($("orders"), "button")[0].textContent, /^Show the order of \d/);
     assert.equal(statement().length, 1);
     assert.equal(statement()[0][2], "$12.50");
     assert.equal($("statement-total").textContent, "$12.50");
@@ -369,7 +378,8 @@ const SCENARIOS = {
     for (const control of ["select", "button"]) {
       const [first] = all($("basket-lines").children[0], control);
       const label = control === "select" ? first.parent.textContent : first.textContent;
-      assert.match(label, /Dark Roast/, `the ${control} is labelled with its product`);
+      const words = control === "select" ? /^Quantity of Dark Roast/ : /^Remove Dark Roast$/;
+      assert.match(label, words, `the ${control} is labelled with its product`);
     }
     setsQuantity(0, 3);
     assert.match($("basket-status").textContent, /Dark Roast.*3.*\$55\.50/);
@@ -418,7 +428,9 @@ const SCENARIOS = {
     assert.deepEqual(quantities(), { "Stoneware Mug": 2, "Dark Roast": 2 });
     assert.equal($("basket-total").textContent, "$53.00");
     assert.match(told(), /two dark roasts and a mug.*2 × Dark Roast, 1 × Stoneware Mug/);
+    assert.equal($("assistant-next").hidden, false);
     assert.equal($("assistant-cut").hidden, true);
+    assert.equal($("assistant-check").hidden, true);
     assert.equal($("assistant-missing").hidden, true);
     assert.equal($("assistant-text").value, "", "the text is not sent twice by accident");
     assert.equal(asked(ORDER).length, 0, "the assistant makes no order");
@@ -457,6 +469,13 @@ const SCENARIOS = {
     assert.deepEqual(marks[1], [], "`missing` is about the whole basket");
     assert.equal($("assistant-missing").hidden, false);
     assert.match($("assistant-missing").textContent, /may name another product that is not in the basket/);
+    // The answer, which is read out, names each marked line and says why, once.
+    const check = $("assistant-check");
+    assert.equal(check.hidden, false);
+    assert.deepEqual(check.said, [
+      "Please check Dark Roast: your text does not clearly name it. Please check the quantity of Dark Roast: it may not be the one in your text.",
+    ]);
+    assert.equal($("basket-status").textContent, "", "it is not said a second time");
     // A quantity the user chose needs no check any more; the product still does.
     setsQuantity(0, 1);
     assert.equal(basket()[0][3].length, 1);
@@ -465,6 +484,13 @@ const SCENARIOS = {
     replies[ASSISTANT] = [200, { lines: [line("mug", 1, [])] }];
     await types("a mug");
     assert.equal($("assistant-missing").hidden, true);
+    assert.equal(check.hidden, true);
+    assert.equal($("assistant-answer").className, "notice notice-good");
+    // Lines with one reason are named together.
+    replies[ASSISTANT] = [200, { lines: [line("decaf", 1, ["product"]), line("filters", 1, ["product"])] }];
+    await types("one of each");
+    assert.equal(check.textContent, "Please check Decaf and Paper Filters: your text does not clearly name them.");
+    assert.equal($("assistant-answer").className, "notice notice-wait");
   },
 
   async a_refusal_shows_its_reason_and_adds_nothing() {
@@ -472,6 +498,7 @@ const SCENARIOS = {
     replies[ASSISTANT] = [200, { refusal: "declined", reason: "The fixed sentence." }];
     await types("a blueberry muffin");
     assert.equal(told(), "The fixed sentence.");
+    assert.equal($("assistant-next").hidden, true, "there is nothing new in the basket");
     assert.deepEqual(quantities(), { "Stoneware Mug": 1 });
     assert.equal($("assistant-text").value, "a blueberry muffin", "the user may word it anew");
     assert.equal($("assistant-button").disabled, false);
@@ -862,10 +889,84 @@ const SCENARIOS = {
     const failed = { status: "run_failed" };
     await lists(paid(failed, 0, 0), paid({ ...failed, order_id: "o2" }, 1, 0));
     await shows(1);
-    assert.match(outcome()[1], /was not charged/);
+    assert.equal(outcome()[1], "Your card was not charged. No receipt was sent.");
     await shows(0);
     assert.equal(outcome()[0], "The payment failed");
-    assert.match(outcome()[1], /was charged once/);
+    assert.equal(outcome()[1], "Your card was charged once, $12.50. No receipt was sent.");
+  },
+
+  async an_amount_is_shown_in_dollars_and_cents_whatever_its_size() {
+    for (const [cents, words] of [
+      [5, "$0.05"], [1207, "$12.07"], [99999, "$999.99"], [100000, "$1,000.00"], [999905, "$9,999.05"], [1000000, "$10,000.00"],
+    ]) {
+      const one = { ...line("ground", 1), price_cents: cents, line_cents: cents };
+      replies[ORDER] = [201, order({ total_cents: cents, lines: [one] })];
+      await orders();
+      assert.equal($("order-total").textContent, words);
+      assert.equal($("confirm-button").textContent, `Pay ${words}`);
+      await lists(paid({ total_cents: cents, lines: [one] }));
+      assert.equal($("statement-total").textContent, words);
+      assert.equal(statement()[0][2], words);
+    }
+  },
+
+  async a_payment_that_was_going_when_the_page_was_loaded_is_read_until_it_has_ended() {
+    // What `BEFORE` set: the page was opened while o1 was being paid, and nobody touches it.
+    assert.match($("orders").textContent, /being paid/);
+    const [item] = $("orders").children;
+    replies[LIST] = LOST;
+    await settled();
+    assert.equal($("message").hidden, true, "a try that fails is made again");
+    answersWith(paid({}, 2));
+    await settled();
+    assert.match($("orders").textContent, /paid twice/);
+    assert.equal($("statement-double").hidden, false, "the statement is read with it");
+    assert.equal($("orders").children[0], item, "a line that changes keeps the focus in it");
+    const reads = asked(LIST).length;
+    await settled();
+    assert.equal(asked(LIST).length, reads, "an ended payment is not read again");
+    // It ends with the session: the next user's page reads nothing for it.
+    await lists(paid(GOING));
+    await logsOut();
+    const last = asked(LIST).length;
+    await settled();
+    assert.equal(asked(LIST).length, last);
+  },
+
+  async what_another_tab_s_user_ordered_is_not_shown_under_the_old_name() {
+    for (const change of [LIST, "GET /api/statement"]) {
+      await lists(paid());
+      await logsOut();
+      await lists(paid());
+      const bobs = paid({ order_id: "o7", total_cents: 7700 });
+      const seen = [];
+      const looks = () => seen.push([$("who-name").textContent, /\$77\.00/.test($("orders").textContent + $("statement").textContent)]);
+      // Bob logs in from another tab just before this read of the page: the cookie is his now.
+      const own = replies[change];
+      let changed = false;
+      const changesOver = () => {
+        if (!changed) {
+          changed = true;
+          answersWith(bobs);
+          replies["GET /api/session"] = () => {
+            looks();
+            return [200, { username: "bob", csrf: "c5rf of bob", expires_at: EXPIRES }];
+          };
+        }
+        looks();
+        return replies[change] === changesOver ? own : replies[change];
+      };
+      replies[change] = changesOver;
+      await shows(0);
+      looks();
+      assert.ok(changed);
+      assert.ok(seen.length > 1);
+      assert.deepEqual(seen.filter(([name, his]) => name === "alice" && his), [], change);
+      assert.deepEqual(seen.at(-1), ["bob", true], "the page is bob's now");
+      assert.match($("message").textContent, /another tab/);
+      assert.equal($("result").hidden, true);
+      await logsOut();
+    }
   },
 
   async a_poll_that_finds_nothing_new_is_not_read_out() {
@@ -1011,7 +1112,7 @@ const SCENARIOS = {
       assert.equal($(id).hidden, true, id);
     }
     for (const id of [
-      "assistant-told", "assistant-cut", "assistant-missing", "assistant-status", "basket-status", "statement-double",
+      "assistant-told", "assistant-cut", "assistant-check", "assistant-missing", "assistant-status", "basket-status", "statement-double",
       "statement-total", "order-recipient", "order-total", "outcome-title", "outcome-text", "result-details",
     ]) {
       assert.equal($(id).textContent, "", id);
@@ -1547,7 +1648,8 @@ async function main() {
 if (scenario === "--list") {
   console.log(JSON.stringify(Object.keys(SCENARIOS)));
 } else {
-  main().catch((error) => {
+  // The page goes on reading a payment that has not ended, so a scenario's end is the end.
+  main().then(() => process.exit(0), (error) => {
     console.error(error);
     process.exit(1);
   });
