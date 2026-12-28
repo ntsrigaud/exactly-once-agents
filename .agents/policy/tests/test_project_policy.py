@@ -373,19 +373,25 @@ class ComposeFileOnStdinTest(ProjectPolicyTestCase):
         "docker compose -f - pause",
     )
     # The template takes the first word after a flag, after `--` or after an option's value
-    # for the verb and reads no further; Compose may skip that word and run the verb further
-    # right (`project_policy.py`, where the rule stops reading). Only this rule denies them.
+    # for the verb and reads no further (ntsrigaud/skills#2067). After `--` and after
+    # `--parallel -1`, Compose skips one word that is no option and runs the verb behind it
+    # (tested on 2026-12-29 with `version --short` as the verb, Docker Compose 5.0.2). The
+    # last two forms were not tested. Only this rule denies them.
     STILL_OPEN_FORMS = (
-        "docker compose - up -d",
         "docker compose -- - up -d",
         "docker compose -- y -f - up -d",
         "docker compose -- y -- -f - down",
         "docker compose -p other -- y -p - down",
         "docker compose --parallel -1 y -f - up -d",
-        "docker compose --dry-run y -f - up -d",
-        "docker compose -p other --dry-run y -p - down",
         "docker compose -p other --verbose y -p - down",
         "docker compose -p other -v y -p - down",
+    )
+    # Allowed without this rule too, and harmless: in the same test Compose printed its usage
+    # and ran nothing. They are no reason to keep the rule.
+    HARMLESS_OPEN_FORMS = (
+        "docker compose - up -d",
+        "docker compose --dry-run y -f - up -d",
+        "docker compose -p other --dry-run y -p - down",
     )
     # Verbs the template allows with any file (`ps`, `logs`, `config`, `exec`,
     # `run --no-deps`): its fix does not deny these, so their deny is this project's alone.
@@ -411,15 +417,18 @@ class ComposeFileOnStdinTest(ProjectPolicyTestCase):
 
     def test_the_template_still_allows_the_open_forms(self):
         project = self.without(self.RULE)
-        for command in self.STILL_OPEN_FORMS:
-            self.assert_denied(command)
-            with self.subTest(command=command, project="without the rule"):
-                self.assertEqual(
-                    self.decide_with(project, command), "allow",
-                    "The template denies this form itself now: move it to LIFECYCLE_FORMS. "
-                    f"When STILL_OPEN_FORMS is empty, the rule {self.RULE} may go, by an "
-                    "amendment of ADR 0003 (the passage of ticket #240); the forms of "
-                    "OTHER_VERB_FORMS are then allowed again, unless it keeps their deny.")
+        for command in self.STILL_OPEN_FORMS + self.HARMLESS_OPEN_FORMS:
+            for agent in (None, "implementer", "integrator"):
+                with self.subTest(command=command, agent=agent):
+                    self.assertEqual(self.decide(command, agent), "deny")
+                with self.subTest(command=command, agent=agent, project="without the rule"):
+                    self.assertEqual(
+                        self.decide_with(project, command, agent), "allow",
+                        "The template denies this form itself now: move it to "
+                        f"LIFECYCLE_FORMS. When STILL_OPEN_FORMS is empty, the rule {self.RULE} "
+                        "may go, by an amendment of ADR 0003 (the passage of ticket #240); the "
+                        "forms of OTHER_VERB_FORMS and HARMLESS_OPEN_FORMS are then allowed "
+                        "again, unless it keeps their deny.")
 
     def test_the_other_verb_forms_are_denied_by_the_project_rule_alone(self):
         project = self.without(self.RULE)
@@ -434,7 +443,8 @@ class ComposeFileOnStdinTest(ProjectPolicyTestCase):
                 self.assert_denied(command)
 
     def test_the_tables_share_no_form(self):
-        forms = self.LIFECYCLE_FORMS + self.STILL_OPEN_FORMS + self.OTHER_VERB_FORMS
+        forms = (self.LIFECYCLE_FORMS + self.STILL_OPEN_FORMS + self.HARMLESS_OPEN_FORMS
+                 + self.OTHER_VERB_FORMS)
         self.assertEqual(len(forms), len(set(forms)))
 
     def test_short_option_and_up(self):
@@ -933,6 +943,22 @@ class ComposeQuotedOptionValueTest(ProjectPolicyTestCase):
                     "ADR 0003 (the passage of ticket #240) and take it out of "
                     "OWN_PROJECT_FORMS.")
 
+    def test_the_template_allows_a_skipped_word_after_a_quoted_value(self):
+        # Compose skips the word after `--` or `--parallel -1` and runs the verb behind it
+        # (ntsrigaud/skills#2067). The template denies that by its pattern, which a quoted
+        # value before it stops: only this rule denies these, on any project.
+        project = self.without(self.RULE)
+        for command in ("docker compose -f 'my file.yml' -- y down",
+                        "docker compose -f 'my file.yml' --parallel -1 y down",
+                        "docker compose -f 'my file.yml' -- ps down",
+                        "docker compose -p other --env-file 'my env' -- y down"):
+            for agent in (None, "implementer", "integrator"):
+                with self.subTest(command=command, agent=agent):
+                    self.assertEqual(self.decide(command, agent), "deny")
+                    self.assertEqual(self.decide_with(project, command, agent), "allow")
+        self.assertEqual(
+            self.decide_with(project, "docker compose -f x.yml -- y down"), "deny")
+
     def test_the_rule_names_the_verbs_of_the_template_rule(self):
         template = next(rule.pattern for rule in policy.SHARED_RULES
                         if rule.id == "compose-lifecycle")
@@ -1210,7 +1236,8 @@ class ComposeQuotedOptionValueTest(ProjectPolicyTestCase):
             "docker compose --verbose 'a b' stop",
             # 2. A read verb read as the value of the option word before it, after a quoted
             #    value: a lifecycle verb's name at an option position after it is read as
-            #    the verb.
+            #    the verb. After `--` that is no mistake: Compose skips `logs` and runs `up`
+            #    (ADR 0003, the passage of ticket #240).
             "docker compose -p 'a b' --dry-run ps start",
             "docker compose -p 'a b' -- logs up",
             "docker compose -p 'a b' --parallel -1 exec -T app stop",
@@ -1939,8 +1966,25 @@ class HostOptionTest(ProjectPolicyTestCase):
 class OtherDaemonTest(ProjectPolicyTestCase):
     """A Docker command pointed at another daemon stays denied (maintainer decision of
     2026-12-21), one test per form. `-H`, `--host`, `-c`, `--context` and `--config` are
-    Docker global options, which the policy strips before the project rules and `exempt`
-    see: ADR 0003, Known limits."""
+    Docker global options: `exempt` is not asked about a command that has one, so the
+    template's deny stands, and what the template allows by itself stays allowed (ADR 0003,
+    Known limits)."""
+
+    GLOBAL_OPTIONS = ("-H tcp://other:2375", "--host=tcp://other:2375", "-c other",
+                      "--context other", "--config /tmp/other")
+
+    def test_a_global_option_on_the_projects_own_commands(self):
+        for option in self.GLOBAL_OPTIONS:
+            self.assert_denied(f"docker {option} stop eoa-x")
+            self.assert_denied(f"docker {option} image rm eoa-app:dev")
+            self.assert_denied(
+                f"docker {option} compose -p eoa-probe -f deploy/compose.yaml down")
+
+    def test_a_global_option_on_what_the_template_allows(self):
+        # The known limit: allowed on another daemon too.
+        for option in self.GLOBAL_OPTIONS:
+            self.assert_allowed(f"docker {option} ps")
+            self.assert_allowed(f"docker {option} run --rm eoa-app")
 
     def test_docker_host_assignment_on_compose(self):
         self.assert_denied(f"DOCKER_HOST=ssh://other {COMPOSE} down")
