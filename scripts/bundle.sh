@@ -21,8 +21,19 @@
 # when the files hold what may not be handed in: model weights, a key, a token, a password, an
 # address, a home directory, or a line of the file --private. That file lists, one on each line,
 # what only its owner knows to be private: a student number, the names of the machines. It is not
-# copied, and no message repeats a line of it. The layers of the images and the video are not
-# searched; the images are built from the same commit by CI.
+# copied, and no message repeats a line of it. Case makes no difference, but only for the letters A
+# to Z: list a word with other letters in each form it can have.
+#
+# Every file is searched as bytes, whatever it holds, and a file that cannot be searched ends the
+# script with its name. Five kinds of files have a rule of their own:
+#   the two PDFs       their text is searched. One without text is refused, and so is any other PDF.
+#                      What their pictures show and where their links lead is not searched.
+#   archives           are refused (gzip, zip, bzip2, xz, 7z, zstd, rar), but for --images.
+#   --images           each is held to its name, this commit and its machine. Its layers are not
+#                      searched: CI builds them from the same commit.
+#   pictures           their bytes are searched, which hold their description. What they show is not.
+#   the video's file   is not searched. Its address is.
+# The images, the pictures and the video's file are named at the end, to be looked at by a person.
 #
 # It runs on Linux and macOS with sh, git, tar and pdftotext (poppler), and starts no container;
 # `tests` needs make and Docker. Status: 0 done, 1 a suite failed, 2 not done, with the reason.
@@ -227,10 +238,12 @@ take_pdf() { # <file> <name>
   [ -n "$1" ] || return 0
   [ -f "$1" ] || fail "there is no file $1"
   [ "$(head -c 5 "$1")" = %PDF- ] || fail "$1 is no PDF"
-  mkdir -p "$stage/documents" "$work/pdf/documents"
+  mkdir -p "$stage/documents" "$work/text/documents"
   cp "$1" "$stage/documents/$2.pdf"
-  pdftotext "$1" - > "$work/pdf/documents/$2.pdf" ||
+  pdftotext "$1" - > "$work/text/documents/$2.pdf" ||
     fail "the text of $1 could not be read with pdftotext, so it is not known what it holds. Install poppler-utils (Ubuntu) or poppler (Homebrew)"
+  LC_ALL=C grep -aq '[^[:space:]]' "$work/text/documents/$2.pdf" ||
+    fail "$1 has no text that pdftotext can read, as when its pages are pictures, so it cannot be searched"
 }
 
 head_of() { # <line's name> <file>
@@ -371,27 +384,71 @@ NOBODY='/(home|Users)/runner\.?$'
 # Read names of files, and note each with the reason $1.
 note() {
   while IFS= read -r name; do
-    name=${name#"$work/pdf/"}
+    name=${name#"$work/text/"}
     printf '  %s: %s\n' "${name#./}" "$1" >> "$work/found"
   done
 }
 
-# grep with status 1, nothing found, taken as a success and any other failure as the end.
+# grep with status 1, nothing found, taken as a success and any other failure as the end. -a: no
+# file is passed over because it does not look like text.
 search() {
   ended=0
   # One of the files that are searched may be the hits of the search before.
-  grep "$@" > "$work/hits.new" || ended=$?
+  grep -a "$@" > "$work/hits.new" || ended=$?
   [ "$ended" -le 1 ] || fail 'the files could not be searched: the reason is above'
   mv "$work/hits.new" "$work/hits"
 }
 
-# The images and the video are not searched: they were checked when they were taken.
-search_all() {
+# The files that need more than a search of their bytes. An archive hides what it holds. In a text of
+# two bytes for each letter (UTF-16), a NUL stands between them: a copy without it is searched too.
+sort_out() {
+  # The -I, after the -a, lists what grep takes for no text. The second search adds the forms that
+  # may hold no NUL byte.
+  search -rLI -e '' "$@"
+  mv "$work/hits" "$work/names"
+  search -rlE -e "$(printf '^(%%PDF-|BZh[1-9]|\\(\265/\375)')" "$@"
+  cat "$work/hits" >> "$work/names"
+  sort -u "$work/names" > "$work/all"
+  while IFS= read -r file; do
+    case $(head -c 12 "$file" | od -An -tx1 | tr -d ' \n') in
+      255044462d*) printf '%s\n' "$file" | note 'is a PDF that is not the report or the design, so it cannot be searched' ;;
+      1f8b* | 504b0304* | 504b0506* | 425a68* | fd377a585a00* | 377abcaf271c* | 28b52ffd* | 526172211a07*)
+        printf '%s\n' "$file" | note 'is an archive, so it cannot be searched'
+        ;;
+      # PNG, JPEG, GIF, WebP
+      89504e47* | ffd8ff* | 47494638* | 52494646????????57454250*) printf '  %s\n' "${file#./}" >> "$work/unsearched" ;;
+      *)
+        mkdir -p "$work/text/${file%/*}"
+        tr -d '\0' < "$file" > "$work/text/$file"
+        ;;
+    esac
+  done < "$work/all"
+}
+
+# In a subshell, for its directory and its locale: in this one, each byte is a letter and none is
+# invalid.
+search_all() (
+  export LC_ALL=C
   : > "$work/found"
+  : > "$work/unsearched"
   cd "$stage"
+  find . ! -type f ! -type d > "$work/names"
+  note 'is a link or no file, so it cannot be searched' < "$work/names"
   set --
   for each in ./* ./.[!.]*; do
-    case $each in ./images | ./video) ;; *) [ ! -e "$each" ] || set -- "$@" "$each" ;; esac
+    case $each in
+      # The rules of these are at the head of this script. $work/text has the text of the PDFs.
+      ./documents) ;;
+      ./images) find "$each" -type f | sed 's|^\./|  |' >> "$work/unsearched" ;;
+      ./video)
+        if [ -f ./video/PLACE.md ]; then
+          set -- "$@" ./video/PLACE.md
+        else
+          find "$each" -type f | sed 's|^\./|  |' >> "$work/unsearched"
+        fi
+        ;;
+      *) [ ! -e "$each" ] || set -- "$@" "$each" ;;
+    esac
   done
 
   find "$@" -type f \( -iname '*.gguf' -o -iname '*.safetensors' -o -size +50000k \) > "$work/names"
@@ -403,15 +460,16 @@ search_all() {
   find "$@" \( -name .eoa-app -o -name '*.pem' -o -name '*.key' -o -name 'id_rsa*' -o -name 'id_ed25519*' \) > "$work/names"
   note 'has the name of a secret' < "$work/names"
 
-  set -- "$@" "$work/pdf"
-  search -rIlE -e "$SECRETS" "$@"
+  sort_out "$@"
+  set -- "$@" "$work/text"
+  search -rlE -e "$SECRETS" "$@"
   note 'holds a key, a token or a password' < "$work/hits"
-  search -rIoE -e "$ADDRESS" "$@"
+  search -roE -e "$ADDRESS" "$@"
   mv "$work/hits" "$work/all"
   search -viE -e "$MADE_UP" "$work/all"
   cut -d : -f 1 "$work/hits" | sort -u > "$work/names"
   note 'holds an e-mail address' < "$work/names"
-  search -rIoE -e "$HOME_OF" "$@"
+  search -roE -e "$HOME_OF" "$@"
   mv "$work/hits" "$work/all"
   search -vE -e "$NOBODY" "$work/all"
   cut -d : -f 1 "$work/hits" | sort -u > "$work/names"
@@ -425,17 +483,16 @@ search_all() {
     ! printf '%s\n' "$place" | grep -qiF -f "$work/words" || place='a directory'
     printf '%s\n' "$place" | note 'has a file or directory whose name holds a private word'
   done < "$work/hits"
-  search -rIliF -f "$work/words" "$@"
+  search -rliF -f "$work/words" "$@"
   search -viF -f "$work/words" "$work/hits"
   mv "$work/hits" "$work/names"
   note 'holds a private word' < "$work/names"
-  cd "$root"
   if [ -s "$work/found" ]; then
     search -viF -f "$work/words" "$work/found"
     sort -u "$work/hits" >&2
     fail 'the above may not be handed in, and nothing was built'
   fi
-}
+)
 
 sums() (
   cd "$stage"
@@ -488,7 +545,7 @@ build() {
     fail "$private, the file --private, lists nothing"
 
   make_out
-  mkdir "$work/pdf"
+  mkdir "$work/text"
   stage=$out/.$bundle.unfinished
   mkdir "$stage" 2> /dev/null || {
     unfinished=$stage
@@ -516,6 +573,10 @@ build() {
   stage=
   echo "bundle: $out/$bundle holds every item of the guide (CONTENTS.md), and nothing that may not be handed in was found"
   echo "bundle: its archive is $out/$bundle.tar.gz"
+  if [ -s "$work/unsearched" ]; then
+    echo 'bundle: what these show or hold was not searched, so look at each before you hand it in:'
+    sort "$work/unsearched"
+  fi
 }
 
 [ $# -gt 0 ] || refuse 'the tag of the version is needed'
