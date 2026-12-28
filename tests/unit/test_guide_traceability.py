@@ -112,7 +112,7 @@ class TheTable(unittest.TestCase):
         stored = self.section("Where Personal Information Is Stored")
         made = (ROOT / "src/eoa/app/postgres.py").read_text(encoding="utf-8")
         own = re.findall(r"CREATE TABLE IF NOT EXISTS (app_\w+)", made)
-        self.assertEqual(len(own), 5)
+        self.assertEqual(len(own), 6)
         # #205, AC9: each has a row of its own, with what it holds and a test of its deletion.
         for table in own:
             with self.subTest(table):
