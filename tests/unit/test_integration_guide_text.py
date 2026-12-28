@@ -6,7 +6,7 @@ show every function of the example, so the guide cannot drift from the code that
 `tests/integration/test_integration_guide.py` runs. The image holds the ADRs and no other
 document, so these tests (`TheGuide`) skip there; the native tier runs them on a checkout.
 
-`TheWarnings` runs the two cases in which the guide says that an agent with the fix can still
+`TheWarnings` runs the three cases in which the guide says that an agent with the fix can still
 pay twice, and what the guide says to do instead. It needs `langgraph` and no Postgres.
 """
 
@@ -53,8 +53,9 @@ class TheGuide(unittest.TestCase):
         self.blocks = BLOCK.findall(self.text)
 
     def test_ac2_each_code_block_is_the_example_s_own_lines(self) -> None:
-        # Every fence that opens is a Python block this test read, or a plain one it knows.
-        self.assertEqual(len(self.blocks), len(re.findall(r"^```\w+$", self.text, re.M)))
+        # Each fence opens or closes a Python block this test read: one of another language, or
+        # of none, would be code that no test compares.
+        self.assertEqual(2 * len(self.blocks), len(re.findall(r"^\s*(?:```|~~~)", self.text, re.M)))
         self.assertGreaterEqual(len(self.blocks), 4)
         code = "\n" + EXAMPLE.read_text(encoding="utf-8")
         for block in self.blocks:
@@ -93,6 +94,16 @@ class TheGuide(unittest.TestCase):
         for name in names:
             with self.subTest(name):
                 self.assertIn(f"def {name}(", code)
+
+    def test_it_names_each_case_that_pays_twice_with_the_fix(self) -> None:
+        for name in (
+            "test_an_error_told_to_the_model_pays_twice_with_both_halves_on",
+            "test_a_lost_decision_made_again_at_another_step_pays_twice",
+            "test_an_open_call_is_sent_again_after_the_provider_forgot_its_key",
+        ):
+            with self.subTest(name):
+                self.assertTrue(hasattr(TheWarnings, name))
+                self.assertIn(f"`{name}`", self.text)
 
 
 BOOKING = "booking-1"
@@ -184,6 +195,26 @@ class TheWarnings(unittest.TestCase):
         final = self.agent(self.pay(read_back=True, server_dedup=True)).invoke(None, THREAD)
         (payment,) = self.provider.payments()
         self.assertEqual((final["asked"], final["payment_id"]), (1, payment.effect_id))
+
+    def test_a_lost_decision_made_again_at_another_step_pays_twice(self) -> None:
+        pay = self.pay(read_back=True, server_dedup=True)
+
+        def agent(first: str) -> Any:
+            """A model that pays at once, or looks something up before it pays."""
+            graph = StateGraph(State)
+            graph.add_node("look", lambda state: {"told": "looked up"})
+            graph.add_node("deposit", lambda state: {"payment_id": pay(BOOKING, DEPOSIT)})
+            graph.add_conditional_edges(START, lambda state: first, ["look", "deposit"])
+            graph.add_edge("look", "deposit")
+            graph.add_edge("deposit", END)
+            # Its own saver: the process that was killed had saved nothing.
+            return graph.compile(checkpointer=InMemorySaver())
+
+        with self.assertRaises(ConnectionError):
+            agent("deposit").invoke({"asked": 0}, THREAD)
+        agent("look").invoke({"asked": 0}, THREAD)
+        first, second = self.provider.payments()
+        self.assertNotEqual(first.idempotency_key, second.idempotency_key)
 
     def test_an_open_call_is_sent_again_after_the_provider_forgot_its_key(self) -> None:
         self.lose_the_first_reply(read_back=False)
