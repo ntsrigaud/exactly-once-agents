@@ -290,3 +290,42 @@ summary h2 { display: inline; }
 .next-order p { margin: 0; }
 .next-order .hint { margin-top: 0.35rem; }
 #next-order { font-weight: 600; }
+
+.compared { margin: 0; font-size: 1.15rem; font-weight: 600; }
+#compared .lines { margin-top: 0.75rem; }
+.open { color: var(--quiet); font-size: 0.95rem; font-weight: 600; }
+.open:empty { display: none; }
+.reading { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; align-items: center; margin-top: 1rem; }
+
+/* An order's story: what it was, what the customer sees, why, and the steps. */
+.story-about p { margin: 0; }
+.story .outcome { margin-top: 0.75rem; }
+.outcome .outcome-label { font-size: 0.95rem; }
+.why { margin: 0.75rem 0 0; font-weight: 600; }
+.steps { margin: 0.75rem 0 0; padding: 0; list-style: none; }
+.step { display: flex; gap: 0.75rem; align-items: baseline; padding: 0.5rem 0.6rem; border-left: 0.3rem solid var(--line); }
+.step + .step { border-top: 1px solid var(--line); }
+.step.bad { border-left-color: var(--bad); background: var(--bad-ground); }
+.step.good { border-left-color: var(--good); background: var(--good-ground); }
+.step.first { outline: 2px solid var(--ink); outline-offset: -1px; }
+.step-number { flex: none; width: 1.4rem; font-weight: 700; text-align: right; }
+.step-what { flex: 1; min-width: 0; }
+.step-text { margin: 0; overflow-wrap: anywhere; }
+.step .badge { display: inline-block; margin: 0.25rem 0.4rem 0 0; font-size: 0.875rem; }
+.step.bad .badge { color: var(--bad); }
+.step.good .badge { color: var(--good); }
+.step .badge.badge-first { border-color: var(--ink); background: var(--ink); color: var(--card); }
+.step-time { flex: none; color: var(--quiet); font-size: 0.95rem; }
+.note { margin: 0.75rem 0 0; padding: 0.5rem 0.75rem; border-left: 0.25rem solid; border-radius: 0.3rem; background: var(--wait-ground); color: var(--wait); }
+
+.difference { margin: 0 0 1rem; font-weight: 600; }
+.difference:empty { display: none; }
+.pair { display: grid; gap: 1.5rem; }
+.half { min-width: 0; }
+.half .story { margin-top: 0.75rem; }
+/* Side by side, the parts of the two orders stand at one height, and so do their equal steps. */
+@media (min-width: 60rem) {
+  .pair { grid-template: repeat(7, auto) / repeat(2, minmax(0, 1fr)); gap: 0 1.5rem; }
+  .half { display: grid; grid-row: span 7; grid-template-rows: subgrid; }
+  .half .story { display: grid; grid-row: span 5; grid-template-rows: subgrid; }
+}
