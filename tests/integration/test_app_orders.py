@@ -181,8 +181,9 @@ def test_a_wish_gets_products_of_the_menu_and_nothing_is_stored(app: App) -> Non
 
 def test_a_follow_up_gives_lines_with_a_milk_and_no_table_holds_the_conversation(app: App) -> None:
     """Ticket 6c.2 (#242), AC4."""
-    user, marker = app.user(), uuid.uuid4().hex
-    body = {"text": f"2 flat and 1 mint for {marker}", "shown": ["flat", "mint"]}
+    # One word of letters, since a digit in it could be read as a quantity.
+    user, marker = app.user(), "".join(chr(ord("a") + int(each, 16)) for each in uuid.uuid4().hex)
+    body = {"text": f"2 flat white and 1 mint tea, {marker}", "shown": ["flat", "mint"]}
     reply = app.request("POST", "/api/assistant", body, user)
     lines = [
         (line["product_id"], line["option_id"], line["quantity"], line["marks"], line["others"])
