@@ -54,7 +54,7 @@ if HAVE_DEPS:
 
     from eoa.app import consent, postgres, sessions
     from eoa.app.postgres import PostgresStore
-    from eoa.model import live, validate
+    from eoa.model import live, order, validate
     from eoa.runtime.client import AgentHostClient, agent_host_url
     from eoa.services import contract, email, payments
     from eoa.services.ledger import args_hash
@@ -547,7 +547,7 @@ def test_a_start_warms_the_model_up_once_and_writes_no_row(
     app: App, status: int, outcome: str
 ) -> None:
     def held() -> list[int]:
-        tables = ("app_users", "app_sessions", "app_proposals", "app_runs")
+        tables = ("app_users", "app_sessions", "app_proposals", "app_order_lines", "app_runs")
         counts = [int(query(app.dsn, f"SELECT count(*) FROM {each}")[0][0]) for each in tables]
         return [*counts, ledger_rows(app.dsn)]
 
@@ -560,7 +560,7 @@ def test_a_start_warms_the_model_up_once_and_writes_no_row(
     finally:
         app.model.warm_up_status = 200
     assert app.model.warm_ups[asked:] == [
-        {**validate.request_body(live.WARM_UP_TEXT), "max_tokens": 1}
+        {**order.request_body(live.WARM_UP_TEXT), "max_tokens": 1}
     ]
     assert held() == before
     assert app.output().count("warm-up ") == lines + 1
