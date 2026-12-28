@@ -127,7 +127,7 @@ full: as published
 
 ## Start the Application
 
-With the submitted archive, use the command above instead. This section is for a copy made with Git, and its steps 4 to 6 are for both.
+With the submitted archive, use the command above instead. This section is for a copy made with Git. Its steps 4 to 6, and what follows step 7, are for both.
 
 One command in a terminal starts the application, and one stops it. The first start downloads a language model of 2.1 GB: plan about an hour for it, or more on a slow connection. The model's licence allows research and evaluation only.
 
@@ -234,11 +234,13 @@ The page can be opened only on the machine that runs it. If you reach that machi
 ssh -L 8000:127.0.0.1:8000 user@machine
 ```
 
-Then open `http://127.0.0.1:8000` on your computer. Both ports must be the same, because the application refuses any other. If 8000 is in use on your computer, start the application with `make app-up EOA_APP_PORT=9000`, and write 9000 in both places and in the address.
+Then open `http://127.0.0.1:8000` on your computer. Both ports must be the same, because the application refuses any other. If 8000 is in use on your computer, start the application with `make app-up EOA_APP_PORT=9000`, or from the submitted archive with `EOA_APP_PORT=9000 sh scripts/reproduce.sh app`, and write 9000 in both places and in the address.
 
 ### If It Does Not Work
 
 Running `make app-up` again is safe. It keeps the steps that were finished; only a download of the model that broke off starts from the beginning.
+
+With the submitted archive, use `sh scripts/reproduce.sh app` for `make app-up`, and `sh scripts/reproduce.sh app stop` for `make app-down`. Its messages start with `app:` or `reproduce:` and have other words, but what to do is the same.
 
 | What you see | What to do |
 |---|---|
