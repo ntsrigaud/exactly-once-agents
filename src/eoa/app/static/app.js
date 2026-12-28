@@ -48,7 +48,8 @@ const MESSAGES = {
   invalid_password: "The password must have 12 to 128 characters.",
   invalid_username: "The username must have 3 to 32 lower-case letters, digits, hyphens or underscores, and start with a letter or a digit.",
   not_found: "This is not there any more.",
-  run_in_flight: "One of your payments is not ended, or ended less than a minute ago. Nothing was deleted. Try again in a minute.",
+  run_in_flight: "One of your payments is still running, or ended less than a minute ago. Nothing was deleted. Try again in a minute.",
+  session_changed: "Your session changed in another tab while this page was reading your orders. If you have just paid, look at your orders before you pay again.",
   too_large: "This text is too long.",
   unauthenticated: "Your session has ended. Please log in again.",
   unavailable: "The application cannot reach its database. Please try again in a moment.",
@@ -105,12 +106,13 @@ async function api(method, path, body) {
 // Read what the paths hold of the user, and give the answers in the paths' order. The browser's
 // tabs share one login, so an answer may be of a user who logged in from another tab: the answers
 // are given only while the session is still the one this page knows, whose forgery value no other
-// session has.
+// session has. The code of the refusal is the page's own: a read says nothing of what was done
+// before it, as the server's refusal of a change does.
 async function readOwn(...paths) {
   const answers = await Promise.all(paths.map((path) => api("GET", path)));
   const { csrf } = await api("GET", "/api/session");
   if (csrf !== state.csrf) {
-    throw new Refused(403, "forgery_check_failed");
+    throw new Refused(403, "session_changed");
   }
   return answers;
 }
@@ -123,7 +125,7 @@ function passes(error) {
 
 // Whether the refusal says that the session is not the one the page knows.
 function endsSession(error) {
-  return error.code === "unauthenticated" || error.code === "forgery_check_failed";
+  return ["unauthenticated", "forgery_check_failed", "session_changed"].includes(error.code);
 }
 
 // --- small helpers ------------------------------------------------------------------------
@@ -330,7 +332,9 @@ async function readSession() {
 async function login(username, password) {
   const session = await api("POST", "/api/login", { username, password });
   $("login-password").value = "";
-  await signedIn(session);
+  const shown = signedIn(session);
+  window.scrollTo(0, 0); // the form that was sent may have stood far below the page's top
+  await shown;
 }
 
 onSubmit($("login-form"), $("login-button"), () =>
