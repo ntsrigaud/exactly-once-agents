@@ -184,6 +184,7 @@ def test_no_log_line_of_the_shop_holds_a_product_a_quantity_a_total_or_a_text(
 OPERATIONS_LINES = (
     *SHOP_LINES,
     r"settings: user \d+ changed them",
+    r"events: run app-[0-9a-f]{32} has none to read \(\w+\)",
 )
 
 
@@ -203,8 +204,25 @@ def test_no_log_line_of_the_operations_routes_holds_anything_of_an_order(
             api.confirm_order(alice, order_id).status_code,
         ]
         assert statuses == [200, 422, 422, 200, 404, 202]
+        (run,) = api.store.runs(api.user_id(alice))
+        api.store.add_entry("payments", run.run_id)
+        timeline = f"/api/operations/orders/{order_id}/timeline"
+        # The agent host's own words, a line that is no event, and then the run's end.
+        junk = f"{ADDRESS} {USERNAME}\n"
+        for reply in (httpx.ConnectError(f"no route for {ADDRESS}"), junk):
+            api.events.replies[run.run_id] = reply
+            assert api.request("GET", timeline, user=alice).status_code == 200
+        api.store.end_run(run.run_id, "run_complete", 1)
+        for user, path, status in (
+            (alice, timeline, 200),
+            (bob, timeline, 404),
+            (alice, f"/api/operations/orders/{ADDRESS}/timeline", 404),
+            (alice, "/api/operations/comparison", 200),
+        ):
+            assert api.request("GET", path, user=user).status_code == status
     ours = [each.getMessage() for each in caplog.records if each.name.startswith("eoa")]
     assert any(each.startswith("settings: user") for each in ours)
+    assert any(each.startswith("events: run") for each in ours)
     form = re.compile("|".join(OPERATIONS_LINES))
     assert [each for each in ours if not form.fullmatch(each)] == []
     captured = capsys.readouterr()
