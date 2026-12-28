@@ -439,6 +439,8 @@ const SCENARIOS = {
   async products_that_cannot_be_read_are_said_and_the_orders_are_still_shown() {
     assert.equal($("products").children.length, 0);
     assert.equal($("products-none").hidden, false);
+    assert.equal($("nothing-fits").hidden, true, "it is not said that the menu has nothing");
+    assert.equal($("products-count").textContent, "");
     assert.match($("message").textContent, /database/);
     assert.equal($("orders").children.length, 1);
     replies["GET /api/catalogue"] = menuOf(PRODUCTS);
@@ -714,7 +716,7 @@ const SCENARIOS = {
       wish: { ...wish, milk: "oat", max_cents: 100 }, marks: ["price"], products: [found("flat", "oat")], more: 0, left_out: "max_cents",
     }];
     await types("something warm with oat milk under a dollar");
-    assert.match(told(), /^Nothing on the menu is all of what you asked for\. Without the highest price.*Flat White with oat milk/);
+    assert.match(told(), /^Nothing on the menu is all of what you asked for\. The nearest, leaving out the highest price: Flat White with oat milk\./);
     assert.match($("assistant-check").textContent, /highest price in your text may not have been understood/);
     assert.equal($("assistant-answer").className, "notice notice-wait");
     for (const left_out of ["sweetness", "strength", "served", "group"]) {
