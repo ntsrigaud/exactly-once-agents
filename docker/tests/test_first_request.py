@@ -25,6 +25,14 @@ import first_request  # noqa: E402
 from eoa.model import order  # noqa: E402
 
 REFUSED = {"refusal": "model_timeout", "reason": "A fixed sentence."}
+# The barista's answer to a wish (ADR 0014, Section 6).
+CHOICE = {
+    "wish": {"strength": "strong"},
+    "marks": [],
+    "products": [{"product_id": "shot", "name": "Lantern Espresso", "reason": "Strong"}],
+    "more": 1,
+    "left_out": None,
+}
 
 
 def basket(lines):
@@ -183,6 +191,7 @@ class FirstRequest(unittest.TestCase):
         for wrong, reply, said in (
             (first, REFUSED, "first order: "),
             (second, REFUSED, "second order: "),
+            (first, CHOICE, "first order: "),
             (first, basket({**lines, "dark": 3}), "first order: "),
             (first, basket({**lines, "mug": 1}), "first order: "),
             (second, basket(lines), "second order: "),
@@ -196,6 +205,7 @@ class FirstRequest(unittest.TestCase):
                 (line,) = [each for each in out.splitlines() if "NOT RIGHT" in each]
                 self.assertTrue(line.startswith(said), line)
                 self.assertEqual("refused, model_timeout" in line, reply is REFUSED)
+                self.assertEqual("taken for a wish" in line, reply is CHOICE)
                 self.assertEqual(len(app.texts), 2, "the other order is timed all the same")
                 self.assertEqual(app.deleted, ["/api/account"])
 
