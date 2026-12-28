@@ -2,9 +2,8 @@
 5c.1, #203, AC6): `experiments/model/orders.json`, `evaluate_orders.py`, `make llm-eval-orders`
 and the maintainer's steps in docs/testing.md.
 
-As `test_model_eval.py` does for the payment's evaluation, the command is run here against a
-stand-in for the model service, so no test needs the weights. The run against the real model is
-the maintainer's (docs/testing.md, The Model Service).
+The command is run here against a stand-in for the model service, so no test needs the weights.
+The run against the real model is the maintainer's (docs/testing.md, The Model Service).
 
 Standard library only, as the command is.
 """
@@ -351,7 +350,7 @@ class Evaluation(unittest.TestCase):
     def test_it_waits_as_long_as_the_adapter(self):
         live = (ROOT / "src/eoa/model/live.py").read_text(encoding="utf-8")
         (bound,) = re.findall(r"^TOTAL_TIMEOUT_S = ([\d.]+)$", live, re.M)
-        self.assertEqual(evaluate_orders.evaluate.TIMEOUT_S, float(bound))
+        self.assertEqual(evaluate_orders.TIMEOUT_S, float(bound))
 
 
 def bare(lines):
@@ -366,11 +365,9 @@ class TheHost(unittest.TestCase):
 
     SOURCES = (
         "experiments/model/evaluate_orders.py",
-        "experiments/model/evaluate.py",
         "src/eoa/__init__.py",
         "src/eoa/model/__init__.py",
         "src/eoa/model/order.py",
-        "src/eoa/model/validate.py",
         "src/eoa/shop/__init__.py",
         "src/eoa/shop/catalogue.py",
     )

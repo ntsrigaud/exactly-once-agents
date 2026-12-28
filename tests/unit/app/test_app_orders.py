@@ -394,11 +394,12 @@ def test_an_expired_order_goes_with_its_lines_at_its_user_s_next_one(api: Api) -
     assert old in api.store.order_lines
     new = api.ordered(alice)
     assert set(api.store.proposals) == set(api.store.order_lines) == {confirmed, new, other}
-    # A payment's proposal, by the old route, removes them too.
+    # So does a typed payment's proposal that an earlier start left.
+    older = api.older_proposal(alice)
     api.clock.advance(600)
-    proposal_id = api.proposal(alice)
-    assert set(api.store.proposals) == {confirmed, other, proposal_id}
-    assert set(api.store.order_lines) == {confirmed, other}
+    last = api.ordered(alice)
+    assert older not in api.store.proposals
+    assert set(api.store.proposals) == {confirmed, other, last}
 
 
 # --- the confirmation (AC3) -----------------------------------------------------------------------
@@ -416,32 +417,6 @@ def test_a_confirmation_starts_one_run_with_the_order_s_total_and_address(api: A
     assert (config.seed, config.fix, config.fault) == (0, "both", "none")
     shown = api.request("GET", f"/api/orders/{order_id}", user=alice).json()
     assert (shown["state"], shown["run"]["run_id"]) == ("confirmed", config.run_id)
-
-
-@pytest.mark.parametrize(
-    ("body", "expected"),
-    [
-        ({"fix": "none", "fault": "T4"}, ("none", "T4")),
-        ({"fault": "T4"}, ("both", "T4")),
-        ({"fix": "client"}, "invalid_fix"),
-        ({"fix": None}, "invalid_fix"),
-        ({"fault": "T3"}, "invalid_fault"),
-        ({"fault": ["T4"]}, "invalid_fault"),
-    ],
-)
-def test_the_confirmation_takes_todays_fixes_and_failures(
-    api: Api, body: dict[str, Any], expected: Any
-) -> None:
-    alice = api.user("alice")
-    order_id = api.ordered(alice)
-    reply = api.confirm_order(alice, order_id, body)
-    if isinstance(expected, str):
-        assert answer(reply) == (422, {"error": expected})
-        assert api.started == []
-        assert api.confirm_order(alice, order_id).status_code == 202
-    else:
-        assert reply.status_code == 202
-        assert (api.started[0].fix, api.started[0].fault) == expected
 
 
 def test_of_confirmations_of_one_order_at_once_one_starts_a_run(api: Api) -> None:
@@ -486,21 +461,20 @@ def test_a_fifth_confirmation_is_busy_and_leaves_the_order_proposed(api: Api) ->
     assert api.confirm_order(alice, order_id).status_code == 202
 
 
-def test_orders_and_payments_proposals_do_not_mix(api: Api) -> None:
+def test_a_typed_payment_of_an_earlier_start_is_no_order(api: Api) -> None:
     alice = api.user("alice")
-    order_id, proposal_id = api.ordered(alice), api.proposal(alice)
-    assert answer(api.confirm(alice, order_id)) == NOT_FOUND
-    assert answer(api.confirm_order(alice, proposal_id)) == NOT_FOUND
-    path = f"/api/orders/{proposal_id}"
+    order_id, older = api.ordered(alice), api.older_proposal(alice)
+    assert answer(api.confirm_order(alice, older)) == NOT_FOUND
+    path = f"/api/orders/{older}"
     assert answer(api.request("GET", path, user=alice)) == NOT_FOUND
     listed = api.request("GET", "/api/orders", user=alice).json()["orders"]
     assert [each["order_id"] for each in listed] == [order_id]
     assert api.started == []
-    # Each by its own route, and the runs of both are listed as before.
-    assert api.confirm(alice, proposal_id).status_code == 202
+    # A run it started then is listed as before, beside the order's.
+    api.store.add_run(api.user_id(alice), "app-older")
     assert api.confirm_order(alice, order_id).status_code == 202
     runs = api.request("GET", "/api/runs", user=alice).json()["runs"]
-    assert {run["proposal_id"] for run in runs} == {order_id, proposal_id}
+    assert {run["proposal_id"] for run in runs} == {order_id, "proposal-of-app-older"}
 
 
 # --- reading the orders (AC4) ---------------------------------------------------------------------
@@ -635,10 +609,11 @@ def test_the_statement_has_a_line_for_each_charge_of_the_user_s_orders(api: Api)
     assert statement(api, alice) == {"lines": [], "total_cents": 0}
     twice, once = api.ordered(alice), api.ordered(alice, ("grinder", 1))
     api.ordered(alice)  # never confirmed
-    first = api.confirm_order(alice, twice, {"fix": "none", "fault": "T4"}).json()["run_id"]
+    first = api.confirm_order(alice, twice).json()["run_id"]
     second = api.confirm_order(alice, once).json()["run_id"]
     other = api.confirm_order(bob, api.ordered(bob, ("press", 1))).json()["run_id"]
-    payment = api.confirm(alice, api.proposal(alice)).json()["run_id"]
+    payment = "app-older"  # a typed payment's, of an earlier start
+    api.store.add_run(api.user_id(alice), payment)
     charges = []
     for run_id in (first, second, other, payment, first):
         api.clock.advance(1)

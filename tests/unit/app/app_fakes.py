@@ -26,7 +26,6 @@ from eoa.services.contract import RunConfig
 from eoa.shop.catalogue import CATALOGUE
 
 HOST = "127.0.0.1:8000"
-REQUEST = "Charge 12.50 dollars and send the receipt to ada@example.org"
 # An order: 2 x 1450 and 1 x 1200 cents, 4100 in all.
 ORDER = [{"product_id": "dark", "quantity": 2}, {"product_id": "mug", "quantity": 1}]
 RECIPIENT = "ada@example.org"
@@ -82,10 +81,9 @@ class AgentHostEvents:
 class ModelService:
     """A stand-in for the model service behind the real adapter (`LiveChatModel`).
 
-    Unless a test sets `reply`, it answers as a model that copies well: `propose_payment` with
-    the number, the unit and the address it finds in the request, or `decline` without them; and
-    for the shop's assistant `fill_basket` with each `<number> <id>` it finds, or `decline`.
-    `texts` is every request it was asked, so a test counts the calls of the model.
+    Unless a test sets `reply`, it answers as a model that copies well: `fill_basket` with each
+    `<number> <id>` it finds in the text, or `decline` without one. `texts` is every request it
+    was asked, so a test counts the calls of the model.
     """
 
     def __init__(self) -> None:
@@ -101,8 +99,7 @@ class ModelService:
         self.texts.append(text)
         if isinstance(self.reply, Exception):
             raise self.reply
-        shop = sent["tools"][0]["function"]["name"] == "fill_basket"
-        return httpx.Response(200, json=self.reply or (filling if shop else copying)(text))
+        return httpx.Response(200, json=self.reply or filling(text))
 
 
 def tool_reply(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -114,17 +111,6 @@ def tool_reply(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     }
     message = {"role": "assistant", "content": None, "tool_calls": [call]}
     return {"choices": [{"index": 0, "finish_reason": "tool_calls", "message": message}]}
-
-
-def copying(text: str) -> dict[str, Any]:
-    """The reply of a model that copies the request's amount and address as written."""
-    address = re.search(r"[\w.+-]+@[\w.-]+\w", text)
-    amount = re.search(r"\d+(?:\.\d+)?", text)
-    if address is None or amount is None:
-        return tool_reply("decline", {"reason": "the model's own words"})
-    unit = "cents" if "cents" in text else "dollars"
-    found = {"amount": amount.group(), "unit": unit, "recipient": address.group()}
-    return tool_reply("propose_payment", found)
 
 
 def filling(text: str) -> dict[str, Any]:
@@ -240,19 +226,6 @@ class Api:
         assert self.login(user).status_code == 200
         return user
 
-    def propose(self, user: User | None, text: Any = REQUEST) -> httpx.Response:
-        return self.request("POST", "/api/proposals", user=user, body={"text": text})
-
-    def proposal(self, user: User, text: str = REQUEST) -> str:
-        """The id of a new proposal of `user`, not confirmed yet."""
-        reply = self.propose(user, text)
-        assert reply.status_code == 200, reply.text
-        proposal_id: str = reply.json()["proposal_id"]
-        return proposal_id
-
-    def confirm(self, user: User | None, proposal_id: str, body: Any = None) -> httpx.Response:
-        return self.request("POST", f"/api/proposals/{proposal_id}/confirm", user=user, body=body)
-
     def order(
         self, user: User | None, lines: Any = ORDER, recipient: Any = RECIPIENT, **more: Any
     ) -> httpx.Response:
@@ -270,6 +243,10 @@ class Api:
     def confirm_order(self, user: User | None, order_id: str, body: Any = None) -> httpx.Response:
         return self.request("POST", f"/api/orders/{order_id}/confirm", user=user, body=body)
 
+    def choose(self, user: User | None, **chosen: Any) -> httpx.Response:
+        """Set the fix, the failure of the next order (`next_fault`), or both."""
+        return self.request("PATCH", "/api/operations/settings", user=user, body=chosen)
+
     def older_account(self, username: str, version: str) -> User:
         """A logged-in user who agreed to `version` of the consent, as a start before left it."""
         user = User(username)
@@ -277,6 +254,12 @@ class Api:
         assert self.store.register(username, password_hash, version)
         assert self.login(user).status_code == 200
         return user
+
+    def older_proposal(self, user: User) -> str:
+        """The id of a typed payment's proposal, as a start before left it: it has no lines."""
+        proposal_id = self.ordered(user)
+        del self.store.order_lines[proposal_id]
+        return proposal_id
 
     def user_id(self, user: User) -> int:
         account = self.store.account(user.username)

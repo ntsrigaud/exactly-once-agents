@@ -116,6 +116,7 @@ APP_TABLES = {
         "started_at",
         "ended_at",
     ],
+    "app_shop_settings": ["user_id", "fix", "next_fault"],
 }
 
 
@@ -460,7 +461,7 @@ def end(dsn: str, run_id: str, seconds_ago: int) -> None:
 # --- the tables, AC1 and AC2 --------------------------------------------------------------------
 
 
-def test_the_application_creates_its_five_tables_with_the_adrs_columns(app: App) -> None:
+def test_the_application_creates_its_six_tables_with_the_adrs_columns(app: App) -> None:
     for table, columns in APP_TABLES.items():
         found = query(
             app.dsn,
@@ -663,7 +664,14 @@ def test_ac5_the_deletion_leaves_no_trace_of_the_user_and_another_s_rows_whole(a
         ordered[user.username] = add_orders(app.dsn, user, run_id, address)
         perform(app.dsn, run_id, address)
         end(app.dsn, run_id, 61)
+        chosen = app.request("PATCH", "/api/operations/settings", {"fix": "none"}, user)
+        assert chosen.status_code == 200
     gone, kept = run_ids[alice.username], run_ids[bob.username]
+    # The settings' row names its user by the id alone (#207).
+    ids = {user.username: user_id_of(app.dsn, user) for user in (alice, bob)}
+    settings = "SELECT fix, next_fault FROM app_shop_settings WHERE user_id = %s"
+    for user_id in ids.values():
+        assert query(app.dsn, settings, (user_id,)) == [("none", "none")]
 
     # The search sees what is there: the run wrote in all eight tables, and the address is in
     # the proposal and, in the checkpointer's binary columns too, in the thread's checkpoints.
@@ -689,6 +697,8 @@ def test_ac5_the_deletion_leaves_no_trace_of_the_user_and_another_s_rows_whole(a
         *ordered[alice.username],
     ):
         assert tables_holding(app.dsn, value) == {}
+    assert query(app.dsn, settings, (ids[alice.username],)) == []
+    assert query(app.dsn, settings, (ids[bob.username],)) == [("none", "none")]
     assert app.request("GET", "/api/session", user=alice).status_code == 401
     assert rows_of(app.dsn, kept) == whole
     assert app.request("GET", f"/api/runs/{kept}", user=bob).json() == shown

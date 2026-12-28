@@ -6,10 +6,10 @@ returned into a `Basket` or a `Refusal` with one code of `CODES`, and never rais
 gives ids and quantities only: a price or a total in its reply is a refusal, and what an order
 costs is `eoa.shop.catalogue.price`'s alone. The basket is a proposal: the customer can edit it.
 
-Unlike a payment's amount (`eoa.model.validate`), the choice of a product cannot be proved from
-the text. So each line carries marks, computed here from the text and the catalogue's words, that
-ask the customer to check it (`MARKS`). A mark too many is preferred to one too few, but a plain
-order has none, or customers would learn to pass over them. What the marks do not see:
+The choice of a product cannot be proved from the text. So each line carries marks, computed here
+from the text and the catalogue's words, that ask the customer to check it (`MARKS`). A mark too
+many is preferred to one too few, but a plain order has none, or customers would learn to pass
+over them. What the marks do not see:
 
 - a product the shop lacks beside one it sells, when the model drops it without a word: for "a mug
   and a blueberry muffin" and one mug there is no mark, since the code knows the words of the
@@ -43,12 +43,12 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, Final
 
-from eoa.model import validate
 from eoa.shop import catalogue
 from eoa.shop.catalogue import CATALOGUE, Line, LinesError
 
 # --- What the model is asked ----------------------------------------------------------------------
 
+COMPLETIONS_PATH: Final = "/v1/chat/completions"
 TEMPERATURE: Final = 0
 # The bound on the answer, for LINES_MAX lines, counted by hand from above and held by a test:
 # - a line, `{"id": "espresso", "qty": 10}, `, is at most 20 tokens: 3 for the id, 2 for the
@@ -153,12 +153,11 @@ _UNREADABLE = (
     " products yourself."
 )
 # The refusal codes, each with the one fixed sentence the customer sees. The first three are for a
-# service that fails, as for a payment; the last are the catalogue's, for the lines themselves.
+# service that fails; the last are the catalogue's, for the lines themselves.
 REASONS: Final[dict[str, str]] = {
-    **{
-        code: validate.REASONS[code]
-        for code in ("model_unavailable", "model_timeout", "model_error")
-    },
+    "model_unavailable": "The assistant is not available right now. Please try again later.",
+    "model_timeout": "The assistant took too long to answer. Please try again.",
+    "model_error": "The assistant could not answer. Please try again.",
     "no_single_call": _UNREADABLE,
     "arguments_not_json": _UNREADABLE,
     "declined": (

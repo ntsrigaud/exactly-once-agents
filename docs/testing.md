@@ -14,8 +14,7 @@ Where each test goes, the command that runs it, and the rules each tier sets. Th
 | Matrix, all-in-one launcher | `entrypoint.sh allinone matrix <name> --shard i/n`: the whole stack's processes in one container, as for `it` in the row above, then the harness on the image's own `/app/experiments/matrix.yaml` | none: the local form is the Compose row above | two entry points (The Matrix in CI, below): the smoke matrix step of eoa CI on every run, and the matrix workflow on a dispatch or a label |
 | Benchmark, Compose launcher | the benchmark of the fix's per-call overhead (`python -m eoa.harness.bench`, the entrypoint's `bench` role) in the runner of a stack of its own, `eoa-bench-<IT_ID>` (The Benchmark, below); its four files land in `experiments/bench/<prefix>/`, and the stack is removed whatever the outcome | `make bench` (`RUN_PREFIX=<prefix>`, default the UTC time, used once) | none (ADR 0011) |
 | Benchmark, all-in-one launcher | `entrypoint.sh allinone bench`: the whole stack's processes in one container, as for `it`, then the same benchmark | none: the local form is the Compose row above | the bench workflow, on the label `bench` or a dispatch (The Benchmark, below); in eoa CI, the integration tier runs the `bench` role with small counts (`tests/integration/test_bench.py`) |
-| Model evaluation, no gate | the 55 requests of `experiments/model/requests.json` against the real model of a running `eoa-llm` (The Model Service, below); its table lands in `experiments/model/results/` | `make llm-eval` (`EOA_LLM_URL=<url>`) | none: the unit tier and `make docker-test` use a stub of the model's HTTP interface, so no CI job needs the weights or the image |
-| Assistant evaluation, no gate | the 40 typed texts of `experiments/model/orders.json` against the same model service (Measuring the Ordering Assistant, below); its table lands in `experiments/model/results/` | `make llm-eval-orders` (`EOA_LLM_URL=<url>`) | none, for the same reason: `tests/unit/model/test_order.py`, `tests/unit/model/test_live_order.py` and `docker/tests/test_order_eval.py` use a stub |
+| Assistant evaluation, no gate | the 40 typed texts of `experiments/model/orders.json` against the real model of a running `eoa-llm` (Measuring the Ordering Assistant, below); its table lands in `experiments/model/results/` | `make llm-eval-orders` (`EOA_LLM_URL=<url>`) | none, so no CI job needs the weights or the image: `tests/unit/model/test_order.py`, `tests/unit/model/test_live_order.py` and `docker/tests/test_order_eval.py` use a stub |
 
 `make check` and `make unit` build the image from the working tree and run the same `check` and `unit` roles inside `eoa-app` (`docker run --rm --read-only --network none`), so no host needs uv, ruff, mypy or pytest. The native CI jobs run those roles on the runner instead, in the environment `uv sync --frozen` builds from `uv.lock`.
 
@@ -118,15 +117,15 @@ Every result comes from the built image: the native tier proves the code without
 
 ## The Model Service
 
-`eoa-llm` is the application's model service (ADR 0012, Section 9): llama.cpp's server with one file of weights, built from `docker/llm/`. It is not part of any tier above. The tests of the adapter (`tests/unit/model/`) and of the evaluation's commands (`docker/tests/test_model_eval.py`) use a stub of its HTTP interface; the image itself is built and tried on the maintainer's machines, since it needs the network at build time: no CI job builds it, and no agent does on its own. The maintainer decides who does.
+`eoa-llm` is the application's model service (ADR 0012, Section 9): llama.cpp's server with one file of weights, built from `docker/llm/`. It is not part of any tier above. The tests of the adapter (`tests/unit/model/`) and of the commands (`docker/tests/test_order_eval.py`, `docker/tests/test_model_eval.py`) use a stub of its HTTP interface; the image itself is built and tried on the maintainer's machines, since it needs the network at build time: no CI job builds it, and no agent does on its own. The maintainer decides who does.
 
 - **The pins** are in one file, `docker/llm/pins.env`. Each is recorded there with its source (#168, the comment of 2026-12-26). The server's digest is a multi-architecture index, so it is the same for arm64 and x86_64. The weights' SHA-256 and size are the publisher's, about 2.1 GB: the build downloads the file from the pinned snapshot and fails unless both match. Nothing is downloaded at run time. Should a pin be changed to a value not known yet, it is written `TO_BE_RECORDED`, and `make llm-image` then stops before any docker command, naming the pin and what gives its value; `make llm-pins` makes the same check for both architectures and builds nothing.
 - **The server's licence** is the MIT License (`MIT`), "Copyright (c) 2023-2026 The ggml authors": the [`LICENSE` of llama.cpp](https://github.com/ggml-org/llama.cpp/blob/4d2408eae/LICENSE) at the pinned build's commit.
 - **The model's licence** is the "Qwen RESEARCH LICENSE AGREEMENT", release date September 19, 2024 (`LicenseRef-Qwen-Research`): the [`LICENSE` of the pinned snapshot](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/blob/7dabda4d13d513e3e842b20f0d435c732f172cbe/LICENSE). Its Section 2a grants use, copying, modification and distribution "FOR NON-COMMERCIAL PURPOSES ONLY", and its Section 1i defines non-commercial as "for research or evaluation purposes only": whoever builds or runs `eoa-llm` is bound by that. Its Section 3 allows redistribution only when the recipient gets a copy of the agreement, modified files say that they were modified, and a "Notice" text file carries: "Qwen is licensed under the Qwen RESEARCH LICENSE AGREEMENT, Copyright (c) Alibaba Cloud. All Rights Reserved."
 - **The weights are not redistributed.** The `eoa-llm` image holds them, so it is never pushed to a registry nor exported, and no weights go into the course's submission bundle: whoever receives the bundle builds the image from its pins, and the build downloads the weights from their publisher. The image's labels name both licences. The fallback model of ADR 0012, Qwen2.5-1.5B-Instruct, is `apache-2.0` by its model card.
-- **The server's flags and its health route** were read in llama.cpp's source at the pinned build's commit: every flag of the Dockerfile's `CMD` exists there, and the health route is `GET /health`. `--cache-ram 0` disables the prompt cache in RAM. One limit remains: `--cache-prompt` stays enabled by default, so a slot may keep its last prompt, with the recipient's address in it, in the server's memory after its answer, and reuse it. What the memory holds ends with the container, and nothing earlier is claimed.
-- **The evaluation**, `make llm-eval`, sends the 55 requests of `experiments/model/requests.json` once each, with the adapter's own request and the twelve rules of ADR 0012 (Section 9, as amended in Section 10), and writes a table. The first 40 are the spike's: 30 clear ones and 10 that must be refused. The other 15 must be refused too: their amounts are not written plainly (`-$5`, `5 euros`, `12,50`). The tables recorded before ticket 5.6 hold the first 40 alone. The table's file is new for each run: its name carries the model, the architecture and the time. Its script ends with 0 when no request gave a wrong proposal and every unclear one was refused, with 1 when one did not, and with 2 when it could not be made or a request got no reply of the model, which is no evidence of a refusal; `make` itself ends with 2 for either and prints the script's status. It is no gate.
-- **The retention check**, `make llm-retention`, sends a request that holds a random marker and reports which of the server's routes show the marker afterwards. It is an observation: what the server keeps in its memory cannot be read this way, and is not claimed.
+- **The server's flags and its health route** were read in llama.cpp's source at the pinned build's commit: every flag of the Dockerfile's `CMD` exists there, and the health route is `GET /health`. `--cache-ram 0` disables the prompt cache in RAM. One limit remains: `--cache-prompt` stays enabled by default, so a slot may keep its last prompt, with what the customer typed, in the server's memory after its answer, and reuse it. The application puts no address in the prompt: the address of the receipt has a field of its own, which the model never gets. The text of the order is sent as the customer typed it. What the memory holds ends with the container, and nothing earlier is claimed.
+- **The earlier evaluation**: the 55 requests and their recorded tables belong to the version before the shop, in which a user typed one payment. Its prompt and its twelve rules are in ADR 0012 (Sections 9 and 10, replaced by Section 12). The last commit that held the requests (`experiments/model/requests.json`), the rules and the command that made the tables (`experiments/model/evaluate.py`) is `907c7cf3ef3a4669ea295bbb0e3918e0710243fa`. The tables stay as they were recorded, and say nothing of the shop's assistant: `experiments/model/results/qwen2.5-3b-instruct-q4_k_m-arm64-20261226T170715Z.md` and `experiments/model/results/qwen2.5-3b-instruct-q4_k_m-x86_64-20261226T174733Z.md` hold all 55, and `experiments/model/results/qwen2.5-3b-instruct-q4_k_m-arm64-20261226T124525Z.md` the first 40, with the rules as they were before ticket 5.6.
+- **The retention check**, `make llm-retention`, sends an order that holds a random marker, with the assistant's own request, and reports which of the server's routes show the marker afterwards. It is an observation: what the server keeps in its memory cannot be read this way, and is not claimed.
 
 ### Measuring the Ordering Assistant
 
@@ -136,7 +135,7 @@ The shop's assistant turns a typed order into basket lines (`src/eoa/model/order
 - **The output**: a new table for each run, `orders-`, the model, the architecture and the UTC time, in `experiments/model/results/`. The script ends with 0 when the bar is met, with 1 when it is not, and with 2 when it could not be made or a text got no reply of the model, which is no evidence. `make` itself ends with 2 for either and prints the script's status. It is no gate.
 - **The recorded result**: the bar is met at commit `99157bd` (`experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261227T152805Z.md`), in one run on one arm64 laptop: 27 of the 30 orders exact, no wrong basket, and 10 of the 10 other texts refused. The median time is 1.59 s and the longest 8.95 s, for the first text. The known weakness is that the model declined 3 clear orders: "4 mugs", "Please send me the hand grinder." and "We are out of coffee. Could you add two ground coffee and one decaf to my basket?". A customer it declines gets no basket from the assistant; the shop also lets a customer add products by hand.
 
-The maintainer runs it on a machine with Docker, `python3`, `curl` and a network, from the top of a clean checkout of the commit to measure; a detached one is enough. Port 8080 of the loopback address must be free. Paste the three blocks one after the other into one shell (zsh or bash): nothing in them is to be edited. They use the image, the container's name and the port of the maintainer's steps below, so the two are not run at the same time.
+The maintainer runs it on a machine with Docker, `python3`, `curl` and a network, from the top of a clean checkout of the commit to measure; a detached one is enough. Port 8080 of the loopback address must be free. Paste the three blocks one after the other into one shell (zsh or bash): nothing in them is to be edited. They measure as step 3 of the maintainer's steps below does, without the other checks, and use the same image, container's name and port, so the two are not run at the same time.
 
 **First, build** the model service. With the weights already in Docker's build cache nothing is downloaded.
 
@@ -200,13 +199,13 @@ docker rm -f eoa-llm-internal
 docker network rm eoa-llm-net
 ```
 
-**Step 3: run the 55 requests**, with the server published on the loopback address for the evaluation only. `curl` waits for the model at most 180 s. The summary must say 0 wrong and 25/25 refused of the unclear requests, and `docker stats` gives the memory the Compose file's limit is set from (#169).
+**Step 3: measure the ordering assistant**, with the server published on the loopback address for the evaluation only. `curl` waits for the model at most 180 s. The last line must say that the bar is met (Measuring the Ordering Assistant, above), and `docker stats` gives the memory the Compose file's limit is set from (#169).
 
 ```sh
 TAG="$(git rev-parse --short=12 HEAD)"
 docker run -d --pull never --name eoa-llm-check -p 127.0.0.1:8080:8080 --cpus 4 --read-only --tmpfs /tmp --cap-drop ALL "eoa-llm:$TAG" &&
 curl -fsS --max-time 5 --retry 60 --retry-delay 2 --retry-max-time 180 --retry-all-errors http://127.0.0.1:8080/health &&
-EOA_LLM_URL=http://127.0.0.1:8080 make llm-eval
+EOA_LLM_URL=http://127.0.0.1:8080 make llm-eval-orders
 docker stats --no-stream eoa-llm-check
 ```
 
@@ -229,11 +228,11 @@ git status --short experiments/model/results/
 tail -n +1 experiments/model/results/*.md
 ```
 
-**Recording them.** Paste the output of the five steps on the pull request, in a code fence of four backticks, since the retention report holds one of three. The two files are the evaluation's table, `qwen2.5-3b-instruct-q4_k_m-`, the architecture and the UTC time, and the retention report, the same name after `retention-`, both `.md` in `experiments/model/results/`. They are committed to the pull request's branch under those names, unchanged, one per commit: by an agent from the pasted output, or by the maintainer with `git add` of each file. A run on the other architecture adds its own two files; their names say which.
+**Recording them.** Paste the output of the five steps on the pull request, in a code fence of four backticks, since the retention report holds one of three. The two files are the evaluation's table, `orders-qwen2.5-3b-instruct-q4_k_m-`, the architecture and the UTC time, and the retention report, the same name with `retention-` in place of `orders-`, both `.md` in `experiments/model/results/`. They are committed to the pull request's branch under those names, unchanged, one per commit: by an agent from the pasted output, or by the maintainer with `git add` of each file. A run on the other architecture adds its own two files; their names say which.
 
 ## The Application
 
-The web application (ADR 0012, ticket 5.5, #169) is `eoa-app` in its role `app`, `python -m eoa.app`: the page, its API and the request path (the model proposes, the user confirms, one run starts). It runs in a stack of its own, `deploy/compose.app.yaml`, beside Postgres, the two tool services, the agent host and `eoa-llm`.
+The web application (ADR 0012, #169) is `eoa-app` in its role `app`, `python -m eoa.app`: a coffee shop and its operations page (ADR 0013), and their API. The assistant or the customer fills a basket, the server prices it, and paying the order starts one run of the agent. It runs in a stack of its own, `deploy/compose.app.yaml`, beside Postgres, the two tool services, the agent host and `eoa-llm`.
 
 - **Start it** with `make app-up`: it checks the machine, builds `eoa-app` and `eoa-llm`, starts the stack as project `eoa-app-<IT_ID>` (`eoa-app-local` by default) and waits until each service is healthy. The 900 s it gives Compose bound each wait, of one service for those it depends on and of the command for all of them, and not the whole start, which can take longer. The first start can take several minutes on a slow disk: on a busy laptop with a hard disk the model was loaded only 258 s after its container's start. `web` is healthy once the model has been warmed up, which took 20 to 34 s on a laptop at the README's minimum and has a bound of 150 s (ADR 0012, Section 11). The page is at `http://127.0.0.1:8000`, or at the port `EOA_APP_PORT` names. The port is published on the loopback address alone, and no other service publishes one.
 - **What it checks before it pulls or builds** (#189): the Compose and Buildx plugins, that `EOA_APP_PORT` is a port, that Docker answers this user, that its Engine is version 25 or later (the health checks need it), that Docker has 4 CPUs or more (the limit of `eoa-llm` is 4, and Docker refuses a limit above what the machine has), that this user has the rights to the password's directory and file, which an earlier start with `sudo` takes away (#198), and that the port is free or already this stack's. It stops at the first one that fails, with one message. Less than 8 GB of memory is one warning, and the start goes on. `docker/machine.sh` asks all but the plugins. The CPUs and the memory are those Docker reports: with Docker Desktop, those of its virtual machine.
@@ -242,30 +241,43 @@ The web application (ADR 0012, ticket 5.5, #169) is `eoa-app` in its role `app`,
 - **The password of its Postgres** is made at the first start from `/dev/urandom` and written to `.eoa-app/eoa-app-<IT_ID>.env`, which its owner alone can read. The directory holds a `.gitignore` of `*`, so git never sees it. It is never printed. A second `make app-up` keeps it.
 - **When it does not start**, `make app-up` leaves the stack for its logs and prints the command that reads them. The likely causes: too little memory, or a machine so busy, its disk above all, that a service is not healthy within its start period of 600 s and the three checks after it. Stop what keeps the machine busy, run `make app-down`, then `make app-up`.
 - **When every confirmation is answered "busy"**, 4 runs are not shown ended. A run whose agent host was stopped alone stays so for the life of the stack (ADR 0012, Section 8): `make app-down`, then `make app-up`, is the one remedy.
-- **No CI job starts this stack (ADR 0011), and no agent does on its own**: the maintainer decides who runs it. The recorded run below was made by an agent session on the maintainer's machine, with the maintainer's approval. What the tests check without the stack: `docker/tests/test_app_compose.py` reads the Compose file, `docker/tests/test_app_make.py` runs both targets against a stand-in `docker`, and `docker/tests/test_app_page_script.py` runs the page's script on a stand-in for the browser, where `node` is installed. `tests/unit/app/` tests the routes on a store in memory. `tests/integration/test_app.py` runs the application as a process beside the real services, Postgres and agent host, with a stub of the model's HTTP interface, under both launchers of the integration tier.
+- **No CI job starts this stack (ADR 0011), and no agent does on its own**: the maintainer decides who runs it. What the tests check without the stack: `docker/tests/test_app_compose.py` reads the Compose file, `docker/tests/test_app_make.py` runs both targets against a stand-in `docker`, and `docker/tests/test_app_page_script.py` runs the scripts of both pages on a stand-in for the browser, where `node` is installed. `tests/unit/app/` tests the routes on a store in memory. `tests/integration/test_app.py`, `test_app_accounts.py`, `test_app_orders.py` and `test_app_operations.py` run the application as a process beside the real services, Postgres and agent host, with a stub of the model's HTTP interface, under both launchers of the integration tier.
 - **Its memory**: the integration tier measures the process at rest and under 4 logins at once, and prints both as a warning of the test run. On the GB10 (arm64, eoa CI run 51953658582) it was 92 MiB at rest and 219 MiB at its peak. The Compose limit is 512 MiB.
 
 ### The Recorded Run
 
-[docs/app/recorded-run.md](./app/recorded-run.md) holds one end-to-end run with the real model: the same payment with the crash, once with the fix off and once with it on. It is made on the maintainer's machine, from the top of a checkout of the commit to record, once the evaluation of The Model Service has passed with the same model files. A detached checkout is enough. The two commits may differ, but not in `src/eoa/model/`, `experiments/model/requests.json` or `docker/llm/`: the two evaluations with the 55 requests ran on `6e1044a` and the recorded run on `10111e1`, where these are identical. Port 8000 of the loopback address must be free.
+[docs/app/recorded-run.md](./app/recorded-run.md) holds one order of the shop, made four times with the real model: the crash just after the payment and the lost reply, each with the fix off and with it on. It was recorded on 2026-12-28 at `44287e6` on the Mac (arm64), and the charges were the expected 2, 1, 2 and 1.
+
+`experiments/model/record_run.py` makes the recording on the maintainer's machine. It needs Docker, git and `python3`, a checkout of the commit to record (a detached one is enough) with no change to a file git follows, and port 8000 of the loopback address free.
 
 ```sh
-make app-up && python3 experiments/model/record_run.py
+make app-up && python3 experiments/model/record_run.py > /tmp/recorded-run.md
 ```
 
+The page goes to a file outside the checkout, since the script refuses a checkout with changes. What the script is doing stays on the terminal. It uses the application's HTTP API as the two pages do:
+
+1. It creates an account under a random name, with the consent the application shows.
+2. For each of the four cases it chooses the fix and the failure, has the assistant read "I'd like 3 medium roast and one travel mug", checks the basket, pays the order and waits for its end, at most 180 s.
+3. It prints the whole page: the order, the charges and receipts, the steps of each order, the commit, the two images' ids, the weights' checksum, and the machine without its host name.
+4. It deletes the account, which the application allows about a minute after the last payment. The password is never printed.
+
+It ends with 0 when the charges are 2, 1, 2 and 1, with the expected steps and one receipt each. It ends with 1 when it made the page but something is not as expected, which it names, and with 2 when it could not record, or could not delete the account: it says why.
+
+**Recording it.** After a 0, copy the file over the page, unchanged, and commit it. The test compares the page with the script's form and checks its values:
+
 ```sh
+cp /tmp/recorded-run.md docs/app/recorded-run.md
+python3 -m unittest discover -s docker/tests -p test_model_eval.py
 make app-down
 ```
 
-The script uses the application's HTTP API as the page does: it creates an account under a random name, with the consent the application shows, asks for the payment in words, confirms only a proposal that is what it asked for, and waits at most 180 s for each run's end. It then prints the whole page, filled: the commit, the two images' ids, the weights' checksum, the machine without its host name, and for each run the request, the proposal, the confirmation, the events and the ledger entries. The account's password is made for the run and never printed.
-
-It ends with 0 when the fix off charged twice and the fix on once. It ends with 1 when it printed the page but a value is not as expected, which it names, and with 2 when it could not record: it then says why and prints no page. A stack of another commit and a checkout with changes to files git follows are refused.
-
-**Recording it.** Paste what it printed on the pull request, in a code fence of four backticks, since the page holds fences of three. It replaces `docs/app/recorded-run.md`, with every value as it was printed. The page of 2026-12-26 differs from what was printed in two places, neither of them a value: the sentence that says where the run was made is the script's later one, and the closing fence of the last block, cut off in the paste, is restored. `docker/tests/test_model_eval.py` checks the values; while one of them reads `TO_BE_RECORDED`, it skips that test and names what remains.
-
 ### The First Request After a Start
 
-`experiments/model/first_request.py` times the first payment request after a start (#190; ADR 0012, Section 11). It creates an account under a random name, sends the page's example request and then a second, different one, prints for each the seconds it took and whether the proposal is what was asked, and deletes the account. It confirms nothing, so nothing is charged. `docker/tests/test_first_request.py` runs it against a stand-in for the application; with the real model it is the maintainer's to run.
+`experiments/model/first_request.py` times the first two orders the assistant reads after a start (#190, #210; ADR 0012, Section 11). It creates an account under a random name, sends "two bags of dark roast please" and then "two french presses and two hand grinders", prints for each the seconds it took and whether the basket is what was typed, and deletes the account. It makes no order, so nothing is charged. `docker/tests/test_first_request.py` runs it against a stand-in for the application; with the real model it is the maintainer's to run, right after a start:
+
+```sh
+make app-up && python3 experiments/model/first_request.py
+```
 
 **Five fresh starts on a Linux laptop.** Stop the CI runners and whatever else keeps the CPU busy. From the top of a checkout of the commit to measure, build and start once and stop again, so that no build or download is in the times:
 
@@ -294,21 +306,65 @@ done
 **Reading it.** Paste the whole output on the pull request.
 
 - `real` is the time of the start, and the line `warm-up <outcome> seconds=<time>` the part the warm-up took. `done` is the good outcome. `model_timeout` says that 150 s were not enough, and `model_error` that the model service answered with an error or broke the connection off; the application starts all the same.
-- The script's status is 0 when both requests were read rightly, 1 when one was refused or misread, which its line says, and 2 when the application did not answer, or answered in a form that is not its own.
-- In the log of the model service, the `prompt eval time` lines give the tokens each request had read: 467 for the warm-up, and few for the two after it when the shared part of the prompt was reused. The second request is a different one to show that.
+- The script's status is 0 when both orders were read rightly, 1 when one was refused or misread, which its line says, and 2 when the application did not answer, or answered in a form that is not its own.
+- In the log of the model service, the `prompt eval time` lines give the tokens the model read for each request: the whole prompt for the warm-up, and few for the two orders after it when the shared part of the prompt was reused. The second order is a different one to show that.
 - `vmstat` prints the load without a request: `id` is the idle share of the CPU. Its first line is the average since the machine started, so read the other two.
 
-**The result of 2026-12-27**, at `a02c5df` on the i5-6300U: both requests were read correctly in five starts out of five. The first took 9.1, 9.2, 11.6, 39.4 and 116.6 s, and read 21 tokens of its prompt; the second read 23. The table is in ADR 0012, Section 11.
+**The shop on a laptop**, on 2026-12-28 at `44287e6` on the i5-6300U: three runs of the script in one start of the application, which took 100.7 s with the images' layers in the build cache. All six orders were read correctly, each within the bound of 180 s.
+
+| Run | First order | Second order |
+|---|---|---|
+| 1, right after the start | 94.5 s | 73.4 s |
+| 2 | 81.3 s | 45.0 s |
+| 3, with `vmstat` beside it | 25.2 s | 8.4 s |
+
+The shared part of the prompt was reused, and the time of run 1 went into writing the answers, at 0.33 and 0.62 tokens per second. In run 3 memory was not the cause; during its slow order 7 to 9 tasks wanted the 4 hardware threads, and during the quick one 4. Likely, not proven: the model service uses all 4 threads, so another busy program slows its answers far more than its own share. Which program it was is not known, and runs 1 and 2 were not measured this way.
+
+**The two results that follow are of the version before the shop**, whose prompt was another one and whose script sent two payment requests.
+
+**Five starts**, on 2026-12-27 at `a02c5df` on the i5-6300U: both requests were read correctly in five starts out of five. The first took 9.1, 9.2, 11.6, 39.4 and 116.6 s. The table is in ADR 0012, Section 11.
 
 **A cold start from a hard disk**, the same day at `68f8fa6` on the i7-7500U, with the file cache dropped just before and both builds from their cache: `make app-up` took 209 s as a whole. The model was loaded in 51.4 s, the warm-up took 26.9 s, and the two requests took 9.4 s and 7.0 s, both read correctly on the first try. This start did not need the longer limits of #190: no start has yet taken longer than the old ones and succeeded.
 
+### Checking the Shop by Hand
+
+The README's walk (Start the Application, steps 4 to 6) makes one order without a failure and the first two orders of this check. The whole check is four orders on one new account, with the shop in one tab and the Operations page in another. Order the same product each time, so that two orders can be compared.
+
+| Order | The fix | The failure | The shop says | The step that shows why, on the Operations page |
+|---|---|---|---|---|
+| 1 | Fix off | The agent crashes just after the payment | You paid twice | "The card was charged again for the same order." |
+| 2 | Fix on | The agent crashes just after the payment | Paid | "The agent found the result of the payment in its own record and did not pay again." |
+| 3 | Fix off | The payment's reply is lost | You paid twice | "The card was charged again for the same order." |
+| 4 | Fix on | The payment's reply is lost | Paid | "The agent asked the payment service, found the earlier payment and did not pay again." |
+
+Then look at these:
+
+- **The statement in the shop** marks the second charge of orders 1 and 3 as "charged again for the same order".
+- **The counts on the Operations page** say 4 orders and 6 charges.
+- **The comparison** of orders 1 and 2 has its first difference at step 5, and that of orders 3 and 4 at step 4.
+- **The time that names an order** is the same on both pages.
+- **After an order with a failure**, the choice is back on No failure, and the fix stays as it was.
+- **Delete my account** works from about a minute after the last payment.
+
 ### Where the Application Has Run
 
-The runs of the whole application that the README rests on; none is in CI. Both laptops have 2 cores with 4 threads and run Ubuntu 26.04.1. The records of the runs, the times and the sizes are in the comments of #190 and of the pull requests #195, #196, #197 and #199.
+The runs of the whole application that the README rests on; none is in CI. Both laptops have 2 cores with 4 threads and run Ubuntu 26.04.1. The records of the runs, the times and the sizes are in the comments of #190 and of the pull requests #195, #196, #197, #199, #225, #234 and #235.
+
+**The shop** has taken payments on the Mac only. On x86_64 it has started and its assistant has read orders:
 
 | Machine | Commit | What happened |
 |---|---|---|
-| Mac, arm64, Docker Desktop | `10111e1` | The recorded run (above): two charges with the fix off, one with it on |
+| Mac, arm64, Docker Desktop | `fb560e1` | A typed order was read in 4.4 s. Three payments took 1.8, 2.5 and 2.4 s: one without a failure, one with the crash and the fix off, charged twice, and one with the crash and the fix on, charged once |
+| Mac, arm64, Docker Desktop | `f863fa8` | The four orders of the check above: 2, 1, 2 and 1 charges. The orders cost $77.00, and $130.00 was charged |
+| Mac, arm64, Docker Desktop | `44287e6` | The recorded run: 2, 1, 2 and 1 charges |
+| Mac, arm64, Docker Desktop | `44287e6` | The README's steps 4 to 6, as written: 3 orders and 4 charges. The orders cost $65.00, and $77.00 was charged. The typed order was read in 4.4 s, and the two payments with the crash took 1.8 s (fix off) and 1.7 s (fix on) |
+| i5-6300U, x86_64, 7.1 GiB | `44287e6` | The application started, and six orders of six were read correctly, in 8.4 to 94.5 s (The First Request After a Start, above). No payment was made there |
+
+**The version before the shop**, in which a user typed one payment:
+
+| Machine | Commit | What happened |
+|---|---|---|
+| Mac, arm64, Docker Desktop | `10111e1` | The recorded run of that version, which the shop's has replaced: two charges with the fix off, one with it on |
 | i5-6300U, x86_64, 7.1 GiB | `5669c1c` | The first request after the start timed out at 60 s, the limit then. Sent again, it was read correctly and charged once. The crash demonstration charged as expected. In an earlier start, with CI jobs seen running, 6 tries of 6 timed out |
 | i7-7500U, x86_64, 7.2 GiB, a hard disk | `5669c1c` | The first request timed out at 60 s. Sent again, it was read correctly and charged once. The crash demonstration charged as expected |
 | i5-6300U | `a02c5df` | Five starts, 44 to 57 s each with the images built; the first request was read correctly on the first try in all five, in 9.1 to 116.6 s |

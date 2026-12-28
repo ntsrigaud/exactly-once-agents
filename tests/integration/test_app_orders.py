@@ -112,13 +112,14 @@ def read(app: App, user: User, order_id: str) -> Any:
     return app.request("GET", f"/api/orders/{order_id}", user=user)
 
 
-def confirm(app: App, user: User, order_id: str, **chosen: str) -> Any:
-    return app.request("POST", f"/api/orders/{order_id}/confirm", chosen, user)
+def confirm(app: App, user: User, order_id: str, **sent: str) -> Any:
+    """Confirm the order; what is `sent` is not read (#207)."""
+    return app.request("POST", f"/api/orders/{order_id}/confirm", sent, user)
 
 
-def paid(app: App, user: User, order_id: str, **chosen: str) -> str:
+def paid(app: App, user: User, order_id: str) -> str:
     """Confirm the order and wait for its run's end: the run's id."""
-    reply = confirm(app, user, order_id, **chosen)
+    reply = confirm(app, user, order_id)
     assert reply.status_code == 202, reply.text
     run_id: str = reply.json()["run_id"]
     assert app.run(user, run_id)["status"] == "run_complete"
@@ -138,6 +139,12 @@ def expire(dsn: str, order_id: str) -> None:
         "UPDATE app_proposals SET expires_at = clock_timestamp() WHERE proposal_id = %s",
         (order_id,),
     )
+
+
+def without_lines(dsn: str, order_id: str) -> str:
+    """Make the order the proposal of a typed payment, as a start before the shop left it."""
+    query(dsn, "DELETE FROM app_order_lines WHERE proposal_id = %s", (order_id,))
+    return order_id
 
 
 # --- AC1 and AC2: the assistant, and an order with its lines ----------------------------------
@@ -233,8 +240,7 @@ def test_ac3_of_8_confirmations_of_one_order_at_once_one_starts_a_run_of_its_tot
 def test_ac3_an_expired_order_is_refused_and_a_payment_s_proposal_is_no_order(app: App) -> None:
     user = app.user()
     order_id = order(app, user)["order_id"]
-    proposal_id = app.propose(user)["proposal_id"]
-    assert answer(app.confirm(user, order_id)) == NOT_FOUND
+    proposal_id = without_lines(app.dsn, order(app, user)["order_id"])
     assert answer(confirm(app, user, proposal_id)) == NOT_FOUND
     assert answer(read(app, user, proposal_id)) == NOT_FOUND
     listed = app.request("GET", "/api/orders", user=user).json()["orders"]
@@ -264,7 +270,7 @@ def test_ac4_another_user_s_order_is_unknown_on_every_route_that_names_one(app: 
     store, bob_id = PostgresStore(app.dsn), user_id_of(app.dsn, bob)
     assert store.order(bob_id, first["order_id"]) is None
     with pytest.raises(ConfirmRefusedError, match="not_found"):
-        store.confirm(bob_id, first["order_id"], "app-never", "both", "none", order=True)
+        store.confirm(bob_id, first["order_id"], "app-never")
 
 
 # --- AC5: the statement -----------------------------------------------------------------------
@@ -274,14 +280,16 @@ def test_ac5_an_order_charged_twice_has_two_lines_and_one_with_the_fix_has_one(a
     alice, bob = app.user(), app.user()
     assert statement(app, alice) == {"lines": [], "total_cents": 0}
     twice = order(app, alice)["order_id"]
-    run_id = paid(app, alice, twice, fix="none", fault="T4")
+    app.choose(alice, fix="none", next_fault="T4")
+    run_id = paid(app, alice, twice)
     assert rows(app.dsn, run_id) == {"payments": 2, "email": 1}
     once = order(app, alice, ("grinder", 1))["order_id"]
-    paid(app, alice, once, fix="both", fault="T4")
+    app.choose(alice, fix="both", next_fault="T4")
+    paid(app, alice, once)
     order(app, alice)  # not confirmed
-    # A payment typed to the old request is no order, and Bob's charge is Bob's.
-    old = app.confirm(alice, app.propose(alice)["proposal_id"]).json()["run_id"]
-    assert app.run(alice, old)["status"] == "run_complete"
+    # A typed payment of an earlier start is no order, and Bob's charge is Bob's.
+    paid(app, alice, typed := order(app, alice)["order_id"])
+    without_lines(app.dsn, typed)
     paid(app, bob, theirs := order(app, bob, ("press", 1))["order_id"])
 
     shown = statement(app, alice)
@@ -430,6 +438,10 @@ def test_ac7_a_database_of_the_version_before_starts_and_keeps_its_accounts(
         assert app.request("GET", "/api/orders", user=alice).json() == {"orders": []}
         # No tool service has started on this database: there is no ledger to read.
         assert statement(app, alice) == {"lines": [], "total_cents": 0}
+        # Its payment is no order, and the routes that made it are gone (#211).
+        assert answer(confirm(app, alice, UNKNOWN)) == NOT_FOUND
+        for path in ("/api/proposals", f"/api/proposals/{UNKNOWN}/confirm"):
+            assert app.request("POST", path, {"text": "Charge 5 dollars"}, alice).status_code == 404
         asked = app.request("POST", "/api/assistant", {"text": "2 dark"}, alice)
         assert asked.json()["lines"][0]["product_id"] == "dark"
 
@@ -459,10 +471,10 @@ FORMS = (
     r"serving on 127\.0\.0\.1:\d+",
     r"register: an account was created",
     r"login: user \d+",
-    r"(?:order [a-z_]+|proposal) seconds=\d+\.\d{3}",
+    r"order [a-z_]+ seconds=\d+\.\d{3}",
     r"assistant: user \d+ (?:has a basket|was refused, [a-z_]+)",
     r"order: user \d+ has an order",
-    r"propose: user \d+ has a proposal",
+    r"settings: user \d+ changed them",
     rf"confirm: user \d+ started run {RUN}",
     rf"run {RUN}: run_complete \(answered 200\)",
     rf"lookup: run {RUN} (?:ended, run_complete|is not shown ended \(\w+\))",

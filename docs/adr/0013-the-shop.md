@@ -2,6 +2,7 @@
 
 **Date**: 2026-12-27
 **Status**: Accepted
+**Amended**: 2026-12-28 (ticket 5d.4, #210): the sentence of `started` (Table 9); two more cases of `events_incomplete` (Table 10); what the `product` mark covers (Table 2); the final sentences of the five notes and of the three marks (Tables 14 and 15); which time names an order on both pages, and the words of the operations page (Section 12)
 
 ## Context
 
@@ -23,7 +24,7 @@ We build an online coffee shop around the payment agent. The shop is part of the
 
 ### 1. What the shop is, and what it is not
 
-A customer fills a basket from a small catalogue, by typing to an assistant or with Add buttons, checks it, and pays. They then see their orders and a card statement. A second page, `/operations`, shows the same orders from the side of who runs the shop.
+A customer fills a basket from a small catalogue, by typing to an assistant or with Add buttons, checks it, and pays. They then see their orders and a card statement. A second page, `/operations`, shows the same orders as the shop's operator sees them (reworded 2026-12-28).
 
 **Not part of it**: stock, delivery, a real payment provider, a new service, an administrator role. No goods, no card and no email are real.
 
@@ -46,7 +47,7 @@ The comparison was made from public descriptions of such systems: the checkout s
 |---|---|---|
 | Which products, and how many | The customer | They type to the assistant, or use the Add buttons. They can change every quantity and remove every line before the order |
 | What a typed text means | The assistant | It proposes basket lines or refuses. It creates no order, and it names no price, no total and no address |
-| Whether a proposed line is sure | Code | It compares the lines with the text and marks what the customer should check: a product the text does not name, a quantity that may not be the text's, and a product the text names that has no line. The rules are those of `eoa.model.order` |
+| Whether a proposed line is sure | Code | It compares the lines with the text and marks what the customer should check: a product the text does not name, or names only to refuse it (amended 2026-12-28, Section 12), a quantity that may not be the text's, and a product the text names that has no line. The rules are those of `eoa.model.order` |
 | Every price and total | Code | From the catalogue, in whole cents. A price or a total in a request is not read |
 | Where the receipt goes | The customer | A field of the checkout. It is never taken from the assistant |
 | Whether to pay | The customer | The page shows the order as the server stored it. Nothing is charged before that order is confirmed |
@@ -129,7 +130,7 @@ The rules of ADR 0012, Section 3, hold for every new route: the `Host` allowlist
 | `ledger` entry | `service`, `effect_id`, `tool`, `committed_at`, as `GET /api/runs/{run_id}` gives it today |
 | statement line | `effect_id`, `order_id`, `amount_cents`, `charged_at` |
 
-- **The marks** are the codes of `eoa.model.order`, which holds one fixed sentence for each. `product` and `quantity` are about their own line. `missing` is about the whole basket: the text may name another product that has no line. It belongs to no single line, so every line of the reply carries it, and the reply has no other field for it. The page says it once. The reply carries the codes and no sentence: the page owns the sentence it shows for each code, which is the reason in words of #206.
+- **The marks** are the codes of `eoa.model.order`, which holds one fixed sentence for each. `product` and `quantity` are about their own line. `missing` is about the whole basket: the text may name another product that has no line. It belongs to no single line, so every line of the reply carries it, and the reply has no other field for it. The page says it once. The reply carries the codes and no sentence: the page owns the sentence it shows for each code, which is the reason in words of #206 (amended 2026-12-28, Section 12: it is a copy of the sentence of `eoa.model.order`, word for word).
 - **`ledger`** is a list of `ledger` entries, and is empty for an order without a run.
 - **`state`** is `proposed`, `expired` (not confirmed in time) or `confirmed`. How the payment went is `run.status`: `started`, `interrupted`, `run_complete` or `run_failed`.
 - **An order names no fix and no failure**, since the customer's side knows none. The operations routes give them.
@@ -206,7 +207,7 @@ This application stores information about you on this computer only. It stores y
 
 | Step | Source | Shown when | `at` | Sentence |
 |---|---|---|---|---|
-| `started` | `run`: the row of `app_runs` | The order has a run | `started_at` | The order was confirmed and the agent started. |
+| `started` | `run`: the row of `app_runs` | The order has a run | `started_at` | The order was confirmed and its run was recorded. |
 | `charged` | `ledger`: `payments_ledger` | The run has a first row there | `committed_at` | The card was charged. |
 | `reply_lost` | `choice`: `app_runs.fault` | The run has ended, its `fault` is `T3` and it has a charge; with `fix` `none`, two charges | `null` | The payment service's answer was lost, as chosen for this order, so the agent did not know that it had paid. |
 | `crashed` | `events`: `crash` | Each such event | `ts` | With `point` `T4`: The agent crashed just after the payment. Otherwise: The agent stopped unexpectedly. |
@@ -220,19 +221,19 @@ This application stores information about you on this computer only. It stores y
 
 - **The reply** is `{"order_id", "status", "fix", "fault", "restarts", "steps", "notes"}`. A step is `{"step", "source", "at", "text"}` and a note is `{"code", "text"}`. For an order without a run, `status`, `fix`, `fault` and `restarts` are `null` and `steps` is empty.
 - **The order of the steps** is that of their times, which come from one machine's clock. Steps with one time keep the order of the table. A step without a time stands right after the step it follows: `reply_lost` after `charged`, `payment_found` after `reply_lost`, `result_known` after the first `restarted` that follows its crash.
-- **Three steps are concluded, not read**: `reply_lost`, `result_known` and `payment_found`. No record says that a reply was lost, that a stored result was used, or that a charge was read back. They are therefore shown only once the run has ended (`run_complete` or `run_failed`), and their `at` is `null`.
+- **Three steps are concluded, not read**: `reply_lost`, `result_known` and `payment_found`. No record says that a reply was lost, that a stored result was used, or that a charge was read back. They are therefore shown only once the run has ended (`run_complete` or `run_failed`), and their `at` is `null`. In the place of a time, the page says that the step is worked out from the other steps (amended 2026-12-28, Section 12).
   - **`reply_lost`** rests on the choice of `T3`. With the fix off the second charge supports it. With the fix on, one charge and a committed intent look the same whether or not the reply was really lost.
   - **`payment_found`** rests on the same choice. The decorator commits the intent in the same way after a first reply and after a charge it read back, and no column of `effect_intents` tells the two apart. So a committed intent shows that the agent has the result, not how it got it, and its `committed_at` is not given as the time of this step.
   - **`result_known`** rests on the order of the records: the intent was committed before the crash, the agent was started again, and the receipt was sent with no second charge. Without a receipt the restarted agent may have failed before it looked, so the step is left out.
 - **The timeline shows no** key, hash, process id, run id or address.
 
-**Table 10, what is shown when a source is missing.** No step is invented: a step whose source is missing is left out, and a note says so.
+**Table 10, what is shown when a source is missing.** No step is invented: a step whose source is missing is left out, and a note says so, with the sentence of Table 14.
 
 | Note | When | What is shown |
 |---|---|---|
 | `run_not_ended` | The run is `started` or `interrupted` | The steps so far, without the three that are concluded: `reply_lost`, `result_known` and `payment_found` |
 | `events_unavailable` | The agent host does not answer 200 within 5 s, as after it stopped alone | The charges and receipts of the ledgers. `completed` or `failed` comes from `app_runs` (`source` `run`, `at` its `ended_at`, the time the application learned it). No crash and no restart, but `restarts` when the row has it. `reply_lost` as in Table 9, since it needs no event; not `result_known` and not `payment_found`, whose conditions name a crash |
-| `events_incomplete` | A line is cut short, is no JSON or has an event that `contract.EVENTS` does not name | The steps of the lines that can be read. Not `payment_found`: a line that cannot be read may be a crash. When the run has ended but its `run_complete` or `run_failed` is not among the lines that can be read, `completed` or `failed` comes from `app_runs`, as for `events_unavailable` |
+| `events_incomplete` | A line is cut short, is no JSON or has an event that `contract.EVENTS` does not name. Or the run has ended and the lines that can be read show no end, or another end than its row (amended 2026-12-28, Section 12) | The steps of the lines that can be read. Not `payment_found`: a line that cannot be read may be a crash. When the run has ended but its `run_complete` or `run_failed` is not among the lines that can be read, `completed` or `failed` comes from `app_runs`, as for `events_unavailable` |
 | `intent_unavailable` | The run has ended, the fix is on and there is a charge, but its intent is not there or is still `intended`, so no record says that the agent had the result | The other steps, and not why there was no second charge: neither `result_known` nor `payment_found` |
 | `failure_not_seen` | The run has ended, its events can be read, and the chosen failure left no trace: `T4` without its `crash`, or `T3` with the fix off and one charge. For `T4` it is not given beside `events_incomplete`: the line that cannot be read may be the crash | The steps that did happen |
 
@@ -298,6 +299,38 @@ ADR 0012 is not edited by this record: tests compare its tables and text blocks 
 | 6 | What is never written to a log | Section 10: the products and quantities too | #205 |
 | 9 and 10 | What the model is asked, the twelve rules and the fourteen codes | The assistant of `eoa.model.order` (#203). The recorded evaluations stay as records of the earlier application | #211 |
 | 11, The warm-up | It sends the payment request's fixed part | It sends the assistant's, under the same bounds | #205 |
+
+### 12. What was built and tried since
+
+Amended 2026-12-28 (ticket 5d.4, #210). Accepting this section, with the places above that name it, is the maintainer's step on the ticket's pull request. It states what #203, #205, #207 and #208 built where the sections above said less or said it otherwise, and what the maintainer's trial of the operations page changed (#234). No table of the database, no route and no field of a reply changes.
+
+- **`started`** (Table 9) said "The order was confirmed and the agent started." The run is recorded before it is sent, and the agent host may never receive it: such a run is `interrupted` (ADR 0012, Section 2). The sentence now says only what the row of `app_runs` proves.
+- **`events_incomplete`** (Table 10) is also given for an ended run when every line can be read but none is its end, or when the end they show is not the one of its row. The agent host always writes the end, so such a file is not whole. `completed` or `failed` then comes from `app_runs`.
+- **The notes** have the sentences of Table 14. Each is true in every state that gives the note: a run that is not ended may be dead or may never have started, and the row may count a restart that the steps do not show.
+
+**Table 14, the sentence of each note.** They are `NOTES` of `eoa.app.timeline`, and a test compares the two.
+
+| Note | Sentence |
+|---|---|
+| `run_not_ended` | The end of this order is not known yet. These are the steps known so far, without those that can only be concluded after the end. |
+| `events_unavailable` | The agent's own record of its work could not be read. The charges and receipts are those of the services. If the agent stopped or was started again, the steps do not show it. |
+| `events_incomplete` | A part of the agent's own record of its work is missing, could not be read or does not fit how the order ended. If that part tells of a crash or a restart, the steps do not show it. |
+| `intent_unavailable` | No record says that the agent had the result of the payment, so why it did or did not pay again is not known. |
+| `failure_not_seen` | No record shows that the failure chosen for this order happened, so it may not have happened. |
+
+**Table 15, the sentence of each mark.** They are `MARKS` of `eoa.model.order`. The shop's page holds a copy, since the reply carries the codes alone, and a test compares the three.
+
+| Mark | Sentence |
+|---|---|
+| `product` | Your text does not clearly name this product. Please check it. |
+| `quantity` | This quantity may not be the one in your text. Please check it. |
+| `missing` | Your text may name another product that is not in the basket. Please check it. |
+
+- **`product`** is also given to a product that the text names only to refuse it, as the filters in "a mug, no filters". Its sentence fits both cases.
+- **One time names an order on both pages**: `created_at`, when it was made. The operations page named it by `started_at`, when it was confirmed some seconds later, so two orders of the same products could not be matched between the pages. It reads `created_at` from `GET /api/orders`. When the card was charged, or the order confirmed, is still said beside it, by that name.
+- **A step without a time** says "worked out from the other steps", and below the steps the page says why it has no time. It said "concluded", which a reader could take for a doubt.
+- **The page says in one sentence how the fix works**, in its two halves (ADR 0007): the agent's own record of each payment, which it looks up before it tries again, and the payment service, which charges for the same payment only once.
+- **The part on two orders** advises to order the same products, so that only the fix makes the amounts differ.
 
 ## Alternatives Considered
 

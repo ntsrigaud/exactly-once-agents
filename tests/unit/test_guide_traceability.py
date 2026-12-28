@@ -23,7 +23,7 @@ TABLE = ROOT / "docs" / "guide-traceability.md"
 GUIDE = ROOT / "docs" / "testing.md"
 README = ROOT / "README.md"
 ROW = re.compile(r"^\| ([RS]\d) \| (.*) \|$", re.M)
-M04 = ("#18", "#19", "#20", "#21", "#22", "#23")
+M04 = ("#19", "#20", "#21", "#22", "#23")
 TOP = ("src/", "tests/", "docker/", "deploy/", "docs/", "experiments/", ".github/")
 AT_THE_ROOT = ("Makefile", "README.md", "pyproject.toml", "uv.lock")
 # The guide itself is the maintainer's and is not in the repository.
@@ -105,14 +105,47 @@ class TheTable(unittest.TestCase):
                 met, _, later = self.rows[number][-1].partition("**Not yet**")
                 self.assertTrue(named(met) or later, f"{number} names nothing")
                 if later:
-                    self.assertTrue(any(ticket in later for ticket in M04), later)
+                    waits_for = re.findall(r"#\d+", later)
+                    self.assertTrue(waits_for, later)
+                    self.assertEqual([each for each in waits_for if each not in M04], [])
+
+    def test_the_use_of_ai_is_the_shop_s_assistant_with_its_measurement(self) -> None:
+        # #210, AC4: R2 is met by the assistant, and the figures are those of its table.
+        met = self.rows["R2"][-1]
+        self.assertIn("`src/eoa/model/order.py`", met)
+        (table,) = re.findall(r"`(experiments/model/results/orders-[^`]+\.md)`", met)
+        measured = (ROOT / table).read_text(encoding="utf-8")
+        (exact,) = re.findall(r"(\d+) of the 30 orders", met)
+        self.assertRegex(measured, rf"\b{exact}(?:/| of (?:the )?)30\b")
+
+    def test_the_recorded_run_is_named_by_the_commit_of_its_page(self) -> None:
+        # #210: each document that says which run is recorded says the one the page holds.
+        page = (ROOT / "docs/app/recorded-run.md").read_text(encoding="utf-8")
+        (commit,) = re.findall(r"^\| Commit \| ([0-9a-f]{40}) \|$", page, re.M)
+        guide = GUIDE.read_text(encoding="utf-8")
+        for name, text in (
+            ("S4", self.rows["S4"][-1]),
+            ("What Is Still Missing", self.section("What Is Still Missing")),
+            (
+                "The Recorded Run",
+                guide.partition("\n### The Recorded Run\n")[2].partition("\n### ")[0],
+            ),
+            (
+                "Where It Has Run",
+                README.read_text(encoding="utf-8")
+                .partition("\n### Where It Has Run\n")[2]
+                .partition("\n## ")[0],
+            ),
+        ):
+            with self.subTest(name):
+                self.assertIn(f"`{commit[:7]}`", text)
 
     def test_every_place_personal_information_is_stored_is_named(self) -> None:
         # AC2: the tables the application creates, and the eight a run writes to.
         stored = self.section("Where Personal Information Is Stored")
         made = (ROOT / "src/eoa/app/postgres.py").read_text(encoding="utf-8")
         own = re.findall(r"CREATE TABLE IF NOT EXISTS (app_\w+)", made)
-        self.assertEqual(len(own), 5)
+        self.assertEqual(len(own), 6)
         # #205, AC9: each has a row of its own, with what it holds and a test of its deletion.
         for table in own:
             with self.subTest(table):
@@ -159,7 +192,7 @@ class TheReadme(unittest.TestCase):
         """The texts the messages come from, with the values of a start without arguments."""
         pull = (ROOT / "docker/pull.sh").read_text(encoding="utf-8")
         fetch = (ROOT / "docker/llm/fetch.py").read_text(encoding="utf-8")
-        page = (ROOT / "src/eoa/model/validate.py").read_text(encoding="utf-8")
+        page = (ROOT / "src/eoa/model/order.py").read_text(encoding="utf-8")
         port = self.value(r"^EOA_APP_PORT \?= (\d+)$", self.make)
         return "\n".join(
             (
@@ -185,6 +218,28 @@ class TheReadme(unittest.TestCase):
             for part in message.split("..."):
                 with self.subTest(message):
                     self.assertTrue(part.strip() in sources, f"no source holds {part!r}")
+
+    def test_every_label_the_walk_names_is_on_the_pages(self) -> None:
+        # #210, AC3: from the first order to the stop, what is bold is a label or a title of one
+        # of the two pages, and what is quoted is a text they show.
+        walk = self.start.partition("\n### 4. ")[2].partition("\n### 7. Stop It\n")[0]
+        static = ROOT / "src/eoa/app/static"
+        names = ("index.html", "operations.html", "shop.js", "operations.js", "app.js")
+        shown = "\n".join(
+            path.read_text(encoding="utf-8")
+            for path in (
+                *(static / name for name in names),
+                ROOT / "src/eoa/app/timeline.py",
+                ROOT / "src/eoa/shop/catalogue.py",
+            )
+        ).replace("${often(charges)}", "twice")
+        labels = re.findall(r"\*\*(.+?)\*\*", walk)
+        for label in ("Add it to my basket", "Fix off", "Fix on", "Your card statement"):
+            self.assertIn(label, labels)
+        for each in (*labels, *re.findall(r'"([^"\n]+)"', walk)):
+            with self.subTest(each):
+                # The button to pay has the order's total after its word.
+                self.assertIn(re.sub(r"^Pay \$[\d.]+$", "Pay", each), shown)
 
     def test_the_oldest_engine_it_names_is_the_one_the_start_asks_for(self) -> None:
         needs = self.value(r"^NEEDS_ENGINE=(\d+)$", self.machine)

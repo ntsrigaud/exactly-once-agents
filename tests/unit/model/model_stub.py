@@ -35,11 +35,6 @@ def body(*calls: dict[str, Any]) -> dict[str, Any]:
     return {"choices": [{"index": 0, "finish_reason": "tool_calls", "message": message}]}
 
 
-def proposing(amount: Any, unit: Any, recipient: Any) -> dict[str, Any]:
-    """The reply of a model that calls `propose_payment` with these arguments."""
-    return body(call("propose_payment", {"amount": amount, "unit": unit, "recipient": recipient}))
-
-
 def declining(reason: str = "the model's own words") -> dict[str, Any]:
     return body(call("decline", {"reason": reason}))
 

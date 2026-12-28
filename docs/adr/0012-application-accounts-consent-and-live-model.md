@@ -4,6 +4,7 @@
 **Status**: Accepted
 **Amended**: 2026-12-26 (ticket 5.6, #170): rule 7 takes an address only when it stands alone, rule 9 takes an amount only when it is written plainly, and rules 10 and 11 follow it; the pins, the sizes, the licences and the tables as read by ticket 5.4; the tables of the 55 requests on arm64 and x86_64; which services name the database's password; the four combinations of fix and fault; who made the recorded run (Section 10)
 **Amended**: 2026-12-27 (ticket 5b.1, #190): the model is warmed up at the start, and `GET /health` answers 503 until that has ended; the adapter's bound for one call is 180 s, not 60 s; a health check of the application's stack runs often only while its service starts; each service has a start period of 600 s, and `make app-up` gives each wait of Compose 900 s (Section 11)
+**Amended**: 2026-12-28 (ticket 5d.5, #211): the typed payment request is removed; which parts of this record ADR 0013 replaced, and the last commit that held them (Section 12)
 
 ## Context
 
@@ -52,6 +53,8 @@ Rejected: publishing the model service or Postgres for debugging (nothing but th
 
 ### 2. The request path
 
+Step 1, and the choice of the fix and the fault, are replaced (amended 2026-12-28, Section 12).
+
 Maintainer: the model proposes before the run; code validates; the user confirms; the confirmed amount and recipient are the run's input, and the worker replays them with the scripted model. No model is called inside a run. The application's runs use `sync` durability.
 
 1. **Propose.** A logged-in user sends a request in their own words, at most 500 characters. The web application calls the model's adapter once (Section 9), outside any graph. The adapter returns either a proposal, one amount in cents and one recipient, or a refusal with its reason. A refusal stores nothing and starts nothing. A proposal is stored as a row of `app_proposals` (Section 3) in state `proposed`, with an expiry 10 minutes later, and is shown to the user: the amount in dollars and cents (`$12.50`) and the recipient in full (Section 9, What the confirmation still protects against). The web application does not store the request's text; what the model service keeps of it in memory is not yet known (Section 5).
@@ -80,6 +83,8 @@ Maintainer: the model proposes before the run; code validates; the user confirms
 Rejected: a live model as W1's `plan` model (above; it is also the design the spike measured as proposing wrong amounts, Section 9); a form with an amount field and an address field and no model (it meets no requirement for AI, and the typed request is the application's point); starting the run at the proposal and asking for confirmation inside the graph with an interrupt (an interrupt is a third kind of resume that ADR 0002 did not observe and the matrix did not measure).
 
 ### 3. Accounts, sessions and forgery
+
+The number of the tables and the two routes of a proposal are replaced (amended 2026-12-28, Section 12).
 
 The web application is a JSON API with one static page and no template dependency (maintainer). It is a FastAPI app served by uvicorn, as the tool services are, so no dependency is added and `uv.lock` does not change.
 
@@ -143,6 +148,8 @@ Rejected: Argon2id (the stronger choice by current guidance as recalled, but it 
 
 ### 4. Consent
 
+The version and its text are replaced (amended 2026-12-28, Section 12).
+
 - **Nothing personal is stored before consent.** Registration is the first request that carries personal information. It is refused with 422 `{"error": "consent_required"}` unless its `consent_version` equals the current version, and that check comes first: before the username is looked up, and before any row is written or any line is logged. The page shows the text, from `GET /api/consent`, before the registration form can be sent.
 - **What is recorded**: the version of the text the user agreed to and the time, as `app_users.consent_version` and `app_users.consented_at`. Both columns are `NOT NULL`, so no account can exist without its consent, and the record is deleted with the account's row.
 - **The version** is `1`. A change of the text is a new version and an amendment of this ADR, which then decides how the accounts that agreed to an older version are asked again.
@@ -153,6 +160,8 @@ Rejected: Argon2id (the stronger choice by current guidance as recalled, but it 
 Rejected: a consent table with one row per version agreed to (one version exists; the two columns are the record); consent asked at the first payment instead of at registration (the username and the password's hash are personal information already); consent implied by registering (the guide asks for consent before collection, and a record needs an act).
 
 ### 5. Where personal information is stored, and how it is deleted
+
+The table has two rows more in ADR 0013 (amended 2026-12-28, Section 12).
 
 Personal information here is: the username, the password's hash, the session, and the recipient's address a user types, which may be another person's. The amount of a payment is personal once it is tied to a user.
 
@@ -190,6 +199,8 @@ Personal information here is: the username, the password's hash, the session, an
 Rejected: keeping the ledger rows of a deleted account "for the audit" (the hash can be confirmed by a guess, and the guide asks for protection, not retention); encrypting the recipient in the checkpoints (the checkpointer's serialiser is LangGraph's, and a key kept on the same host protects against little); deleting through each service's API (the services have no delete route, and adding one would change ADR 0005's frozen API for every stack).
 
 ### 6. What is kept out of logs
+
+The list of what is never written is longer in ADR 0013 (amended 2026-12-28, Section 12).
 
 A container's standard output and error are kept by Docker on the host until the container is removed, so a log line is a stored copy.
 
@@ -236,6 +247,8 @@ Rejected: trust authentication kept, on the argument that the network is interna
 - **The model's output is not trusted and not protected against a hostile request.** A request can make the model say anything; Section 9's rules are what stand between its reply and a proposal, and the user's confirmation between a proposal and a run.
 
 ### 9. The model
+
+What the model is asked, the twelve rules and the fourteen codes are replaced, and their code is removed; the pins, the licences and the way the weights reach the image stand (amended 2026-12-28, Section 12).
 
 Maintainer: Qwen2.5-3B-Instruct, Q4_K_M, on llama.cpp's server, as its own image with the weights put in at build time; the fallback, if the licence or the size turns out not to fit, is Qwen2.5-1.5B-Instruct.
 
@@ -313,6 +326,8 @@ The list is complete: a reply that passes the twelve rules is a proposal, and an
 Rejected: design 1, the model filling W1's tools (wrong proposals, above); a hosted model API (the request's text, with a recipient's address, would leave the host, and the stack would need a key and a network); vLLM on the GB10's GPU (ADR 0006's stretch S6: the application must start on a Linux machine with no GPU); Ollama (another server to pin, where llama.cpp's is one image and one file); Qwen2.5-1.5B-Instruct first (3 fewer exact answers of 30 in design 2; it stays the fallback for its licence); weights downloaded at the first start (the internal network forbids it, and a start would depend on a third party being reachable); weights in a volume filled by a separate command (a second step to start the application, and a file the stack does not verify).
 
 ### 10. The amounts written plainly, and what was read since
+
+The amended rules are replaced, and their code is removed; what was read of the pins, the licences and the server stands (amended 2026-12-28, Section 12).
 
 Amended 2026-12-26 (ticket 5.6, #170). The maintainer accepted this ADR, and the amendments of ADRs 0001, 0005, 0006, 0007 and 0009 that came with it, by their approving review of PR #179 on 2026-12-26. This section is the amendment of ticket 5.6: it asks of rule 7 that the address stands alone, replaces what rule 9 finds in the text, makes rules 10 and 11 follow it, and corrects what tickets 5.4 (#168) and 5.5 (#169) read or built otherwise than Sections 1 to 9 say. The decision, the other eight rules, their order and the fourteen codes stand.
 
@@ -414,6 +429,8 @@ This takes `<a@x.test>`, `(a@x.test)`, `"a@x.test"`, `to:a@x.test`, `a@x.test.` 
 
 ### 11. The first request after a start
 
+The prompt that the warm-up sends is replaced, and the times are of the earlier one (amended 2026-12-28, Section 12).
+
 Amended 2026-12-27 (ticket 5b.1, #190). Accepting this section is the maintainer's step on the ticket's pull request. It changes when the application is called healthy, how long the adapter waits, and when the health checks run. The model, its request, the twelve rules, the codes and their sentences stand, so the recorded evaluations stand too.
 
 **What was measured before the change** (#190, the two comments of 2026-12-27; the whole application at commit `5669c1c`, on two x86_64 laptops of 2 cores with 4 threads, idle, with no CI job found running). The page's example request was sent first after a start, and then once more:
@@ -455,6 +472,31 @@ What was decided from both:
 - **What is not measured.** A start that needs the longer limits: none has yet taken longer than the old ones and succeeded. And how much the health checks alone slow the model: the warm-up and the checks' timing changed together. In the quietest readings of 10 s the CPU of the i5-6300U was 95% to 99% idle with the change, against 66% and 68% before it; other readings range from 44% to 87%.
 
 Rejected: a warm-up in the image's build or in the model service's own start (`docker/llm/` would change, and with it what the evaluations ran on); a warm-up from `make app-up` (it would need a published port or a second copy of the request); holding back every route until the warm-up ends (a slow model would keep the login and the list of payments from a user for no reason); sending a request again after a timeout (the server would do the work twice); the raised bound alone (the first request would then succeed after a minute, which is what a grader sees first); fewer server threads (`-t`), which would need the evaluations again on both architectures, and which the five starts above do not call for.
+
+### 12. What the shop replaced
+
+Amended 2026-12-28 (ticket 5d.5, #211). Accepting this section, with the lines above that name it, is the maintainer's step on the ticket's pull request. The shop of ADR 0013 took the place of the typed payment request, and this ticket removed what was left of it: its two routes, its prompt, its twelve rules and the command that evaluated them. The last commit that held them is `907c7cf3ef3a4669ea295bbb0e3918e0710243fa`. The replaced parts stay above as they were written, because the recorded evaluations in `experiments/model/results/` rest on them.
+
+**The parts that no longer hold**, as Table 13 of ADR 0013 lists them:
+
+| Section | What it says | What holds now | Changed by |
+|---|---|---|---|
+| 2, step 1 | A typed request becomes a proposal of one amount and one address | ADR 0013, Sections 2 and 5: the lines of a basket become an order | #205, and #211 removed the old way |
+| 2, The fix and the fault | Both are chosen at the confirmation, and `fault` is `none` or `T4` | ADR 0013, Section 8: they are settings, and `T3` is a third value | #207 |
+| 3, The tables | There are four tables | ADR 0013, Section 4: there are six | #205 and #207 |
+| 3, The routes | `POST /api/proposals` and `POST /api/proposals/{proposal_id}/confirm` | ADR 0013, Section 5: the order's routes. Both old ones answer 404 | #205, and #211 removed them |
+| 4 | The version of the consent is `1`, with its text | ADR 0013, Section 7 | #205 |
+| 5, the table | What is stored, and where | ADR 0013, Section 4: also `app_order_lines` and `app_shop_settings` | #205 and #207 |
+| 6 | What is never written to a log | ADR 0013, Section 10: also the products and the quantities | #205 |
+| 9 and 10 | What the model is asked, the twelve rules and the fourteen codes | The assistant of `eoa.model.order` | #203, and #211 removed them |
+| 11, The warm-up | It sends the fixed part of the payment request | It sends the assistant's, under the same bounds | #205 |
+
+- **What stands.** An order is stored as a proposal, so the confirmation, the run lock, the count of 4 runs, the states and the deletion hold for it as written. So do the pins, the licences, the weights, the server's flags, and the bounds of 2 s, 180 s and 150 s. No table and no column is dropped: a typed payment that an earlier start left keeps its rows, its run is still listed and counted, and both go with the account, but it is no order and can no longer be confirmed.
+- **What rested on the rules.** Where Section 8 and the Consequences name the rules, an amount that code reads wrongly or a clear request that is refused, their examples and figures are of the typed payment. The limits behind them stand for an order: the model's output is not trusted, and a text can be misread or declined. One consequence does not hold for the shop, that the model can propose only what code itself found in the text: the assistant can propose a product or a quantity that the text does not hold, and the marks do not find every such line. It can put no price, no total and no address into an order. The customer checks the lines before the order is made, and nothing is charged before they confirm it (ADR 0013, Section 2).
+- **What the model service keeps** (Section 8) stands. The application adds no address to the prompt, and the receipt's address has a field of its own, which is never sent to the model. The text of the order is sent as the customer typed it, with any address in it. So that text is still to be taken as readable in the `llm` container's memory until the container stops, and the account's deletion does not reach it.
+- **The adapter** (Sections 1 and 9). `LiveChatModel` keeps its name and its HTTP client, and is no LangChain model any more: it had been one for the typed payment alone. The rule that no service sets a tracing variable stands, since the agent runs on LangChain.
+- **The times of Section 11** are of the earlier prompt: the warm-up and the first request, in both tables and in the text under them. The shop's are in `docs/testing.md`, The First Request After a Start.
+- **The recorded run** (Section 10). `docs/app/recorded-run.md` held the run at `10111e1` when that section was written. It now holds a later one, the shop's four orders at `44287e6`.
 
 ## Alternatives Considered
 

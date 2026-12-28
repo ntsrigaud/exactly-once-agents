@@ -1,17 +1,17 @@
 # exactly-once-agents
 Measuring and fixing duplicate tool effects after crashes in LLM agent runtimes
 
-An agent that crashes just after it charged a card, and is started again, can charge the card a second time. This project measures how often that happens in an agent built on LangGraph, and fixes it with a key for each step, a log of what the agent meant to do, and services that recognise a repeated request. An experiment measures it over many runs, and a web application shows it on one payment.
+An AI agent that crashes just after it charged a card, and is started again, can charge the card a second time. This project measures how often that happens in an agent built on LangGraph, and fixes it: the agent keeps its own record of each payment, and the payment service recognises a payment it has already made. In our experiment every run with this crash paid twice without the fix, and none did with it; an online coffee shop shows the same on a single order.
 
 ## The Application
 
-You type a payment in plain words, such as "Charge 12.50 dollars and send the receipt to customer@example.org". A small language model reads it, code checks the model's answer against your words, and the page shows the amount and the address. Nothing is charged until you confirm. You can then have the agent crash on purpose just after the charge, and count the charges with the fix off (two) and with the fix on (one).
+You buy coffee in a small shop on your own machine. You type what you would like, and a language model fills your basket; or you add the products by hand. Code sets every price, and nothing is charged until you have checked the order and paid. An agent then charges the card and sends the receipt.
 
-It runs in six containers on one machine: the web application, the model service, the agent host, a payment service, an email service and Postgres. No real card is charged and no real email is sent: the two services only record them.
+A second page, **Operations**, is for the person who runs the shop. There you make the agent crash just after a payment, or lose the payment's reply, with the fix off or on. Then you see step by step what the agent did, and what the customer paid.
 
-Each user has an account with a password, and is asked for consent before anything is stored. Your request goes to no other machine, since the model runs in the stack. You can delete your account with everything recorded for it. What is stored, what protects it and what does not is in [docs/guide-traceability.md](docs/guide-traceability.md).
+It runs in six containers on one machine: the web application, the model service, the agent host, a payment service, an email service and Postgres. No real card is charged, no real email is sent and nothing is delivered: the two services only record what they are asked to do.
 
-An amount must be written once, in digits, in dollars or cents: `$12.50`, `1,250.00 USD`, `15 bucks`, `250 cents`. Anything else, such as `-$5`, `5 euros`, `12,50` or `five dollars`, is refused with a sentence that says what to write.
+Each user has an account with a password, and is asked for consent before anything is stored. What you type goes to no other machine, since the model runs in the stack. What is stored, what protects it and what does not is in [docs/guide-traceability.md](docs/guide-traceability.md).
 
 ## Start the Application
 
@@ -49,7 +49,7 @@ The first command must show a part called `Server`, whose Engine has version 25 
 
 ### 3. Start It
 
-Close other programs first, also what runs in the background: **a build or a CI job can make every request time out.** Then run:
+Close other programs first, also what runs in the background: **a build or a CI job can keep the assistant from answering in time.** Then run:
 
 ```sh
 make app-up
@@ -63,28 +63,54 @@ app: open http://127.0.0.1:8000 in a browser
 app: stop and remove it with: make app-down IT_ID=local
 ```
 
-How long it takes:
+How long it takes, as measured on the machines named at the end:
 
-- **The first start**: 65 min 42 s on the i7-7500U laptop, which was busy with CI jobs. The longest part is the download of the model. It shows no progress, so a step that seems to stand still is most likely this one.
-- **A start once everything is built**: 44 to 57 seconds on the i5-6300U laptop, and 209 seconds on the i7-7500U laptop, from a hard disk. Between 20 and 34 seconds of it go to one short request that each start sends to the model, so that your own first request is answered sooner.
+- **The first start**: 65 min 42 s on the i7-7500U laptop, which was busy with CI jobs, with the version before the shop. The longest part is the download of the model. It shows no progress, so a step that seems to stand still is most likely this one.
+- **A start once everything is built**: 100.7 seconds on the i5-6300U laptop and 46.8 seconds on the Mac. The version before the shop took 44 to 57 seconds on the i5-6300U laptop, and 209 seconds on the i7-7500U laptop, from a hard disk. A part of it goes to one short request that each start sends to the model, so that your own first request is answered sooner.
 
-### 4. Make a Payment
+### 4. Order With the Assistant
+
+Three orders show the whole project. The first one goes well.
 
 1. Open `http://127.0.0.1:8000` in a browser on the same machine.
-2. Under **Create an account**, make up a username in lower-case letters and a password of at least 12 characters. Read what is stored, tick the box and press **Create the account**.
-3. Press **Use an example**, then **Read my request**. On the two laptops the first answer took between 9 and 117 seconds. The application waits at most 180 seconds for it, which was not enough while one of them was busy.
-4. The page shows the amount and the address. Press the button that starts with **Confirm**.
-5. The result says **Charged once**. No real card is charged.
+2. Under **Create an account**, make up a username in lower-case letters and a password of at least 12 characters. Read what is stored, tick **I have read this and I agree** and press **Create the account**.
+3. Under **Tell the assistant what you would like**, press **Use the example**, then **Add it to my basket**. The assistant reads "Two bags of dark roast and a mug, please". This took 4.4 seconds on an Apple laptop. A slower machine needs longer: 8 to 95 seconds for each order read on the i5-6300U laptop named at the end. The application waits at most 180 seconds.
+4. **Your basket** now holds two bags of **Lantern Dark Roast** and one **Hearth Stoneware Mug**, for $41.00. Under **Email address for the receipt**, type a made-up address such as `customer@example.org`, and press **Review my order**.
+5. **Check your order** shows what you are about to pay. Press **Pay $41.00**. A payment took about 2 seconds on the same laptop.
 
-To see what the project is about, ask for the payment again, and choose **Fix off** and **Crash the agent** before you confirm: the result is **Charged twice**. Then ask for it once more. The page keeps your last choices, so only choose **Fix on** and leave the crash as it is: the result is **Charged once**.
+The shop says **Paid**, and **Your card statement** has one line.
 
-### 5. Stop It
+### 5. The Agent Crashes, With the Fix Off
+
+1. Press **Operations** at the top of the shop. The page opens in another tab.
+2. Under **1. Choose what happens to the next order**, choose **Fix off** and **The agent crashes just after the payment**.
+3. Go back to the tab of the shop. This time fill the basket by hand: under **Our products**, press **Add** beside **Hearth Stoneware Mug**. The address is still there. Press **Review my order**, then **Pay $12.00**.
+
+The shop says **You paid twice**: $24.00 instead of $12.00. **Your card statement** has two lines for this order, the second one with the words "charged again for the same order".
+
+The Operations tab says why, under **3. One order, step by step**. The card was charged and the agent crashed before it had saved that. It was started again, did not know of the payment, and paid again.
+
+### 6. The Same Crash, With the Fix On
+
+1. On the Operations page, choose **Fix on**, and again **The agent crashes just after the payment**, since a failure is for one order only.
+2. In the shop, buy the same mug again: **Add**, **Review my order**, **Pay $12.00**. Until you pay, the red **You paid twice** of the order before is still shown below, with the words "This is an earlier order, not your latest one."
+
+The shop says **Paid**: the card was charged once. The agent crashed all the same. On the Operations page, **4. The same failure with the fix off and on** shows the two orders side by side, with a mark at the **first difference**, step 5:
+
+- With the fix off: "The card was charged again for the same order."
+- With the fix on: "The agent found the result of the payment in its own record and did not pay again."
+
+**2. What the orders cost, and what was charged** counts it all: 3 orders and 4 charges. The orders cost $65.00, and the customer paid $77.00.
+
+If you like, do the same two orders with the other failure, **The payment's reply is lost**. The agent does not crash then; it only never hears that it has paid.
+
+### 7. Stop It
 
 ```sh
 make app-down
 ```
 
-This does the same as the `make app-down IT_ID=local` that the start printed. It removes the containers with every account and payment. The two images stay, so the next start is quicker.
+This does the same as the `make app-down IT_ID=local` that the start printed. It removes the containers with every account, order and payment. The two images stay, so the next start is quicker. To remove your account alone, use **Delete my account** at the end of the shop's page, from about a minute after your last payment.
 
 ### If the Application Runs on Another Machine
 
@@ -107,24 +133,24 @@ Running `make app-up` again is safe. It keeps the steps that were finished; only
 | `pull: ... was not pulled in 5 tries, and nothing is built.` or `fetch: ... was not downloaded in 10 tries`, or another download that fails | Check the network, then run the command again |
 | `app-up: port 8000 of 127.0.0.1 is in use by another program.` | Run the command that the message gives, with `sudo` before it if you use `sudo`. The page is then at the new port |
 | `app-up: ... did not become healthy, and is left as it is.` | Run `make app-down`, close other programs and start again. More causes are in [docs/testing.md](docs/testing.md), The Application |
-| `The assistant took too long to answer. Please try again.` | Nothing was charged. Wait a few minutes before you press **Read my request** again, since the model may still be busy with the request that was given up. If it fails again, close what else is running, run `make app-down`, then `make app-up`, and create an account again |
+| `The assistant took too long to answer. Please try again.` | Add the products by hand: that needs no model. Before you ask the assistant again, wait a few minutes, since the model may still be busy with the text that was given up, and close what else is running |
+| The assistant finds no order in your text | It is a small model and sometimes declines a clear order. Write it in other words, or add the products by hand |
 
 ### Where It Has Run
 
-The whole application ran on arm64 (a Mac with Docker Desktop, commit `10111e1`) and on x86_64 (two laptops with Ubuntu 26.04.1, an Intel Core i5-6300U with 7.1 GiB of memory and an i7-7500U with 7.2 GiB). On all three, the crash demonstration charged twice with the fix off and once with it on.
-
-On the laptops, the first request after a start did not always succeed:
-
-- At commit `5669c1c` it timed out on both, at 60 seconds, the limit then.
-- With the longer wait and the request at the start, it was read correctly on the first try in 7 starts (commits `a02c5df`, `68f8fa6` and `71e766b`). In one more, at `5eab2da`, the i7-7500U laptop was busy with CI jobs, and the first three requests timed out. With those jobs paused, the next three were read in 57.7, 6.0 and 6.2 seconds.
-- One start, at `a02c5df`, failed on a busy hard disk; the application waits longer for the disk since.
+- **The shop on arm64**, a Mac with Docker Desktop, at commit `44287e6`: steps 4 to 6 above, with the charges they name, and the [recorded run](docs/app/recorded-run.md) of four orders, each of the two failures with the fix off and on. Each failure charged twice with the fix off and once with it on.
+- **The shop on x86_64**, the i5-6300U laptop below, at the same commit: the application started, and the assistant read six orders of six correctly. No payment of the shop was made there.
+- **The version before the shop**, in which a user typed one payment, ran on a Mac too, and on x86_64: two laptops with Ubuntu 26.04.1, an Intel Core i5-6300U with 7.1 GiB of memory and an i7-7500U with 7.2 GiB. On all three, the crash charged twice with the fix off and once with it on. While the i7-7500U was busy with CI jobs, its first three requests to the model were not answered in time; with those jobs paused, the next three were.
 
 The details are in [docs/testing.md](docs/testing.md), Where the Application Has Run.
 
 ## Where to Read More
 
+- [RESULTS.md](RESULTS.md): the experiment's results, 4,320 runs on two architectures, and what was not measured.
+- [docs/integrating-the-fix.md](docs/integrating-the-fix.md): how to add the fix to your own agent.
+- [docs/REPRODUCE.md](docs/REPRODUCE.md): one script that runs the experiment again and checks the published numbers.
+- [docs/app/recorded-run.md](docs/app/recorded-run.md): a recorded run of the whole application with the real model.
 - [docs/guide-traceability.md](docs/guide-traceability.md): each requirement of the course's guide, with the files and tests that meet it.
-- [docs/app/recorded-run.md](docs/app/recorded-run.md): one recorded run of the application with the real model.
+- [docs/adr/README.md](docs/adr/README.md): the decisions, each with its reasons. [ADR 0007](docs/adr/0007-fix-protocol-intent-log-and-server-dedup.md) is the fix, [ADR 0012](docs/adr/0012-application-accounts-consent-and-live-model.md) the application and [ADR 0013](docs/adr/0013-the-shop.md) the shop.
 - [docs/testing.md](docs/testing.md): the tests, and the commands of the experiment.
-- [docs/adr/README.md](docs/adr/README.md): the decisions, each with its reasons. [ADR 0012](docs/adr/0012-application-accounts-consent-and-live-model.md) is the application's.
 - [docs/CONTEXT.md](docs/CONTEXT.md): the words this project uses.

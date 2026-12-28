@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from model_stub import body, call
 
-from eoa.model import order, validate
+from eoa.model import order
 from eoa.model.order import Basket, Refusal, decide
 from eoa.shop import catalogue
 from eoa.shop.catalogue import CATALOGUE, Line
@@ -54,7 +54,7 @@ def test_the_request_holds_the_catalogue_and_exactly_two_tools_at_temperature_0(
     assert [tool["function"]["name"] for tool in sent["tools"]] == ["fill_basket", "decline"]
     assert sent["tool_choice"] == "required"
     assert sent["temperature"] == 0
-    assert sent["model"] == validate.request_body(TEXT)["model"]
+    assert sent["model"] == "eoa-llm"
 
 
 def test_no_price_is_given_to_the_model_or_asked_of_it() -> None:
@@ -249,8 +249,11 @@ def test_each_code_has_one_sentence_and_no_other_code_exists() -> None:
         "argument_types",
         *catalogue.REASONS,
     }
-    for code in ("model_unavailable", "model_timeout", "model_error"):
-        assert order.REASONS[code] == validate.REASONS[code]
+    assert [order.REASONS[f"model_{each}"] for each in ("unavailable", "timeout", "error")] == [
+        "The assistant is not available right now. Please try again later.",
+        "The assistant took too long to answer. Please try again.",
+        "The assistant could not answer. Please try again.",
+    ]
     with pytest.raises(ValueError, match="no refusal code 'other'"):
         Refusal("other")
 

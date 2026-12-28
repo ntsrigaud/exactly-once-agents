@@ -67,21 +67,24 @@ def scenario(api: Api, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     ]
     assert statuses == [200, 200, 200, 404, 404, 200, 401, 409, 403, 400]
 
-    # A request, its proposal, its confirmation and the refusals (#169).
-    proposed = api.propose(alice, f"Charge 87.65 dollars, receipt to {ADDRESS}")
-    proposal_id = proposed.json()["proposal_id"]
+    # A typed text, an order, its confirmation and the refusals (#169, #205).
+    made = api.order(alice, recipient=ADDRESS)
+    order_id = made.json()["order_id"]
+    typed = [f"2 dark for {ADDRESS}", f"Refund the harpsichord to {ADDRESS}", f"{ADDRESS} \ud83d"]
     statuses = [
-        proposed.status_code,
-        api.propose(alice, f"Refund 87.65 and 3 dollars to {ADDRESS}").status_code,
-        api.propose(alice, f"{ADDRESS} \ud83d").status_code,
-        api.confirm(bob, proposal_id).status_code,
-        api.confirm(alice, ADDRESS).status_code,
-        api.confirm(alice, proposal_id, {"fix": ADDRESS}).status_code,
-        api.confirm(alice, proposal_id).status_code,
-        api.confirm(alice, proposal_id).status_code,
+        *(
+            api.request("POST", "/api/assistant", user=alice, body={"text": text}).status_code
+            for text in typed
+        ),
+        made.status_code,
+        api.confirm_order(bob, order_id).status_code,
+        api.confirm_order(alice, ADDRESS).status_code,
+        api.choose(alice, fix=ADDRESS).status_code,
+        api.confirm_order(alice, order_id, {"fix": ADDRESS}).status_code,
+        api.confirm_order(alice, order_id).status_code,
     ]
-    assert statuses == [200, 200, 422, 404, 404, 422, 202, 409]
-    secrets += ["87.65", "8765", "Refund"]
+    assert statuses == [200, 200, 422, 201, 404, 404, 422, 202, 409]
+    secrets += ["harpsichord", "Refund", "Lantern"]
 
     api.events.ended("app-logged-1")
     api.events.ended("app-logged-2", "run_failed")
@@ -157,8 +160,8 @@ def test_no_log_line_of_the_shop_holds_a_product_a_quantity_a_total_or_a_text(
             api.order(alice, recipient=f"{ADDRESS} {USERNAME}").status_code,
             api.confirm_order(bob, order_id).status_code,
             api.confirm_order(alice, ADDRESS).status_code,
+            api.choose(alice, next_fault=ADDRESS).status_code,
             api.confirm_order(alice, order_id, {"fix": ADDRESS}).status_code,
-            api.confirm_order(alice, order_id).status_code,
             api.confirm_order(alice, order_id).status_code,
             api.request("GET", f"/api/orders/{order_id}", user=alice).status_code,
             api.request("GET", "/api/orders", user=alice).status_code,
@@ -178,6 +181,56 @@ def test_no_log_line_of_the_shop_holds_a_product_a_quantity_a_total_or_a_text(
     output = caplog.text + captured.out + captured.err
     values = [USERNAME, OTHER, ADDRESS, text, "harpsichord", "latte", "dark", "mug", order_id]
     values += ["Lantern", "Hearth", "1450", "2900", "1200", "4100"]
+    assert [value for value in values if re.search(rf"\b{re.escape(value)}\b", output)] == []
+
+
+OPERATIONS_LINES = (
+    *SHOP_LINES,
+    r"settings: user \d+ changed them",
+    r"events: run app-[0-9a-f]{32} has none to read \(\w+\)",
+)
+
+
+def test_no_log_line_of_the_operations_routes_holds_anything_of_an_order(
+    api: Api, caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#207, AC8: the settings, the timeline and the comparison, with their refusals."""
+    with caplog.at_level(logging.WARNING, logger="httpx2"), caplog.at_level(logging.DEBUG):
+        alice, bob = api.user(USERNAME), api.user(OTHER)
+        order_id = api.order(alice, recipient=ADDRESS).json()["order_id"]
+        statuses = [
+            api.choose(alice, fix="none", next_fault="T4").status_code,
+            api.choose(alice, fix=ADDRESS).status_code,
+            api.choose(alice, next_fault=USERNAME).status_code,
+            api.request("GET", "/api/operations/settings", user=alice).status_code,
+            api.confirm_order(bob, order_id).status_code,
+            api.confirm_order(alice, order_id).status_code,
+        ]
+        assert statuses == [200, 422, 422, 200, 404, 202]
+        (run,) = api.store.runs(api.user_id(alice))
+        api.store.add_entry("payments", run.run_id)
+        timeline = f"/api/operations/orders/{order_id}/timeline"
+        # The agent host's own words, a line that is no event, and then the run's end.
+        junk = f"{ADDRESS} {USERNAME}\n"
+        for reply in (httpx.ConnectError(f"no route for {ADDRESS}"), junk):
+            api.events.replies[run.run_id] = reply
+            assert api.request("GET", timeline, user=alice).status_code == 200
+        api.store.end_run(run.run_id, "run_complete", 1)
+        for user, path, status in (
+            (alice, timeline, 200),
+            (bob, timeline, 404),
+            (alice, f"/api/operations/orders/{ADDRESS}/timeline", 404),
+            (alice, "/api/operations/comparison", 200),
+        ):
+            assert api.request("GET", path, user=user).status_code == status
+    ours = [each.getMessage() for each in caplog.records if each.name.startswith("eoa")]
+    assert any(each.startswith("settings: user") for each in ours)
+    assert any(each.startswith("events: run") for each in ours)
+    form = re.compile("|".join(OPERATIONS_LINES))
+    assert [each for each in ours if not form.fullmatch(each)] == []
+    captured = capsys.readouterr()
+    output = caplog.text + captured.out + captured.err
+    values = [USERNAME, OTHER, ADDRESS, order_id, "T4", "dark", "mug", "4100"]
     assert [value for value in values if re.search(rf"\b{re.escape(value)}\b", output)] == []
 
 

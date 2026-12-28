@@ -13,7 +13,8 @@
     <div class="top-inner">
       <h1>Exactly-Once Coffee</h1>
       <div class="top-user" id="who" hidden>
-        <a class="top-basket" id="basket-link" href="#basket">Basket: empty</a>
+        <a class="top-link" id="basket-link" href="#basket">Basket: empty</a>
+        <a class="top-link" href="/operations#top" target="eoa-operations">Operations<span class="unseen"> page, opens in another tab</span></a>
         <span class="top-name"><span class="unseen">Signed in as</span> <strong id="who-name"></strong></span>
         <button type="button" class="plain small" id="logout">Log out</button>
       </div>
@@ -23,6 +24,10 @@
 
   <main>
     <p class="intro">Beans, brewers and mugs, with an assistant that fills your basket. This shop is a demonstration: no real card is charged, nothing is delivered and no real email is sent.</p>
+
+    <div id="deleted-region" role="status">
+      <p class="notice notice-good" id="deleted" hidden>Your account was deleted, with your orders and everything recorded for them.</p>
+    </div>
 
     <div id="signed-out" hidden>
       <div class="columns">
@@ -131,28 +136,15 @@
             <button type="submit" id="confirm-button">Pay</button>
             <button type="button" class="plain" id="cancel">Back to my basket</button>
           </div>
-          <details class="aside" id="demonstration">
-            <summary>For the demonstration: make this payment go wrong</summary>
-            <fieldset>
-              <legend>What a repeated payment does</legend>
-              <p class="check">
-                <input id="fix-both" name="fix" type="radio" value="both" checked>
-                <label for="fix-both"><strong>Fix on</strong>: a payment that is tried again is charged once</label>
-              </p>
-              <p class="check">
-                <input id="fix-none" name="fix" type="radio" value="none">
-                <label for="fix-none"><strong>Fix off</strong>: a payment that is tried again is charged again</label>
-              </p>
-            </fieldset>
-            <p class="check">
-              <input id="fault-crash" name="fault" type="checkbox">
-              <label for="fault-crash"><strong>Crash the agent</strong> just after the card is charged, before it has noted that. This is for this order only.</label>
-            </p>
-          </details>
         </form>
       </section>
 
       <p class="notice notice-wait" id="result-unread" role="status" hidden>The shop cannot be reached just now, so what became of your payment cannot be read. This page keeps trying. Do not pay again until the result is shown.</p>
+
+      <div class="notice notice-wait" id="reading-ended" hidden>
+        <p role="status">It is not known yet how your payment ended, and this page has stopped reading. Do not pay again until the result is shown.</p>
+        <button type="button" class="plain small" id="read-again">Read again</button>
+      </div>
 
       <section class="card" id="result" aria-labelledby="result-title" hidden>
         <h2 id="result-title" tabindex="-1">Your payment</h2>
@@ -162,11 +154,12 @@
           <p id="outcome-text"></p>
         </div>
         <p class="hint" id="result-details"></p>
+        <p class="hint"><a href="/operations#top" target="eoa-operations">See what the shop did for your orders, step by step</a> (opens in another tab)</p>
       </section>
 
       <div class="columns">
         <section class="card" aria-labelledby="orders-title">
-          <h2 id="orders-title">Your orders</h2>
+          <h2 id="orders-title" tabindex="-1">Your orders</h2>
           <p class="hint" id="orders-none">None yet.</p>
           <ul class="lines" id="orders"></ul>
           <p class="hint" id="orders-hint">If this page was closed or loaded again just after you paid, look here before you pay again: the payment may have started, and can take a few seconds to show.</p>
@@ -190,6 +183,7 @@
         <details>
           <summary><h2 id="delete-title">Delete my account</h2></summary>
           <p>This removes your account, your sessions, your orders and everything recorded for them. It cannot be undone.</p>
+          <p>An account can be deleted from about a minute after its last payment has ended.</p>
           <form id="delete-form">
             <label for="delete-password">Your password, again</label>
             <input id="delete-password" name="password" type="password" autocomplete="current-password" required>

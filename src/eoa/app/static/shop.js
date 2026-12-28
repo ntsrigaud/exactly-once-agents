@@ -1,16 +1,19 @@
 "use strict";
 
-// The shop (ADR 0013): the products, the assistant, the basket, the order and its payment, and
-// the user's orders and card statement. It uses what `app.js`, loaded before it, declares.
+// The shop (ADR 0013): the products, the assistant, the basket, the order and its payment, the
+// user's orders and card statement, and the account: its creation with the consent, and its
+// deletion. It uses what `app.js`, loaded before it, declares.
 //
 // The page decides nothing about money. The basket and its total are the page's own, for the
 // customer to look at; an order is made by the server, which prices it, and what is shown to be
 // paid is that stored order. That an order starts at most one payment is the server's rule; the
 // button that is switched off at the first click only spares a refusal.
 
-const POLL_MS = 700;
-const POLL_SLOW_MS = 2000;
+// The operations page's link back finds this tab by its name, with the basket still in it.
+window.name = "eoa-shop";
+
 const LOOKS = 15; // how often the list is read for a payment whose confirmation was not answered
+const LONGEST_MS = 180000; // how long the page waits, in all, for a payment that does not end
 const EXAMPLE = "Two bags of dark roast and a mug, please";
 const READING = "The assistant is reading your text. This takes a few seconds, and up to three minutes on a slow machine. You can go on adding products by hand.";
 const BY_HAND = "You can still add products by hand, with their Add buttons.";
@@ -49,38 +52,25 @@ const shop = {
   ordered: false, // whether an order was asked for on this page
   latest: "", // the id of the order asked for last, once the server has made it
   viewed: "", // the id of the order whose result is on the screen
+  known: false, // whether that result says how its payment ended
+  watching: false, // whether the page is reading that result
   shown: 0, // counts the results put on the screen: an older one's answer is dropped
   listed: 0, // counts the reads of the list: an older read's answer is dropped
   list: "", // the ids of the orders the list was last made from
   items: new Map(), // the elements of each order of the list, by its id
   going: false, // whether a payment on the list has not ended
   follower: null, // the one loop that reads the list again while that is so
+  waited: 0, // how long that loop has waited, in all, since the user last asked for something
   charges: new Map(), // how often the statement shows each order, by its id
   bought: new Set(), // the ids of the orders whose products were taken out of the basket
   unanswered: [], // the confirmations without an answer: each may have started a payment
+  consentVersion: "", // of the text that is shown beside the registration
 };
 
 // How far the page is with a confirmation that has no answer.
 const SENT = "sent"; // its answer may still come: the notice says nothing of it
 const SEARCHED = "searched"; // the answer was lost, and the page looks for the payment
 const LEFT = "left"; // the page does not look for it any more, but knows it from any list it reads
-
-function some({ name, quantity }) {
-  return `${quantity}\u00a0×\u00a0${name}`; // the number is not left alone at the end of a line
-}
-
-function someOf(lines) {
-  return lines.map(some).join(", ");
-}
-
-function often(count) {
-  return count === 2 ? "twice" : `${count} times`;
-}
-
-// What only a screen reader needs, after a text that everybody sees: the space is its own.
-function unseen(text) {
-  return make("span", "unseen", ` ${text}`);
-}
 
 function row(name, ...cells) {
   return make("tr", name, ...cells.map((cell) => make("td", "", cell)));
@@ -334,7 +324,6 @@ function showOrder(order) {
   $("order-recipient").textContent = order.recipient;
   $("order-expiry").textContent = clock(order.expires_at);
   $("confirm-button").textContent = `Pay ${money(order.total_cents)}`;
-  $("fault-crash").checked = false; // a failure that was chosen is for one order only
   warn();
   compareWithOrder();
   $("order").hidden = false;
@@ -390,11 +379,6 @@ async function confirmOrder() {
   if (!order) {
     return;
   }
-  // The demonstration's choices, until the operations page has them (ADR 0013, Section 8).
-  const chosen = {
-    fix: $("fix-none").checked ? "none" : "both",
-    fault: $("fault-crash").checked ? "T4" : "none",
-  };
   // An order that is confirmed again after a lost answer keeps its place: a refusal of the
   // second confirmation says nothing of the first.
   const before = shop.unanswered.find((each) => each.order === order);
@@ -404,7 +388,7 @@ async function confirmOrder() {
     warn(); // from here on the payment may have started
   }
   try {
-    await api("POST", `/api/orders/${order.order_id}/confirm`, chosen);
+    await api("POST", `/api/orders/${order.order_id}/confirm`);
   } catch (error) {
     if (passes(error) && error.code !== "busy") {
       await lookFor(mine); // the answer was lost, not the payment: it may have started
@@ -469,9 +453,7 @@ function sentenceOf({ order, stage, read, found }) {
 function warn() {
   const told = shop.unanswered.filter((each) => each.stage !== SENT);
   const text = told.map(sentenceOf).join(" ");
-  if ($("unanswered-text").textContent !== text) { // it is read out each time it is written
-    $("unanswered-text").textContent = text;
-  }
+  write("unanswered-text", text);
   $("unanswered").hidden = !text;
   // The order says that nothing was charged only while no confirmation of it was sent, or once
   // the answer said that nothing was started, which takes the confirmation out of the list.
@@ -536,33 +518,29 @@ function statusOf(order) {
 }
 
 function ended(order) {
-  return statusOf(order) === "run_complete" || statusOf(order) === "run_failed";
-}
-
-function paidMore(order, charges) {
-  return `${money(order.total_cents * charges)} instead of ${money(order.total_cents)}`;
+  return isOver(statusOf(order));
 }
 
 function outcomeOf(order) {
   const count = (service) => order.ledger.filter((entry) => entry.service === service).length;
   const [charges, receipts] = [count("payments"), count("email")];
-  const total = money(order.total_cents);
+  const [title, total] = [titleOf(statusOf(order), charges), money(order.total_cents)];
   if (charges > 1) {
-    return ["bad", `You paid ${often(charges)}`, `Your card was charged ${often(charges)} for this one order: you paid ${paidMore(order, charges)}.`];
+    return ["bad", title, `Your card was charged ${often(charges)} for this one order: you paid ${paidMore(order.total_cents, charges)}.`];
   }
   if (statusOf(order) === "interrupted") {
-    return ["", "Not known yet", "The shop has lost sight of this payment and is waiting for the record of its end. Do not pay again until it has ended."];
+    return ["", title, "The shop has lost sight of this payment and is waiting for the record of its end. Do not pay again until it has ended."];
   }
   if (!ended(order)) {
-    return ["", "Paying", `Your card is being charged ${total}, and your receipt is being sent.`];
+    return ["", title, `Your card is being charged ${total}, and your receipt is being sent.`];
   }
   const sent = receipts
     ? `${receipts === 1 ? "The receipt was" : `${receipts} receipts were`} sent to ${order.recipient}.`
     : "No receipt was sent.";
   if (charges === 1 && statusOf(order) === "run_complete") {
-    return ["good", "Paid", `Thank you. Your card was charged once, ${total}. ${sent}`];
+    return ["good", title, `Thank you. Your card was charged once, ${total}. ${sent}`];
   }
-  return ["bad", "The payment failed", `Your card ${charges ? `was charged once, ${total}` : "was not charged"}. ${sent}`];
+  return ["bad", title, `Your card ${charges ? `was charged once, ${total}` : "was not charged"}. ${sent}`];
 }
 
 function showResult(order) {
@@ -579,7 +557,7 @@ function showResult(order) {
 }
 
 // Show what became of the order and read it again until its payment has ended, or until another
-// order is shown.
+// order is shown. A payment that does not end is read for LONGEST_MS; then the user is asked.
 async function watch(orderId, focus) {
   shop.shown += 1;
   const mine = shop.shown;
@@ -588,6 +566,10 @@ async function watch(orderId, focus) {
     shop.viewed = orderId;
     $("result").hidden = true;
   }
+  shop.known = false;
+  shop.watching = true;
+  shop.waited = 0;
+  $("reading-ended").hidden = true;
   labelResult();
   for (const each of shop.unanswered.filter(({ order, stage }) => stage !== SENT && order.order_id === orderId)) {
     settle(each); // the user is shown what became of it
@@ -595,7 +577,13 @@ async function watch(orderId, focus) {
   $("result-unread").hidden = true;
   let unread = true;
   let wait = POLL_MS;
-  while (mine === shop.shown) {
+  for (let waited = 0; waited < LONGEST_MS; waited += wait) {
+    if (waited) {
+      await pause(wait);
+      if (mine !== shop.shown) {
+        return;
+      }
+    }
     let known = false; // whether this try read how the payment ended
     try {
       const order = await api("GET", `/api/orders/${orderId}`);
@@ -604,6 +592,7 @@ async function watch(orderId, focus) {
       }
       showResult(order);
       known = ended(order);
+      shop.known = known;
       $("result-unread").hidden = true;
       if (unread && focus) {
         unread = false; // once: a later try does not take the focus back from the user
@@ -615,6 +604,9 @@ async function watch(orderId, focus) {
       }
       if (known) {
         await readOrders();
+        if (mine === shop.shown) {
+          shop.watching = false;
+        }
         return;
       }
       wait = statusOf(order) === "started" ? POLL_MS : POLL_SLOW_MS;
@@ -624,13 +616,32 @@ async function watch(orderId, focus) {
       }
       if (!passes(error)) {
         $("result-unread").hidden = true;
+        shop.watching = false; // `readOrders` takes it up again when the list says it has ended
         await explain(error);
         return;
       }
       $("result-unread").hidden = known;
       wait = POLL_SLOW_MS;
     }
-    await pause(wait);
+  }
+  shop.watching = false;
+  $("result-unread").hidden = true;
+  $("reading-ended").hidden = shop.known;
+}
+
+// The user asks for what the page has stopped reading. The button goes, so the focus moves on.
+async function readAgain() {
+  $("reading-ended").hidden = true;
+  shop.waited = 0;
+  goTo($($("result").hidden ? "orders-title" : "result-title"));
+  if (shop.viewed && !shop.known && !shop.watching) {
+    watch(shop.viewed, false);
+  }
+  try {
+    await readOrders();
+  } catch (error) {
+    $("reading-ended").hidden = shop.watching || shop.follower !== null;
+    throw error;
   }
 }
 
@@ -691,11 +702,14 @@ function showOrders(orders) {
 }
 
 // Read the list again until every payment on it has ended, also one that no result on the screen
-// is read for: after the page was loaded again, or while another order is shown.
+// is read for: after the page was loaded again, or while another order is shown. It ends as
+// `watch` does when a payment does not end.
 async function follow() {
   const mine = {};
   shop.follower = mine;
-  while (shop.follower === mine && shop.going) {
+  shop.waited = 0;
+  while (shop.follower === mine && shop.going && shop.waited < LONGEST_MS) {
+    shop.waited += POLL_SLOW_MS;
     await pause(POLL_SLOW_MS);
     if (shop.follower !== mine) {
       return;
@@ -714,6 +728,7 @@ async function follow() {
   }
   if (shop.follower === mine) {
     shop.follower = null;
+    $("reading-ended").hidden = !shop.going || shop.watching;
   }
 }
 
@@ -733,7 +748,7 @@ function showStatement({ lines, total_cents: total }, orders) {
   $("statement-table").hidden = lines.length === 0;
   $("statement-none").hidden = lines.length > 0;
   const double = orders.filter((order) => seen.get(order.order_id) > 1).map((order) =>
-    `You paid ${often(seen.get(order.order_id))} for one order, the order of ${clock(order.created_at)}: ${paidMore(order, seen.get(order.order_id))}.`);
+    `You paid ${often(seen.get(order.order_id))} for one order, the order of ${clock(order.created_at)}: ${paidMore(order.total_cents, seen.get(order.order_id))}.`);
   $("statement-double").textContent = double.join(" ");
   $("statement-double").hidden = double.length === 0;
 }
@@ -741,19 +756,51 @@ function showStatement({ lines, total_cents: total }, orders) {
 async function readOrders() {
   shop.listed += 1;
   const mine = shop.listed;
-  const { orders } = await readOwn("/api/orders");
+  const [{ orders }] = await readOwn("/api/orders");
   if (mine !== shop.listed) {
     return; // a later read has the newer list
   }
   recognise(orders);
   showOrders(orders);
-  const statement = await readOwn("/api/statement");
+  const [statement] = await readOwn("/api/statement");
   if (mine !== shop.listed) {
     return;
   }
   showStatement(statement, orders);
   showOrders(orders); // an order that was charged twice says so
+  // The result on the screen may have been given up while its payment was going.
+  if (!shop.known && !shop.watching && orders.some((each) => each.order_id === shop.viewed && ended(each))) {
+    watch(shop.viewed, false);
+  }
 }
+
+// --- the account ------------------------------------------------------------------------------------
+
+async function showConsent() {
+  const consent = await api("GET", "/api/consent");
+  shop.consentVersion = consent.version;
+  $("consent-text").textContent = consent.text;
+}
+
+onSubmit($("register-form"), $("register-button"), async () => {
+  const username = $("register-username").value;
+  const password = $("register-password").value;
+  // The box is `required`; without it no version is sent, and the server refuses.
+  const version = $("register-consent").checked ? shop.consentVersion : "";
+  await api("POST", "/api/register", { username, password, consent_version: version });
+  await login(username, password);
+});
+
+onSubmit($("delete-form"), $("delete-button"), async () => {
+  const password = $("delete-password").value;
+  $("delete-password").value = "";
+  await api("DELETE", "/api/account", { password });
+  $("who-name").textContent = "";
+  const shown = signedOut();
+  $("deleted").hidden = false;
+  window.scrollTo(0, 0);
+  await shown;
+});
 
 // --- what each control does, and what `app.js` calls ------------------------------------------------
 
@@ -772,6 +819,8 @@ $("cancel").addEventListener("click", () => {
   goTo($("basket-title"));
 });
 
+$("read-again").addEventListener("click", () => during($("read-again"), readAgain));
+
 // A confirmation that was only just sent stays: its answer may still be lost.
 $("unanswered-seen").addEventListener("click", () => {
   for (const each of shop.unanswered.filter(({ stage }) => stage !== SENT)) {
@@ -784,6 +833,8 @@ function forgetShop() {
   shop.ordered = false;
   shop.latest = "";
   shop.viewed = "";
+  shop.known = false;
+  shop.watching = false;
   shop.shown += 1;
   shop.listed += 1;
   shop.list = "";
@@ -799,7 +850,7 @@ function forgetShop() {
   for (const id of ["basket-lines", "order-lines", "orders", "statement"]) {
     $(id).replaceChildren();
   }
-  for (const id of ["result", "result-unread", "orders-none", "statement-table", "statement-none", "statement-double"]) {
+  for (const id of ["deleted", "result", "result-unread", "reading-ended", "orders-none", "statement-table", "statement-none", "statement-double"]) {
     $(id).hidden = true;
   }
   for (const id of [
@@ -808,12 +859,10 @@ function forgetShop() {
   ]) {
     $(id).textContent = "";
   }
-  $("assistant-text").value = "";
-  $("recipient").value = "";
-  $("fix-both").checked = true;
-  $("fix-none").checked = false;
-  $("fault-crash").checked = false;
-  $("demonstration").open = false;
+  for (const id of ["assistant-text", "recipient", "register-password", "delete-password"]) {
+    $(id).value = "";
+  }
+  $("register-consent").checked = false;
   showBasket();
 }
 
@@ -827,6 +876,7 @@ async function showShop() {
 }
 
 start({
+  welcome: showConsent,
   forget: forgetShop,
   show: showShop,
   unsettled: () => (maybeStarted() ? ENDED_UNANSWERED : ""),

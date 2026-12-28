@@ -1,10 +1,13 @@
-"""What the shop's page does (tickets 5.5, #169, 5.6, #170, and 5c.4, #206), run in Node.js.
+"""What the shop's page and the operations page do (tickets 5.5, #169, 5.6, #170, 5c.4, #206, and
+5d.2, #208), run in Node.js.
 
-`page_harness.js` runs `src/eoa/app/static/app.js` and `shop.js` on the page's own elements, with
-a stand-in for the document and for the server, and checks one scenario at a time: how the basket
-is filled by hand and by the assistant, that the order shown is the server's, that a double click
-confirms once, that a value holding markup stays text, what each outcome shows, and that nothing
-of another order or another user is left on the page.
+`page_harness.js` runs `src/eoa/app/static/app.js` and the page's own script on the page's own
+elements, with a stand-in for the document and for the server, and checks one scenario at a time.
+Of the shop: how the basket is filled by hand and by the assistant, that the order shown is the
+server's, that a double click confirms once, that a value holding markup stays text, what each
+outcome shows, and that nothing of another order or another user is left on the page. Of the
+operations page: that a choice is shown once the server has it, how orders and charges are
+compared, how an order's steps are shown, and which step of two orders is the first to differ.
 No browser is started: the look of the page is for a person. Without `node` these tests skip;
 `tests/unit/app/test_app_page.py` reads the files everywhere.
 
@@ -43,8 +46,8 @@ SCENARIOS = (
     "a_basket_that_changed_beside_an_order_is_said",
     "what_was_paid_leaves_the_basket_and_nothing_else_does",
     "a_double_click_confirms_once",
-    "a_crash_without_the_fix_shows_two_charges",
-    "a_crash_with_the_fix_shows_one_charge",
+    "an_order_charged_twice_shows_both_charges",
+    "an_order_charged_once_shows_one_charge",
     "every_value_is_shown_as_text",
     "busy_keeps_the_order",
     "an_old_order_is_taken_off_the_screen",
@@ -78,7 +81,7 @@ SCENARIOS = (
     "a_payment_whose_confirmation_was_lost_is_looked_for_and_shown",
     "a_payment_that_does_not_show_is_given_up_and_said",
     "another_order_alike_is_not_taken_for_the_lost_one",
-    "a_lost_payment_is_found_whatever_a_second_confirmation_chose",
+    "a_lost_payment_is_found_after_a_second_confirmation_was_lost_too",
     "a_new_order_ends_the_search_for_a_lost_payment",
     "a_lost_payment_given_up_is_said_beside_a_new_order_until_the_user_has_looked",
     "a_lost_payment_is_said_while_another_order_is_shown_and_when_it_is_found",
@@ -89,7 +92,53 @@ SCENARIOS = (
     "an_error_of_the_server_does_not_say_that_no_payment_started",
     "a_confirmation_lost_after_a_newer_order_is_said_and_takes_nothing_over",
     "a_result_that_was_read_stays_known_when_only_the_list_fails",
+    "a_list_read_for_another_session_does_not_say_that_nothing_was_done",
+    "the_result_follows_the_list_when_it_says_the_payment_has_ended",
+    "an_interrupted_payment_is_not_read_for_ever_and_can_be_read_again",
 )
+OPERATIONS = (
+    "an_order_charged_more_than_once_is_marked_with_the_amount_taken_too_much",
+    "orders_not_ended_or_not_charged_are_said_and_not_called_charged_once",
+    "an_opened_order_shows_its_steps_in_the_server_s_words",
+    "a_newer_order_is_opened_unless_the_user_chose_another_and_then_it_is_said",
+    "an_order_has_the_time_that_the_shop_gives_it",
+    "an_order_is_called_paid_only_when_it_was_charged",
+    "a_failure_is_called_chosen_and_not_said_to_have_happened",
+    "steps_read_while_the_agent_host_was_away_are_read_again_by_themselves",
+    "the_steps_stay_up_to_date_while_the_order_runs",
+    "reading_ends_and_a_button_reads_again",
+    "the_end_of_the_reading_says_why_it_ended",
+    "a_reading_that_finds_nothing_new_writes_nothing",
+    "two_orders_with_the_same_failure_stand_side_by_side_with_the_first_difference_marked",
+    "the_first_difference_is_told_of_two_ended_orders_only",
+    "a_difference_is_not_marked_while_one_of_the_two_still_runs",
+    "two_orders_are_compared_only_when_both_records_are_whole",
+    "what_is_missing_for_a_pair_is_said_with_how_to_make_it",
+    "the_latest_pair_is_shown_until_others_are_chosen",
+    "a_pair_chosen_by_hand_stays_and_a_newer_one_is_said",
+    "what_went_wrong_and_what_the_customer_paid_is_said_in_one_sentence",
+    "why_is_not_said_when_the_records_do_not_prove_it",
+    "nothing_of_a_user_is_left_on_the_operations_page_for_the_next",
+    "a_late_timeline_is_not_shown_to_the_next_user_or_for_another_order",
+    "every_value_on_the_operations_page_is_shown_as_text",
+    "what_the_next_order_will_meet_is_said_in_words",
+    "a_failure_that_an_order_used_up_is_not_shown_as_chosen_any_more",
+    "a_choice_is_shown_as_chosen_only_once_the_server_has_confirmed_it",
+    "a_choice_made_while_another_is_on_its_way_is_sent_after_it",
+    "each_choice_is_sent_alone_and_one_taken_back_is_sent_too",
+    "a_double_click_on_a_choice_sends_it_once",
+    "a_choice_made_while_the_settings_are_read_after_a_lost_answer_is_sent_by_itself",
+    "a_choice_that_waited_behind_one_that_failed_is_given_up_and_named",
+    "an_older_reading_does_not_undo_a_choice",
+    "a_refused_choice_is_said_and_the_stored_one_stays",
+    "a_choice_without_an_answer_is_said_and_what_is_stored_is_read_again",
+    "without_a_session_the_operations_page_leads_to_the_login",
+    "an_expired_session_leads_from_the_operations_page_to_the_login",
+    "a_late_choice_changes_nothing_for_the_next_user",
+    "an_earlier_user_s_choices_send_nothing_beside_the_next_user_s",
+    "another_tab_s_user_is_not_shown_under_the_old_name_on_the_operations_page",
+)
+PAGES = {"index.html": SCENARIOS, "operations.html": OPERATIONS}
 
 
 class Elements(HTMLParser):
@@ -119,7 +168,7 @@ class PageScript(unittest.TestCase):
     def test_the_list_here_is_the_harness_s(self) -> None:
         listed = self.node("", "", "--list")
         self.assertEqual(listed.returncode, 0, listed.stderr)
-        self.assertEqual(json.loads(listed.stdout), list(SCENARIOS))
+        self.assertEqual(json.loads(listed.stdout), [list(each) for each in PAGES.values()])
 
     def test_the_notices_say_what_the_scenarios_show_them_for(self) -> None:
         # The harness has the page's elements without their text, so the words are read here.
@@ -127,6 +176,8 @@ class PageScript(unittest.TestCase):
         for name, words in (
             ("result-earlier", ("an earlier order",)),
             ("result-unread", ("cannot be reached", "keeps trying", "Do not pay again")),
+            ("reading-ended", ("not known yet", "has stopped reading", "Do not pay again")),
+            ("deleted", ("Your account was deleted",)),
             ("order-uncharged", ("Nothing has been charged for this order yet",)),
             ("order-changed", ("basket has changed", "what is shown here")),
             ("products-none", ("could not be read", "Reload")),
@@ -139,16 +190,22 @@ class PageScript(unittest.TestCase):
                 with self.subTest(name, words=each):
                     self.assertIn(each, told)
 
-    def test_each_scenario_of_the_page(self) -> None:
+    def run_each_scenario_of(self, name: str) -> None:
         page = Elements()
-        page.feed((STATIC / "index.html").read_text(encoding="utf-8"))
+        page.feed((STATIC / name).read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as folder:
             elements = Path(folder) / "elements.json"
             elements.write_text(json.dumps(page.found), encoding="utf-8")
-            for scenario in SCENARIOS:
+            for scenario in PAGES[name]:
                 with self.subTest(scenario):
                     result = self.node(str(STATIC), str(elements), scenario)
                     self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_each_scenario_of_the_page(self) -> None:
+        self.run_each_scenario_of("index.html")
+
+    def test_each_scenario_of_the_operations_page(self) -> None:
+        self.run_each_scenario_of("operations.html")
 
 
 if __name__ == "__main__":

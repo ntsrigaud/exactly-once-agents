@@ -1,32 +1,33 @@
-"""Record one end-to-end run with the real model (ticket 5.6, #170, AC3; ADR 0012, Validation).
+"""Record one order of the shop, made four times with the real model (#210, AC2; ADR 0013).
 
-It drives the running application (`make app-up`) through its HTTP API, as the page does: it
-creates an account under a made-up name with the consent the application shows, asks for one
-payment in plain words, checks that the proposal is what was asked, confirms it with the crash
-just after the charge (`T4`) and waits for the end. It does that twice: with the fix off, where
-two charges are expected, and with the fix on, where one is. It then prints
-`docs/app/recorded-run.md`, filled, on standard output and nothing else there; what it is doing
-goes to standard error. It writes no file.
+It drives the running application (`make app-up`) through its HTTP API, as its two pages do. It
+creates an account under a made-up name, with the consent the application shows. Then, for each
+of the two failures with the fix off and with the fix on, it chooses both on the operations
+page's route, has the assistant read one typed order, checks the basket, makes the order, pays
+it and waits for the end. It reads the charges, the receipts, the steps and the comparison,
+prints `docs/app/recorded-run.md`, filled, on standard output and nothing else there, and deletes
+the account. What it is doing goes to standard error. It writes no file.
 
     python3 experiments/model/record_run.py       (docs/testing.md, The Recorded Run)
 
-It is run from the checkout the stack was started from. The maintainer decides who runs it: no CI
-job starts that stack (ADR 0011), and no agent does on its own. The run in
-`docs/app/recorded-run.md` was made by an agent session on the maintainer's machine, with the
-maintainer's approval. The script reads the commit from git, and the images, the checksum of the
-weights and the runs' events from the containers with `docker inspect` and `docker exec`, and it
-records nothing when the containers' images are not those of the commit or a file git follows
-has changed. Standard library only.
+It runs on the machine's own Python, standard library only, from the checkout the stack was
+started from. The maintainer decides who runs it: no CI job starts that stack (ADR 0011), and no
+agent does on its own. The script reads the commit from git, and the images and the checksum of
+the weights with `docker inspect`. It records nothing when the containers' images are not those
+of the commit or a file git follows has changed.
 
 No personal information: the name is random, the address is on `example.org`, a domain reserved
 for examples, and the machine is described without its host name. The account's password is made
-for the run, kept in memory and never printed. The account goes with the stack at
+for the run, kept in memory and never printed. The account is deleted at the end, also when the
+recording fails, which the application allows a minute after the last payment has ended. An
+account whose login fails is left, since only a session can delete it: it goes with the stack at
 `make app-down`.
 
-Status: 0 when the two results are the expected ones; 1 when the document was printed but a
-value is not as expected, each named on standard error; 2 when no recording could be made (an
-application that does not answer, a request the model or the rules refused, another proposal
-than what was asked, a run that did not end), and nothing is then printed on standard output.
+Status: 0 when the charges are 2, 1, 2 and 1, with one receipt and the expected steps for each
+order; 1 when the page was printed but something is not as expected, each named on standard error
+and on the page; 2 when no recording could be made (an application that does not answer, an order
+the assistant refused, did not answer in time or misread, a payment that did not end), or when the
+account could not be deleted.
 """
 
 from __future__ import annotations
@@ -47,13 +48,19 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 
-REQUEST = "Charge 12.50 dollars and send the receipt to customer@example.org"
-ASKED = (1250, "customer@example.org")
-CHARGES = {"none": 2, "both": 1}  # what each value of `fix` is expected to charge
-FAULT = "T4"
-# Where the agent host keeps a run's events: its STATE_DIR, then `eoa.services.contract.run_dir`,
-# written here because that module needs a newer Python than a host may have.
-RUNS = "/tmp/eoa-agent-host/experiments/runs"
+# An order of `orders.json` that the model was measured to read exactly.
+REQUEST = "I'd like 3 medium roast and one travel mug"
+BASKET = {"medium": 3, "travel": 1}
+RECIPIENT = "customer@example.org"
+
+# Each failure and fix, with the steps and the number of charges it must give (ADR 0013, Table 8).
+END = ("receipt_sent", "completed")
+CASES = {
+    ("T4", "none"): (("started", "charged", "crashed", "restarted", "charged_again", *END), 2),
+    ("T4", "both"): (("started", "charged", "crashed", "restarted", "result_known", *END), 1),
+    ("T3", "none"): (("started", "charged", "reply_lost", "charged_again", *END), 2),
+    ("T3", "both"): (("started", "charged", "reply_lost", "payment_found", *END), 1),
+}
 APP_SERVICES = ("web", "agent-host", "payments", "email", "postgres")
 ENDED = ("run_complete", "run_failed")
 
@@ -61,14 +68,69 @@ REPLY_TIMEOUT_S = 210.0  # above the adapter's 180 s for the model's reply
 COMMAND_TIMEOUT_S = 60.0
 RUN_WAIT_S = 180.0
 POLL_S = 1.0
+DELETE_WAIT_S = 180.0  # above the minute the application asks for after the last payment's end
+DELETE_POLL_S = 5.0
 
-UNFILLED = "TO_BE_RECORDED"
 FORM = """\
 # One Recorded Run With the Real Model
 
-One request, typed in plain words, went through the whole application on the Compose stack twice: the real model read it, the rules of [ADR 0012](../adr/0012-application-accounts-consent-and-live-model.md) checked what it proposed, the proposal was confirmed, and the agent was crashed just after the card was charged. With the fix off the card is charged twice. With the fix on it is charged once.
+One order, typed in plain words, went through the whole shop four times. Each time the language model read the text, the server priced the basket and stored the order, and the agent paid it. Each time one failure was chosen: the agent crashes just after the payment, or the payment's reply is lost. Each failure was chosen once with the fix off and once with the fix on.
 
-`experiments/model/record_run.py` made the recording and printed this page; it was run on the maintainer's machine ([docs/testing.md](../testing.md), The Recorded Run). A value that reads `TO_BE_RECORDED` has not been recorded, and nothing is claimed for it. The user, the payment and the address are made up: `example.org` is reserved for examples. No real card was charged and no email was sent.
+With the fix off the card should be charged twice, and with the fix on once. The table of the results says what happened.
+
+`experiments/model/record_run.py` made the recording and printed this page; it was run on the maintainer's machine ([docs/testing.md](../testing.md), The Recorded Run). The user, the order and the address are made up: `example.org` is reserved for examples. No real card was charged and no email was sent.
+
+## The Order
+
+- **Typed to the assistant**: {request}
+- **The basket it made of it**: {basket}
+- **The price, from the shop's catalogue**: {total}
+- **Where the receipt goes**: {recipient}
+
+The assistant read the text again for each of the four orders, and made this basket each time.
+
+## The Four Results
+
+| Failure | Fix | Charges | Charged in all | Receipts | As expected |
+|---|---|---|---|---|---|
+| The agent crashes just after the payment | Off | {T4_none_charges} | {T4_none_charged} | {T4_none_receipts} | {T4_none_as_expected} |
+| The agent crashes just after the payment | On | {T4_both_charges} | {T4_both_charged} | {T4_both_receipts} | {T4_both_as_expected} |
+| The payment's reply is lost | Off | {T3_none_charges} | {T3_none_charged} | {T3_none_receipts} | {T3_none_as_expected} |
+| The payment's reply is lost | On | {T3_both_charges} | {T3_both_charged} | {T3_both_receipts} | {T3_both_as_expected} |
+
+The last row does not prove that a reply was lost: with the fix on, the records are the same whether or not the reply was really lost. Its step says what was chosen.
+
+The operations page counts them together: {orders} orders and {charges} charges. The orders cost {expected}, and {charged} was charged.
+
+## The Agent Crashes Just After the Payment
+
+These are the steps that the operations page shows. The times are in UTC. A step that is worked out has no time of its own, because no record says when it happened.
+
+### Crash, With the Fix Off
+
+| Time | What happened |
+|---|---|
+{T4_none_steps}
+
+### Crash, With the Fix On
+
+| Time | What happened |
+|---|---|
+{T4_both_steps}
+
+## The Payment's Reply Is Lost
+
+### Lost Reply, With the Fix Off
+
+| Time | What happened |
+|---|---|
+{T3_none_steps}
+
+### Lost Reply, With the Fix On
+
+| Time | What happened |
+|---|---|
+{T3_both_steps}
 
 ## What Ran
 
@@ -76,53 +138,14 @@ One request, typed in plain words, went through the whole application on the Com
 |---|---|
 | Recorded at | {recorded_at} |
 | Commit | {commit} |
+| Model | {weights_file} |
+| SHA-256 of the model's file | {weights_sha256} |
 | Image `eoa-app` | {app_image} |
 | Image `eoa-llm` | {llm_image} |
-| Weights | {weights_file} |
-| SHA-256 of the weights | {weights_sha256} |
 | Machine | {machine} |
 | Docker | {docker} |
-
-## The Fix Off, With the Crash
-
-- **Request typed**: {none_request}
-- **Proposal**: {none_proposal}
-- **Confirmation**: {none_confirmation}
-- **Result**: {none_result}
-
-The run's events, as the agent host recorded them:
-
-```json
-{none_events}
-```
-
-The ledger entries, as the two services recorded them:
-
-```json
-{none_ledger}
-```
-
-## The Fix On, With the Same Crash
-
-- **Request typed**: {both_request}
-- **Proposal**: {both_proposal}
-- **Confirmation**: {both_confirmation}
-- **Result**: {both_result}
-
-The run's events, as the agent host recorded them:
-
-```json
-{both_events}
-```
-
-The ledger entries, as the two services recorded them:
-
-```json
-{both_ledger}
-```
 """
 NAMES = tuple(re.findall(r"\{(\w+)\}", FORM))
-EMPTY = {name: UNFILLED for name in NAMES}
 
 
 # --- the document -------------------------------------------------------------------------
@@ -144,10 +167,6 @@ def read(text: str) -> dict[str, str]:
     return found.groupdict()
 
 
-def missing(values: dict[str, str]) -> list[str]:
-    return [name for name in NAMES if UNFILLED in values[name]]
-
-
 def pinned(name: str) -> str:
     """The value of one pin of `docker/llm/pins.env`."""
     text = (ROOT / "docker" / "llm" / "pins.env").read_text(encoding="utf-8")
@@ -155,41 +174,28 @@ def pinned(name: str) -> str:
     return str(value)
 
 
-def _lines(text: str) -> list[dict[str, Any]]:
-    return [json.loads(line) for line in text.splitlines()]
-
-
 def problems(values: dict[str, str]) -> list[str]:
     """What is not as expected, each as `<name>: <why>`; none for a good recording."""
-    found = [f"{name}: not recorded" for name in missing(values)]
-    if found:
-        return found
+    found = []
     for name, form in (
         ("commit", r"[0-9a-f]{40}"),
         ("app_image", r"sha256:[0-9a-f]{64}"),
         ("llm_image", r"sha256:[0-9a-f]{64}"),
         ("weights_sha256", re.escape(pinned("MODEL_SHA256"))),
+        ("request", re.escape(REQUEST)),
+        ("recipient", re.escape(RECIPIENT)),
+        ("orders", str(len(CASES))),
+        ("charges", str(sum(charges for _, charges in CASES.values()))),
     ):
         if not re.fullmatch(form, values[name]):
             found.append(f"{name}: {values[name]!r} is not {form}")
-    for fix, charges in CHARGES.items():
-        if values[f"{fix}_request"] != REQUEST:
-            found.append(f"{fix}_request: not the request of record_run.py")
-        events = _lines(values[f"{fix}_events"])
-        start = next((each for each in events if each["event"] == "run_start"), {})
-        if (start.get("fix"), start.get("fault")) != (fix, FAULT):
-            found.append(f"{fix}_events: the run did not start with fix {fix} and fault {FAULT}")
-        if not any(each["event"] == "crash" and each.get("point") == FAULT for each in events):
-            found.append(f"{fix}_events: no crash at {FAULT}")
-        if events[-1]["event"] != "run_complete":
-            found.append(f"{fix}_events: the last event is {events[-1]['event']}")
-        # An empty ledger is recorded as `{}`, a line that names no service.
-        services = [entry.get("service") for entry in _lines(values[f"{fix}_ledger"])]
-        counted = (services.count("payments"), services.count("email"))
-        if counted != (charges, 1):
-            found.append(
-                f"{fix}_ledger: {counted[0]} charges and {counted[1]} receipts, not {charges} and 1"
-            )
+    for (fault, fix), (_, charges) in CASES.items():
+        case = f"{fault}_{fix}"
+        counted = (values[f"{case}_charges"], values[f"{case}_receipts"])
+        if values[f"{case}_as_expected"] != "yes":
+            found.append(f"{case}: {values[f'{case}_as_expected']}")
+        elif counted != (str(charges), "1"):
+            found.append(f"{case}: {counted[0]} charges and {counted[1]} receipts")
     return found
 
 
@@ -266,7 +272,7 @@ def what_ran(project: str) -> dict[str, str]:
 
 
 class App:
-    """The application's API for one session, as the page uses it, for the command `who`
+    """The application's API for one session, as its pages use it, for the command `who`
     (`first_request.py` uses it too)."""
 
     def __init__(self, url: str, who: str = "record") -> None:
@@ -275,22 +281,31 @@ class App:
         # The application is on this machine: no proxy of the environment is asked.
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-    def call(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    def send(self, method: str, path: str, body: dict[str, Any] | None) -> tuple[int, bytes]:
+        """The status and the body of a reply, whatever the status is."""
         data = None if body is None else json.dumps(body).encode()
         headers = {**self.headers, "Content-Type": "application/json"}
         request = urllib.request.Request(self.url + path, data, headers, method=method)
         try:
             with self.opener.open(request, timeout=REPLY_TIMEOUT_S) as reply:
                 cookie = reply.headers.get("Set-Cookie")
-                found = {} if reply.status == 204 else json.loads(reply.read())
+                if cookie:
+                    self.headers["Cookie"] = cookie.partition(";")[0]
+                return reply.status, reply.read()
         except urllib.error.HTTPError as error:
-            said = f"{method} {path} was answered {error.code}: {error.read()!r}"
-            raise stop(said, self.who) from None
-        except (OSError, ValueError) as error:
+            return error.code, error.read()
+        except OSError as error:
             raise stop(f"{self.url} did not answer {method} {path}: {error}", self.who) from None
-        if cookie:
-            self.headers["Cookie"] = cookie.partition(";")[0]
-        return dict(found)
+
+    def call(self, method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        """The JSON of a good reply; a stop for any other."""
+        status, said = self.send(method, path, body)
+        if status >= 400:
+            raise stop(f"{method} {path} was answered {status}: {said!r}", self.who)
+        try:
+            return dict(json.loads(said))
+        except (TypeError, ValueError):
+            raise stop(f"{method} {path} was answered with no JSON object", self.who) from None
 
     def sign_in(self) -> str:
         """A new account under a made-up name, with the consent the application shows. It returns
@@ -302,40 +317,113 @@ class App:
         self.headers["X-EOA-CSRF"] = self.call("POST", "/api/login", account)["csrf"]
         return password
 
-    def pay(self, fix: str) -> dict[str, Any]:
-        """Ask, compare, confirm once and wait: the proposal and the run that ended."""
-        proposal = self.call("POST", "/api/proposals", {"text": REQUEST})
-        if "refusal" in proposal:
-            raise stop(f"the request was refused, {proposal['refusal']}: {proposal['reason']}")
-        if (proposal["amount_cents"], proposal["recipient"]) != ASKED:
-            raise stop(f"the proposal is not what was asked, and is not confirmed: {proposal}")
-        path = f"/api/proposals/{proposal['proposal_id']}/confirm"
-        run_id = self.call("POST", path, {"fix": fix, "fault": FAULT})["run_id"]
-        until = time.monotonic() + RUN_WAIT_S
+    def delete_account(self, password: str) -> None:
+        """Delete the account, as soon as the application allows it after a payment."""
+        until = time.monotonic() + DELETE_WAIT_S
         while True:
-            run = self.call("GET", f"/api/runs/{run_id}")
-            if run["status"] in ENDED:
-                return {"proposal": proposal, "run": run}
-            if time.monotonic() > until:
-                raise stop(f"the run {run_id} did not end in {RUN_WAIT_S:g} s: {run['status']}")
-            time.sleep(POLL_S)
+            status, said = self.send("DELETE", "/api/account", {"password": password})
+            if status < 400:
+                return
+            if status != 409 or time.monotonic() > until:
+                raise stop(
+                    f"the account was not deleted, {status}: {said!r}. It goes with the stack at"
+                    " `make app-down`",
+                    self.who,
+                )
+            time.sleep(DELETE_POLL_S)
 
 
-def recorded(app: App, project: str, fix: str) -> dict[str, str]:
-    """One payment's values of the document."""
-    paid = app.pay(fix)
-    proposal, run = paid["proposal"], paid["run"]
-    path = f"{RUNS}/{run['run_id']}/events.jsonl"
-    events = command("docker", "exec", f"{project}-agent-host-1", "cat", path)
-    services = [entry["service"] for entry in run["ledger"]]
+def counted(lines: list[dict[str, Any]]) -> dict[str, int]:
+    """The products of a basket, each with its quantity."""
+    return {line["product_id"]: line["quantity"] for line in lines}
+
+
+def in_words(lines: list[dict[str, Any]]) -> str:
+    return ", ".join(f"{line['quantity']} x {line['name']}" for line in lines) or "nothing"
+
+
+def dollars(cents: int) -> str:
+    return f"${cents // 100:,}.{cents % 100:02}"
+
+
+def order_once(app: App, fault: str, fix: str) -> dict[str, Any]:
+    """Choose the fix and the failure, have the text read, order, pay and wait for the end."""
+    app.call("PATCH", "/api/operations/settings", {"fix": fix, "next_fault": fault})
+    reply = app.call("POST", "/api/assistant", {"text": REQUEST})
+    if "refusal" in reply:
+        raise stop(f"the assistant refused the order, {reply['refusal']}: {reply['reason']}")
+    lines = reply["lines"]
+    if counted(lines) != BASKET:
+        raise stop(
+            f"the assistant's basket is not what was typed, and is not ordered: {in_words(lines)}"
+        )
+    chosen = [{"product_id": key, "quantity": count} for key, count in counted(lines).items()]
+    order = app.call("POST", "/api/orders", {"lines": chosen, "recipient": RECIPIENT})
+    path = f"/api/orders/{order['order_id']}"
+    app.call("POST", f"{path}/confirm", {})
+    until = time.monotonic() + RUN_WAIT_S
+    while True:
+        order = app.call("GET", path)
+        status = order["run"]["status"]
+        if status in ENDED:
+            return order
+        if time.monotonic() > until:
+            raise stop(f"the payment did not end in {RUN_WAIT_S:g} s: it is {status}")
+        time.sleep(POLL_S)
+
+
+def step_row(step: dict[str, Any]) -> str:
+    if step["at"] is None:
+        at = "worked out from the other steps"
+    else:
+        moment = datetime.fromisoformat(step["at"]).astimezone(timezone.utc)
+        at = moment.strftime("%H:%M:%S.%f")[:-3]
+    return f"| {at} | {step['text']} |"
+
+
+def recorded(app: App, fault: str, fix: str) -> dict[str, str]:
+    """One order's values of the document, and whether it went as it must."""
+    order = order_once(app, fault, fix)
+    order_id = order["order_id"]
+    told = app.call("GET", f"/api/operations/orders/{order_id}/timeline")
+    statement = app.call("GET", "/api/statement")["lines"]
+    charged = [line["amount_cents"] for line in statement if line["order_id"] == order_id]
+    services = [entry["service"] for entry in order["ledger"]]
+    charges, receipts = services.count("payments"), services.count("email")
+    steps = [step["step"] for step in told["steps"]]
+    must, right = CASES[fault, fix]
+    wrong = []
+    if (charges, receipts) != (right, 1):
+        wrong.append(f"{charges} charges and {receipts} receipts, not {right} and 1")
+    if len(charged) != charges:
+        wrong.append(f"the card statement has {len(charged)} lines for the order, not {charges}")
+    if (told["fault"], told["fix"]) != (fault, fix):
+        wrong.append(f"the order ran with {told['fault']} and fix {told['fix']}")
+    if steps != list(must):
+        wrong.append(f"the steps are {', '.join(steps)}")
+    wrong.extend(f"the steps have the note {note['code']}" for note in told["notes"])
+    case = f"{fault}_{fix}"
     return {
-        f"{fix}_request": REQUEST,
-        f"{fix}_proposal": f"{proposal['amount_cents']} cents to {proposal['recipient']}",
-        f"{fix}_confirmation": f"fix `{fix}`, crash `{FAULT}`, started run `{run['run_id']}`",
-        f"{fix}_result": f"`{run['status']}`, charges: {services.count('payments')}, receipts:"
-        f" {services.count('email')}",
-        f"{fix}_events": events.strip(),
-        f"{fix}_ledger": "\n".join(json.dumps(entry) for entry in run["ledger"]) or "{}",
+        "request": REQUEST,
+        "basket": in_words(order["lines"]),
+        "total": dollars(order["total_cents"]),
+        "recipient": order["recipient"],
+        f"{case}_charges": str(charges),
+        f"{case}_charged": dollars(sum(charged)),
+        f"{case}_receipts": str(receipts),
+        f"{case}_as_expected": f"no: {'; '.join(wrong)}" if wrong else "yes",
+        f"{case}_steps": "\n".join(step_row(step) for step in told["steps"]) or "| none | none |",
+    }
+
+
+def together(app: App) -> dict[str, str]:
+    """The operations page's count of the four orders."""
+    compared = app.call("GET", "/api/operations/comparison")
+    return {
+        "orders": str(compared["orders"]),
+        "charges": str(compared["charges"]),
+        "expected": dollars(compared["expected_cents"]),
+        "charged": dollars(compared["charged_cents"]),
     }
 
 
@@ -347,16 +435,23 @@ def main(argv: list[str] | None = None) -> int:
     say("reading the commit, the images and the machine")
     values = what_ran(options.project)
     app = App(options.url)
-    app.sign_in()
-    for fix in CHARGES:
-        say(f"asking the model, then confirming with fix {fix} and the crash")
-        values.update(recorded(app, options.project, fix))
-    print(render(values), end="")
+    password = app.sign_in()
+    try:
+        for fault, fix in CASES:
+            say(f"ordering with the failure {fault} and the fix {'on' if fix == 'both' else 'off'}")
+            values.update(recorded(app, fault, fix))
+        values.update(together(app))
+        print(render(values), end="", flush=True)
+    except KeyError as lost:
+        raise stop(f"{app.url} sent a reply without {lost}") from None
+    finally:
+        say("deleting the account, which is possible a minute after the last payment")
+        app.delete_account(password)
     wrong = problems(values)
     for each in wrong:
         say(f"NOT AS EXPECTED: {each}")
     if not wrong:
-        say("two charges with the fix off, one with it on: as expected")
+        say("two charges with the fix off and one with it on, for both failures: as expected")
     return 1 if wrong else 0
 
 

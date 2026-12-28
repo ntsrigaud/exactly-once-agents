@@ -10,7 +10,7 @@ marks of `eoa.model.order`. They are narrow on purpose: a word that could mean s
 ("cup", "beans", "roast") is left out, because a line whose product the text does not name is
 only marked for the customer to check, and a mark too many costs less than one too few.
 
-Standard library only, as `eoa.model.validate`: the evaluation of the assistant
+Standard library only, as `eoa.model.order`: the evaluation of the assistant
 (`experiments/model/evaluate_orders.py`) runs on a host without the project's dependencies.
 """
 
@@ -23,8 +23,8 @@ from typing import Final
 
 QUANTITY_MAX: Final = 10
 LINES_MAX: Final = 5
-# The bound of a run's input, stated also by `eoa.services.contract` and `eoa.model.validate`; a
-# test holds the three equal. Today's prices cannot pass it: it is for the prices of tomorrow.
+# The bound of a run's input, stated also by `eoa.services.contract`; a test holds the two equal.
+# Today's prices cannot pass it: it is for the prices of tomorrow.
 TOTAL_MAX_CENTS: Final = 1_000_000
 
 
