@@ -338,7 +338,8 @@ def test_a_user_of_the_operations_page_can_log_in_and_is_led_to_the_shop_for_an_
 def test_the_customer_reads_nothing_of_how_the_shop_is_built(shop: Page) -> None:
     names = r"\b(?:fix|fault|crash\w*|keys?|agents?|ledger|runs?|proposals?|model)\b"
     built = re.compile(names, re.IGNORECASE)
-    assert not built.findall(shop.text())
+    # The one other use of such a word: what ADR 0014, Section 7, has the page say of the AI.
+    assert not built.findall(shop.text().replace("An AI that runs on this computer.", ""))
     assert not {"fix", "fault", "next_fault"} & {attrs.get("name") for _, attrs in shop.elements}
     said = {**sentences("app.js", "MESSAGES"), **sentences("shop.js", "ORDER_MESSAGES")}
     for code, sentence in said.items():
@@ -433,7 +434,8 @@ def test_the_menu_can_be_narrowed_and_says_how_much_of_it_is_shown(shop: Page) -
         assert part in by_id, part
     assert by_id["products-count"].get("role") == "status"
     # The groups and the words of the facts are the server's (ADR 0014, Section 4).
-    script = text_of("shop.js")
+    # `strong` is also the name of an element, which the script makes.
+    script = text_of("shop.js").replace('make("strong"', "")
     for words in catalogue.FACTS.values():
         assert not [each for each in words.values() if each and f'"{each}"' in script]
 
@@ -472,8 +474,9 @@ def test_the_shop_does_not_say_that_a_drink_is_made(shop: Page) -> None:
     # Nobody makes one: ADR 0014, Section 7.
     said = re.compile(r"\b(?:being made|made to order|at the counter|collect|pick up)\b", re.I)
     assert not said.search(shop.text())
-    script = text_of("shop.js").replace("payments are being made", "")
-    assert not said.search(script)
+    # What the script says, without its comments.
+    script = re.sub(r"^\s*//.*$", "", text_of("shop.js"), flags=re.M)
+    assert not said.search(script.replace("payments are being made", ""))
 
 
 def test_the_page_says_of_the_assistant_what_it_is(shop: Page) -> None:
