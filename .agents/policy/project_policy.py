@@ -91,16 +91,18 @@ _HOST_OPTION = r"\s'?--(?:privileged|cap-add|device|device-cgroup-rule|security-
 _DAEMON_VARIABLES = (r"\ADOCKER_(?:HOST|CONTEXT|CONFIG)(?:\[|\+?=|\Z)"
                      r"|\A(?![A-Za-z_][A-Za-z0-9_]*(?:\[|\+?=|\Z))")
 
-# A Compose file on standard input (ADR 0003, amended on 2026-12-24, ticket #138). The
-# template's `compose-lifecycle` rule reads the options before the verb as `-x` words, each
-# with at most one value that does not start with `-`, so a bare `-` there (`-f -`, `--file -`)
-# is neither to it: the rule matches nothing and the command is allowed for any project and
-# verb, without `exempt` being asked (ntsrigaud/skills#1796). This rule denies a Compose
-# command with a bare `-` word among its options before the verb, the value of `-f` or of any
-# other option, and the attached spellings `-f-`, `-f=-` and `--file=-`, whatever the verb.
-# Remove it when the installed template denies the forms of `LIFECYCLE_FORMS` in
-# `tests/test_project_policy.py` itself (`test_the_template_still_allows_the_lifecycle_forms`
-# fails); the forms of `OTHER_VERB_FORMS` there are then allowed again (ADR 0003).
+# A Compose file on standard input (ADR 0003, amended on 2026-12-24, ticket #138, and on
+# 2026-12-29, ticket #240). This rule denies a Compose command with a bare `-` word among its
+# options before the verb, the value of `-f` or of any other option, and the attached
+# spellings `-f-`, `-f=-` and `--file=-`, whatever the verb. Since v0.38.0 the template's
+# `compose-lifecycle` rule reads a bare `-` as an option's value and denies the lifecycle verb
+# after it (ntsrigaud/skills#1796). It takes the first word after a flag, after `--` or after
+# an option's value for the verb, though, and reads no further, where Compose may skip that
+# word (below): `docker compose -- y -f - up -d` and `docker compose -p other --dry-run y -p -
+# down` are allowed for any project without this rule. Remove it when the installed template
+# denies the forms of `STILL_OPEN_FORMS` in `tests/test_project_policy.py` itself
+# (`test_the_template_still_allows_the_open_forms` fails); the forms of `OTHER_VERB_FORMS`
+# there are then allowed again (ADR 0003).
 #
 # Where the rule stops reading. A word is read as the policy writes it: bare, or with the
 # quoted pieces of `shlex.quote`. After `docker compose` or `docker-compose`, the rule reads a
@@ -158,13 +160,20 @@ _COMPOSE_FILE_ON_STDIN = (rf"^(?:docker-compose|docker\s+compose)(?:\s+{_COMPOSE
                           rf"\s+{_COMPOSE_STDIN}")
 
 # A Compose lifecycle command with a quoted option value (ADR 0003, amended on 2026-12-24,
-# ticket #141). The template's `compose-lifecycle` rule reads the segment's characters, not
+# ticket #141, and on 2026-12-29, ticket #240). Since v0.38.0 the template also reads the
+# words as the shell splits them (ntsrigaud/skills#1803), so it matches a lifecycle verb after
+# such a word by itself. The rule stays for what is allowed without it: the project's own
+# stack with a `--profile` value of this class, which `exempt` lifts from the template's deny
+# (`OWN_PROJECT_FORMS` in `tests/test_project_policy.py`), and the commands whose verb the
+# template reads elsewhere (`--dry-run 'a b' down`, `-p 'a b' --dry-run foo down`).
+#
+# The rest of this paragraph is the template's pattern over the segment, which is all it had
+# before v0.38.0. It reads the segment's characters, not
 # the shell's words: before the verb, an option word is a run without whitespace that starts
 # with `-` (`-\S+`), and each may be followed by one value, a run without whitespace that
 # does not start with `-` (`[^-\s]\S*`). The segment writes a word in quotes when it holds a
 # character outside `A-Za-z0-9_@%+=:,./-` (`shlex.quote`), and a word in quotes starts with
-# `'`. So the template's rule does not reach the verb, and the command is allowed for any
-# project and verb without `exempt` being asked (ntsrigaud/skills#1803), after:
+# `'`. So that pattern does not reach the verb after:
 # - a word with whitespace inside its quotes, which is no run without whitespace: an
 #   option's value (`-p 'a b'`, `-p "a b"`, `-p $'a b'`, `-p a\ b`) or an option and its
 #   value in one word (`'--profile=a b'`, `'-f -'`);
@@ -181,10 +190,9 @@ _COMPOSE_FILE_ON_STDIN = (rf"^(?:docker-compose|docker\s+compose)(?:\s+{_COMPOSE
 # in quotes, wherever the template's rule reads that word or not, when the verb is one the
 # template's rule names (`COMPOSE_LIFECYCLE_VERBS`, and `run` without its `--no-deps`
 # option, the template's own `_RUN_WITHOUT_DEPS`). A read verb keeps its decision, as the
-# template allows it with any project and file. Remove the rule when the installed template
-# denies the forms of `ComposeQuotedOptionValueTest.LIFECYCLE_FORMS` in
-# `tests/test_project_policy.py` itself (`test_the_template_still_allows_the_lifecycle_forms`
-# there fails). `_RUN_WITHOUT_DEPS` is a private name of the template: if an update renames
+# template allows it with any project and file. Removing the rule needs a decision recorded
+# in ADR 0003, on the forms named above that are then allowed.
+# `_RUN_WITHOUT_DEPS` is a private name of the template: if an update renames
 # it, `load_project_policy` raises on this file and every test of the project policy fails
 # in the template-update pull request.
 #
