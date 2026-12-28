@@ -13,9 +13,12 @@ Run: make docker-test
 
 from __future__ import annotations
 
+import bz2
+import gzip
 import hashlib
 import io
 import json
+import lzma
 import os
 import re
 import shutil
@@ -23,6 +26,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -199,12 +203,15 @@ class Bundle(unittest.TestCase):
         left = {path.name for path in out.iterdir()} if out.exists() else set()
         self.assertEqual(left - {".gitignore"}, set())
 
-    def changed(self, path: str, text: str) -> Path:
-        """Another checkout whose commit, which has the tag, has this file too."""
+    def changed(self, path: str, held: str | bytes | Path) -> Path:
+        """Another checkout whose commit, which has the tag, has this file too, or this link."""
         tree = Path(tempfile.mkdtemp(dir=self.tmp)) / "tree"
         shutil.copytree(self.tree, tree)
         (tree / path).parent.mkdir(parents=True, exist_ok=True)
-        (tree / path).write_text(text, encoding="utf-8")
+        if isinstance(held, Path):
+            (tree / path).symlink_to(held)
+        else:
+            (tree / path).write_bytes(held.encode() if isinstance(held, str) else held)
         git(tree, "add", "--force", path)
         git(tree, "commit", "-q", "-m", "two")
         git(tree, "tag", "--force", TAG)
@@ -503,6 +510,62 @@ class TheContentCheck(Bundle):
                 path.write_text(f"{before}{PRIVATE}\n", encoding="utf-8")
                 self.refused(self.build(), path.name)
                 path.write_text(before, encoding="utf-8")
+
+    def test_ac7_the_address_of_the_video_is_searched_too(self) -> None:
+        for held in (PRIVATE, "someone@" + "mail.example-company.com"):
+            with self.subTest(held):
+                self.options["--video"] = f"https://video.example.org/watch?by={held}"
+                done = self.build()
+                self.refused(done, "video/PLACE.md")
+                self.assertNotIn(held.lower(), (done.stdout + done.stderr).lower())
+
+    def test_ac7_a_file_with_a_nul_or_an_invalid_byte_is_searched_too(self) -> None:
+        path = self.given / "results" / "docker.txt"
+        before = path.read_bytes()
+        for held in (PRIVATE, "ghp" + "_" + "a1B2" * 9, "someone@" + "mail.example-company.com"):
+            for name, data in {
+                "a NUL": b"\0 " + held.encode() + b"\n",
+                "an invalid byte": b"\xff\xfe\xe9 " + held.encode() + b"\n",
+                "UTF-16": held.encode("utf-16"),
+            }.items():
+                with self.subTest(name, held=held):
+                    path.write_bytes(before + data)
+                    self.refused(self.build(), "test-results/docker.txt")
+
+    def test_ac7_what_cannot_be_searched_is_refused_and_named(self) -> None:
+        packed = io.BytesIO()
+        with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("a.txt", PRIVATE)
+        for path, held in {
+            "docs/more.zip": packed.getvalue(),
+            "docs/more.txt": gzip.compress(PRIVATE.encode()),
+            "docs/more.bz2": bz2.compress(PRIVATE.encode()),
+            "docs/more.xz": lzma.compress(PRIVATE.encode()),
+            "docs/more.pdf": b"%PDF-1.7 not the report\n",
+            "docs/link": Path("/etc/hostname"),
+        }.items():
+            with self.subTest(path):
+                self.refused(self.build(tree=self.changed(path, held)), path, "cannot be searched")
+
+    def test_ac7_a_pdf_without_text_is_refused(self) -> None:
+        self.program("pdftotext", r"printf '\f\n'")
+        self.refused(self.build(), "report.pdf has no text")
+
+    def test_ac7_a_picture_goes_in_searched_as_bytes_and_is_named_to_be_looked_at(self) -> None:
+        picture = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01"
+        done = self.build(tree=self.changed("docs/a.png", picture))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertRegex(done.stdout, r"not searched[^\n]*:\n(?:  .*\n)*  docs/a\.png")
+        shutil.rmtree(self.here / "out")
+        tree = self.changed("docs/a.png", picture + b"tEXtAuthor\0" + PRIVATE.encode())
+        self.refused(self.build(tree=tree), "docs/a.png")
+
+    def test_ac7_the_video_and_the_images_are_named_as_not_searched(self) -> None:
+        self.assertNotIn("not searched", self.built())
+        shutil.rmtree(self.here / "out")
+        (self.given / "take.mp4").write_bytes(b"\0\0\0\x18ftyp")
+        self.options["--video"] = str(self.given / "take.mp4")
+        self.assertRegex(self.built(), r"not searched[^\n]*:\n  video/demonstration\.mp4")
 
     def test_ac7_without_the_list_or_the_reader_of_pdfs_nothing_is_built(self) -> None:
         (self.given / "private").write_text("# nothing yet\n", encoding="utf-8")
