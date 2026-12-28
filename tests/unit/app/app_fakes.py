@@ -270,6 +270,10 @@ class Api:
     def confirm_order(self, user: User | None, order_id: str, body: Any = None) -> httpx.Response:
         return self.request("POST", f"/api/orders/{order_id}/confirm", user=user, body=body)
 
+    def choose(self, user: User | None, **chosen: Any) -> httpx.Response:
+        """Set the fix, the failure of the next order (`next_fault`), or both."""
+        return self.request("PATCH", "/api/operations/settings", user=user, body=chosen)
+
     def older_account(self, username: str, version: str) -> User:
         """A logged-in user who agreed to `version` of the consent, as a start before left it."""
         user = User(username)
