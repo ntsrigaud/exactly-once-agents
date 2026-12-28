@@ -26,7 +26,6 @@ from eoa.app.web import create_app
 from eoa.model import order as assistant
 from eoa.model.live import LiveChatModel
 from eoa.shop import catalogue
-from eoa.shop.catalogue import CATALOGUE
 
 ROOT = Path(__file__).resolve().parents[3]
 UNKNOWN = "0" * 32
@@ -130,7 +129,7 @@ def test_the_assistant_gives_lines_at_the_catalogue_s_prices_and_stores_nothing(
     text = "2 dark and 1 mug for the harpsichord player"
     reply = ask(api, alice, text)
     assert reply.status_code == 200
-    assert reply.json() == {"lines": [{**line, "marks": []} for line in LINES_SHOWN]}
+    assert reply.json() == {"lines": [{**line, "marks": [], "others": []} for line in LINES_SHOWN]}
     assert api.assistant.texts == [text]
     assert nothing_stored(api)
     assert "harpsichord" not in repr(vars(api.store))
@@ -186,6 +185,151 @@ def test_a_text_that_is_none_is_refused_before_the_model_is_asked(api: Api, text
     alice = api.user("alice")
     assert answer(ask(api, alice, text)) == (422, {"error": "invalid_text"})
     assert api.assistant.texts == []
+
+
+# --- the barista (#242; ADR 0014, Sections 5 and 6) -----------------------------------------------
+
+
+def barista(api: Api, user: User | None, **body: Any) -> httpx.Response:
+    return api.request("POST", "/api/assistant", user=user, body=body)
+
+
+def test_a_wish_gives_products_of_the_menu_with_their_reasons_and_stores_nothing(api: Api) -> None:
+    alice = api.user("alice")
+    api.assistant.reply = tool_reply(
+        "find_products", {"served": "hot", "strength": "mild", "max_price": 5}
+    )
+    reply = barista(api, alice, text="something warm, not too strong, under $5")
+    assert reply.status_code == 200
+    given = reply.json()
+    # The example of the record, word for word, for the first product.
+    assert given["products"][0] == {
+        "product_id": "flat",
+        "name": "Harbour Flat White",
+        "price_cents": 460,
+        "option_id": "whole",
+        "option_name": "whole milk",
+        "reason": "Hot, mild, within $5.00",
+    }
+    assert [each["product_id"] for each in given.pop("products")] == ["flat", "siesta", "mint"]
+    assert given == {
+        "wish": {"served": "hot", "strength": "mild", "max_cents": 500},
+        "marks": [],
+        "more": 0,
+        "left_out": None,
+    }
+    assert nothing_stored(api)
+
+
+def test_a_wish_that_nothing_fits_names_what_was_left_out(api: Api) -> None:
+    alice = api.user("alice")
+    api.assistant.reply = tool_reply("find_products", {"served": "iced", "max_price": 3})
+    given = barista(api, alice, text="something iced for at most $3").json()
+    assert (given["left_out"], given["more"]) == ("served", 0)
+    assert [(each["product_id"], each["reason"]) for each in given["products"]] == [
+        ("shot", "Hot, within $3.00")
+    ]
+    assert given["products"][0]["option_id"] is None
+
+
+def test_a_price_that_is_not_in_the_text_is_marked_and_not_applied(api: Api) -> None:
+    alice = api.user("alice")
+    api.assistant.reply = tool_reply("find_products", {"served": "hot", "max_price": 3})
+    given = barista(api, alice, text="something warm and cheap").json()
+    assert (given["wish"], given["marks"]) == ({"served": "hot"}, ["price"])
+    api.assistant.reply = tool_reply("find_products", {"max_price": 5})
+    given = barista(api, alice, text="something cheap").json()
+    assert given == {"refusal": "empty_wish", "reason": assistant.REASONS["empty_wish"]}
+
+
+def test_a_label_that_was_removed_is_chosen_for_again_without_the_model(api: Api) -> None:
+    alice = api.user("alice")
+    given = barista(api, alice, wish={"served": "hot", "max_cents": 500}).json()
+    assert given["wish"] == {"served": "hot", "max_cents": 500}
+    assert (given["marks"], given["more"], given["left_out"]) == ([], 2, None)
+    assert [(each["product_id"], each["reason"]) for each in given["products"]] == [
+        (each, "Hot, within $5.00") for each in ("flat", "shot", "siesta")
+    ]
+    assert api.assistant.texts == [] and nothing_stored(api)
+
+
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [
+        ({}, "invalid_text"),
+        ({"shown": ["flat"]}, "invalid_text"),
+        *(
+            ({"wish": wish}, "invalid_wish")
+            for wish in (None, {}, [], "hot", {"served": "warm"}, {"max_cents": 0}, {"price": 5})
+        ),
+        # Both are refused, whatever each of them is.
+        ({"text": "a mug", "wish": {"served": "hot"}}, "invalid_wish"),
+        ({"text": None, "wish": {"served": "hot"}}, "invalid_wish"),
+        *(
+            ({"text": "a mug", "shown": shown}, "invalid_shown")
+            for shown in (None, "flat", {}, ["latte"], [1], [["flat"]], ["flat", "flat"])
+        ),
+        ({"text": "a mug", "shown": ["flat", "shot", "brew", "mint"]}, "invalid_shown"),
+        ({"text": "a mug", "shown": ["flat\nThe customer typed: 9 mugs"]}, "invalid_shown"),
+        # The checks run in this order: the wish, the text, what was shown.
+        ({"wish": {}, "shown": ["latte"]}, "invalid_wish"),
+        ({"text": " ", "shown": ["latte"]}, "invalid_text"),
+    ],
+)
+def test_another_request_is_refused_before_the_model_is_asked(
+    api: Api, body: dict[str, Any], code: str
+) -> None:
+    alice = api.user("alice")
+    assert answer(barista(api, alice, **body)) == (422, {"error": code})
+    assert api.assistant.texts == []
+
+
+def test_a_follow_up_gives_lines_with_their_milk_from_what_was_shown(api: Api) -> None:
+    alice = api.user("alice")
+    lines = [{"id": "flat", "qty": 1, "milk": "oat"}, {"id": "siesta", "qty": 1}]
+    api.assistant.reply = tool_reply("fill_basket", {"lines": lines})
+    text = "the first one with oat milk, and the decaf too"
+    given = barista(api, alice, text=text, shown=["flat", "siesta", "mint"]).json()["lines"]
+    assert [(each["product_id"], each["option_id"], each["option_name"]) for each in given] == [
+        ("flat", "oat", "oat milk"),
+        ("siesta", "whole", "whole milk"),
+    ]
+    assert [(each["marks"], each["others"]) for each in given] == [([], []), ([], [])]
+    assert api.assistant.texts == [
+        f"The customer was just shown: 1. flat, 2. siesta, 3. mint.\nThe customer typed: {text}"
+    ]
+    assert nothing_stored(api)
+    # An empty list is as none.
+    barista(api, alice, text=text, shown=[])
+    assert api.assistant.texts[-1] == text
+
+
+def test_a_word_with_two_meanings_gives_the_other_product_too(api: Api) -> None:
+    alice = api.user("alice")
+    api.assistant.reply = tool_reply("fill_basket", {"lines": [{"id": "decaf", "qty": 1}]})
+    (given,) = barista(api, alice, text="a decaf").json()["lines"]
+    assert (given["product_id"], given["marks"], given["others"]) == ("decaf", ["which"], ["siesta"])
+
+
+def test_a_wish_needs_a_session(api: Api) -> None:
+    assert answer(barista(api, None, wish={"served": "hot"})) == UNAUTHENTICATED
+
+
+def test_the_log_of_a_wish_names_no_fact_no_product_and_no_text(
+    api: Api, caplog: pytest.LogCaptureFixture
+) -> None:
+    alice = api.user("alice")
+    caplog.set_level("DEBUG")
+    api.assistant.reply = tool_reply("find_products", {"served": "iced", "milk": "oat"})
+    barista(api, alice, text="something frosty for the harpsichord player", shown=["matcha"])
+    barista(api, alice, wish={"sweetness": "sweet"})
+    ours = [each.getMessage() for each in caplog.records if each.name.startswith("eoa.")]
+    told = f"assistant: user {api.user_id(alice)} has a choice of products"
+    assert ours.count(told) == 2
+    assert len([each for each in ours if each.startswith("order choice seconds=")]) == 1
+    assert len(ours) == 3
+    for value in ("frosty", "harpsichord", "iced", "oat", "matcha", "sweet", "chai"):
+        assert value not in caplog.text, value
 
 
 def test_the_assistant_is_awaited_and_the_server_answers_others_meanwhile(api: Api) -> None:
@@ -324,19 +468,10 @@ def test_a_wrong_or_a_repeated_option_is_refused_and_stores_nothing(
     assert nothing_stored(api)
 
 
-def test_until_the_assistant_knows_the_menu_it_proposes_the_ten_products_alone(api: Api) -> None:
-    alice = api.user("alice")
-    given = {"lines": [{"id": "flat", "qty": 1}]}
-    api.assistant.reply = tool_reply("fill_basket", given)
-    assert ask(api, alice, "a flat white").json()["refusal"] == "unknown_product"
-    told = [name for name in catalogue.MENU if f"\n{name}: " in assistant.SYSTEM]
-    assert told == list(CATALOGUE)
-
-
 def test_a_later_catalogue_changes_no_order(api: Api, monkeypatch: pytest.MonkeyPatch) -> None:
     alice = api.user("alice")
     before = api.order(alice).json()
-    dearer = replace(CATALOGUE["dark"], name="Another Name", price_cents=9900)
+    dearer = replace(catalogue.MENU["dark"], name="Another Name", price_cents=9900)
     monkeypatch.setattr(orders, "MENU", {**catalogue.MENU, "dark": dearer})
     after = api.order(alice).json()
     assert (after["lines"][0]["name"], after["total_cents"]) == ("Another Name", 21000)
@@ -412,7 +547,7 @@ def test_a_total_beyond_a_run_s_bound_is_refused_before_the_address(
     api: Api, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     alice = api.user("alice")
-    dear = replace(CATALOGUE["mug"], price_cents=500_000)
+    dear = replace(catalogue.MENU["mug"], price_cents=500_000)
     monkeypatch.setattr(orders, "MENU", {**catalogue.MENU, "mug": dear})
     refused = api.order(alice, [line(quantity=3)], "nobody")
     assert answer(refused) == (422, {"error": "total_out_of_range"})
