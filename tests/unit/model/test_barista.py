@@ -469,6 +469,44 @@ def test_a_word_beside_one_product_does_not_decide_for_another() -> None:
     assert marks(text, ("decaf", 2), ("siesta", 1)) == [("quantity",), ("quantity",)]
 
 
+@pytest.mark.parametrize(
+    ("text", "more"),
+    [
+        ("a decaf and a hot chocolate", []),
+        ("a hot chocolate and a decaf", []),
+        ("a decaf, a hot chocolate", []),
+        ("a decaf with a hot chocolate", []),
+        ("a decaf, a hot chocolate, and a mug", [("mug", 1)]),
+        ("a mug, a hot chocolate, and a decaf", [("mug", 1)]),
+        ("a decaf, a cup of cocoa", []),
+        ("a bag of crisps, a decaf", []),
+        ("a decaf and a bag", []),
+    ],
+)
+def test_a_word_beside_something_else_does_not_decide(text: str, more: Any) -> None:
+    for product_id, other in (("decaf", "siesta"), ("siesta", "decaf")):
+        found = {each.product_id: each for each in basket(text, (product_id, 1), *more).lines}
+        assert (found[product_id].marks, found[product_id].others) == (("which",), (other,))
+
+
+@pytest.mark.parametrize(
+    ("text", "product_id"),
+    [
+        ("a decaf, hot", "siesta"),
+        ("a decaf, but hot please", "siesta"),
+        ("a decaf, hot or iced", "siesta"),
+        ("a decaf, in a cup", "siesta"),
+        ("a decaf, hot, and a mug", "siesta"),
+        ("a decaf, a bag of it", "decaf"),
+        ("one bag, decaf", "decaf"),
+        ("a hot strong decaf", "siesta"),
+    ],
+)
+def test_a_word_after_a_comma_still_decides(text: str, product_id: str) -> None:
+    more = [("mug", 1)] if "mug" in text else []
+    assert marks(text, (product_id, 1), *more)[0] == ()
+
+
 def test_a_word_with_two_meanings_and_no_line_is_missing() -> None:
     assert marks("a cookie and a decaf", ("cookie", 1)) == [("missing",)]
     assert marks("a cookie, no decaf", ("cookie", 1)) == [()]
