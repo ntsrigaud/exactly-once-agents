@@ -118,8 +118,9 @@ records file (`.agents/policy/session_records.py`, through `records_file` and `a
 unit, tier, effort, extra_review, risk class (`path` when an owned path matches a risk glob,
 else `line` for a `**Risk**:` line, else `diff` for a risk path only in the PR's diff, else
 `none`), risk_domains, issue (the `--issue`, or the plan issue of the `--pr`), pr, head (the
-PR's head), sprint (from the PR's base, else the issue's `**Ticket branch**:` line, else the
-branch checked out here), branch, and reason. `scripts/agent_records.py` reports those records
+PR's head), sprint (the sprint key as text, `15` or `15d` for a lettered sprint, #1713: from
+the PR's base, else the issue's `**Ticket branch**:` line, else the branch checked out here),
+branch, and reason. `scripts/agent_records.py` reports those records
 as escape rates by tier and risk class. `"agent_records": false` writes none; a record that
 cannot be written is skipped silently and never changes the route, its output, or the exit
 code. A call that prints no route (an error) writes no record. Nothing reads the records back
@@ -755,7 +756,8 @@ def route(args, config, facts=None):
 
 
 def route_sprint(facts, branch):
-    """The sprint a route belongs to: the PR's base, the issue's ticket branch, or `branch`."""
+    """The sprint key (text: `15`, `15d`) of the sprint a route belongs to: the PR's base,
+    the issue's ticket branch, or `branch`."""
     for name in (facts.get("base"), facts.get("ticket_branch"), branch):
         found = agent_records.sprint_of(name)
         if found is not None:
