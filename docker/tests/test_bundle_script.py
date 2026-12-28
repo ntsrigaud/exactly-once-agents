@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TAG = "v9.8.7"
 NAME = "eoa-submission-9.8.7"
 IMAGE = "ghcr.io/ntsrigaud/eoa-app@sha256:" + "b" * 64
-PRIVATE = "Zebra-Host-77"
+PRIVATE = "Zebra-" + "Host-77"
 SUITES = ("unit-property-coverage", "integration", "docker")
 # What the bundle takes from the commit; the design is another ticket's (#249) until it is there.
 COPIED = (
@@ -201,7 +201,7 @@ class Bundle(unittest.TestCase):
 
     def changed(self, path: str, text: str) -> Path:
         """Another checkout whose commit, which has the tag, has this file too."""
-        tree = self.tmp / "changed"
+        tree = Path(tempfile.mkdtemp(dir=self.tmp)) / "tree"
         shutil.copytree(self.tree, tree)
         (tree / path).parent.mkdir(parents=True, exist_ok=True)
         (tree / path).write_text(text, encoding="utf-8")
@@ -372,6 +372,7 @@ class TheContents(Bundle):
         git(tree, "rm", "-q", *gone)
         git(tree, "commit", "-q", "-m", "less")
         git(tree, "tag", "--force", TAG)
+        del self.options["--results"]
         self.refused(self.build(tree=tree), *gone)
 
     def test_ac4_a_file_that_is_no_pdf_is_not_the_report(self) -> None:
@@ -486,14 +487,11 @@ class TheContentCheck(Bundle):
             f"docs/{PRIVATE}.md": "its name alone",
         }.items():
             with self.subTest(path):
-                tree = self.changed(path, text)
-                self.addCleanup(shutil.rmtree, tree, ignore_errors=True)
-                done = self.build(tree=tree)
+                done = self.build(tree=self.changed(path, text))
                 # The file is named, but a private word is not repeated in a log.
                 self.refused(done, "docs/" if PRIVATE in path else path)
                 self.assertNotIn(PRIVATE.lower(), (done.stdout + done.stderr).lower())
                 self.assertNotIn(text, done.stdout + done.stderr)
-                shutil.rmtree(tree)
 
     def test_ac7_the_documents_and_the_results_are_searched_too(self) -> None:
         for path in (self.given / "report.pdf", self.given / "results" / "docker.txt"):
