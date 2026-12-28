@@ -18,8 +18,10 @@ of the commit or a file git follows has changed.
 
 No personal information: the name is random, the address is on `example.org`, a domain reserved
 for examples, and the machine is described without its host name. The account's password is made
-for the run, kept in memory and never printed. The account is deleted in every case, which the
-application allows a minute after the last payment has ended.
+for the run, kept in memory and never printed. The account is deleted at the end, also when the
+recording fails, which the application allows a minute after the last payment has ended. An
+account whose login fails is left, since only a session can delete it: it goes with the stack at
+`make app-down`.
 
 Status: 0 when the charges are 2, 1, 2 and 1, with one receipt and the expected steps for each
 order; 1 when the page was printed but something is not as expected, each named on standard error
@@ -72,7 +74,7 @@ DELETE_POLL_S = 5.0
 FORM = """\
 # One Recorded Run With the Real Model
 
-One order, typed in plain words, went through the whole shop four times. Each time the language model read the text, the server priced the basket and stored the order, and the agent paid it. Each time one failure was made on purpose: the agent crashed just after the payment, or the payment's reply was lost. Each failure was made once with the fix off and once with the fix on.
+One order, typed in plain words, went through the whole shop four times. Each time the language model read the text, the server priced the basket and stored the order, and the agent paid it. Each time one failure was chosen: the agent crashes just after the payment, or the payment's reply is lost. Each failure was chosen once with the fix off and once with the fix on.
 
 With the fix off the card should be charged twice, and with the fix on once. The table of the results says what happened.
 
@@ -95,6 +97,8 @@ The assistant read the text again for each of the four orders, and made this bas
 | The agent crashes just after the payment | On | {T4_both_charges} | {T4_both_charged} | {T4_both_receipts} | {T4_both_as_expected} |
 | The payment's reply is lost | Off | {T3_none_charges} | {T3_none_charged} | {T3_none_receipts} | {T3_none_as_expected} |
 | The payment's reply is lost | On | {T3_both_charges} | {T3_both_charged} | {T3_both_receipts} | {T3_both_as_expected} |
+
+The last row does not prove that a reply was lost: with the fix on, the records are the same whether or not the reply was really lost. Its step says what was chosen.
 
 The operations page counts them together: {orders} orders and {charges} charges. The orders cost {expected}, and {charged} was charged.
 
