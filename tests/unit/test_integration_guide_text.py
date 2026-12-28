@@ -1,20 +1,33 @@
-"""The guide's code is the example's code (ticket 6.4, #209, AC2).
+"""The guide's code is the example's code, and its warnings are true (ticket 6.4, #209).
 
 `docs/integrating-the-fix.md` shows Python in fenced blocks. Each block must stand in
 `tests/integration/example_agent.py` as it is, line after line, and the blocks together must
 show every function of the example, so the guide cannot drift from the code that
-`tests/integration/test_integration_guide.py` runs.
+`tests/integration/test_integration_guide.py` runs. The image holds the ADRs and no other
+document, so these tests (`TheGuide`) skip there; the native tier runs them on a checkout.
 
-The image holds the ADRs and no other document, so these tests skip there; the native tier runs
-them on a checkout. They import nothing of `eoa`, and only read the example.
+`TheWarnings` runs the two cases in which the guide says that an agent with the fix can still
+pay twice, and what the guide says to do instead. It needs `langgraph` and no Postgres.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import re
 import tomllib
 import unittest
+from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Any, TypedDict
+
+HAVE_DEPS = all(importlib.util.find_spec(name) is not None for name in ("langgraph", "eoa"))
+
+if HAVE_DEPS:
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.graph import END, START, StateGraph
+
+    from eoa.effects import Effectful, MemoryIntentStore, Switches, UnknownOutcome
+    from eoa.services.ledger import Effect, MemoryLedger
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "docs" / "integrating-the-fix.md"
@@ -70,6 +83,126 @@ class TheGuide(unittest.TestCase):
         for link in links:
             with self.subTest(link):
                 self.assertTrue((GUIDE.parent / link).exists(), f"{link} does not exist")
+
+    def test_every_test_it_names_exists(self) -> None:
+        names = re.findall(r"`(test_\w+)`", self.text)
+        self.assertTrue(names)
+        code = "\n".join(
+            path.read_text(encoding="utf-8") for path in sorted((ROOT / "tests").rglob("test_*.py"))
+        )
+        for name in names:
+            with self.subTest(name):
+                self.assertIn(f"def {name}(", code)
+
+
+BOOKING = "booking-1"
+DEPOSIT = {"amount_cents": 7500}
+THREAD: Any = {"configurable": {"thread_id": BOOKING}}
+
+
+class State(TypedDict, total=False):
+    asked: int
+    told: str
+    payment_id: int
+
+
+class Provider:
+    """A provider that performs a key once while it remembers it, and loses its first reply."""
+
+    def __init__(self) -> None:
+        self.ledger = MemoryLedger("payments.charge")
+        self.remembered: dict[str, Effect] = {}
+        self.loses_the_reply = True
+
+    def send(self, booking_id: str, args: Mapping[str, Any], key: str) -> Effect:
+        if key not in self.remembered:
+            self.remembered[key] = self.ledger.record(booking_id, args, key)
+        if self.loses_the_reply:
+            self.loses_the_reply = False
+            raise ConnectionError("the reply was lost")
+        return self.remembered[key]
+
+    def read_back(self, booking_id: str, key: str) -> list[Effect]:
+        return self.ledger.effects(booking_id, key)
+
+    def payments(self) -> list[Effect]:
+        return self.ledger.effects(BOOKING)
+
+
+@unittest.skipUnless(HAVE_DEPS, "langgraph or eoa is not installed")
+class TheWarnings(unittest.TestCase):
+    def setUp(self) -> None:
+        self.provider = Provider()
+        self.intents = MemoryIntentStore()
+        self.saver = InMemorySaver()
+
+    def pay(self, *, read_back: bool, server_dedup: bool) -> Callable[..., int]:
+        switches = Switches(intent_log=True, read_back=read_back, server_dedup=server_dedup)
+        effectful = Effectful(switches, self.intents)
+        return effectful("payments.charge", self.provider.read_back)(self.provider.send)
+
+    def agent(self, pay: Callable[..., int], *, tells_the_model: bool = False) -> Any:
+        """A model that asks for the deposit until it is told of a payment."""
+
+        def model(state: State) -> State:
+            return {"asked": state.get("asked", 0) + 1}
+
+        def deposit(state: State) -> State:
+            try:
+                return {"payment_id": pay(BOOKING, DEPOSIT)}
+            except ConnectionError as error:
+                if not tells_the_model:
+                    raise
+                return {"told": str(error)}
+
+        graph = StateGraph(State)
+        graph.add_node("model", model)
+        graph.add_node("deposit", deposit)
+        graph.add_edge(START, "model")
+        graph.add_edge("model", "deposit")
+        graph.add_conditional_edges(
+            "deposit", lambda state: END if "payment_id" in state else "model", ["model", END]
+        )
+        return graph.compile(checkpointer=self.saver)
+
+    def lose_the_first_reply(self, *, read_back: bool) -> None:
+        pay = self.pay(read_back=read_back, server_dedup=True)
+        with self.assertRaises(ConnectionError):
+            self.agent(pay).invoke({"asked": 0}, THREAD)
+        self.assertEqual(len(self.provider.payments()), 1)
+
+    def test_an_error_told_to_the_model_pays_twice_with_both_halves_on(self) -> None:
+        pay = self.pay(read_back=True, server_dedup=True)
+        final = self.agent(pay, tells_the_model=True).invoke({"asked": 0}, THREAD)
+        self.assertEqual((final["asked"], final["told"]), (2, "the reply was lost"))
+        first, second = self.provider.payments()
+        # The model's second call is another step, so it has another key.
+        self.assertNotEqual(first.idempotency_key, second.idempotency_key)
+
+    def test_an_error_that_leaves_the_node_pays_once(self) -> None:
+        self.lose_the_first_reply(read_back=True)
+        final = self.agent(self.pay(read_back=True, server_dedup=True)).invoke(None, THREAD)
+        (payment,) = self.provider.payments()
+        self.assertEqual((final["asked"], final["payment_id"]), (1, payment.effect_id))
+
+    def test_an_open_call_is_sent_again_after_the_provider_forgot_its_key(self) -> None:
+        self.lose_the_first_reply(read_back=False)
+        self.provider.remembered.clear()
+        self.agent(self.pay(read_back=False, server_dedup=True)).invoke(None, THREAD)
+        first, second = self.provider.payments()
+        self.assertEqual(first.idempotency_key, second.idempotency_key)
+
+    def test_without_server_dedup_an_open_call_stops_until_a_person_records_it(self) -> None:
+        self.lose_the_first_reply(read_back=False)
+        self.provider.remembered.clear()
+        agent = self.agent(self.pay(read_back=False, server_dedup=False))
+        with self.assertRaises(UnknownOutcome) as stopped:
+            agent.invoke(None, THREAD)
+        (payment,) = self.provider.payments()
+        self.intents.commit(stopped.exception.key, payment.to_json())
+        final = agent.invoke(None, THREAD)
+        self.assertEqual(final["payment_id"], payment.effect_id)
+        self.assertEqual(self.provider.payments(), [payment])
 
 
 if __name__ == "__main__":
