@@ -74,16 +74,6 @@ class Session:
 
 
 @dataclass(frozen=True)
-class Proposal:
-    """What the user is shown and may confirm: read back from the row that was written."""
-
-    proposal_id: str
-    amount_cents: int
-    recipient: str
-    expires_at: datetime
-
-
-@dataclass(frozen=True)
 class ShopSettings:
     """The user's choices on the operations page (ADR 0013, Section 8); the default is what holds
     for a user who has no row."""
@@ -211,19 +201,6 @@ class Store(Protocol):
 
     def close_session(self, token_hash: str) -> None: ...
 
-    def propose(
-        self,
-        user_id: int,
-        proposal_id: str,
-        amount_cents: int,
-        recipient: str,
-        lifetime_s: float,
-    ) -> Proposal | None:
-        """Delete the user's expired proposals that no run was started from, write this one as
-        `proposed`, and return it as the row holds it; `None`, and nothing written, when the
-        account was deleted meanwhile."""
-        ...
-
     def make_order(
         self,
         user_id: int,
@@ -232,9 +209,10 @@ class Store(Protocol):
         recipient: str,
         lifetime_s: float,
     ) -> Order | None:
-        """As `propose`, for the total of `lines`, with the lines written in one step with the
-        proposal: the order as it is stored, or `None`, and nothing written, when the account
-        was deleted meanwhile. Expired orders are deleted with their lines, before that step."""
+        """Delete the user's expired proposals that no run was started from, with their lines;
+        then write, in one step, a proposal of the total of `lines` as `proposed` and the lines.
+        Return the order as it is stored, or `None`, and nothing written, when the account was
+        deleted meanwhile."""
         ...
 
     def orders(self, user_id: int) -> list[Order]:
@@ -260,16 +238,14 @@ class Store(Protocol):
         are stored; `None`, and nothing written, when the account was deleted meanwhile."""
         ...
 
-    def confirm(
-        self, user_id: int, proposal_id: str, run_id: str, *, order: bool = False
-    ) -> Confirmed:
-        """Mark the user's proposal `confirmed` and write its run as `started`, with the fix and
+    def confirm(self, user_id: int, order_id: str, run_id: str) -> Confirmed:
+        """Mark the user's order `confirmed` and write its run as `started`, with the fix and
         the failure of the user's settings, and set that failure back to `none`, in one step
         that no other confirmation and no deletion can interleave with. Return what the run is
         given.
 
-        A `ConfirmRefusedError`, and nothing written, when the proposal is unknown, another
-        user's or, by `order`, an order where none is meant or the reverse (`not_found`), is not
+        A `ConfirmRefusedError`, and nothing written, when the order is unknown, another user's
+        or a proposal without lines, which an earlier version left (`not_found`), is not
         `proposed` any more or has expired (`not_confirmable`), or when `MAX_NOT_ENDED` runs of
         all users are not ended (`busy`).
         """
@@ -429,30 +405,6 @@ class MemoryStore:
         with self._lock:
             self.sessions.pop(token_hash, None)
 
-    def propose(
-        self,
-        user_id: int,
-        proposal_id: str,
-        amount_cents: int,
-        recipient: str,
-        lifetime_s: float,
-    ) -> Proposal | None:
-        with self._lock:
-            if user_id not in self.users:
-                return None
-            now = self.clock()
-            self.proposals = {
-                key: held
-                for key, held in self.proposals.items()
-                if held.user_id != user_id or held.state != "proposed" or held.expires_at > now
-            }
-            self._cascade()
-            expires_at = now + timedelta(seconds=lifetime_s)
-            self.proposals[proposal_id] = _Proposal(
-                user_id, amount_cents, recipient, "proposed", now, expires_at
-            )
-            return Proposal(proposal_id, amount_cents, recipient, expires_at)
-
     def _cascade(self) -> None:
         """The lines go with their proposal, as by the foreign key."""
         self.order_lines = {
@@ -468,9 +420,20 @@ class MemoryStore:
         lifetime_s: float,
     ) -> Order | None:
         with self._lock:
-            total = sum(line.line_cents for line in lines)
-            if self.propose(user_id, order_id, total, recipient, lifetime_s) is None:
+            if user_id not in self.users:
                 return None
+            now = self.clock()
+            self.proposals = {
+                key: held
+                for key, held in self.proposals.items()
+                if held.user_id != user_id or held.state != "proposed" or held.expires_at > now
+            }
+            self._cascade()
+            total = sum(line.line_cents for line in lines)
+            expires_at = now + timedelta(seconds=lifetime_s)
+            self.proposals[order_id] = _Proposal(
+                user_id, total, recipient, "proposed", now, expires_at
+            )
             self.order_lines[order_id] = tuple(lines)
             return self.order(user_id, order_id)
 
@@ -533,21 +496,17 @@ class MemoryStore:
             self.shop_settings[user_id] = changed
             return changed
 
-    def confirm(
-        self, user_id: int, proposal_id: str, run_id: str, *, order: bool = False
-    ) -> Confirmed:
+    def confirm(self, user_id: int, order_id: str, run_id: str) -> Confirmed:
         with self._lock:
             now = self.clock()
-            held = self.proposals.get(proposal_id)
-            if held is None or held.user_id != user_id:
-                raise ConfirmRefusedError(NOT_FOUND)
-            if (proposal_id in self.order_lines) is not order:
+            held = self.proposals.get(order_id)
+            if held is None or held.user_id != user_id or order_id not in self.order_lines:
                 raise ConfirmRefusedError(NOT_FOUND)
             if held.state != "proposed" or held.expires_at <= now:
                 raise ConfirmRefusedError(NOT_CONFIRMABLE)
             if len(self.not_ended()) >= MAX_NOT_ENDED:
                 raise ConfirmRefusedError(BUSY)
-            self.proposals[proposal_id] = replace(held, state="confirmed")
+            self.proposals[order_id] = replace(held, state="confirmed")
             chosen = self.settings(user_id)
             if user_id in self.shop_settings:
                 self.shop_settings[user_id] = replace(chosen, next_fault="none")
@@ -561,7 +520,7 @@ class MemoryStore:
                 ended_at=None,
                 amount_cents=held.amount_cents,
                 recipient=held.recipient,
-                proposal_id=proposal_id,
+                proposal_id=order_id,
             )
             self.run_rows[run_id] = (user_id, run)
             return Confirmed(held.amount_cents, held.recipient, chosen.fix, chosen.next_fault)
