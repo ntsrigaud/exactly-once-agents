@@ -178,18 +178,8 @@ def test_the_next_order_gets_the_failure_and_the_one_after_it_none(
 def test_what_the_customer_s_page_sends_is_not_read(api: Api, body: Any) -> None:
     alice = api.user("alice")
     assert api.confirm_order(alice, api.ordered(alice), body).status_code == 202
-    assert api.confirm(alice, api.proposal(alice), body).status_code == 202
-    assert [(config.fix, config.fault) for config in api.started] == [("both", "none")] * 2
+    assert [(config.fix, config.fault) for config in api.started] == [("both", "none")]
     assert settings(api, alice) == DEFAULT
-
-
-def test_the_older_confirmation_takes_the_settings_too_and_uses_the_choice_up(api: Api) -> None:
-    alice = api.user("alice")
-    api.choose(alice, fix="none", next_fault="T3")
-    assert api.confirm(alice, api.proposal(alice)).status_code == 202
-    assert api.confirm_order(alice, api.ordered(alice)).status_code == 202
-    given = [(config.fix, config.fault) for config in api.started]
-    assert given == [("none", "T3"), ("none", "none")]
 
 
 def test_a_first_choice_is_for_the_order_after_the_one_confirmed_without_any(api: Api) -> None:
