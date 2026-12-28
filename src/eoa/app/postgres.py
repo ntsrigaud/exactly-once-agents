@@ -1,15 +1,17 @@
-"""The application's store on Postgres (ADR 0012, Sections 3 and 5).
+"""The application's store on Postgres (ADR 0012, Sections 3 and 5; ADR 0013, Section 4).
 
-The four tables are created when the application starts, with `CREATE TABLE IF NOT EXISTS`, in
-the stack's one database. Every value is a bound parameter, never part of a statement's text,
+The five tables are created when the application starts, with `CREATE TABLE IF NOT EXISTS`, in
+the stack's one database, so a database of the version before gets the one it lacks and keeps
+its rows. Every value is a bound parameter, never part of a statement's text,
 so a statement Postgres logs with an error holds no value; and no statement can fail a
 constraint with a user's value in it: registration inserts with `ON CONFLICT (username) DO
 NOTHING` and reads the row count (Section 6).
 
 psycopg needs libpq, which the native CI runners lack: this module imports it when it opens a
 connection, never when it loads, so the module loads there as every other of `eoa.app` does
-(`tests/unit/test_eoa_no_libpq.py`). Its tests are `tests/integration/test_app_accounts.py`
-and `tests/integration/test_app.py`, which run in the image.
+(`tests/unit/test_eoa_no_libpq.py`). Its tests are `tests/integration/test_app_accounts.py`,
+`tests/integration/test_app.py` and `tests/integration/test_app_orders.py`, which run in the
+image.
 
 A transaction here runs at Postgres's default isolation, READ COMMITTED, which nothing
 changes: the deletion's read of the user's runs, and the confirmation's reads of the proposal
@@ -19,6 +21,8 @@ lock's last holder committed (Section 2, The run lock).
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -30,9 +34,12 @@ from eoa.app.store import (
     NOT_FOUND,
     RUN_TABLES,
     Account,
+    Charge,
     Confirmed,
     ConfirmRefusedError,
     Entry,
+    Order,
+    OrderLine,
     Proposal,
     Run,
     Session,
@@ -80,14 +87,23 @@ TABLES: tuple[str, ...] = (
     "restarts INTEGER NULL, "
     "started_at TIMESTAMPTZ NOT NULL DEFAULT now(), "
     "ended_at TIMESTAMPTZ NULL)",
+    # ADR 0013, Table 4. `name` and `price_cents` are copies, made when the order is made.
+    "CREATE TABLE IF NOT EXISTS app_order_lines ("
+    "proposal_id TEXT NOT NULL REFERENCES app_proposals ON DELETE CASCADE, "
+    "position INTEGER NOT NULL, "
+    "product_id TEXT NOT NULL, "
+    "name TEXT NOT NULL, "
+    "price_cents INTEGER NOT NULL, "
+    "quantity INTEGER NOT NULL CHECK (quantity BETWEEN 1 AND 10), "
+    "PRIMARY KEY (proposal_id, position))",
 )
 
 REGISTER = (
     "INSERT INTO app_users (username, password_hash, consent_version, consented_at)"
     " VALUES (%s, %s, %s, now()) ON CONFLICT (username) DO NOTHING"
 )
-ACCOUNT = "SELECT user_id, password_hash FROM app_users WHERE username = %s"
-ACCOUNT_OF = "SELECT user_id, password_hash FROM app_users WHERE user_id = %s"
+ACCOUNT = "SELECT user_id, password_hash, consent_version FROM app_users WHERE username = %s"
+ACCOUNT_OF = "SELECT user_id, password_hash, consent_version FROM app_users WHERE user_id = %s"
 # A login and an account's deletion can meet (#169, AC10). Two things keep the login from
 # failing: the expired sessions are deleted by a statement of its own transaction that passes
 # over a row another transaction holds, so a login never waits while it holds a session's row;
@@ -121,12 +137,44 @@ PROPOSE = (
     " FROM app_users WHERE user_id = %s FOR KEY SHARE"
     " RETURNING proposal_id, amount_cents, recipient, expires_at"
 )
+# An order is a proposal that has lines (ADR 0013, Section 3).
+ADD_LINE = (
+    "INSERT INTO app_order_lines"
+    " (proposal_id, position, product_id, name, price_cents, quantity)"
+    " VALUES (%s, %s, %s, %s, %s, %s)"
+)
+# A row for each line of the user's orders, with the order and its run beside it: one statement,
+# so an order is never read without its lines. The join leaves out a proposal that has none.
+ORDERS = (
+    "SELECT p.proposal_id, CASE WHEN p.state = 'proposed' AND p.expires_at <= now()"
+    " THEN 'expired' ELSE p.state END, p.created_at, p.expires_at, p.amount_cents, p.recipient,"
+    " r.run_id, r.status, r.fix, r.fault, r.restarts, r.started_at, r.ended_at,"
+    " l.product_id, l.name, l.price_cents, l.quantity"
+    " FROM app_proposals p JOIN app_order_lines l ON l.proposal_id = p.proposal_id"
+    " LEFT JOIN app_runs r ON r.proposal_id = p.proposal_id"
+    " WHERE p.user_id = %s"
+)
+ONE_ORDER = " AND p.proposal_id = %s"
+ORDERS_ORDER = " ORDER BY p.created_at, p.proposal_id, l.position"
+# The card statement: the ledger holds no amount, and each charge of an order is of its total
+# (ADR 0013, Section 6).
+STATEMENT = (
+    "SELECT g.effect_id, p.proposal_id, p.amount_cents, g.committed_at"
+    f" FROM {LEDGER_TABLES['payments']} g JOIN app_runs r ON r.run_id = g.run_id"
+    " JOIN app_proposals p ON p.proposal_id = r.proposal_id"
+    " WHERE p.user_id = %s AND EXISTS"
+    " (SELECT 1 FROM app_order_lines l WHERE l.proposal_id = p.proposal_id)"
+    " ORDER BY g.committed_at, g.effect_id"
+)
 # The confirmation's statements, after the run lock: each reads what the lock's last holder
 # committed. `clock_timestamp()` is the time the statement runs: the transaction's `now()` is
-# from before the wait for the lock, and would take a proposal that expired in it.
+# from before the wait for the lock, and would take a proposal that expired in it. The last
+# parameter says whether an order is meant or a proposal without lines: the other is unknown.
 PROPOSAL = (
-    "SELECT state = 'proposed' AND expires_at > clock_timestamp() FROM app_proposals"
-    " WHERE proposal_id = %s AND user_id = %s FOR UPDATE"
+    "SELECT state = 'proposed' AND expires_at > clock_timestamp() FROM app_proposals p"
+    " WHERE proposal_id = %s AND user_id = %s"
+    " AND (EXISTS (SELECT 1 FROM app_order_lines l WHERE l.proposal_id = p.proposal_id))"
+    " = %s::boolean FOR UPDATE"
 )
 COUNT_NOT_ENDED = "SELECT count(*) FROM app_runs WHERE status IN ('started', 'interrupted')"
 CONFIRM_PROPOSAL = (
@@ -185,6 +233,33 @@ def _exists(conn: psycopg.Connection[tuple[Any, ...]], table: str) -> bool:
     return row is not None and bool(row[0])
 
 
+def _orders(rows: list[tuple[Any, ...]]) -> list[Order]:
+    """The orders that the rows of `ORDERS` hold, in their order: a row is one line."""
+    found: dict[str, Order] = {}
+    for row in rows:
+        order_id, state, created_at, expires_at, total, recipient = row[:6]
+        run_id, status, fix, fault, restarts, started_at, ended_at = row[6:13]
+        order = found.get(order_id)
+        if order is None:
+            run = None
+            if run_id is not None:
+                run = Run(
+                    run_id,
+                    status,
+                    fix,
+                    fault,
+                    restarts,
+                    started_at,
+                    ended_at,
+                    amount_cents=total,
+                    recipient=recipient,
+                    proposal_id=order_id,
+                )
+            order = Order(order_id, state, created_at, expires_at, total, recipient, (), run)
+        found[order_id] = replace(order, lines=(*order.lines, OrderLine(*row[13:])))
+    return list(found.values())
+
+
 class PostgresStore:
     """The application's tables in the Postgres database `dsn` names (`eoa.app.store.Store`)."""
 
@@ -219,7 +294,7 @@ class PostgresStore:
     def _account(self, query: str, value: str | int) -> Account | None:
         with self._connect() as conn:
             row = conn.execute(query, (value,)).fetchone()
-        return None if row is None else Account(int(row[0]), str(row[1]))
+        return None if row is None else Account(int(row[0]), str(row[1]), str(row[2]))
 
     def account(self, username: str) -> Account | None:
         return self._account(ACCOUNT, username)
@@ -260,8 +335,68 @@ class PostgresStore:
             row = conn.execute(PROPOSE, values).fetchone()
         return None if row is None else Proposal(str(row[0]), int(row[1]), str(row[2]), row[3])
 
+    def make_order(
+        self,
+        user_id: int,
+        order_id: str,
+        lines: Sequence[OrderLine],
+        recipient: str,
+        lifetime_s: float,
+    ) -> Order | None:
+        """The expired proposals go in a transaction of their own, committed before the one that
+        writes the order and its lines. In one transaction, the new order could wait for the
+        user's row, held by the deletion of the account, while it holds the expired ones that
+        this deletion needs (ADR 0013, Section 4)."""
+        total = sum(line.line_cents for line in lines)
+        values = (order_id, total, recipient, float(lifetime_s), user_id)
+        with self._connect() as conn:
+            conn.execute(EXPIRE_PROPOSALS, (user_id,))
+            with conn.transaction():
+                if conn.execute(PROPOSE, values).fetchone() is None:
+                    return None
+                for position, line in enumerate(lines, start=1):
+                    conn.execute(
+                        ADD_LINE,
+                        (
+                            order_id,
+                            position,
+                            line.product_id,
+                            line.name,
+                            line.price_cents,
+                            line.quantity,
+                        ),
+                    )
+                # Read back, so that what is shown is what is stored.
+                rows = conn.execute(ORDERS + ONE_ORDER + ORDERS_ORDER, (user_id, order_id))
+                (order,) = _orders(rows.fetchall())
+        return order
+
+    def orders(self, user_id: int) -> list[Order]:
+        with self._connect() as conn:
+            return _orders(conn.execute(ORDERS + ORDERS_ORDER, (user_id,)).fetchall())
+
+    def order(self, user_id: int, order_id: str) -> Order | None:
+        query = ORDERS + ONE_ORDER + ORDERS_ORDER
+        with self._connect() as conn:
+            found = _orders(conn.execute(query, (user_id, order_id)).fetchall())
+        return found[0] if found else None
+
+    def statement(self, user_id: int) -> list[Charge]:
+        with self._connect() as conn:
+            if not _exists(conn, LEDGER_TABLES["payments"]):
+                return []
+            rows = conn.execute(STATEMENT, (user_id,)).fetchall()
+        return [Charge(*row) for row in rows]
+
     def confirm(
-        self, user_id: int, proposal_id: str, run_id: str, fix: str, fault: str
+        self,
+        user_id: int,
+        proposal_id: str,
+        run_id: str,
+        fix: str,
+        fault: str,
+        *,
+        order: bool = False,
     ) -> Confirmed:
         """One transaction under the run lock (ADR 0012, Section 2): the proposal is read, the
         runs that are not ended are counted, and the proposal and its run are written together.
@@ -269,7 +404,7 @@ class PostgresStore:
         `app_runs.proposal_id` is unique, so not even a mistake here could start two runs."""
         with self._connect(autocommit=False) as conn:
             conn.execute(RUN_LOCK)
-            row = conn.execute(PROPOSAL, (proposal_id, user_id)).fetchone()
+            row = conn.execute(PROPOSAL, (proposal_id, user_id, order)).fetchone()
             if row is None:
                 raise ConfirmRefusedError(NOT_FOUND)
             if not row[0]:
@@ -331,8 +466,8 @@ class PostgresStore:
 
     def delete_account(self, user_id: int, quiet_s: float) -> bool:
         """One transaction: the run lock, the refusal, the rows of the user's runs in the
-        eight tables, then the user's row, which removes the sessions, the proposals and the
-        runs by cascade. Either all of it is deleted or none."""
+        eight tables, then the user's row, which removes the sessions, the proposals with their
+        lines and the runs by cascade. Either all of it is deleted or none."""
         with self._connect(autocommit=False) as conn:
             conn.execute(RUN_LOCK)
             runs = conn.execute(DELETABLE, (float(quiet_s), user_id)).fetchall()

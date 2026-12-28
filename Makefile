@@ -20,7 +20,7 @@
 	matrix cell bench \
 	gate-lint gate-test coverage coverage-threshold gate-check gate-unit \
 	native-check-elsewhere native-unit-elsewhere \
-	llm-pins llm-image llm-eval llm-retention \
+	llm-pins llm-image llm-eval llm-eval-orders llm-retention \
 	app-compose app-machine app-up app-down
 
 # eoa-app and its Compose stack (ADR 0009). Every Compose command names an `eoa-` project and
@@ -174,6 +174,7 @@ help:
 	@echo "  llm-pins     Check that every pin of the model service (docker/llm/pins.env) is recorded; names each that is not, and the command that gives it"
 	@echo "  llm-image    Build eoa-llm:<commit> (EOA_TAG), the model service with its weights, from docker/llm/ and its pins; needs the network"
 	@echo "  llm-eval     Send the 55 requests to the model service at EOA_LLM_URL and write the result table under experiments/model/results/; no gate"
+	@echo "  llm-eval-orders  Send the 40 texts of the ordering assistant to the model service at EOA_LLM_URL, write the result table under experiments/model/results/ and say whether the bar is met; no gate"
 	@echo "  llm-retention  Report what the model service at EOA_LLM_URL serves of a past request, under experiments/model/results/; no gate"
 	@echo "  app-up       Check that Docker, its CPUs, its memory and the port allow a start, build both images and start the web application, stack eoa-app-<IT_ID>, on http://127.0.0.1:<EOA_APP_PORT> (default 8000); makes the password of its Postgres at the first start"
 	@echo "  app-down     Remove the application's stack with its accounts, its payments and its password, then fail on any leftover"
@@ -622,7 +623,7 @@ native-unit-elsewhere:
 # Service). The maintainer builds it, on a machine with network access; no gate and no CI job
 # does. The build's arguments are the pins of docker/llm/pins.env: pins.py refuses a pin that
 # is not recorded, by its name and with the command that gives its value, before docker runs.
-# The tag is the commit's, as eoa-app's. The two others speak to a server that is running
+# The tag is the commit's, as eoa-app's. The three others speak to a server that is running
 # already, at EOA_LLM_URL, and write under experiments/model/results/.
 llm-pins:
 	python3 docker/llm/pins.py check --all
@@ -636,6 +637,9 @@ llm-image:
 
 llm-eval:
 	python3 experiments/model/evaluate.py
+
+llm-eval-orders:
+	python3 experiments/model/evaluate_orders.py
 
 llm-retention:
 	python3 experiments/model/retention.py

@@ -25,7 +25,7 @@ def test_the_consent_route_gives_the_version_and_the_text(api: Api) -> None:
     assert reply.json() == {"version": consent.VERSION, "text": consent.TEXT}
 
 
-@pytest.mark.parametrize("version", [None, "", "0", "2", 1, True, ["1"]])
+@pytest.mark.parametrize("version", [None, "", "0", "1", "3", 2, True, ["2"]])
 def test_nothing_is_stored_without_consent(api: Api, version: Any) -> None:
     reply = api.register(User("alice"), consent_version=version)
     assert (reply.status_code, reply.json()) == (422, {"error": "consent_required"})
@@ -54,11 +54,34 @@ def test_with_consent_the_account_is_stored_with_the_text_s_version_and_the_time
     assert reply.status_code == 201
     (held,) = api.store.users.values()
     assert held.username == "alice"
-    assert held.consent_version == consent.VERSION == "1"
+    assert held.consent_version == consent.VERSION == "2"
     assert held.consented_at == api.clock.now
 
 
-@pytest.mark.parametrize("body", [None, [], "text", 7, {"consent_version": "1"}])
+def test_an_account_of_version_1_logs_in_reads_and_deletes_and_orders_nothing(api: Api) -> None:
+    """ADR 0013, Section 7: such an account is there when only the web container was replaced."""
+    alice = api.older_account("alice", "1")
+    api.store.add_run(api.user_id(alice), "app-old", status="run_complete", ended_at=api.clock.now)
+    runs = api.request("GET", "/api/runs", user=alice).json()["runs"]
+    assert [run["run_id"] for run in runs] == ["app-old"]
+    assert api.request("GET", "/api/orders", user=alice).json() == {"orders": []}
+    assert api.request("GET", "/api/statement", user=alice).status_code == 200
+    asked = api.request("POST", "/api/assistant", user=alice, body={"text": "2 dark"})
+    assert asked.json()["lines"][0]["quantity"] == 2
+
+    refused = api.order(alice)
+    assert (refused.status_code, refused.json()) == (422, {"error": "consent_required"})
+    assert api.store.proposals == api.store.order_lines == {}
+
+    api.clock.advance(60)
+    body = {"password": alice.password}
+    assert api.request("DELETE", "/api/account", user=alice, body=body).status_code == 204
+    # The same name registers again, for the text of today.
+    assert api.register(User("alice"), consent_version="1").status_code == 422
+    assert api.register(User("alice")).status_code == 201
+
+
+@pytest.mark.parametrize("body", [None, [], "text", 7, {"consent_version": consent.VERSION}])
 def test_a_body_that_is_not_the_expected_object_stores_nothing(api: Api, body: Any) -> None:
     reply = api.request("POST", "/api/register", body=body)
     assert reply.status_code == 422
@@ -111,7 +134,7 @@ def test_the_plain_password_is_in_no_stored_value(api: Api) -> None:
 def test_an_invalid_username_is_refused_by_field_and_rule_without_its_value(
     api: Api, name: Any
 ) -> None:
-    body = {"username": name, "password": PASSWORD, "consent_version": "1"}
+    body = {"username": name, "password": PASSWORD, "consent_version": consent.VERSION}
     reply = api.request("POST", "/api/register", body=body)
     assert (reply.status_code, reply.json()) == (422, {"error": "invalid_username"})
     assert api.store.users == {}
@@ -121,7 +144,7 @@ def test_an_invalid_username_is_refused_by_field_and_rule_without_its_value(
 def test_an_invalid_password_is_refused_by_field_and_rule_without_its_value(
     api: Api, password: Any
 ) -> None:
-    body = {"username": "alice", "password": password, "consent_version": "1"}
+    body = {"username": "alice", "password": password, "consent_version": consent.VERSION}
     reply = api.request("POST", "/api/register", body=body)
     assert (reply.status_code, reply.json()) == (422, {"error": "invalid_password"})
     assert api.store.users == {}

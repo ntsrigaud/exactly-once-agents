@@ -17,15 +17,19 @@ from typing import Any
 import httpx
 from fastapi.testclient import TestClient
 
-from eoa.app import sessions
+from eoa.app import consent, sessions
 from eoa.app.passwords import Hasher
 from eoa.app.store import MemoryStore
 from eoa.app.web import create_app
 from eoa.model.live import LiveChatModel
 from eoa.services.contract import RunConfig
+from eoa.shop.catalogue import CATALOGUE
 
 HOST = "127.0.0.1:8000"
 REQUEST = "Charge 12.50 dollars and send the receipt to ada@example.org"
+# An order: 2 x 1450 and 1 x 1200 cents, 4100 in all.
+ORDER = [{"product_id": "dark", "quantity": 2}, {"product_id": "mug", "quantity": 1}]
+RECIPIENT = "ada@example.org"
 HOSTS = frozenset({HOST, "localhost:8000"})
 PASSWORD = "a long enough password"
 STATE_CHANGING = ("POST", "PUT", "PATCH", "DELETE")
@@ -79,7 +83,8 @@ class ModelService:
     """A stand-in for the model service behind the real adapter (`LiveChatModel`).
 
     Unless a test sets `reply`, it answers as a model that copies well: `propose_payment` with
-    the number, the unit and the address it finds in the request, or `decline` without them.
+    the number, the unit and the address it finds in the request, or `decline` without them; and
+    for the shop's assistant `fill_basket` with each `<number> <id>` it finds, or `decline`.
     `texts` is every request it was asked, so a test counts the calls of the model.
     """
 
@@ -91,11 +96,13 @@ class ModelService:
         )
 
     def _answer(self, request: httpx.Request) -> httpx.Response:
-        text = json.loads(request.content)["messages"][-1]["content"]
+        sent = json.loads(request.content)
+        text = sent["messages"][-1]["content"]
         self.texts.append(text)
         if isinstance(self.reply, Exception):
             raise self.reply
-        return httpx.Response(200, json=self.reply or copying(text))
+        shop = sent["tools"][0]["function"]["name"] == "fill_basket"
+        return httpx.Response(200, json=self.reply or (filling if shop else copying)(text))
 
 
 def tool_reply(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -118,6 +125,13 @@ def copying(text: str) -> dict[str, Any]:
     unit = "cents" if "cents" in text else "dollars"
     found = {"amount": amount.group(), "unit": unit, "recipient": address.group()}
     return tool_reply("propose_payment", found)
+
+
+def filling(text: str) -> dict[str, Any]:
+    """The assistant's reply with a line for each `<number> <product id>` of the text."""
+    found = re.findall(r"(\d+) (\w+)", text)
+    lines = [{"id": name, "qty": int(number)} for number, name in found if name in CATALOGUE]
+    return tool_reply("fill_basket", {"lines": lines}) if lines else tool_reply("decline", {})
 
 
 class User:
@@ -197,7 +211,7 @@ class Api:
             content = json.dumps({} if body is None else body)
         return self.client.request(method, path, headers=sent, content=content)
 
-    def register(self, user: User, consent_version: Any = "1") -> httpx.Response:
+    def register(self, user: User, consent_version: Any = consent.VERSION) -> httpx.Response:
         return self.request(
             "POST",
             "/api/register",
@@ -238,6 +252,31 @@ class Api:
 
     def confirm(self, user: User | None, proposal_id: str, body: Any = None) -> httpx.Response:
         return self.request("POST", f"/api/proposals/{proposal_id}/confirm", user=user, body=body)
+
+    def order(
+        self, user: User | None, lines: Any = ORDER, recipient: Any = RECIPIENT, **more: Any
+    ) -> httpx.Response:
+        body = {"lines": lines, "recipient": recipient, **more}
+        return self.request("POST", "/api/orders", user=user, body=body)
+
+    def ordered(self, user: User, *lines: tuple[str, int]) -> str:
+        """The id of a new order of `user`, not confirmed yet."""
+        given = [{"product_id": name, "quantity": quantity} for name, quantity in lines]
+        reply = self.order(user, given or ORDER)
+        assert reply.status_code == 201, reply.text
+        order_id: str = reply.json()["order_id"]
+        return order_id
+
+    def confirm_order(self, user: User | None, order_id: str, body: Any = None) -> httpx.Response:
+        return self.request("POST", f"/api/orders/{order_id}/confirm", user=user, body=body)
+
+    def older_account(self, username: str, version: str) -> User:
+        """A logged-in user who agreed to `version` of the consent, as a start before left it."""
+        user = User(username)
+        password_hash = self.app.state.eoa.hasher.hash(user.password)
+        assert self.store.register(username, password_hash, version)
+        assert self.login(user).status_code == 200
+        return user
 
     def user_id(self, user: User) -> int:
         account = self.store.account(user.username)

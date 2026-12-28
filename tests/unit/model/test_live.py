@@ -17,7 +17,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from model_stub import URL, declining, proposing, serving
 
-from eoa.model import live, validate
+from eoa.model import live, order, validate
 from eoa.model.live import LiveChatModel
 from eoa.workloads import w1
 from eoa.workloads.w1 import CHARGE_TOOL, NOTIFY_TOOL
@@ -180,7 +180,7 @@ def warm_up(model: LiveChatModel, caplog: pytest.LogCaptureFixture) -> str:
     return record.getMessage()
 
 
-def test_the_warm_up_is_the_adapters_own_request_with_an_answer_of_one_token(
+def test_the_warm_up_is_the_assistants_own_request_with_an_answer_of_one_token(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     server = Recorder(declining())
@@ -188,11 +188,11 @@ def test_the_warm_up_is_the_adapters_own_request_with_an_answer_of_one_token(
     (request,) = server.requests
     assert str(request.url) == URL + "/v1/chat/completions"
     sent = json.loads(request.content)
-    user_s = validate.request_body(TEXT)
+    user_s = order.request_body("two bags of dark roast")
     # All that comes before the user's own text is the same, so the server can reuse it.
     assert (sent["messages"][0], sent["tools"]) == (user_s["messages"][0], user_s["tools"])
-    assert sent == {**validate.request_body(live.WARM_UP_TEXT), "max_tokens": 1}
-    # The text is fixed: it holds nothing that looks like a user's amount or address.
+    assert sent == {**order.request_body(live.WARM_UP_TEXT), "max_tokens": 1}
+    # The text is fixed: it holds nothing that looks like a user's quantity or address.
     assert not re.search(r"[\d@]", live.WARM_UP_TEXT)
 
 

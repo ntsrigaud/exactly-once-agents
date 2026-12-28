@@ -3,22 +3,26 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Exactly-once payments</title>
+  <title>Exactly-Once Coffee</title>
   <link rel="stylesheet" href="/app.css">
   <script src="/app.js" defer></script>
+  <script src="/shop.js" defer></script>
 </head>
 <body>
   <header class="top">
     <div class="top-inner">
-      <h1>Exactly-once payments</h1>
-      <p class="top-user" id="who" hidden>Signed in as <strong id="who-name"></strong>
-        <button type="button" class="plain" id="logout">Log out</button></p>
+      <h1>Exactly-Once Coffee</h1>
+      <div class="top-user" id="who" hidden>
+        <a class="top-basket" id="basket-link" href="#basket">Basket: empty</a>
+        <span class="top-name"><span class="unseen">Signed in as</span> <strong id="who-name"></strong></span>
+        <button type="button" class="plain small" id="logout">Log out</button>
+      </div>
     </div>
+    <p class="notice notice-bad" id="message" role="alert" hidden></p>
   </header>
 
   <main>
-    <p class="intro">Type a payment request, check what was understood, and confirm it. Then crash the agent on purpose and count the charges. No real card is charged and no real email is sent.</p>
-    <p class="notice notice-bad" id="message" role="alert" hidden></p>
+    <p class="intro">Beans, brewers and mugs, with an assistant that fills your basket. This shop is a demonstration: no real card is charged, nothing is delivered and no real email is sent.</p>
 
     <div id="signed-out" hidden>
       <div class="columns">
@@ -26,7 +30,7 @@
           <h2 id="login-title">Log in</h2>
           <form id="login-form">
             <label for="login-username">Username</label>
-            <input id="login-username" name="username" autocomplete="username" required>
+            <input id="login-username" name="username" autocomplete="username" autocapitalize="none" required>
             <label for="login-password">Password</label>
             <input id="login-password" name="password" type="password" autocomplete="current-password" required>
             <button type="submit" id="login-button">Log in</button>
@@ -37,7 +41,7 @@
           <h2 id="register-title">Create an account</h2>
           <form id="register-form">
             <label for="register-username">Username</label>
-            <input id="register-username" name="username" autocomplete="username" aria-describedby="username-rule" required>
+            <input id="register-username" name="username" autocomplete="username" autocapitalize="none" aria-describedby="username-rule" required>
             <p class="hint" id="username-rule">3 to 32 characters: lower-case letters, digits, hyphens and underscores. The first is a letter or a digit.</p>
             <label for="register-password">Password</label>
             <input id="register-password" name="password" type="password" autocomplete="new-password" aria-describedby="password-rule" required>
@@ -55,114 +59,137 @@
     </div>
 
     <div id="signed-in" hidden>
-      <section class="card" aria-labelledby="request-title">
-        <h2 id="request-title"><span class="step">1</span> Ask</h2>
-        <form id="request-form">
-          <label for="request-text">Your payment request, with one amount and one email address</label>
-          <textarea id="request-text" name="text" rows="2" maxlength="500" required></textarea>
-          <div class="actions">
-            <button type="submit" id="request-button">Read my request</button>
-            <button type="button" class="plain" id="example">Use an example</button>
-            <span class="hint" id="request-status" role="status"></span>
-          </div>
-        </form>
-        <div class="notice notice-wait" id="refusal" role="status" hidden>
-          <strong>No payment was proposed.</strong> <span id="refusal-reason"></span>
+      <div class="shop">
+        <div class="shelves">
+          <section class="card" aria-labelledby="assistant-title">
+            <h2 id="assistant-title">Tell the assistant what you would like</h2>
+            <form id="assistant-form">
+              <label class="unseen" for="assistant-text">What you would like, in your own words</label>
+              <textarea id="assistant-text" name="text" rows="2" maxlength="500" aria-describedby="assistant-hint" required></textarea>
+              <div class="example">
+                <p class="hint" id="assistant-hint">For example: <q id="example-text"></q></p>
+                <button type="button" class="plain small" id="example">Use the example</button>
+              </div>
+              <button type="submit" id="assistant-button">Add it to my basket</button>
+            </form>
+            <p class="working" id="assistant-status" role="status"></p>
+            <div id="assistant-region" role="status">
+              <div class="notice" id="assistant-answer" hidden>
+                <p id="assistant-told"></p>
+                <p id="assistant-cut" hidden></p>
+                <p id="assistant-check" hidden></p>
+                <p id="assistant-missing" hidden></p>
+                <p class="next" id="assistant-next" hidden><a href="#basket">Go to your basket</a></p>
+              </div>
+            </div>
+          </section>
+
+          <section aria-labelledby="products-title">
+            <h2 id="products-title">Our products</h2>
+            <p class="notice notice-wait" id="products-none" hidden>The products could not be read. Reload the page to try again.</p>
+            <ul class="products" id="products"></ul>
+          </section>
         </div>
-      </section>
+
+        <section class="card basket" id="basket" aria-labelledby="basket-title">
+          <h2 id="basket-title" tabindex="-1">Your basket</h2>
+          <p class="hint" id="basket-empty">It is empty. Add a product, or tell the assistant what you would like.</p>
+          <ul class="lines" id="basket-lines"></ul>
+          <p class="unseen" id="basket-status" role="status"></p>
+          <form id="order-form" hidden>
+            <p class="total"><span>Total</span> <strong id="basket-total"></strong></p>
+            <label for="recipient">Email address for the receipt</label>
+            <input id="recipient" name="recipient" type="email" maxlength="254" autocomplete="email" required>
+            <button type="submit" class="wide" id="order-button">Review my order</button>
+            <p class="hint">Nothing is charged yet.</p>
+          </form>
+        </section>
+      </div>
 
       <div class="notice notice-wait" id="unanswered" hidden>
         <p id="unanswered-text" role="alert"></p>
-        <button type="button" class="plain" id="unanswered-seen">I have looked at my payments</button>
+        <button type="button" class="plain small" id="unanswered-seen">I have looked at my orders</button>
       </div>
 
-      <section class="card" id="proposal" aria-labelledby="proposal-title" hidden>
-        <h2 id="proposal-title" tabindex="-1"><span class="step">2</span> Confirm</h2>
-        <p id="proposal-uncharged">Nothing has been charged for this proposal yet. This is exactly what will be charged and sent.</p>
+      <section class="card" id="order" aria-labelledby="order-title" hidden>
+        <h2 id="order-title" tabindex="-1">Check your order</h2>
+        <p id="order-uncharged">Nothing has been charged for this order yet. Please check it before you pay.</p>
+        <p class="notice notice-wait" id="order-changed" role="status" hidden>Your basket has changed since this order was made. If you pay now, you pay for what is shown here.</p>
+        <div class="scroll">
+          <table>
+            <thead><tr><th scope="col">Product</th><th scope="col">Quantity</th><th scope="col">Each</th><th scope="col">Price</th></tr></thead>
+            <tbody id="order-lines"></tbody>
+          </table>
+        </div>
         <dl class="facts">
-          <div><dt>Amount</dt><dd class="amount" id="proposal-amount"></dd></div>
-          <div><dt>Receipt goes to</dt><dd class="address" id="proposal-recipient"></dd></div>
-          <div><dt>Can be confirmed until</dt><dd id="proposal-expiry"></dd></div>
+          <div><dt>Total</dt><dd class="amount" id="order-total"></dd></div>
+          <div><dt>Receipt goes to</dt><dd class="address" id="order-recipient"></dd></div>
+          <div><dt>Can be paid until</dt><dd id="order-expiry"></dd></div>
         </dl>
         <form id="confirm-form">
-          <fieldset>
-            <legend>Demonstration</legend>
-            <p class="check">
-              <input id="fix-both" name="fix" type="radio" value="both" checked>
-              <label for="fix-both"><strong>Fix on</strong>: a payment that is tried again is charged once</label>
-            </p>
-            <p class="check">
-              <input id="fix-none" name="fix" type="radio" value="none">
-              <label for="fix-none"><strong>Fix off</strong>: a payment that is tried again is charged again</label>
-            </p>
-            <p class="check separate">
-              <input id="fault-crash" name="fault" type="checkbox">
-              <label for="fault-crash"><strong>Crash the agent</strong> just after the card is charged, before it has noted that</label>
-            </p>
-          </fieldset>
           <div class="actions">
-            <button type="submit" id="confirm-button">Confirm</button>
-            <button type="button" class="plain" id="cancel">Cancel</button>
+            <button type="submit" id="confirm-button">Pay</button>
+            <button type="button" class="plain" id="cancel">Back to my basket</button>
           </div>
+          <details class="aside" id="demonstration">
+            <summary>For the demonstration: make this payment go wrong</summary>
+            <fieldset>
+              <legend>What a repeated payment does</legend>
+              <p class="check">
+                <input id="fix-both" name="fix" type="radio" value="both" checked>
+                <label for="fix-both"><strong>Fix on</strong>: a payment that is tried again is charged once</label>
+              </p>
+              <p class="check">
+                <input id="fix-none" name="fix" type="radio" value="none">
+                <label for="fix-none"><strong>Fix off</strong>: a payment that is tried again is charged again</label>
+              </p>
+            </fieldset>
+            <p class="check">
+              <input id="fault-crash" name="fault" type="checkbox">
+              <label for="fault-crash"><strong>Crash the agent</strong> just after the card is charged, before it has noted that. This is for this order only.</label>
+            </p>
+          </details>
         </form>
       </section>
 
-      <p class="notice notice-wait" id="result-unread" role="status" hidden>The application cannot be reached just now, so the result of the confirmed payment cannot be read. This page keeps trying. Do not pay again until the result is shown.</p>
+      <p class="notice notice-wait" id="result-unread" role="status" hidden>The shop cannot be reached just now, so what became of your payment cannot be read. This page keeps trying. Do not pay again until the result is shown.</p>
 
       <section class="card" id="result" aria-labelledby="result-title" hidden>
-        <h2 id="result-title" tabindex="-1"><span class="step">3</span> Result</h2>
-        <p class="notice notice-wait" id="result-earlier" hidden>This is the result of an earlier payment, not of your latest request.</p>
+        <h2 id="result-title" tabindex="-1">Your payment</h2>
+        <p class="notice notice-wait" id="result-earlier" hidden>This is an earlier order, not your latest one.</p>
         <div class="outcome" id="outcome" aria-live="polite">
           <p class="outcome-title" id="outcome-title"></p>
           <p id="outcome-text"></p>
         </div>
-        <div class="tiles">
-          <p class="tile" id="charges-tile"><span class="tile-count" id="charges-count"></span> <span id="charges-label"></span></p>
-          <p class="tile" id="emails-tile"><span class="tile-count" id="emails-count"></span> <span id="emails-label"></span></p>
-        </div>
         <p class="hint" id="result-details"></p>
-        <h3>Ledger: what the two services recorded for this payment</h3>
-        <div class="scroll">
-          <table>
-            <thead><tr><th scope="col">Service</th><th scope="col">Effect</th><th scope="col">Entry</th><th scope="col">Recorded at</th></tr></thead>
-            <tbody id="ledger"></tbody>
-          </table>
-        </div>
       </section>
 
-      <section class="card" id="compare" aria-labelledby="compare-title">
-        <h2 id="compare-title">The same crash, without and with the fix</h2>
-        <div class="columns">
-          <div class="side" id="compare-none">
-            <h3>Fix off</h3>
-            <p class="side-count" id="compare-none-count"></p>
-            <p id="compare-none-text"></p>
-          </div>
-          <div class="side" id="compare-both">
-            <h3>Fix on</h3>
-            <p class="side-count" id="compare-both-count"></p>
-            <p id="compare-both-text"></p>
-          </div>
-        </div>
-        <p class="hint">Each side shows your latest payment with a crash.</p>
-      </section>
+      <div class="columns">
+        <section class="card" aria-labelledby="orders-title">
+          <h2 id="orders-title">Your orders</h2>
+          <p class="hint" id="orders-none">None yet.</p>
+          <ul class="lines" id="orders"></ul>
+          <p class="hint" id="orders-hint">If this page was closed or loaded again just after you paid, look here before you pay again: the payment may have started, and can take a few seconds to show.</p>
+        </section>
 
-      <section class="card" aria-labelledby="payments-title">
-        <h2 id="payments-title">Your payments</h2>
-        <p class="hint" id="payments-hint">If this page was closed or loaded again just after you confirmed a payment, look here before you pay again: the payment may have started, and can take a few seconds to show.</p>
-        <p class="hint" id="payments-none">None yet.</p>
-        <div class="scroll" id="payments-table" hidden>
-          <table>
-            <thead><tr><th scope="col">Started at</th><th scope="col">Amount</th><th scope="col">Receipt to</th><th scope="col">Fix</th><th scope="col">Crash</th><th scope="col">Status</th><th scope="col">Ledger</th></tr></thead>
-            <tbody id="payments"></tbody>
-          </table>
-        </div>
-      </section>
+        <section class="card" aria-labelledby="statement-title">
+          <h2 id="statement-title">Your card statement</h2>
+          <p class="notice notice-bad" id="statement-double" hidden></p>
+          <p class="hint" id="statement-none">Nothing was charged to your card.</p>
+          <div class="scroll" id="statement-table" hidden>
+            <table class="statement">
+              <thead><tr><th scope="col">Charged at</th><th scope="col">For</th><th scope="col">Amount</th></tr></thead>
+              <tbody id="statement"></tbody>
+              <tfoot><tr><th scope="row" colspan="2">Total charged</th><td id="statement-total"></td></tr></tfoot>
+            </table>
+          </div>
+        </section>
+      </div>
 
       <section class="card" aria-labelledby="delete-title">
         <details>
           <summary><h2 id="delete-title">Delete my account</h2></summary>
-          <p>This removes your account, your sessions, your proposals, your payments and everything recorded for them. It cannot be undone.</p>
+          <p>This removes your account, your sessions, your orders and everything recorded for them. It cannot be undone.</p>
           <form id="delete-form">
             <label for="delete-password">Your password, again</label>
             <input id="delete-password" name="password" type="password" autocomplete="current-password" required>

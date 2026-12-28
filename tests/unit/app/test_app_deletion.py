@@ -17,7 +17,7 @@ import pytest
 from app_fakes import Api, User
 
 from eoa.app import web
-from eoa.app.store import RUN_TABLES
+from eoa.app.store import RUN_TABLES, OrderLine
 
 ALICE_ADDRESS = "alice.receipt@example.test"
 BOB_ADDRESS = "bob.receipt@example.test"
@@ -29,9 +29,12 @@ def delete(api: Api, user: User) -> httpx.Response:
 
 
 def with_an_ended_run(api: Api, name: str, address: str) -> User:
-    """A user with one run, ended now, and a row of it in each of the eight tables."""
+    """A user with one run, ended now, a row of it in each of the eight tables, and an order that
+    was not confirmed, with its line."""
     user = api.user(name)
     run_id = f"app-{name}"
+    line = OrderLine("mug", f"a mug of {address}", 1200, 1)
+    assert api.store.make_order(api.user_id(user), f"order-{name}", [line], address, 600.0)
     api.store.add_run(api.user_id(user), run_id, recipient=address)
     api.store.end_run(run_id, "run_complete", 0)
     api.store.add_entry("payments", run_id)
@@ -44,7 +47,8 @@ def with_an_ended_run(api: Api, name: str, address: str) -> User:
 def stored(api: Api) -> str:
     """Everything the store holds, as text a test searches."""
     store = api.store
-    return repr((store.users, store.sessions, store.run_rows, store.entries, store.rows))
+    orders = (store.proposals, store.order_lines)
+    return repr((store.users, store.sessions, orders, store.run_rows, store.entries, store.rows))
 
 
 def test_the_quiet_period_is_60_seconds() -> None:
@@ -94,7 +98,8 @@ def test_after_the_deletion_no_table_holds_the_user_s_recipient_and_another_s_ro
     assert ALICE_ADDRESS not in stored(api)
     assert "app-alice" not in stored(api)
     assert "alice" not in stored(api)
-    # Bob's account, session, run, ledger entries and rows of the eight tables are whole.
+    # Bob's account, session, order, run, ledger entries and rows of the eight tables are whole.
+    assert set(api.store.proposals) == set(api.store.order_lines) == {"order-bob"}
     assert api.store.rows == bob_before
     assert all(len(rows) == 1 for rows in api.store.rows.values())
     run = api.request("GET", "/api/runs/app-bob", user=bob).json()

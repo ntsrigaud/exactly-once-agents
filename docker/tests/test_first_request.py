@@ -130,11 +130,10 @@ class FirstRequest(unittest.TestCase):
         self.assertEqual(app.texts, [text for text, _ in first_request.REQUESTS])
         self.assertEqual(app.confirmed, [], "nothing is confirmed, so nothing is charged")
 
-    def test_the_first_is_the_pages_example_and_the_second_another_one(self):
-        page = (ROOT / "src/eoa/app/static/app.js").read_text(encoding="utf-8")
-        (example,) = re.findall(r'^const EXAMPLE = "(.*)";$', page, re.M)
+    def test_the_two_requests_are_different_ones(self):
+        # The page has no payment request since it is a shop (#206): the command keeps its own
+        # two for `POST /api/proposals` until that route is removed (#211).
         (first, _), (second, _) = first_request.REQUESTS
-        self.assertEqual(first, example)
         self.assertNotEqual(second, first)
 
     def test_a_reply_that_copies_each_request_passes_the_rules_as_expected(self):
