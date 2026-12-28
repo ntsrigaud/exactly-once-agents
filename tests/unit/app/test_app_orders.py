@@ -418,32 +418,6 @@ def test_a_confirmation_starts_one_run_with_the_order_s_total_and_address(api: A
     assert (shown["state"], shown["run"]["run_id"]) == ("confirmed", config.run_id)
 
 
-@pytest.mark.parametrize(
-    ("body", "expected"),
-    [
-        ({"fix": "none", "fault": "T4"}, ("none", "T4")),
-        ({"fault": "T4"}, ("both", "T4")),
-        ({"fix": "client"}, "invalid_fix"),
-        ({"fix": None}, "invalid_fix"),
-        ({"fault": "T3"}, "invalid_fault"),
-        ({"fault": ["T4"]}, "invalid_fault"),
-    ],
-)
-def test_the_confirmation_takes_todays_fixes_and_failures(
-    api: Api, body: dict[str, Any], expected: Any
-) -> None:
-    alice = api.user("alice")
-    order_id = api.ordered(alice)
-    reply = api.confirm_order(alice, order_id, body)
-    if isinstance(expected, str):
-        assert answer(reply) == (422, {"error": expected})
-        assert api.started == []
-        assert api.confirm_order(alice, order_id).status_code == 202
-    else:
-        assert reply.status_code == 202
-        assert (api.started[0].fix, api.started[0].fault) == expected
-
-
 def test_of_confirmations_of_one_order_at_once_one_starts_a_run(api: Api) -> None:
     alice = api.user("alice")
     order_id = api.ordered(alice)
@@ -635,7 +609,7 @@ def test_the_statement_has_a_line_for_each_charge_of_the_user_s_orders(api: Api)
     assert statement(api, alice) == {"lines": [], "total_cents": 0}
     twice, once = api.ordered(alice), api.ordered(alice, ("grinder", 1))
     api.ordered(alice)  # never confirmed
-    first = api.confirm_order(alice, twice, {"fix": "none", "fault": "T4"}).json()["run_id"]
+    first = api.confirm_order(alice, twice).json()["run_id"]
     second = api.confirm_order(alice, once).json()["run_id"]
     other = api.confirm_order(bob, api.ordered(bob, ("press", 1))).json()["run_id"]
     payment = api.confirm(alice, api.proposal(alice)).json()["run_id"]
