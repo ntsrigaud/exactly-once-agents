@@ -12,6 +12,7 @@ is `tests/integration/test_app_accounts.py`.
 from __future__ import annotations
 
 import logging
+import re
 
 import httpx
 import pytest
@@ -117,6 +118,67 @@ def test_the_captured_logs_hold_no_username_password_token_or_address(
         writers = {record.name for record in caplog.records if secret in record.getMessage()}
         assert writers == set(), f"a searched value was written by the loggers {writers}"
         assert secret not in output
+
+
+# Every line the application may write while a customer shops: a user by `user_id`, a run by
+# `run_id`, a code, a time and an error's class. A quantity is one digit, which no search could
+# tell from another number, so the lines themselves are held to these forms.
+RUN = r"app-[0-9a-f]{32}"
+SHOP_LINES = (
+    r"register: an account was created",
+    r"login: user \d+",
+    r"assistant: user \d+ has a basket",
+    r"assistant: user \d+ was refused, [a-z_]+",
+    r"order [a-z_]+ seconds=\d+\.\d{3}",
+    r"order: user \d+ has an order",
+    rf"confirm: user \d+ started run {RUN}",
+    rf"lookup: run {RUN} is not shown ended \(\w+\)",
+    rf"lookup: run {RUN} ended, run_complete",
+    r"delete: user \d+ was deleted with its data",
+)
+
+
+def test_no_log_line_of_the_shop_holds_a_product_a_quantity_a_total_or_a_text(
+    api: Api, caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#205, AC9: from the registration to the deletion, with the refusals on the way."""
+    text = "2 dark and 1 mug for the harpsichord player"
+    with caplog.at_level(logging.WARNING, logger="httpx2"), caplog.at_level(logging.DEBUG):
+        alice, bob = api.user(USERNAME), api.user(OTHER)
+        for typed in (text, f"a latte for {ADDRESS}"):
+            reply = api.request("POST", "/api/assistant", user=alice, body={"text": typed})
+            assert reply.status_code == 200
+        made = api.order(alice, recipient=ADDRESS)
+        order_id = made.json()["order_id"]
+        api.ordered(alice)
+        statuses = [
+            made.status_code,
+            api.order(alice, [{"product_id": "latte", "quantity": 3}], ADDRESS).status_code,
+            api.order(alice, recipient=f"{ADDRESS} {USERNAME}").status_code,
+            api.confirm_order(bob, order_id).status_code,
+            api.confirm_order(alice, ADDRESS).status_code,
+            api.confirm_order(alice, order_id, {"fix": ADDRESS}).status_code,
+            api.confirm_order(alice, order_id).status_code,
+            api.confirm_order(alice, order_id).status_code,
+            api.request("GET", f"/api/orders/{order_id}", user=alice).status_code,
+            api.request("GET", "/api/orders", user=alice).status_code,
+            api.request("GET", "/api/statement", user=alice).status_code,
+        ]
+        assert statuses == [201, 422, 422, 404, 404, 422, 202, 409, 200, 200, 200]
+        api.events.ended(api.started[0].run_id)
+        body = {"password": alice.password}
+        assert api.request("DELETE", "/api/account", user=alice, body=body).status_code == 409
+        api.clock.advance(60)
+        assert api.request("DELETE", "/api/account", user=alice, body=body).status_code == 204
+    ours = [each.getMessage() for each in caplog.records if each.name.startswith("eoa")]
+    assert len(ours) > 10
+    form = re.compile("|".join(SHOP_LINES))
+    assert [each for each in ours if not form.fullmatch(each)] == []
+    captured = capsys.readouterr()
+    output = caplog.text + captured.out + captured.err
+    values = [USERNAME, OTHER, ADDRESS, text, "harpsichord", "latte", "dark", "mug", order_id]
+    values += ["Lantern", "Hearth", "1450", "2900", "1200", "4100"]
+    assert [value for value in values if re.search(rf"\b{re.escape(value)}\b", output)] == []
 
 
 def test_the_second_registration_of_a_taken_username_writes_no_row_and_raises_nothing(
