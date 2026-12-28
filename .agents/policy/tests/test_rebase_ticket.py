@@ -59,6 +59,12 @@ FAKE_GH = textwrap.dedent('''\
         if issues is None:
             sys.exit("fake gh: HTTP 502")
         print(json.dumps(issues["sprints"]))
+    elif args[:2] == ["pr", "list"] and os.path.exists(os.environ["FAKE_GH_PRS"]):
+        # The open PRs of the head (#1848): a list, or null for a gh that cannot read them.
+        prs = json.load(open(os.environ["FAKE_GH_PRS"]))
+        if prs is None:
+            sys.exit("fake gh: HTTP 502")
+        print(json.dumps(prs))
     else:
         sys.exit("fake gh: unexpected call " + " ".join(args))
 ''')
@@ -98,6 +104,7 @@ class RebaseTicketTest(unittest.TestCase):
         self.env["FAKE_GH_LOG"] = str(self.tmp / "gh.log")
         self.env["FAKE_GH_RULES"] = str(self.tmp / "rules.json")
         self.env["FAKE_GH_ISSUES"] = str(self.tmp / "issues.json")
+        self.env["FAKE_GH_PRS"] = str(self.tmp / "prs.json")
         self.env["PUSHED_REFS"] = str(self.tmp / "pushed.txt")
         self.config_path = self.tmp / "config.json"
         self.remote = self.tmp / "remote.git"
@@ -150,6 +157,11 @@ class RebaseTicketTest(unittest.TestCase):
 
     def config(self, **settings):
         self.config_path.write_text(json.dumps(settings))
+
+    def prs(self, prs):
+        """What the fake gh answers for `gh pr list`: a list of PRs, or None for a failure.
+        Until a test sets it, the call is unexpected and the fake gh fails it."""
+        Path(self.env["FAKE_GH_PRS"]).write_text(json.dumps(prs))
 
     def ticket(self, branch=TICKET, name="ticket.txt", text="ticket\n", start=SPRINT):
         """A ticket branch with one commit, pushed; the sprint branch then moves on."""
@@ -642,6 +654,148 @@ class RebaseTicketTest(unittest.TestCase):
         self.assertIn(f"origin/{TICKET} at {old[:12]}", result.stdout)
         self.assertNotIn("Patch: identical", result.stdout)
         self.assertNotIn("Patch: changed", result.stdout)
+
+    # --- the PR body's red commits after a rebase (#1848) --------------------------------
+
+    PR_LIST = ["pr", "list", "--head", TICKET, "--state", "open", "--json", "number,body"]
+
+    @staticmethod
+    def evidence(*rows):
+        """A PR body whose evidence block holds `rows`."""
+        return ("## Context & Motivation\n- **Goal / Problem**: A thing.\n\n"
+                "## Verification & Empirical Evidence\n"
+                "| Criterion | Test | Red commit | Command |\n|---|---|---|---|\n"
+                + "".join(f"{row}\n" for row in rows) + "\n## Changelog\nNone\n")
+
+    def two_commit_ticket(self, red_text="red\n"):
+        """A pushed ticket of a red commit and a green one, with no local branch; the sprint
+        branch then moves on. An empty `red_text` makes the red commit empty."""
+        self.git("switch", "-c", TICKET, SPRINT)
+        if red_text:
+            red = self.commit("test.txt", red_text)
+        else:
+            self.git("commit", "--allow-empty", "-m", "test(thing): nothing yet")
+            red = self.git("rev-parse", "HEAD")
+        green = self.commit("impl.txt", "green\n")
+        self.git("push", "-u", "origin", TICKET)
+        self.git("switch", SPRINT)
+        self.git("branch", "-D", TICKET)
+        self.advance_sprint()
+        return red, green
+
+    def red_lines(self, result):
+        """The lines about the body's red commits, which follow the `Patch:` line."""
+        lines = result.stdout.splitlines()
+        patch = next(i for i, line in enumerate(lines) if line.startswith("Patch:"))
+        self.assertEqual([line for line in lines[:patch] if line.startswith("Red commit")], [])
+        return [line for line in lines[patch:] if line.startswith("Red commit")]
+
+    def test_a_rebase_prints_the_new_commit_of_each_stale_red_commit(self):
+        # AC3: one line per evidence row whose red commit left the branch, with the new
+        # commit that carries the same patch (git patch-id); a doc row names no commit.
+        red, green = self.two_commit_ticket()
+        self.prs([{"number": 7, "body": self.evidence(
+            f"| AC1 | t.T.test_a | `{red[:7]}` | python3 -m unittest |",
+            f"| **AC2** | t.T.test_b | {green.upper()} | python3 -m unittest |",
+            "| AC3 | doc | `docs/x.md` | \"a line\" |")}])
+
+        result = self.rebase(TICKET)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        new = self.remote_refs()[f"refs/heads/{TICKET}"]
+        new_red = self.git("rev-parse", f"{new}^")
+        self.assertEqual(self.red_lines(result), [
+            f"Red commit: PR #7 AC1 names {red[:7]}, no longer on {TICKET}: now "
+            f"{new_red[:12]} (the same patch, git patch-id)",
+            f"Red commit: PR #7 AC2 names {green.upper()}, no longer on {TICKET}: now "
+            f"{new[:12]} (the same patch, git patch-id)"])
+        self.assertIn(self.PR_LIST, self.gh_calls())
+
+    def test_a_red_commit_whose_patch_no_new_commit_carries_prints_no_match(self):
+        # AC3: an empty red commit carries no patch, and a SHA git cannot read names none.
+        red, _ = self.two_commit_ticket(red_text="")
+        self.prs([{"number": 7, "body": self.evidence(
+            f"| AC1 | t.T.test_a | {red[:12]} | python3 -m unittest |",
+            "| AC2 | t.T.test_b | 0badc0d | python3 -m unittest |")}])
+
+        result = self.rebase(TICKET)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lines = self.red_lines(result)
+        self.assertEqual(lines[0], f"Red commit: PR #7 AC1 names {red[:12]}, no longer on "
+                                   f"{TICKET}: no match")
+        self.assertTrue(lines[1].startswith(f"Red commit: PR #7 AC2 names 0badc0d, no longer "
+                                            f"on {TICKET}: no match ("), lines)
+        self.assertEqual(len(lines), 2, lines)
+
+    def test_a_body_without_a_stale_red_commit_prints_one_line_saying_so(self):
+        # AC3: a body whose rows name no commit, or that has no evidence block.
+        for body in (self.evidence("| AC1 | doc | `docs/x.md` | \"a line\" |"),
+                     "## Context & Motivation\n- **Goal / Problem**: A thing.\n"):
+            with self.subTest(body=body):
+                self.setUp()
+                self.two_commit_ticket()
+                self.prs([{"number": 7, "body": body}])
+
+                result = self.rebase(TICKET)
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.red_lines(result), [
+                    f"Red commits: PR #7 names no red commit that left {TICKET}."])
+
+    def test_without_an_open_pr_or_a_readable_body_the_rebase_is_unchanged(self):
+        # AC4: the rebase is pushed and exits 0 as before; one line says why the body was
+        # not checked.
+        for prs, reason in (([], f"no open PR has the head {TICKET}"),
+                            (None, "`gh pr list` failed: fake gh: HTTP 502")):
+            with self.subTest(prs=prs):
+                self.setUp()
+                old = self.ticket()
+                self.git("branch", "-D", TICKET)
+                self.advance_sprint()
+                self.prs(prs)
+
+                result = self.rebase(TICKET)
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotEqual(self.remote_refs()[f"refs/heads/{TICKET}"], old)
+                self.assertEqual(self.pushed(), [f"refs/heads/{TICKET}"])
+                self.assertEqual(self.red_lines(result), [
+                    f"Red commits: the PR body was not checked: {reason}."])
+
+    def test_a_gh_or_git_that_fails_after_the_push_leaves_the_rebase_unchanged(self):
+        # AC4: a gh that cannot run, a failing `git rev-list`, or a body that is no text still
+        # exits 0 with the rebase pushed and one line saying why the body was not checked.
+        passing = 'exec "$REAL_GIT" "$@"\n'
+        cases = {"no gh": ("`gh` could not run", passing, None),
+                 "rev-list": ("`git rev-list", 'if [ "$1" = rev-list ]; then exit 1; fi\n'
+                              + passing, [{"number": 7, "body": "x"}]),
+                 "body": ("no list of PRs", passing, [{"number": 7, "body": 5}])}
+        for case, (reason, script, prs) in cases.items():
+            with self.subTest(case=case):
+                self.setUp()
+                old = self.ticket()
+                self.git("branch", "-D", TICKET)
+                self.advance_sprint()
+                self.config(rulesets="unavailable")  # no gh call before the push
+                path = self.env["PATH"]
+                fake = self.fake_git(script)
+                # Without gh (`no gh`), PATH holds only the fake git: no gh can be found.
+                self.env["PATH"] = str(fake) if prs is None else f"{fake}{os.pathsep}{path}"
+                if prs is not None:
+                    self.prs(prs)
+
+                result = self.rebase(TICKET)
+                self.env["PATH"] = path  # for the test's own git calls below
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotEqual(self.remote_refs()[f"refs/heads/{TICKET}"], old)
+                self.assertEqual(self.pushed(), [f"refs/heads/{TICKET}"])
+                lines = self.red_lines(result)
+                self.assertEqual(len(lines), 1, lines)
+                self.assertTrue(lines[0].startswith(
+                    "Red commits: the PR body was not checked: "), lines)
+                self.assertIn(reason, lines[0])
 
     def test_a_conflict_pushes_nothing_and_names_the_hand_off(self):
         # AC2: the Lead's run stops, the remote is unchanged, and the files are named.
@@ -1790,21 +1944,35 @@ class LeadRebaseDocsTest(unittest.TestCase):
             with self.subTest(word=word):
                 self.assertIn(word, line)
 
-    def test_section_7_step_5_lets_the_lead_rebase_and_cites_the_merge_queue(self):
-        step = self.line(skill_text("agent-delivery"), "5. **The Lead integrates**")
+    def test_section_11_lets_the_lead_rebase_and_cites_the_merge_queue(self):
+        # Section 7, step 5, moved its merge rules to Section 11 (#1673).
+        step = self.line(skill_text("agent-delivery"), "**Rebasing a refused PR.**")
         self.assert_words(step, ("conflict-free", "the Lead runs `python3 scripts/rebase_ticket.py "
-                                 "<branch>` itself", "exit 3", "Implementer",
-                                 "merge queue", "template ADR 0007"))
+                                 "<branch>` itself", "exit 3", "Implementer"))
+        # The merge test and the merge queue are a paragraph of their own (#1848), which keeps
+        # the rebase paragraph within the held paragraph length.
+        merge = self.line(skill_text("agent-delivery"), "**Testing the merge instead**")
+        self.assert_words(merge, ("merge queue", "template ADR 0007"))
+
+    def test_section_11_has_the_lead_replace_stale_red_commits(self):
+        # #1848 AC5: the Lead acts on the helper's red-commit lines before any review.
+        step = self.line(skill_text("agent-delivery"), "**Rebasing a refused PR.**")
+        self.assert_words(step, ("`Red commit:` line", "`no match`", "After a rebase the Lead "
+                                 "reads the helper's red-commit lines and has the body's stale "
+                                 "SHAs replaced before asking for a review"))
+        self.assertIn("Section 11", self.line(skill_text("agent-delivery"),
+                                              "5. **The Lead integrates**"))
 
     def test_section_8_makes_a_conflict_free_rebase_the_leads(self):
         item = self.line(skill_text("agent-delivery"), "- **A conflict-free rebase is the Lead's.**")
         self.assert_words(item, ("no session", "exit 3", "Implementer", "Patch: identical",
-                                 "Section 7, step 5"))
+                                 "Section 11, Rebasing a refused PR"))
 
     @unittest.skipUnless((REPO_ROOT / ".github" / "workflows" / "template-ci.yml").exists(),
                          "not the template repository: a project may edit CLAUDE.md")
     def test_the_claude_adapter_sends_only_a_conflict_to_an_agent(self):
-        text = (REPO_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+        # The line moved with the Lead's procedure to the Lead's file (#1855).
+        text = (REPO_ROOT / ".claude" / "commands" / "lead.md").read_text(encoding="utf-8")
         item = self.line(text, "- **Sessions per unit of work**")
         self.assert_words(item, ("conflict-free rebase", "exit 3"))
 
