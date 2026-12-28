@@ -186,6 +186,28 @@ class TheReadme(unittest.TestCase):
                 with self.subTest(message):
                     self.assertTrue(part.strip() in sources, f"no source holds {part!r}")
 
+    def test_every_label_the_walk_names_is_on_the_pages(self) -> None:
+        # #210, AC3: from the first order to the stop, what is bold is a label or a title of one
+        # of the two pages, and what is quoted is a text they show.
+        walk = self.start.partition("\n### 4. ")[2].partition("\n### 7. Stop It\n")[0]
+        static = ROOT / "src/eoa/app/static"
+        names = ("index.html", "operations.html", "shop.js", "operations.js", "app.js")
+        shown = "\n".join(
+            path.read_text(encoding="utf-8")
+            for path in (
+                *(static / name for name in names),
+                ROOT / "src/eoa/app/timeline.py",
+                ROOT / "src/eoa/shop/catalogue.py",
+            )
+        ).replace("${often(charges)}", "twice")
+        labels = re.findall(r"\*\*(.+?)\*\*", walk)
+        for label in ("Add it to my basket", "Fix off", "Fix on", "Your card statement"):
+            self.assertIn(label, labels)
+        for each in (*labels, *re.findall(r'"([^"\n]+)"', walk)):
+            with self.subTest(each):
+                # The button to pay has the order's total after its word.
+                self.assertIn(re.sub(r"^Pay \$[\d.]+$", "Pay", each), shown)
+
     def test_the_oldest_engine_it_names_is_the_one_the_start_asks_for(self) -> None:
         needs = self.value(r"^NEEDS_ENGINE=(\d+)$", self.machine)
         self.assertEqual(re.findall(r"Docker Engine (\d+) or later", self.start), [needs])
