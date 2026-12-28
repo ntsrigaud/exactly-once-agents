@@ -3,7 +3,7 @@
 A release tag message is the milestone title verbatim, `M<nn> — <Description> (v<version>)`, an
 em dash (U+2014) with a single space on each side: the one standard of template ADR 0041, which
 retired the `release-dash` form `Release vX.Y.Z — <description>` and the `release_tag_pattern`
-setting that picked it (git-orchestration Section 6, Post-Merge Release Publishing). Tags made
+setting that picked it (git-orchestration Section 10, Post-Merge Release Publishing). Tags made
 before keep their messages; only new tags are checked.
 
 Run: python3 -m unittest discover -s .agents/policy/tests -v
