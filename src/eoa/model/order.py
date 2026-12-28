@@ -524,6 +524,8 @@ _BAG: Final = frozenset(
 )
 _DRINK: Final = frozenset({"cup", "cups", "shot", "shots", "drink", "drinks", "hot", "iced"})
 _BESIDE: Final = frozenset({"ground", "shot", "shots"})
+# What may follow a "hot" that is said of a product before it: any other word is what is hot.
+_AFTER_HOT: Final = frozenset({"", "or", "please", "thanks", "ones"})
 
 
 def _names() -> dict[tuple[str, ...], tuple[str, ...]]:
@@ -781,16 +783,36 @@ def _milks(gaps: list[_Gap]) -> list[set[str]]:
     return found
 
 
+def _of_another(gap: _Gap, at: int, between: _Gap) -> bool:
+    """Whether the word at `at`, which a break parts from its product by the words `between`, is
+    said of something else: "and a cup", "a hot chocolate", "a cup of cocoa". Not in "a decaf, hot
+    please" and "a decaf, a bag of it"."""
+    if not _JOINS.isdisjoint(between):
+        return True
+    then = gap[at + 1 : at + 3]
+    if gap[at] in ("hot", "iced"):
+        after = then[0] if then else ""
+        return isinstance(after, str) and after not in _BREAKS | _BAG | _DRINK | _AFTER_HOT
+    return then[:1] == ["of"] and then not in (["of", "it"], ["of", "that"], *_BACK)
+
+
 def _groups(gaps: list[_Gap]) -> list[set[bool]]:
     """What the words beside each product say of it, by its place: True for the beans, False for
     the drink. A word belongs to the product on its own side of a break. With no break between two
-    products it goes to the one before it, but for "hot decaf" and "bag of decaf"."""
+    products it goes to the one before it, but for "hot decaf" and "bag of decaf". One that a break
+    parts from every product tells only when it is said of nothing else (`_of_another`)."""
     found: list[set[bool]] = [set() for _ in gaps[1:]]
     for place, gap in enumerate(gaps if found else []):
         breaks = [at for at, said in enumerate(gap) if said in _BREAKS]
         for at, said in enumerate(gap):
             if said not in _BAG and said not in _DRINK:
                 continue
+            beside_next = place < len(found) and (not breaks or at > breaks[-1])
+            beside_last = place > 0 and (not breaks or at < breaks[0])
+            if not (beside_next or beside_last):
+                between = gap[breaks[0] : at] if place else gap[at + 1 :]
+                if _of_another(gap, at, between):
+                    continue
             if breaks:
                 forward = at > breaks[-1]
             else:
