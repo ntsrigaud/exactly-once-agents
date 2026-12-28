@@ -1,9 +1,9 @@
 """The variables that switch LangChain's tracing on (ticket 5.4, #168; ADR 0012, Section 1).
 
-`LiveChatModel` is a LangChain model, and LangChain's tracing sends a model's input, here the
-user's request with the recipient's address, to a service outside the host. ADR 0012 keeps it
-off by one rule: no variable whose name starts with `LANGSMITH_` or `LANGCHAIN_` is set in any
-service of the application's Compose file. The ADR gives those two prefixes as recalled and
+The agent runs on LangChain, whose tracing sends a model's input, here a run's amount and its
+recipient's address, to a service outside the host. ADR 0012 keeps it off by one rule: no
+variable whose name starts with `LANGSMITH_` or `LANGCHAIN_` is set in any service of the
+application's Compose file. The ADR gives those two prefixes as recalled and
 asks this ticket to check them against the pinned `langsmith` and `langchain-core`. These
 tests run on the installed packages, so they hold for the versions `uv.lock` pins.
 
