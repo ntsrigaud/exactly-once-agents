@@ -1744,13 +1744,16 @@ const RADIOS = ["fix-both", "fix-none", "fault-none", "fault-crash", "fault-repl
 const chosen = () => RADIOS.filter((id) => $(id).checked);
 const nextOrder = () => $("next-order").textContent;
 
-// What a browser does when a radio is chosen: it is marked before the page hears of it.
+// What a browser does when a radio is chosen: it is marked before the page hears of it, and one
+// that was marked already is clicked on without a change.
 function picks(id) {
+  const kinds = $(id).checked ? ["click"] : ["click", "change"];
   for (const each of RADIOS.filter((other) => $(other).name === $(id).name)) {
     $(each).checked = each === id;
   }
-  $(id).fire("change");
+  kinds.filter((kind) => $(id).listeners[kind]).forEach((kind) => $(id).fire(kind));
 }
+const stored = () => asked(CHOOSE).map(({ body }) => body);
 
 // The steps of ADR 0013, Table 8, and those of an order that meets no failure.
 const PLAIN = ["started", "charged", "receipt_sent", "completed"];
@@ -1906,9 +1909,86 @@ const OPERATIONS = {
     assert.deepEqual(textsOf($("story"), "note"), ["The server's note events_incomplete."]);
     assert.match(listed()[1], /shown below/);
     assert.doesNotMatch(listed()[0], /shown below/);
-    // An order that is paid now is the one to look at.
-    await sees(ran(1, "both", "T4"), ran(2, "none", "T3"), ran(3, "both", "none"));
+  },
+
+  async a_newer_order_is_opened_unless_the_user_chose_another_and_then_it_is_said() {
+    const held = [ran(1, "both", "T4"), ran(2, "none", "T3")];
+    await sees(...held);
+    const newer = () => ($("show-newer").hidden ? "" : $("newer-order").textContent);
+    // What the page opened by itself gives way to an order that is paid now.
+    held.push(ran(3, "both", "none"));
+    await sees(...held);
     assert.deepEqual(sentencesOf("story"), PLAIN.map(sentence));
+    assert.equal(newer(), "");
+    // What the user opened stays, and only an order paid since is called a newer one.
+    await opens(2);
+    assert.equal(newer(), "");
+    held.push(ran(4, "none", "T3"));
+    await sees(...held);
+    assert.deepEqual(sentencesOf("story"), TABLE_8["T4 both"].map(sentence));
+    assert.match(newer(), /newer order.*\d:04:00/);
+    $("show-newer").fire("click");
+    await settled();
+    assert.deepEqual(sentencesOf("story"), TABLE_8["T3 none"].map(sentence));
+    assert.equal(newer(), "");
+    assert.equal(focused, $("story-title"), "the focus is not lost with the button");
+    // From then on the page chooses again.
+    held.push(ran(5, "both", "none"));
+    await sees(...held);
+    assert.deepEqual(sentencesOf("story"), PLAIN.map(sentence));
+    // The newest one, chosen by hand, stays too.
+    await opens(0);
+    held.push(ran(6, "none", "T3"));
+    await sees(...held);
+    assert.deepEqual(sentencesOf("story"), PLAIN.map(sentence));
+    assert.match(newer(), /\d:06:00/);
+    await opens(0);
+    assert.equal(newer(), "", "it is open now");
+    await logsOut();
+    assert.equal($("newer-order").textContent, "");
+  },
+
+  async an_order_is_called_paid_only_when_it_was_charged() {
+    const about = () => textsOf($("story"), "story-about")[0];
+    await sees(ran(1, "both", "none", { status: "run_failed", steps: ["started", "failed"] }));
+    assert.match(about(), /confirmed at \d+:01:00/);
+    assert.doesNotMatch(about(), /paid/);
+    for (const [number, status] of [[2, "started"], [3, "interrupted"]]) {
+      const more = { ...RUNNING, status };
+      await sees(ran(number, "both", "none", { ...more, steps: ["started"] }));
+      assert.match(about(), /confirmed at/);
+      assert.doesNotMatch(about(), /paid/);
+      await sees(ran(number, "both", "none", { ...more, steps: ["started", "charged"] }));
+      assert.match(about(), /paid at/);
+    }
+    // Before its steps are read, nothing is known of a charge.
+    const answer = later(timelineOf("o1"));
+    runs(ran(1, "both", "none"), ran(4, "both", "none"));
+    replies[timelineOf("o1")] = () => new Promise((done) => { answer.answer = done; });
+    await settled();
+    assert.match(about(), /paid at \d+:04:00/);
+    await opens(1);
+    assert.match($("story").textContent, /being read/);
+    assert.doesNotMatch(about(), /paid/);
+  },
+
+  async a_failure_is_called_chosen_and_not_said_to_have_happened() {
+    await sees(ran(1, "both", "T4", { notes: [note("failure_not_seen")], steps: PLAIN }));
+    assert.match(listed()[0], /Failure chosen: the agent crashes/);
+    assert.match($("story").textContent, /Failure chosen: the agent crashes/);
+    assert.match($("pair-missing").textContent, /failure chosen/);
+  },
+
+  async steps_read_while_the_agent_host_was_away_are_read_again_by_themselves() {
+    await sees(ran(1, "both", "T4", { notes: [note("events_unavailable")], steps: PLAIN }));
+    assert.equal(textsOf($("story"), "note").length, 1);
+    runs(ran(1, "both", "T4"));
+    await settled();
+    assert.deepEqual(sentencesOf("story"), TABLE_8["T4 both"].map(sentence));
+    assert.equal(textsOf($("story"), "note").length, 0);
+    const reads = asked(timelineOf("o1")).length;
+    await settled();
+    assert.equal(asked(timelineOf("o1")).length, reads, "they are whole now");
   },
 
   async the_steps_stay_up_to_date_while_the_order_runs() {
@@ -1967,6 +2047,39 @@ const OPERATIONS = {
     browser.listeners.visibilitychange();
     await settled();
     assert.equal(listed().length, 2);
+  },
+
+  async the_end_of_the_reading_says_why_it_ended() {
+    const waitsLong = async () => {
+      for (let times = 0; times < 40; times += 1) {
+        await settled();
+      }
+    };
+    const reading = () => $("reading").textContent;
+    await sees(ran(1, "both", "none"));
+    assert.match(reading(), /every 2 seconds/);
+    await waitsLong();
+    assert.match(reading(), /stopped reading.*nothing has changed/);
+    // Nothing is known of what has changed when no reading was answered.
+    replies[COMPARISON] = LOST;
+    $("read-again").fire("click");
+    await waitsLong();
+    assert.match(reading(), /stopped reading.*could not be reached/);
+    assert.doesNotMatch(reading(), /nothing has changed|keeps trying/);
+    // A refusal that leaves the session ends the reading too.
+    runs(ran(1, "both", "none"));
+    $("read-again").fire("click");
+    await settled();
+    assert.match(reading(), /every 2 seconds/);
+    replies[COMPARISON] = [421, { error: "bad_host" }];
+    await settled();
+    assert.equal($("signed-in").hidden, false);
+    assert.equal($("message").hidden, false);
+    const reads = sent.length;
+    await settled();
+    assert.equal(sent.length, reads);
+    assert.match(reading(), /stopped reading/);
+    assert.doesNotMatch(reading(), /every 2 seconds/);
   },
 
   async a_reading_that_finds_nothing_new_writes_nothing() {
@@ -2038,9 +2151,51 @@ const OPERATIONS = {
     assert.match($("difference").textContent, /once both orders have ended/);
     await sees(ran(1, "none", "T4"), ran(2, "both", "T4"));
     assert.match($("difference").textContent, /step 5/);
-    // A record that is missing may be the whole of a difference.
-    await sees(ran(1, "none", "T4"), ran(3, "both", "T4", { notes: [note("events_unavailable")], steps: ["started", "charged", "receipt_sent", "completed"] }));
-    assert.match($("difference").textContent, /step 3.*record.*missing/);
+  },
+
+  async two_orders_are_compared_only_when_both_records_are_whole() {
+    const marks = () => ["story-off", "story-on"].flatMap((id) => within($(id), "first")).length;
+    const words = () => $("difference").textContent;
+    let number = 0;
+    const compares = async (off, on) => {
+      number += 2;
+      await sees(ran(number, "none", ...off), ran(number + 1, "both", ...on));
+      assert.equal($("pair-off").value, `o${number}`);
+    };
+    for (const code of ["events_unavailable", "events_incomplete", "intent_unavailable"]) {
+      const partial = ["T4", { notes: [note(code)], steps: PLAIN }];
+      // The steps that could be read are the same, or differ only for want of the others.
+      for (const [off, on, side] of [
+        [partial, partial, /both orders/],
+        [["T4", { steps: PLAIN }], partial, /order with the fix on/],
+        [["T4"], partial, /order with the fix on/],
+        [partial, ["T4"], /order with the fix off/],
+      ]) {
+        await compares(off, on);
+        assert.match(words(), side);
+        assert.match(words(), /incomplete.*cannot be compared/);
+        assert.doesNotMatch(words(), /same steps|differ first/);
+        assert.equal(marks(), 0);
+      }
+      // The end of the other order would not make the comparison possible.
+      await compares(partial, ["T4", { ...RUNNING, steps: ["started"] }]);
+      assert.match(words(), /incomplete/);
+      assert.doesNotMatch(words(), /once both/);
+    }
+    // The pair of the review: the user sets an order without a failure beside a crash.
+    const unread = { notes: [note("events_unavailable")], steps: PLAIN };
+    await sees(ran(30, "none", "T4"), ran(31, "both", "T4", unread), ran(32, "none", "none", unread));
+    $("pair-off").value = "o32";
+    $("pair-off").fire("change");
+    await settled();
+    assert.match(words(), /different failures were chosen.*incomplete/);
+    assert.doesNotMatch(words(), /same steps/);
+    // A failure that did not happen leaves no gap: then equal steps are equal.
+    const calm = ["T4", { notes: [note("failure_not_seen")], steps: PLAIN }];
+    number = 40;
+    $("show-newer-pair").fire("click");
+    await compares(calm, calm);
+    assert.match(words(), /went through the same steps/);
   },
 
   async what_is_missing_for_a_pair_is_said_with_how_to_make_it() {
@@ -2080,6 +2235,45 @@ const OPERATIONS = {
     assert.deepEqual(sentencesOf("story-on"), TABLE_8["T3 both"].map(sentence));
     assert.doesNotMatch($("difference").textContent, /different failures/);
     assert.deepEqual([$("pair-off").value, $("pair-on").value], ["o3", "o4"], "a later reading keeps it");
+  },
+
+  async a_pair_chosen_by_hand_stays_and_a_newer_one_is_said() {
+    const pair = () => [$("pair-off").value, $("pair-on").value];
+    const newer = () => ($("show-newer-pair").hidden ? "" : $("newer-pair").textContent);
+    const held = [ran(1, "none", "T4"), ran(2, "both", "T4"), ran(3, "none", "T3"), ran(4, "both", "T3")];
+    await sees(...held);
+    assert.deepEqual(pair(), ["o3", "o4"]);
+    $("pair-off").value = "o1";
+    $("pair-off").fire("change");
+    await settled();
+    assert.equal(newer(), "", "nothing was paid since");
+    // An order that makes no newer pair is not one to compare.
+    held.push(ran(5, "both", "none"));
+    await sees(...held);
+    assert.deepEqual(pair(), ["o1", "o4"]);
+    assert.equal(newer(), "");
+    assert.deepEqual(sentencesOf("story"), PLAIN.map(sentence), "the opened order was the page's choice");
+    held.push(ran(6, "both", "T4"));
+    await sees(...held);
+    assert.deepEqual(pair(), ["o1", "o4"]);
+    assert.match(newer(), /newer order/);
+    $("show-newer-pair").fire("click");
+    await settled();
+    assert.deepEqual(pair(), ["o1", "o6"]);
+    assert.deepEqual(sentencesOf("story-on"), TABLE_8["T4 both"].map(sentence));
+    assert.equal(newer(), "");
+    assert.equal(focused, $("pair-title"));
+    held.push(ran(7, "none", "T4"));
+    await sees(...held);
+    assert.deepEqual(pair(), ["o7", "o6"], "the page chooses again");
+    $("pair-on").value = "o4";
+    $("pair-on").fire("change");
+    held.push(ran(8, "both", "T4"));
+    await sees(...held);
+    assert.notEqual(newer(), "");
+    await logsOut();
+    assert.equal(newer(), "");
+    assert.equal($("newer-pair").textContent, "");
   },
 
   // --- why the customer paid once or twice -------------------------------------------------------------------
@@ -2251,6 +2445,92 @@ const OPERATIONS = {
     await settled();
     assert.deepEqual(asked(CHOOSE).map(({ body }) => body), [{ fix: "none" }, { next_fault: "T3" }]);
     assert.deepEqual(chosen(), ["fix-none", "fault-reply"]);
+  },
+
+  async each_choice_is_sent_alone_and_one_taken_back_is_sent_too() {
+    const answer = later(CHOOSE);
+    picks("fix-none");
+    await settled();
+    // What the server has is still marked, so the browser reports no change here.
+    assert.deepEqual(chosen(), ["fix-both", "fault-none"]);
+    picks("fault-crash");
+    picks("fix-both");
+    replies[CHOOSE] = changesSettings;
+    answer.answer(changesSettings({ fix: "none" }));
+    await settled();
+    assert.deepEqual(stored(), [{ fix: "none" }, { next_fault: "T4" }, { fix: "both" }]);
+    assert.deepEqual(chosen(), ["fix-both", "fault-crash"]);
+    assert.equal($("saving").hidden, true);
+  },
+
+  async a_choice_made_while_the_settings_are_read_after_a_lost_answer_is_sent_by_itself() {
+    const reading = later(SETTINGS);
+    replies[CHOOSE] = LOST;
+    picks("fix-none");
+    await settled();
+    const [marked, words] = [chosen(), nextOrder()];
+    replies[CHOOSE] = changesSettings;
+    picks("fault-crash");
+    await settled();
+    replies[SETTINGS] = givesSettings;
+    reading.answer([200, { fix: "both", next_fault: "none" }]);
+    await settled();
+    assert.deepEqual(stored(), [{ fix: "none" }, { next_fault: "T4" }]);
+    assert.deepEqual(chosen(), ["fix-both", "fault-crash"], "what the server has");
+    settings.next_fault = "none"; // an order was paid
+    await settled();
+    picks("fix-none");
+    await settled();
+    assert.deepEqual(stored().at(-1), { fix: "none" }, "no earlier choice goes with it");
+    assert.deepEqual(chosen(), ["fix-none", "fault-none"]);
+    assert.deepEqual(marked, [], "until it was read, what is stored was not known");
+    assert.match(words, /not known/);
+  },
+
+  async a_choice_that_waited_behind_one_that_failed_is_given_up_and_named() {
+    for (const [reply, said] of [
+      [LOST, /“Fix off” was not answered/],
+      [DOWN, /“Fix off” was not answered/],
+      [[422, { error: "consent_required" }], /text.*has changed/],
+    ]) {
+      const before = stored().length;
+      const answer = later(CHOOSE);
+      picks("fix-none");
+      picks("fault-crash");
+      await settled();
+      replies[CHOOSE] = changesSettings;
+      answer.answer(reply);
+      await settled();
+      assert.deepEqual(stored().slice(before), [{ fix: "none" }]);
+      assert.match($("message").textContent, said);
+      assert.match($("message").textContent, /“The agent crashes just after the payment” was not sent/);
+      assert.equal($("saving").hidden, true);
+      assert.deepEqual(chosen(), ["fix-both", "fault-none"]);
+      picks("fix-both");
+      await settled();
+      assert.deepEqual(stored().slice(before + 1), [{ fix: "both" }], "it does not go out later");
+      assert.equal($("message").hidden, true);
+    }
+    // The session has changed in another tab. While it is read again, another choice is made.
+    const before = stored().length;
+    replies[CHOOSE] = [403, { error: "forgery_check_failed" }];
+    const session = later("GET /api/session");
+    picks("fix-none");
+    await settled();
+    picks("fault-none");
+    picks("fault-reply");
+    await settled();
+    const known = [200, { username: "alice", csrf: "a new one", expires_at: EXPIRES }];
+    replies["GET /api/session"] = known;
+    replies[CHOOSE] = changesSettings;
+    session.answer(known);
+    await settled();
+    assert.deepEqual(stored().slice(before), [{ fix: "none" }]);
+    assert.match($("message").textContent, /session changed in another tab.*“The payment's reply is lost” was not sent/);
+    picks("fault-crash");
+    await settled();
+    assert.deepEqual(stored().slice(before + 1), [{ next_fault: "T4" }]);
+    assert.equal(asked(CHOOSE).at(-1).headers["X-EOA-CSRF"], "a new one");
   },
 
   async an_older_reading_does_not_undo_a_choice() {
