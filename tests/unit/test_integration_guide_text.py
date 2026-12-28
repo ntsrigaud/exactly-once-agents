@@ -26,7 +26,13 @@ if HAVE_DEPS:
     from langgraph.checkpoint.memory import InMemorySaver
     from langgraph.graph import END, START, StateGraph
 
-    from eoa.effects import Effectful, MemoryIntentStore, Switches, UnknownOutcome
+    from eoa.effects import (
+        Effectful,
+        IntentMismatch,
+        MemoryIntentStore,
+        Switches,
+        UnknownOutcome,
+    )
     from eoa.services.ledger import Effect, MemoryLedger
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -84,6 +90,13 @@ class TheGuide(unittest.TestCase):
         for link in links:
             with self.subTest(link):
                 self.assertTrue((GUIDE.parent / link).exists(), f"{link} does not exist")
+
+    def test_every_list_item_begins_its_own_line(self) -> None:
+        # Outside the code: an item's mark right after the end of a sentence (and not the end of a
+        # version, `3.3.10.`), or a hyphen joined to a word and followed by bold text.
+        joined = re.compile(r"[.:;!?)]\s*[-*+] .*|(?<!\d)[.:;!?)]\s*\d+\. .*|\S- \*\*.*")
+        prose = BLOCK.sub("", self.text).splitlines()
+        self.assertEqual([found[0] for line in prose if (found := joined.search(line))], [])
 
     def test_every_test_it_names_exists(self) -> None:
         names = re.findall(r"`(test_\w+)`", self.text)
@@ -215,6 +228,31 @@ class TheWarnings(unittest.TestCase):
         agent("look").invoke({"asked": 0}, THREAD)
         first, second = self.provider.payments()
         self.assertNotEqual(first.idempotency_key, second.idempotency_key)
+
+    def test_a_lost_decision_made_again_at_the_same_step_never_pays_twice(self) -> None:
+        """The guide's example, which has fixed steps, without a saved decision."""
+        pay = self.pay(read_back=True, server_dedup=True)
+
+        def agent(cents: int) -> Any:
+            graph = StateGraph(State)
+            graph.add_node("decide", lambda state: {"asked": cents})
+            graph.add_node(
+                "deposit",
+                lambda state: {"payment_id": pay(BOOKING, {"amount_cents": state["asked"]})},
+            )
+            graph.add_edge(START, "decide")
+            graph.add_edge("decide", "deposit")
+            graph.add_edge("deposit", END)
+            # Its own saver: the process that was killed had saved nothing.
+            return graph.compile(checkpointer=InMemorySaver())
+
+        with self.assertRaises(ConnectionError):
+            agent(7500).invoke({"asked": 0}, THREAD)
+        with self.assertRaises(IntentMismatch):
+            agent(5000).invoke({"asked": 0}, THREAD)
+        final = agent(7500).invoke({"asked": 0}, THREAD)
+        (payment,) = self.provider.payments()
+        self.assertEqual(final["payment_id"], payment.effect_id)
 
     def test_an_open_call_is_sent_again_after_the_provider_forgot_its_key(self) -> None:
         self.lose_the_first_reply(read_back=False)
