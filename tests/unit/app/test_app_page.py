@@ -235,6 +235,18 @@ def test_what_changes_is_announced_and_what_appears_can_take_the_focus(shop: Pag
         assert by_id[name].get("tabindex") == "-1", name
 
 
+def test_the_deletion_says_beforehand_when_it_is_possible(shop: Page) -> None:
+    part = text_of("index.html").partition('id="delete-title"')[2]
+    assert "about a minute after its last payment" in part.partition('id="delete-form"')[0]
+    # The refusal, and what is said of a read that a changed session has spoilt.
+    said = sentences("app.js", "MESSAGES")
+    assert "is still running" in said["run_in_flight"]
+    assert "Nothing was" not in said["session_changed"]
+    region = shop.by_id()["deleted-region"]
+    assert region.get("role") == "status"
+    assert "hidden" not in region
+
+
 def test_the_consent_is_a_box_the_user_ticks_and_it_is_not_ticked(shop: Page) -> None:
     box = shop.by_id()["register-consent"]
     assert box.get("type") == "checkbox"
