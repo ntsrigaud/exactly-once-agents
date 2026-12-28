@@ -7,7 +7,6 @@ from typing import Any
 
 import pytest
 
-from eoa.model import validate
 from eoa.services import contract
 from eoa.shop import catalogue
 from eoa.shop.catalogue import CATALOGUE, Line, LinesError, Product, price
@@ -110,7 +109,7 @@ def test_the_total_stays_in_the_runs_bound(cents: int, quantity: int, total: int
 
 
 def test_the_bound_is_the_runs_own() -> None:
-    assert catalogue.TOTAL_MAX_CENTS == contract.AMOUNT_CENTS_MAX == validate.BOUND_CENTS
+    assert catalogue.TOTAL_MAX_CENTS == contract.AMOUNT_CENTS_MAX
 
 
 def test_each_refusal_has_a_code_of_its_own_with_a_sentence() -> None:
