@@ -216,7 +216,7 @@ def test_every_element_the_scripts_ask_for_exists_once(page: Page) -> None:
 def test_every_field_has_a_label_and_the_page_says_its_language(page: Page) -> None:
     labelled = {attrs.get("for") for tag, attrs in page.elements if tag == "label"}
     fields = [attrs for tag, attrs in page.elements if tag in ("input", "textarea", "select")]
-    assert len(fields) >= 7
+    assert len(fields) >= 8
     for attrs in fields:
         assert attrs.get("id") in labelled, attrs
     html = next(attrs for tag, attrs in page.elements if tag == "html")
@@ -286,17 +286,22 @@ def test_the_operations_page_has_the_orders_one_story_and_two_side_by_side(
     by_id = operations.by_id()
     for part in ("orders", "compared", "story", "pair", "story-off", "story-on", "read-again"):
         assert part in by_id, part
-    for name in ("compared-text", "difference", "reading", "story-status"):
+    said = ("compared-text", "difference", "reading", "story-status", "newer-order", "newer-pair")
+    for name in said:
         assert by_id[name].get("role") == "status", name
         assert "hidden" not in by_id[name], name
-    assert by_id["story-title"].get("tabindex") == "-1"
-    # The words that send the user to a choice are those the choice has on the page.
+    # Each button that shows what is newer goes away once it is used, and the focus to its title.
+    for name in ("show-newer", "show-newer-pair"):
+        assert "hidden" in by_id[name], name
+    for name in ("story-title", "pair-title"):
+        assert by_id[name].get("tabindex") == "-1", name
+    # The words that name a choice, or send the user to it, are those it has on the page.
     script = text_of("operations.js")
     for tag, attrs in operations.elements:
         if tag == "input" and attrs.get("name") in ("fix", "next_fault"):
             label = text_of("operations.html").partition(f'<label for="{attrs["id"]}">')[2]
             words = label.partition("</label>")[0]
-            assert words in script or attrs["id"] == "fault-none", words
+            assert f'"{words}"' in script, words
 
 
 def test_a_user_of_the_operations_page_can_log_in_and_is_led_to_the_shop_for_an_account(
