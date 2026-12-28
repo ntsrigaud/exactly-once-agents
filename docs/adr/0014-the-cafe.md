@@ -1,7 +1,7 @@
 # 0014: The Café: a Menu with Facts and Milk, and a Barista That Only Says What Was Asked For
 
 **Date**: 2026-12-28
-**Status**: Proposed
+**Status**: Accepted
 
 ## Context
 
@@ -266,7 +266,7 @@ The bar is set here, before the prompt is written. The texts are written before 
 - **The time of each text is recorded**, and no bar is set for it.
 - **If the wishes miss their bar after two rounds on the prompt**, the typed wish is given up: the page offers the values of Table 7 as choices to click, which it sends as `{"wish"}`, and typing stays for orders.
 
-The measured result is added here by #242.
+**The measured result.** Not measured yet: the maintainer runs `make llm-eval-orders` for #242 (`docs/testing.md`, Measuring the Ordering Assistant), and the table's file, the model, the machine, the date and the figures for each row of Table 9 are written here.
 
 ### 10. What is not built
 
@@ -301,6 +301,7 @@ ADR 0013 is not edited by this record, since tests compare its tables and text w
 | 11, Table 13, the row of Section 4 | The consent of ADR 0012 is replaced by Section 7 there | Section 8 of this record | #241 |
 | 12, Table 15 | The three marks | Section 6: three more | #242 |
 | Consequences | An account of consent version 1 cannot agree again | Section 8: nor can one of version 2 | #241 |
+| Consequences | No price or address ever comes from the model | Section 6: a highest price comes from it, as a limit for the choice, and only when it stands in the text. No price of a product and no address does | #242 |
 | Validation, #205 | Tables 4 to 7 and the consent block there are what the code does | The Validation of this record, for the parts named above | #241 and #242 |
 
 ## Alternatives Considered
