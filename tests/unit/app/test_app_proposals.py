@@ -39,7 +39,9 @@ def test_a_text_of_500_characters_is_taken_whatever_its_characters(api: Api) -> 
 # --- the typed payment is gone (#211, AC1) --------------------------------------------------------
 
 
-@pytest.mark.parametrize("body", [{"text": "Charge 5 dollars to ada@example.org"}, {"text": ""}, {}])
+@pytest.mark.parametrize(
+    "body", [{"text": "Charge 5 dollars to ada@example.org"}, {"text": ""}, {}]
+)
 def test_the_route_that_took_a_typed_payment_answers_404(api: Api, body: Any) -> None:
     alice = api.user("alice")
     for user in (alice, None):
