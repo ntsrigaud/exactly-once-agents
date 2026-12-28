@@ -322,7 +322,8 @@ def paths(api: Api) -> list[tuple[str, str]]:
     for route in api.app.routes:
         path = getattr(route, "path", "")
         for method in sorted(getattr(route, "methods", None) or []):
-            found.append((method, path.format(run_id="app-1", proposal_id="0" * 32)))
+            ids = {"run_id": "app-1", "proposal_id": "0" * 32, "order_id": "0" * 32}
+            found.append((method, path.format(**ids)))
     return found
 
 
@@ -333,6 +334,10 @@ def test_the_guard_is_the_one_and_outermost_middleware_of_the_whole_application(
         ("GET", "/health"),
         ("POST", "/api/proposals"),
         ("POST", f"/api/proposals/{'0' * 32}/confirm"),
+        ("POST", "/api/assistant"),
+        ("POST", "/api/orders"),
+        ("POST", f"/api/orders/{'0' * 32}/confirm"),
+        ("GET", "/api/statement"),
         ("GET", "/api/runs"),
     ):
         assert route in asked
