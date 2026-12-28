@@ -263,6 +263,7 @@ The bar is set here, before the prompt is written. The texts are written before 
 - **A wish is understood** when `wish` has exactly the fields and values that the file expects. A text that can be read in two ways lists both.
 - **An order or a follow-up is read exactly** when the product, the option and the quantity of every line are the expected ones, and no line is missing or too many. So 27 means as many right as in the recorded table.
 - **The mark `which` makes no line exact.** "espresso x2" was written when the shop sold only the beans. If the line's own product is the drink, the text is not read exactly, also when `others` holds the beans. It is a wrong basket with a mark. The table counts apart how many of these have the expected product in `others`, and that number is in no bar.
+- **A reply that names a product outside the menu is refused by code**, so the last row counts what a customer is shown, and the number of replies refused for it is printed beside the bar.
 - **The time of each text is recorded**, and no bar is set for it.
 - **If the wishes miss their bar after two rounds on the prompt**, the typed wish is given up: the page offers the values of Table 7 as choices to click, which it sends as `{"wish"}`, and typing stays for orders.
 
