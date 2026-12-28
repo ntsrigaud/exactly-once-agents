@@ -90,8 +90,7 @@ The guide's slide 4 ends with two instructions that are no items: "Submit all it
 
 ## What Is Still Missing
 
-What the rows above name after **Not yet**, which milestone M04 does. Of the application, `docs/testing.md`, Where the Application Has Run, says what was tried on which machine. Three things are open:
+What the rows above name after **Not yet**, which milestone M04 does. Of the application, `docs/testing.md`, Where the Application Has Run, says what was tried on which machine. Until the maintainer's run of the shop is committed, `docs/app/recorded-run.md` holds the run of the version before the shop, at commit `10111e1` on arm64, and says so at its top. Also open:
 
-- **The recorded run of the shop.** Until the maintainer has made it, `docs/app/recorded-run.md` holds the run of the version before the shop, at commit `10111e1` on arm64.
 - **The shop on x86_64.** It has run on arm64, a Mac with Docker Desktop, at `fb560e1` and `f863fa8`. On x86_64, two laptops ran the version before the shop, and the crash charged as expected on both.
 - **The time of the assistant's first answer on a small machine.** On those laptops the first request of the version before the shop took 9 to 117 s with the present limits, and timed out while one laptop was busy with CI jobs. A reply that takes longer than 180 s ends as `model_timeout`, which charges nothing, and the products can be added by hand.
