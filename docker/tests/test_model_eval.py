@@ -262,12 +262,15 @@ class TheAdaptersBound(unittest.TestCase):
         self.assertGreaterEqual(record_run.REPLY_TIMEOUT_S, self.bound + 10)
 
     def test_the_page_names_the_longest_wait_and_gives_no_request_up_before_it(self):
-        page = (ROOT / "src/eoa/app/static/app.js").read_text(encoding="utf-8")
+        static = ROOT / "src/eoa/app/static"
+        shop = (static / "shop.js").read_text(encoding="utf-8")
         minutes = {60: "a minute", 120: "two minutes", 180: "three minutes", 240: "four minutes"}
         said = f"a few seconds, and up to {minutes[self.bound]} on a slow machine."
-        self.assertIn(said, page)
-        for limit in ("AbortController", "AbortSignal", "signal:"):
-            self.assertNotIn(limit, page)
+        self.assertIn(said, shop)
+        # `app.js` sends the requests of `shop.js`.
+        for page in (shop, (static / "app.js").read_text(encoding="utf-8")):
+            for limit in ("AbortController", "AbortSignal", "signal:"):
+                self.assertNotIn(limit, page)
 
 
 class Evaluation(Commands):

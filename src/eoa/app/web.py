@@ -30,6 +30,7 @@ exception from the guard, and the caller's session from `authenticate`.
 - `GET /api/orders/{order_id}`: 200, the order with its `ledger`; 404 `not_found`.
 - `POST /api/orders/{order_id}/confirm`: as a proposal's.
 - `GET /api/statement`: 200 `{"lines": [statement line], "total_cents"}`.
+- `GET /`, `GET /app.js`, `GET /shop.js`, `GET /app.css`: the page's four files (`static/`).
 - `GET /api/operations/settings`: 200 `{"fix", "next_fault"}`, the caller's.
 - `PATCH /api/operations/settings` `{"fix"}`, `{"next_fault"}` or both: 200 as above; 422
   `consent_required`, `invalid_request`, `invalid_fix` or `invalid_fault`.
@@ -37,7 +38,6 @@ exception from the guard, and the caller's session from `authenticate`.
   "restarts", "steps", "notes"}`; 404 `not_found`.
 - `GET /api/operations/comparison`: 200 `{"orders", "charges", "expected_cents",
   "charged_cents", "not_ended", "rows"}`, a row for each of the caller's confirmed orders.
-- `GET /`, `GET /app.js`, `GET /app.css`: the page's three files (`static/`).
 - `GET /health`: 200 `{"status": "ok"}`; 503 `warming_up` until the model's warm-up has ended,
   well or not, while every other route is served; 503 `unavailable` when Postgres does not answer.
 
@@ -94,11 +94,12 @@ from eoa.shop.catalogue import CATALOGUE, LINES_MAX, QUANTITY_MAX
 DELETE_QUIET_S = 60.0
 
 HTTP_CODES = {404: "not_found", 405: "method_not_allowed"}
-# The page: these three files and no other, each read once when the application is made.
+# The page: these files and no other, each read once when the application is made.
 STATIC = Path(__file__).resolve().parent / "static"
 PAGE = {
     "/": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
+    "/shop.js": ("shop.js", "text/javascript"),
     "/app.css": ("app.css", "text/css"),
 }
 CONFIRM_STATUS = {NOT_FOUND: 404, NOT_CONFIRMABLE: 409, BUSY: 503}
