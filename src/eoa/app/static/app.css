@@ -60,7 +60,7 @@ body {
 .top h1 { margin: 0; font: 700 1.4rem/1.3 var(--serif); }
 .top-user { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; align-items: center; }
 .top-name { overflow-wrap: anywhere; }
-.top-basket { color: var(--on-top); font-weight: 600; text-underline-offset: 0.2em; }
+.top-link { color: var(--on-top); font-weight: 600; text-underline-offset: 0.2em; }
 .top .plain { background: transparent; color: var(--on-top); border-color: var(--on-top); }
 .top .notice { max-width: 70rem; margin: 0 auto 0.7rem; }
 
@@ -80,15 +80,16 @@ h3 { margin: 1rem 0 0.5rem; font-size: 1.05rem; line-height: 1.3; }
 h2:focus { outline: none; }
 /* What takes the focus is scrolled to below the top. */
 h2[tabindex], #basket { scroll-margin-top: 6.5rem; }
-/* On a phone the top has two rows: the shop and the user, then the basket and the way out. */
+/* On a phone the top has two rows: the page and the user, then the links and the way out. */
 @media (max-width: 36rem) {
   h2[tabindex], #basket { scroll-margin-top: 8rem; }
-  .top-inner { display: grid; grid-template-columns: 1fr auto; gap: 0.3rem 1rem; padding: 0.6rem 1rem; }
-  .top h1 { font-size: 1.25rem; }
+  .top-inner { padding: 0.6rem 1rem; gap: 0.3rem 1rem; flex-wrap: wrap; }
+  .top h1 { flex: 1; font-size: 1.25rem; }
   .top-user { display: contents; }
-  .top-name { order: 1; max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
-  .top-basket { order: 2; }
-  #logout { order: 3; justify-self: end; }
+  .top-name { order: 1; max-width: 7rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+  .top-inner::after { content: ""; order: 2; flex-basis: 100%; } /* the second row begins */
+  .top-link { order: 3; font-size: 0.95rem; }
+  #logout { order: 4; margin-left: auto; }
 }
 
 .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr)); gap: 0 1.25rem; align-items: start; }
@@ -251,8 +252,6 @@ button:disabled { opacity: 0.6; cursor: progress; }
 .facts dd { margin: 0; font-weight: 600; }
 .facts .amount { font-size: 1.75rem; line-height: 1.2; }
 .address { overflow-wrap: anywhere; }
-.aside { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px dashed var(--line); }
-.aside summary { color: var(--quiet); }
 
 .outcome { padding: 1rem 1.25rem; border-radius: 0.6rem; background: var(--wait-ground); color: var(--wait); }
 .outcome p { margin: 0; overflow-wrap: anywhere; }
@@ -273,3 +272,65 @@ tfoot th, tfoot td { border-bottom: 0; color: var(--ink); font-size: 1.05rem; fo
 
 summary { cursor: pointer; }
 summary h2 { display: inline; }
+
+/* --- the operations page --- */
+
+.narrow { max-width: 26rem; }
+
+/* The choices: a radio, its name, and below it what it does. */
+.choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr)); gap: 0 1.25rem; }
+.choices fieldset { min-width: 0; }
+.choice { display: grid; grid-template-columns: auto 1fr; gap: 0 0.6rem; align-items: baseline; margin: 0.4rem 0; padding: 0.5rem 0.75rem; border: 1px solid transparent; border-radius: 0.4rem; }
+.choice:has(input:checked) { border-color: var(--action); background: var(--paper); }
+.choice input { width: 1.1rem; height: 1.1rem; margin: 0; transform: translateY(0.15rem); accent-color: var(--action); }
+.choice label { margin: 0; }
+.choice .hint { grid-column: 2; margin: 0; }
+.until { margin: 0.75rem 0 0.25rem; font-weight: 600; font-size: 0.95rem; }
+.next-order { margin-top: 0.75rem; padding: 0.75rem 1rem; border-left: 0.35rem solid var(--action); border-radius: 0.4rem; background: var(--paper); }
+.next-order p { margin: 0; }
+.next-order .hint { margin-top: 0.35rem; }
+#next-order { font-weight: 600; }
+
+.compared { margin: 0; font-size: 1.15rem; font-weight: 600; }
+#compared .lines { margin-top: 0.75rem; }
+.open { color: var(--quiet); font-size: 0.95rem; font-weight: 600; }
+.open:empty { display: none; }
+.reading { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; align-items: center; margin-top: 1rem; }
+
+/* What is newer than what the user chose, and its button. Without it, it takes no room. */
+.newer { display: flex; flex-wrap: wrap; gap: 0 1rem; align-items: center; }
+.newer p { margin: 0; }
+.newer p:not(:empty), .newer button { margin: 0 0 0.75rem; }
+
+/* An order's story: what it was, what the customer sees, why, and the steps. */
+.story-about p { margin: 0; }
+.story .outcome { margin-top: 0.75rem; }
+.outcome .outcome-label { font-size: 0.95rem; }
+.why { margin: 0.75rem 0 0; font-weight: 600; }
+.steps { margin: 0.75rem 0 0; padding: 0; list-style: none; }
+.step { display: flex; gap: 0.75rem; align-items: baseline; padding: 0.5rem 0.6rem; border-left: 0.3rem solid var(--line); }
+.step + .step { border-top: 1px solid var(--line); }
+.step.bad { border-left-color: var(--bad); background: var(--bad-ground); }
+.step.good { border-left-color: var(--good); background: var(--good-ground); }
+.step.first { outline: 2px solid var(--ink); outline-offset: -1px; }
+.step-number { flex: none; width: 1.4rem; font-weight: 700; text-align: right; }
+.step-what { flex: 1; min-width: 0; }
+.step-text { margin: 0; overflow-wrap: anywhere; }
+.step .badge { display: inline-block; margin: 0.25rem 0.4rem 0 0; font-size: 0.875rem; }
+.step.bad .badge { color: var(--bad); }
+.step.good .badge { color: var(--good); }
+.step .badge.badge-first { border-color: var(--ink); background: var(--ink); color: var(--card); }
+.step-time { flex: none; color: var(--quiet); font-size: 0.95rem; }
+.note { margin: 0.75rem 0 0; padding: 0.5rem 0.75rem; border-left: 0.25rem solid; border-radius: 0.3rem; background: var(--wait-ground); color: var(--wait); }
+
+.difference { margin: 0 0 1rem; font-weight: 600; }
+.difference:empty { display: none; }
+.pair { display: grid; gap: 1.5rem; }
+.half { min-width: 0; }
+.half .story { margin-top: 0.75rem; }
+/* Side by side, the parts of the two orders stand at one height, and so do their equal steps. */
+@media (min-width: 60rem) {
+  .pair { grid-template: repeat(7, auto) / repeat(2, minmax(0, 1fr)); gap: 0 1.5rem; }
+  .half { display: grid; grid-row: span 7; grid-template-rows: subgrid; }
+  .half .story { display: grid; grid-row: span 5; grid-template-rows: subgrid; }
+}

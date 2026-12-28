@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Operations: Exactly-Once Coffee</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+  <script src="/operations.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="top-inner">
+      <h1>Exactly-Once Coffee: operations</h1>
+      <div class="top-user" id="who" hidden>
+        <a class="top-link" href="/#top" target="eoa-shop">The shop<span class="unseen">, opens in another tab</span></a>
+        <span class="top-name"><span class="unseen">Signed in as</span> <strong id="who-name"></strong></span>
+        <button type="button" class="plain small" id="logout">Log out</button>
+      </div>
+    </div>
+    <p class="notice notice-bad" id="message" role="alert" hidden></p>
+  </header>
+
+  <main>
+    <p class="intro">Your orders from the side of who runs the shop. A program, the agent, takes each payment and sends the receipt. Here you choose what goes wrong with it, and see what it then did and what the customer paid.</p>
+
+    <div id="signed-out" hidden>
+      <section class="card narrow" aria-labelledby="login-title">
+        <h2 id="login-title">Log in</h2>
+        <form id="login-form">
+          <label for="login-username">Username</label>
+          <input id="login-username" name="username" autocomplete="username" autocapitalize="none" required>
+          <label for="login-password">Password</label>
+          <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+          <button type="submit" id="login-button">Log in</button>
+        </form>
+        <p class="hint">No account yet? You can <a href="/#top" target="eoa-shop">create one in the shop</a> (opens in another tab).</p>
+      </section>
+    </div>
+
+    <div id="signed-in" hidden>
+      <section class="card" aria-labelledby="settings-title">
+        <h2 id="settings-title">1. Choose what the next order meets</h2>
+        <div class="choices">
+          <fieldset>
+            <legend>The fix</legend>
+            <div class="choice">
+              <input id="fix-none" name="fix" type="radio" value="none" aria-describedby="fix-none-about">
+              <label for="fix-none">Fix off</label>
+              <p class="hint" id="fix-none-about">When the agent has to try a payment again, the customer is charged again.</p>
+            </div>
+            <div class="choice">
+              <input id="fix-both" name="fix" type="radio" value="both" aria-describedby="fix-both-about">
+              <label for="fix-both">Fix on</label>
+              <p class="hint" id="fix-both-about">When the agent has to try a payment again, the customer is charged only once.</p>
+            </div>
+            <p class="until">This stays as chosen for every later order, until you change it.</p>
+          </fieldset>
+          <fieldset>
+            <legend>The failure</legend>
+            <div class="choice">
+              <input id="fault-none" name="next_fault" type="radio" value="none" aria-describedby="fault-none-about">
+              <label for="fault-none">No failure</label>
+              <p class="hint" id="fault-none-about">Nothing is made to go wrong.</p>
+            </div>
+            <div class="choice">
+              <input id="fault-crash" name="next_fault" type="radio" value="T4" aria-describedby="fault-crash-about">
+              <label for="fault-crash">The agent crashes just after the payment</label>
+              <p class="hint" id="fault-crash-about">The card is charged, then the agent stops in the middle of the order and is started again.</p>
+            </div>
+            <div class="choice">
+              <input id="fault-reply" name="next_fault" type="radio" value="T3" aria-describedby="fault-reply-about">
+              <label for="fault-reply">The payment's reply is lost</label>
+              <p class="hint" id="fault-reply-about">The card is charged, but the agent never gets the answer, so it does not know that it has paid.</p>
+            </div>
+            <p class="until">This is for one order only: once that order is paid, “No failure” is chosen again.</p>
+          </fieldset>
+        </div>
+        <div class="next-order">
+          <p id="next-order" role="status"></p>
+          <p class="hint" id="saving" hidden>Your choice is being stored.</p>
+          <p class="hint"><a href="/#top" target="eoa-shop">Go to the shop and pay an order</a> (opens in another tab)</p>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="orders-title">
+        <h2 id="orders-title">2. What the orders cost, and what was charged</h2>
+        <p class="hint" id="orders-none" hidden>No order was paid yet. Once you have paid one in the shop, it appears here.</p>
+        <p class="compared" id="compared-text" role="status"></p>
+        <div id="compared" hidden>
+          <dl class="facts">
+            <div><dt>Orders</dt><dd class="amount" id="sum-orders"></dd></div>
+            <div><dt>Charges to the card</dt><dd class="amount" id="sum-charges"></dd></div>
+            <div><dt>The orders cost</dt><dd class="amount" id="sum-expected"></dd></div>
+            <div><dt>The customer paid</dt><dd class="amount" id="sum-charged"></dd></div>
+          </dl>
+          <ul class="lines" id="orders"></ul>
+        </div>
+        <div class="reading">
+          <p class="hint" id="reading" role="status"></p>
+          <button type="button" class="plain small" id="read-again">Read again</button>
+        </div>
+        <p class="unseen" id="story-status" role="status"></p>
+      </section>
+
+      <section class="card" aria-labelledby="story-title">
+        <h2 id="story-title" tabindex="-1">3. One order, step by step</h2>
+        <div class="newer">
+          <p id="newer-order" role="status"></p>
+          <button type="button" class="plain small" id="show-newer" hidden>Show the newer order</button>
+        </div>
+        <p class="hint" id="story-none" hidden>The steps of the order you pay appear here while it runs.</p>
+        <div class="story" id="story"></div>
+      </section>
+
+      <section class="card" aria-labelledby="pair-title">
+        <h2 id="pair-title" tabindex="-1">4. The same failure with the fix off and on</h2>
+        <div class="newer">
+          <p id="newer-pair" role="status"></p>
+          <button type="button" class="plain small" id="show-newer-pair" hidden>Show the newer pair</button>
+        </div>
+        <p id="pair-missing" hidden></p>
+        <p class="difference" id="difference" role="status"></p>
+        <div class="pair" id="pair" hidden>
+          <div class="half">
+            <label for="pair-off">Order with the fix off</label>
+            <select id="pair-off"></select>
+            <div class="story" id="story-off"></div>
+          </div>
+          <div class="half">
+            <label for="pair-on">Order with the fix on</label>
+            <select id="pair-on"></select>
+            <div class="story" id="story-on"></div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <noscript><p class="notice notice-bad">This page needs JavaScript.</p></noscript>
+  </main>
+</body>
+</html>

@@ -1,9 +1,10 @@
-"""The shop's page, as the application serves it (tickets 5.5, #169, AC4, and 5c.4, #206; ADR 0013).
+"""The shop's page and the operations page, as the application serves them (tickets 5.5, #169, AC4,
+5c.4, #206, and 5d.2, #208; ADR 0013).
 
 These tests read the files: nothing outside the host is named, no value can become markup, and
-every part the criteria name is there, in words a customer knows. The page's behaviour (what a
-click sends, what is shown) is run by `docker/tests/test_app_page_script.py` where the host has
-Node.js: the image and this suite have no browser and no JavaScript.
+every part the criteria name is there, the shop's in words a customer knows. What the pages do
+(what a click sends, what is shown) is run by `docker/tests/test_app_page_script.py` where the
+host has Node.js: the image and this suite have no browser and no JavaScript.
 """
 
 from __future__ import annotations
@@ -16,17 +17,22 @@ from pathlib import Path
 import pytest
 from app_fakes import Api
 
-from eoa.app import proposals, web
+from eoa.app import proposals, timeline, web
+from eoa.app.operations import FAULTS, FIXES
 from eoa.model import order
 from eoa.services import contract
 from eoa.shop import catalogue
 
 ADR = Path(__file__).resolve().parents[3] / "docs" / "adr" / "0013-the-shop.md"
-SCRIPTS = ("app.js", "shop.js")
+SCRIPTS = ("app.js", "shop.js", "operations.js")
+# Each page and the script of its own, which it loads after `app.js`.
+PAGES = {"index.html": "shop.js", "operations.html": "operations.js"}
 FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
+    "/operations": ("operations.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/shop.js": ("shop.js", "text/javascript; charset=utf-8"),
+    "/operations.js": ("operations.js", "text/javascript; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
 }
 
@@ -43,32 +49,42 @@ def sentences(name: str, block: str) -> dict[str, str]:
 
 
 class Page(HTMLParser):
-    """The elements of the page, each as its tag and its attributes, and the words a customer
-    reads: those outside the demonstration's own controls."""
+    """The elements of a page, each as its tag and its attributes, and the words a user reads."""
 
-    def __init__(self) -> None:
+    def __init__(self, name: str) -> None:
         super().__init__()
+        self.name = name
         self.elements: list[tuple[str, dict[str, str | None]]] = []
         self.words: list[str] = []
-        self.aside = False
+        self.feed(text_of(name))
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.elements.append((tag, dict(attrs)))
-        self.aside = self.aside or dict(attrs).get("id") == "demonstration"
-
-    def handle_endtag(self, tag: str) -> None:
-        self.aside = self.aside and tag != "details"
 
     def handle_data(self, data: str) -> None:
-        if not self.aside:
-            self.words.append(data)
+        self.words.append(data)
+
+    def by_id(self) -> dict[str, dict[str, str | None]]:
+        return {str(attrs["id"]): attrs for _, attrs in self.elements if attrs.get("id")}
+
+    def text(self) -> str:
+        return " ".join(" ".join(self.words).split())
+
+
+@pytest.fixture(scope="module", params=PAGES)
+def page(request: pytest.FixtureRequest) -> Page:
+    """Each of the two pages."""
+    return Page(request.param)
 
 
 @pytest.fixture(scope="module")
-def page() -> Page:
-    parsed = Page()
-    parsed.feed(text_of("index.html"))
-    return parsed
+def shop() -> Page:
+    return Page("index.html")
+
+
+@pytest.fixture(scope="module")
+def operations() -> Page:
+    return Page("operations.html")
 
 
 @pytest.mark.parametrize("path", sorted(FILES))
@@ -86,12 +102,19 @@ def test_each_file_is_served_to_anyone_with_its_type_and_the_policy(api: Api, pa
 
 
 def test_no_other_file_of_the_directory_or_above_it_is_served(api: Api) -> None:
-    for path in ("/index.html", "/static/app.js", "/../server.py", "/%2e%2e/server.py", "/app.py"):
+    for path in (
+        "/index.html",
+        "/operations.html",
+        "/static/app.js",
+        "/../server.py",
+        "/%2e%2e/server.py",
+        "/app.py",
+    ):
         assert api.request("GET", path).status_code == 404, path
 
 
 def test_the_page_names_nothing_outside_the_host(page: Page) -> None:
-    for name in ("index.html", *SCRIPTS, "app.css"):
+    for name in (page.name, *SCRIPTS, "app.css"):
         text = text_of(name)
         assert not re.search(r"(?:https?:)?//[A-Za-z0-9]", text), name
         assert "@import" not in text and "url(" not in text, name
@@ -100,10 +123,27 @@ def test_the_page_names_nothing_outside_the_host(page: Page) -> None:
         for tag, attrs in page.elements
         if tag in ("script", "link", "img", "iframe")
     ]
-    # In this order: `shop.js` uses what `app.js` declares, and `defer` keeps the order.
-    assert loaded == ["/app.css", "/app.js", "/shop.js"]
-    links = [attrs.get("href") for tag, attrs in page.elements if tag == "a"]
-    assert all(str(each).startswith("#") for each in links), links
+    # In this order: the page's own script uses what `app.js` declares, and `defer` keeps the order.
+    assert loaded == ["/app.css", "/app.js", f"/{PAGES[page.name]}"]
+    links = [str(attrs.get("href")) for tag, attrs in page.elements if tag == "a"]
+    assert all(each.startswith("#") or each.partition("#")[0] in FILES for each in links), links
+
+
+def test_each_page_links_to_the_other_in_a_tab_of_its_own(shop: Page, operations: Page) -> None:
+    # A basket lives in the shop's page only: a link that left the page would lose it. With a
+    # name for the tab and `#top`, a page that is open already is shown again as it is.
+    for here, there, name in (
+        (shop, "/operations#top", "eoa-operations"),
+        (operations, "/#top", "eoa-shop"),
+    ):
+        links = [attrs for tag, attrs in here.elements if tag == "a"]
+        across = [attrs for attrs in links if not str(attrs.get("href")).startswith("#")]
+        assert across, here.name
+        for attrs in across:
+            assert (attrs.get("href"), attrs.get("target")) == (there, name)
+        assert "opens in another tab" in here.text()
+    assert 'window.name = "eoa-shop";' in text_of("shop.js")
+    assert 'window.name = "eoa-operations";' in text_of("operations.js")
 
 
 def test_the_page_needs_no_inline_exception_of_the_policy(page: Page) -> None:
@@ -112,7 +152,7 @@ def test_the_page_needs_no_inline_exception_of_the_policy(page: Page) -> None:
         assert "style" not in attrs
         assert not [name for name in attrs if name.startswith("on")], (tag, attrs)
         if tag == "script":
-            assert attrs.get("src") in ("/app.js", "/shop.js")
+            assert attrs.get("src") in ("/app.js", f"/{PAGES[page.name]}")
             assert "defer" in attrs
 
 
@@ -141,8 +181,8 @@ def test_the_script_writes_values_as_text_and_never_as_markup(name: str) -> None
         assert forbidden not in script, forbidden
 
 
-def test_every_part_of_the_page_is_there(page: Page) -> None:
-    ids = {attrs["id"] for _, attrs in page.elements if attrs.get("id")}
+def test_every_part_of_the_page_is_there(shop: Page) -> None:
+    ids = shop.by_id()
     for part in (
         "consent-text",
         "register-form",
@@ -167,7 +207,7 @@ def test_every_part_of_the_page_is_there(page: Page) -> None:
 def test_every_element_the_scripts_ask_for_exists_once(page: Page) -> None:
     ids = [attrs["id"] for _, attrs in page.elements if attrs.get("id")]
     assert len(ids) == len(set(ids))
-    for name in SCRIPTS:
+    for name in ("app.js", PAGES[page.name]):
         asked = set(re.findall(r'\$\("([a-z-]+)"\)', text_of(name)))
         assert asked, "the script asks for its elements with $"
         assert asked - set(ids) == set(), name
@@ -183,8 +223,8 @@ def test_every_field_has_a_label_and_the_page_says_its_language(page: Page) -> N
     assert html.get("lang") == "en"
 
 
-def test_what_changes_is_announced_and_what_appears_can_take_the_focus(page: Page) -> None:
-    by_id = {attrs["id"]: attrs for _, attrs in page.elements if attrs.get("id")}
+def test_what_changes_is_announced_and_what_appears_can_take_the_focus(shop: Page) -> None:
+    by_id = shop.by_id()
     for name in ("basket-status", "assistant-status", "assistant-region"):
         assert by_id[name].get("role") == "status", name
         # A region that is hidden when its text changes is not read out.
@@ -195,30 +235,96 @@ def test_what_changes_is_announced_and_what_appears_can_take_the_focus(page: Pag
         assert by_id[name].get("tabindex") == "-1", name
 
 
-def test_the_consent_is_a_box_the_user_ticks_and_it_is_not_ticked(page: Page) -> None:
-    (box,) = [attrs for _, attrs in page.elements if attrs.get("id") == "register-consent"]
+def test_the_deletion_says_beforehand_when_it_is_possible(shop: Page) -> None:
+    part = text_of("index.html").partition('id="delete-title"')[2]
+    before = part.partition('id="delete-form"')[0]
+    assert "about a minute after its last payment has ended" in before
+    # The refusal, and what is said of a read that a changed session has spoilt.
+    said = sentences("app.js", "MESSAGES")
+    assert "is still running" in said["run_in_flight"]
+    assert "Nothing was" not in said["session_changed"]
+    region = shop.by_id()["deleted-region"]
+    assert region.get("role") == "status"
+    assert "hidden" not in region
+
+
+def test_the_consent_is_a_box_the_user_ticks_and_it_is_not_ticked(shop: Page) -> None:
+    box = shop.by_id()["register-consent"]
     assert box.get("type") == "checkbox"
     assert "required" in box and "checked" not in box
 
 
-def test_the_demonstration_is_closed_and_off_until_it_is_chosen(page: Page) -> None:
-    by_id = {attrs["id"]: attrs for _, attrs in page.elements if attrs.get("id")}
-    assert "open" not in by_id["demonstration"]
-    assert "checked" in by_id["fix-both"] and "checked" not in by_id["fix-none"]
-    assert "checked" not in by_id["fault-crash"]
+def test_the_operations_page_offers_the_fix_and_each_failure_with_what_it_does(
+    operations: Page,
+) -> None:
+    by_id = operations.by_id()
+    offered = {
+        (attrs["name"], attrs["value"]): attrs
+        for tag, attrs in operations.elements
+        if tag == "input" and attrs.get("type") == "radio"
+    }
+    # Every value the settings can have (`eoa.app.operations`), and no other.
+    settings = {("fix", each) for each in FIXES} | {("next_fault", each) for each in FAULTS}
+    assert set(offered) == settings
+    for attrs in offered.values():
+        assert "checked" not in attrs, "nothing is shown as chosen before the settings are read"
+        about = str(attrs.get("aria-describedby"))
+        told = text_of("operations.html").partition(f'id="{about}">')[2].partition("<")[0]
+        assert about in by_id
+        assert told.endswith("."), told
+        assert told.count(".") == 1, "one sentence"
+    # How long each choice counts stands beside it.
+    text = operations.text()
+    assert "This stays as chosen for every later order" in text
+    assert "This is for one order only" in text
+    assert by_id["next-order"].get("role") == "status"
 
 
-def test_the_customer_reads_nothing_of_how_the_shop_is_built(page: Page) -> None:
+def test_the_operations_page_has_the_orders_one_story_and_two_side_by_side(
+    operations: Page,
+) -> None:
+    by_id = operations.by_id()
+    for part in ("orders", "compared", "story", "pair", "story-off", "story-on", "read-again"):
+        assert part in by_id, part
+    said = ("compared-text", "difference", "reading", "story-status", "newer-order", "newer-pair")
+    for name in said:
+        assert by_id[name].get("role") == "status", name
+        assert "hidden" not in by_id[name], name
+    # Each button that shows what is newer goes away once it is used, and the focus to its title.
+    for name in ("show-newer", "show-newer-pair"):
+        assert "hidden" in by_id[name], name
+    for name in ("story-title", "pair-title"):
+        assert by_id[name].get("tabindex") == "-1", name
+    # The words that name a choice, or send the user to it, are those it has on the page.
+    script = text_of("operations.js")
+    for tag, attrs in operations.elements:
+        if tag == "input" and attrs.get("name") in ("fix", "next_fault"):
+            label = text_of("operations.html").partition(f'<label for="{attrs["id"]}">')[2]
+            words = label.partition("</label>")[0]
+            assert f'"{words}"' in script, words
+
+
+def test_a_user_of_the_operations_page_can_log_in_and_is_led_to_the_shop_for_an_account(
+    operations: Page,
+) -> None:
+    by_id = operations.by_id()
+    assert "hidden" in by_id["signed-in"]
+    assert "login-form" in by_id
+    assert "create one in the shop" in operations.text()
+
+
+def test_the_customer_reads_nothing_of_how_the_shop_is_built(shop: Page) -> None:
     names = r"\b(?:fix|fault|crash\w*|keys?|agents?|ledger|runs?|proposals?|model)\b"
     built = re.compile(names, re.IGNORECASE)
-    assert not built.findall(" ".join(page.words))
+    assert not built.findall(shop.text())
+    assert not {"fix", "fault", "next_fault"} & {attrs.get("name") for _, attrs in shop.elements}
     said = {**sentences("app.js", "MESSAGES"), **sentences("shop.js", "ORDER_MESSAGES")}
     for code, sentence in said.items():
         assert not built.findall(sentence), code
 
 
-def test_the_fields_hold_what_the_routes_take(page: Page) -> None:
-    by_id = {attrs["id"]: attrs for _, attrs in page.elements if attrs.get("id")}
+def test_the_fields_hold_what_the_routes_take(shop: Page) -> None:
+    by_id = shop.by_id()
     assert by_id["assistant-text"].get("maxlength") == str(proposals.TEXT_MAX)
     assert by_id["recipient"].get("maxlength") == str(contract.RECIPIENT_MAX_CHARS)
     assert by_id["recipient"].get("type") == "email"
@@ -247,7 +353,8 @@ def test_every_code_an_order_is_refused_with_has_a_sentence() -> None:
 def test_the_scripts_do_not_copy_the_refusals_the_server_words() -> None:
     for name in SCRIPTS:
         script = text_of(name)
-        assert not [reason for reason in order.REASONS.values() if reason in script], name
+        worded = (*order.REASONS.values(), *timeline.TEXTS.values(), *timeline.NOTES.values())
+        assert not [each for each in worded if each in script], name
 
 
 def test_the_example_is_an_order_without_a_mark() -> None:
