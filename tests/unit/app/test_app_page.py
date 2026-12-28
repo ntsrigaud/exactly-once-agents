@@ -267,6 +267,25 @@ def test_the_operations_page_offers_the_fix_and_each_failure_with_what_it_does(
     assert by_id["next-order"].get("role") == "status"
 
 
+def test_the_operations_page_has_the_orders_one_story_and_two_side_by_side(
+    operations: Page,
+) -> None:
+    by_id = operations.by_id()
+    for part in ("orders", "compared", "story", "pair", "story-off", "story-on", "read-again"):
+        assert part in by_id, part
+    for name in ("compared-text", "difference", "reading", "story-status"):
+        assert by_id[name].get("role") == "status", name
+        assert "hidden" not in by_id[name], name
+    assert by_id["story-title"].get("tabindex") == "-1"
+    # The words that send the user to a choice are those the choice has on the page.
+    script = text_of("operations.js")
+    for tag, attrs in operations.elements:
+        if tag == "input" and attrs.get("name") in ("fix", "next_fault"):
+            label = text_of("operations.html").partition(f'<label for="{attrs["id"]}">')[2]
+            words = label.partition("</label>")[0]
+            assert words in script or attrs["id"] == "fault-none", words
+
+
 def test_a_user_of_the_operations_page_can_log_in_and_is_led_to_the_shop_for_an_account(
     operations: Page,
 ) -> None:
