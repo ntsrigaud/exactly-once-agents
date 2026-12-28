@@ -167,15 +167,18 @@ class ReviewerQuotedTitleTest(unittest.TestCase):
                     self.assertEqual(self.decide(cmd, agent), self.decide(cmd, agent, {}))
 
     def test_the_other_whole_line_forms_keep_their_quoting_rules(self):
-        # Only a `review_commands` script line reads quotes so; the release notes printer and
-        # an entry naming another program keep refusing these characters, quoted or not.
+        # The release notes printer and the wait keep refusing these characters, quoted or
+        # not. A line that an entry naming another program allows reads quotes as a script
+        # line does (#1798), and still refuses a `$` wherever it stands.
         config = {"review_commands": ["python3 scripts/pr_checks.py --local *",
                                       "node --test *"]}
         for cmd in ('python3 scripts/release_notes.py 1.2.3 --title --description "a (b)"',
-                    'node --test "a (b)"', "node --test 'a; b'",
-                    'python3 scripts/pr_wait.py 12 "(x)"'):
+                    "node --test 'a; $b'", 'python3 scripts/pr_wait.py 12 "(x)"'):
             with self.subTest(cmd=cmd):
                 self.assertEqual(self.decide(cmd, config=config).action, "deny")
+        for cmd in ('node --test "a (b)"', "node --test 'a; b'"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.decide(cmd, config=config).action, "allow")
 
 
 @unittest.skipUnless(TEMPLATE, "not the template repository")
