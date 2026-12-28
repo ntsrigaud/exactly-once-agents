@@ -32,6 +32,17 @@ class Element {
     this.writes = 0; // how often its text was written: a live region is read out each time
     this.said = []; // every text it was given, but the empty one
     this.listeners = {};
+    if (tag === "template") {
+      this.content = { cloneNode: () => new Element("svg") }; // a drawing: its look is for a person
+    }
+  }
+  // A dialog.
+  showModal() {
+    assert.equal(this.open, false, "a browser refuses to open an open dialog");
+    this.open = true;
+  }
+  close() {
+    this.open = false;
   }
   // As in a browser: nothing stands between the texts of two elements that is not in one of them.
   get textContent() {
@@ -92,7 +103,7 @@ const $ = (id) => {
 const browser = {
   hidden: false,
   listeners: {},
-  getElementById: $,
+  getElementById: (id) => byId[id] || null,
   createElement: (tag) => new Element(tag),
   addEventListener(kind, listener) {
     this.listeners[kind] = listener;
@@ -107,20 +118,51 @@ function all(node, tag) {
 
 // --- the server -----------------------------------------------------------------------------------
 
+const MILKS = [["whole", "whole milk"], ["oat", "oat milk"], ["none", "no milk"]]
+  .map(([option_id, option_name]) => ({ option_id, option_name }));
+// Each with its group, and its facts `served`, `strength` and `caffeine` (ADR 0014, Table 1).
 const PRODUCTS = [
-  ["dark", "Dark Roast", 1450],
-  ["medium", "Medium Roast", 1350],
-  ["decaf", "Decaf", 1500],
-  ["ground", "Ground Coffee", 1250],
-  ["filters", "Paper Filters", 650],
-  ["mug", "Stoneware Mug", 1200],
-].map(([product_id, name, price_cents]) => ({ product_id, name, description: `about ${name}`, price_cents }));
+  ["dark", "Dark Roast", 1450, "beans", "none", "strong", "yes"],
+  ["medium", "Medium Roast", 1350, "beans", "none", "medium", "yes"],
+  ["decaf", "Decaf", 1500, "beans", "none", "mild", "decaf"],
+  ["ground", "Ground Coffee", 1250, "beans", "none", "medium", "yes"],
+  ["filters", "Paper Filters", 650, "beans", "none", "none", "no"],
+  ["mug", "Stoneware Mug", 1200, "beans", "none", "none", "no"],
+  ["flat", "Flat White", 460, "coffee", "hot", "mild", "yes", MILKS],
+  ["brew", "Cold Brew", 480, "coffee", "iced", "strong", "yes"],
+  ["siesta", "Decaf Latte", 470, "coffee", "hot", "mild", "decaf", MILKS],
+  ["mint", "Mint Tea", 350, "tea", "hot", "mild", "no"],
+  ["cookie", "Ginger Cookie", 290, "bakery", "none", "none", "no"],
+].map(([product_id, name, price_cents, group, served, strength, caffeine, options = []]) => ({
+  product_id,
+  name,
+  description: `about ${name}`,
+  price_cents,
+  group,
+  facts: { served, strength, caffeine, milk: options.length ? "yes" : "no", sweetness: "no" },
+  options,
+}));
 const priced = (product_id) => PRODUCTS.find((each) => each.product_id === product_id);
+const menuOf = (products) => [200, {
+  groups: [["coffee", "Coffee"], ["tea", "Tea and other drinks"], ["bakery", "Bakery"], ["beans", "Beans and gear"]]
+    .map(([group_id, name]) => ({ group_id, name })),
+  facts: {
+    served: { hot: "hot", iced: "iced" },
+    strength: { mild: "mild", medium: "medium strength", strong: "strong" },
+    caffeine: { yes: "with caffeine", decaf: "decaf", no: "no caffeine" },
+    milk: { yes: "with milk", no: "no milk" },
+    sweetness: { no: "not sweet", little: "a little sweet", sweet: "sweet" },
+  },
+  products,
+  max_lines: 5,
+  max_quantity: 10,
+}];
 
-// An order line of Table 6, or, with `marks`, a basket line.
-function line(product_id, quantity, marks) {
+// An order line of Table 6, or, with `marks`, a basket line; a drink's with the milk `option`.
+function line(product_id, quantity, marks, option) {
   const { name, price_cents } = priced(product_id);
-  const held = { product_id, name, price_cents, quantity, line_cents: price_cents * quantity };
+  const milk = MILKS.find((each) => each.option_id === option) || { option_id: null, option_name: null };
+  const held = { product_id, name, price_cents, quantity, line_cents: price_cents * quantity, ...milk };
   return marks ? { ...held, marks } : held;
 }
 
@@ -174,7 +216,7 @@ const NO_ORDERS = listOf([]);
 const replies = {
   "GET /api/session": [200, { username: "alice", csrf: "c5rf", expires_at: EXPIRES }],
   "GET /api/consent": [200, { version: "2", text: "the text" }],
-  "GET /api/catalogue": [200, { products: PRODUCTS, max_lines: 5, max_quantity: 10 }],
+  "GET /api/catalogue": menuOf(PRODUCTS),
   "GET /api/orders": NO_ORDERS,
   "GET /api/statement": statementOf([]),
   "POST /api/orders": [201, order()],
@@ -246,10 +288,34 @@ async function logsOut() {
   assert.equal($("signed-in").hidden, true);
 }
 
-function adds(product_id) {
+// Press the button of a product's card, and for a drink with milk choose `milk` on the way.
+function adds(product_id, milk) {
   const at = PRODUCTS.findIndex((each) => each.product_id === product_id);
   all($("products").children[at], "button")[0].fire("click");
+  if (milk) {
+    ticks("choice-options", milk);
+    $("choice-form").fire("submit");
+  }
 }
+
+// Tick the radio or the box in `id` whose label says `words`, as a browser does before the page
+// hears of it.
+function ticks(id, words) {
+  const label = all($(id), "label").find(({ textContent }) => textContent === words);
+  assert.ok(label, `nothing to choose called ${words}`);
+  const [input] = all(label, "input");
+  if (input.type === "radio") {
+    all($(id), "input").forEach((each) => { each.checked = each === input; });
+  } else {
+    input.checked = !input.checked;
+  }
+  if (input.listeners.change) {
+    input.fire("change");
+  }
+}
+const ticked = (id) => all($(id), "label").filter((each) => all(each, "input")[0].checked).map(({ textContent }) => textContent);
+const menu = () => $("products").children.filter(({ hidden }) => !hidden).map((each) => all(each, "h3")[0].textContent);
+const steps = () => $("result-steps").children.map((each) => all(each, "strong")[0].textContent);
 
 // The basket's lines on the page: each its name, its quantity, its total and its marks.
 function basket() {
@@ -348,8 +414,10 @@ const SCENARIOS = {
       for (const part of [name, description, `$${(price_cents / 100).toFixed(2)}`]) {
         assert.ok(shown.textContent.includes(part), part);
       }
-      // A screen reader hears which product each of the Add buttons is for.
-      assert.ok(all(shown, "button")[0].textContent.includes(`Add ${name}`), name);
+      assert.equal(all(shown, "svg").length, 1, "a drawing");
+      // A screen reader hears which product each button is for, and whether it asks for the milk.
+      const [button] = all(shown, "button");
+      assert.equal(button.textContent, PRODUCTS[at].options.length ? `Choose the milk of ${name}` : `Add ${name}`);
     }
     assert.match($("example-text").textContent, /\w+ \w+/);
     $("example").fire("click");
@@ -371,9 +439,11 @@ const SCENARIOS = {
   async products_that_cannot_be_read_are_said_and_the_orders_are_still_shown() {
     assert.equal($("products").children.length, 0);
     assert.equal($("products-none").hidden, false);
+    assert.equal($("nothing-fits").hidden, true, "it is not said that the menu has nothing");
+    assert.equal($("products-count").textContent, "");
     assert.match($("message").textContent, /database/);
     assert.equal($("orders").children.length, 1);
-    replies["GET /api/catalogue"] = [200, { products: PRODUCTS, max_lines: 5, max_quantity: 10 }];
+    replies["GET /api/catalogue"] = menuOf(PRODUCTS);
     await logsIn("alice");
     assert.equal($("products").children.length, PRODUCTS.length);
     assert.equal($("products-none").hidden, true);
@@ -433,7 +503,233 @@ const SCENARIOS = {
     assert.deepEqual(offered, ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]);
   },
 
+  // --- the menu, the milk and the last change (ADR 0014, Sections 2 and 7) ----------------------------
+
+  async the_menu_is_narrowed_without_asking_the_server() {
+    const requests = sent.length;
+    assert.equal(menu().length, PRODUCTS.length);
+    assert.deepEqual(ticked("filter-groups"), ["All"]);
+    ticks("filter-groups", "Coffee");
+    assert.deepEqual(menu(), ["Flat White", "Cold Brew", "Decaf Latte"]);
+    assert.equal($("products-count").textContent, `3 of ${PRODUCTS.length} products`);
+    ticks("filter-facts", "hot");
+    assert.deepEqual(menu(), ["Flat White", "Decaf Latte"]);
+    ticks("filter-facts", "iced");
+    assert.deepEqual(menu(), ["Flat White", "Cold Brew", "Decaf Latte"], "hot or iced");
+    ticks("filter-facts", "no caffeine");
+    assert.deepEqual(menu(), ["Decaf Latte"]);
+    // What has no caffeine and what is decaf are both shown, and each card says which it is.
+    ticks("filter-groups", "All");
+    ticks("filter-facts", "iced");
+    assert.deepEqual(menu(), ["Decaf Latte", "Mint Tea"]);
+    ticks("filter-facts", "hot");
+    assert.deepEqual(menu(), ["Decaf", "Paper Filters", "Stoneware Mug", "Decaf Latte", "Mint Tea", "Ginger Cookie"]);
+    for (const shown of $("products").children.filter(({ hidden }) => !hidden)) {
+      const [name] = all(shown, "h3");
+      const words = /Decaf/.test(name.textContent) ? /decaf/ : /no caffeine/;
+      assert.match(all(shown, "p").map(({ textContent }) => textContent).join(), words, name.textContent);
+    }
+    ticks("filter-groups", "Bakery");
+    ticks("filter-facts", "iced");
+    assert.deepEqual(menu(), []);
+    assert.equal($("nothing-fits").hidden, false);
+    $("show-all").fire("click");
+    assert.equal(menu().length, PRODUCTS.length);
+    assert.equal($("nothing-fits").hidden, true);
+    assert.deepEqual([...ticked("filter-groups"), ...ticked("filter-facts")], ["All"]);
+    assert.equal(focused, $("products-title"), "the focus is not lost with the button");
+    // The page's own links lead to a part of the menu.
+    $("nav-beans").fire("click");
+    assert.deepEqual(ticked("filter-groups"), ["Beans and gear"]);
+    assert.equal(menu().length, 6);
+    $("nav-menu").fire("click");
+    assert.equal(menu().length, PRODUCTS.length);
+    assert.equal(sent.length, requests, "nothing is asked of the server");
+    // The next user begins with the whole menu.
+    ticks("filter-groups", "Bakery");
+    await logsOut();
+    await logsIn("bob");
+    assert.equal(menu().length, PRODUCTS.length);
+  },
+
+  async a_drink_is_added_with_the_milk_that_was_chosen() {
+    adds("flat");
+    assert.equal($("choice").open, true);
+    assert.equal($("choice-title").textContent, "Flat White");
+    assert.deepEqual(basket(), [], "nothing is added before the milk is chosen");
+    assert.deepEqual(all($("choice-options"), "label").map(({ textContent }) => textContent), ["whole milk", "oat milk", "no milk"]);
+    assert.deepEqual(ticked("choice-options"), ["whole milk"], "the first is what it has by default");
+    ticks("choice-options", "oat milk");
+    $("choice-form").fire("submit");
+    assert.equal($("choice").open, false);
+    assert.deepEqual(quantities(), { "Flat White with oat milk": 1 });
+    assert.match($("basket-status").textContent, /Flat White with oat milk/);
+    // The next drink does not begin with the milk of the last one, and none is added by going back.
+    adds("siesta");
+    assert.deepEqual(ticked("choice-options"), ["whole milk"]);
+    $("choice-cancel").fire("click");
+    assert.equal($("choice").open, false);
+    assert.equal(basket().length, 1);
+    // A product without options is added with one press.
+    adds("brew");
+    assert.equal($("choice").open, false);
+    assert.deepEqual(quantities(), { "Flat White with oat milk": 1, "Cold Brew": 1 });
+  },
+
+  async the_same_drink_with_another_milk_is_another_line() {
+    adds("flat", "oat milk");
+    adds("flat", "whole milk");
+    adds("flat", "oat milk");
+    assert.deepEqual(quantities(), { "Flat White with oat milk": 2, "Flat White with whole milk": 1 });
+    // The assistant's line joins the line with its own milk.
+    replies[ASSISTANT] = [200, { lines: [line("flat", 1, ["milk"], "whole")] }];
+    await types("a flat white");
+    assert.deepEqual(quantities(), { "Flat White with oat milk": 2, "Flat White with whole milk": 2 });
+    assert.match(told(), /1 × Flat White with whole milk/);
+    assert.match(basket()[1][3][0], /milk may not be the one you asked for/);
+    const stored = { total_cents: 460, lines: [line("flat", 1, undefined, "whole")] };
+    replies[ORDER] = [201, order(stored)];
+    await orders();
+    assert.deepEqual(asked(ORDER)[0].body.lines, [
+      { product_id: "flat", option_id: "oat", quantity: 2 },
+      { product_id: "flat", option_id: "whole", quantity: 2 },
+    ]);
+    assert.equal($("order-changed").hidden, false);
+    removes(0);
+    setsQuantity(0, 1);
+    assert.equal($("order-changed").hidden, true, "it is what the order holds");
+    adds("flat", "oat milk");
+    removes(0);
+    assert.equal($("order-changed").hidden, false, "the order has another milk");
+    adds("flat", "whole milk");
+    servePaid(paid(stored));
+    await confirms();
+    assert.deepEqual(quantities(), { "Flat White with oat milk": 1 }, "only what was paid is taken out");
+  },
+
+  async the_last_change_of_the_basket_can_be_undone() {
+    const undo = () => $("undo").fire("click");
+    assert.equal($("undo").hidden, true, "nothing was changed yet");
+    adds("mug");
+    assert.equal($("undo").hidden, false);
+    undo();
+    assert.deepEqual(basket(), []);
+    assert.equal($("undo").hidden, true, "one change is kept, the last");
+    assert.equal(focused, $("basket-link"), "the focus is not lost with the button");
+    assert.match($("basket-status").textContent, /undone/);
+    assert.match($("basket-link").textContent, /empty/);
+    // A quantity, a line that was removed, and all that the assistant added at once.
+    adds("mug");
+    adds("dark");
+    setsQuantity(0, 4);
+    undo();
+    assert.deepEqual(quantities(), { "Stoneware Mug": 1, "Dark Roast": 1 });
+    removes(0);
+    undo();
+    assert.deepEqual(basket().map(([name]) => name), ["Stoneware Mug", "Dark Roast"], "at its place");
+    replies[ASSISTANT] = [200, { lines: [line("dark", 2, ["quantity"]), line("filters", 1, [])] }];
+    await types("two dark roasts and filters");
+    assert.equal(quantities()["Dark Roast"], 3);
+    undo();
+    assert.deepEqual(basket(), [["Stoneware Mug", 1, "$12.00", []], ["Dark Roast", 1, "$14.50", []]]);
+    assert.equal($("basket-total").textContent, "$26.50");
+    // What was refused is no change: the one before it can still be undone.
+    setsQuantity(0, 10);
+    adds("mug");
+    assert.match($("message").textContent, /at most 10/);
+    undo();
+    assert.equal(quantities()["Stoneware Mug"], 1);
+    // What was paid does not come back, and nothing of it is left for the next user.
+    removes(1);
+    const mug = { lines: [line("mug", 1)], total_cents: 1200 };
+    replies[ORDER] = [201, order(mug)];
+    await orders();
+    servePaid(paid(mug));
+    await confirms();
+    assert.deepEqual(basket(), []);
+    assert.equal($("undo").hidden, true);
+    adds("mug");
+    await logsOut();
+    await logsIn("bob");
+    assert.equal($("undo").hidden, true);
+  },
+
+  async an_earlier_order_is_put_into_the_basket_at_today_s_prices() {
+    const again = async (at) => {
+      all($("orders").children[at], "button")[1].fire("click");
+      await settled();
+    };
+    const old = [
+      { ...line("dark", 2), price_cents: 1000, line_cents: 2000 },
+      line("flat", 1, undefined, "oat"),
+      { ...line("mug", 1), product_id: "gone", name: "Old Kettle" },
+      { ...line("siesta", 1), option_id: "soy", option_name: "soy milk" },
+    ];
+    await lists(paid({ lines: old }), paid({ ...SECOND, lines: [old[2]] }));
+    assert.match(all($("orders").children[1], "button")[1].textContent, /^Order again/);
+    adds("dark");
+    await again(1);
+    assert.deepEqual(basket(), [["Dark Roast", 3, "$43.50", []], ["Flat White with oat milk", 1, "$4.60", []]]);
+    assert.match($("basket-status").textContent, /today's prices: 2 × Dark Roast, 1 × Flat White with oat milk/);
+    assert.equal($("basket-left").hidden, false);
+    assert.match($("basket-left").textContent, /Not sold any more.*Old Kettle and Decaf Latte with soy milk/);
+    assert.equal(focused, $("basket-title"), "for the customer to check");
+    assert.equal(asked(ORDER).length, 0, "nothing is ordered by it");
+    assert.equal($("message").hidden, true);
+    // It is one change, and what was said of it goes with the next one.
+    $("undo").fire("click");
+    assert.deepEqual(quantities(), { "Dark Roast": 1 });
+    assert.equal($("basket-left").hidden, true);
+    // Nothing of the order is sold any more: the basket stays as it was.
+    await again(0);
+    assert.deepEqual(quantities(), { "Dark Roast": 1 });
+    assert.match($("basket-status").textContent, /Nothing was added/);
+    assert.match($("basket-left").textContent, /Old Kettle/);
+    // The limits hold here too, and what did not fit is said.
+    setsQuantity(0, 9);
+    await again(1);
+    assert.equal(quantities()["Dark Roast"], 10);
+    assert.match($("basket-left").textContent, /at most 10 of each product.*Dark Roast/);
+    await logsOut();
+    assert.equal($("basket-left").hidden, true);
+    assert.equal($("basket-left").textContent, "");
+  },
+
   // --- the assistant ----------------------------------------------------------------------------------
+
+  // Until the barista has its panel (#244), a wish is answered in one sentence beside the box.
+  async a_wish_is_answered_with_products_and_adds_nothing() {
+    const found = (product_id, option) => {
+      const { quantity, line_cents, ...held } = line(product_id, 1, undefined, option);
+      return { ...held, reason: "Hot" };
+    };
+    const wish = { served: "hot", strength: "mild" };
+    const three = [found("flat", "whole"), found("siesta", "whole"), found("mint")];
+    adds("mug");
+    replies[ASSISTANT] = [200, { wish, marks: [], products: three, more: 2, left_out: null }];
+    await types("something warm");
+    assert.match(told(), /what you asked for: Flat White, Decaf Latte and Mint Tea\. There are 2 more like them\./);
+    assert.equal($("assistant-answer").className, "notice notice-good");
+    assert.equal($("assistant-next").hidden, true, "there is nothing new in the basket");
+    // The nearest products are never shown as a fit, and what was left out is named.
+    replies[ASSISTANT] = [200, {
+      wish: { ...wish, milk: "oat", max_cents: 100 }, marks: ["price"], products: [found("flat", "oat")], more: 0, left_out: "max_cents",
+    }];
+    await types("something warm with oat milk under a dollar");
+    assert.match(told(), /^Nothing on the menu is all of what you asked for\. The nearest, leaving out the highest price: Flat White with oat milk\./);
+    assert.match($("assistant-check").textContent, /highest price in your text may not have been understood/);
+    assert.equal($("assistant-answer").className, "notice notice-wait");
+    for (const left_out of ["sweetness", "strength", "served", "group"]) {
+      replies[ASSISTANT] = [200, { wish, marks: [], products: three, more: 0, left_out }];
+      await types("something warm");
+      assert.doesNotMatch(told(), /undefined|_/, left_out);
+    }
+    replies[ASSISTANT] = [200, { wish, marks: [], products: [], more: 0, left_out: null }];
+    await types("something warm");
+    assert.match(told(), /^Nothing on the menu fits/);
+    assert.deepEqual(quantities(), { "Stoneware Mug": 1 });
+    assert.equal(asked(ORDER).length, 0);
+  },
 
   async the_assistant_fills_the_basket_beside_what_is_there() {
     adds("mug");
@@ -508,6 +804,12 @@ const SCENARIOS = {
     await types("one of each");
     assert.equal(check.textContent, "Please check Decaf and Paper Filters: your text does not clearly name them.");
     assert.equal($("assistant-answer").className, "notice notice-wait");
+    // The marks that the barista adds (ADR 0014, Table 8).
+    replies[ASSISTANT] = [200, { lines: [line("flat", 1, ["which", "milk"], "whole")] }];
+    await types("a latte");
+    assert.match(check.textContent, /check Flat White with whole milk: your text may mean another product with this name\./);
+    assert.match(check.textContent, /check the milk of Flat White with whole milk: it may not be the one you asked for\./);
+    assert.equal(basket().at(-1)[3].length, 2);
   },
 
   async a_refusal_shows_its_reason_and_adds_nothing() {
@@ -559,7 +861,7 @@ const SCENARIOS = {
     }
     adds("ground");
     await orders();
-    assert.deepEqual(asked(ORDER)[0].body.lines, [{ product_id: "ground", quantity: 1 }]);
+    assert.deepEqual(asked(ORDER)[0].body.lines, [{ product_id: "ground", option_id: null, quantity: 1 }]);
     servePaid(paid());
     await confirms();
     assert.equal(outcome()[0], "Paid");
@@ -582,7 +884,7 @@ const SCENARIOS = {
     await $("order-form").fire("submit");
     await settled();
     assert.deepEqual(asked(ORDER)[0].body, {
-      lines: [{ product_id: "dark", quantity: 2 }, { product_id: "mug", quantity: 1 }],
+      lines: [{ product_id: "dark", option_id: null, quantity: 2 }, { product_id: "mug", option_id: null, quantity: 1 }],
       recipient: "ada@example.org",
     }, "no price and no total leaves the page");
     assert.equal($("order").hidden, false);
@@ -605,19 +907,10 @@ const SCENARIOS = {
     assert.equal(focused, $("result-title"));
   },
 
-  // ADR 0014, Section 2: a drink added without a choice of milk gets its first option.
   async the_milk_of_a_drink_is_shown_wherever_the_order_is() {
-    const flat = { product_id: "flat", name: "Flat White", description: "about it", price_cents: 460 };
-    const options = [["whole", "whole milk"], ["oat", "oat milk"]]
-      .map(([option_id, option_name]) => ({ option_id, option_name }));
-    replies["GET /api/catalogue"] = [200, { products: [{ ...flat, options }], max_lines: 5, max_quantity: 10 }];
-    $("products").replaceChildren();
-    await logsIn("alice");
-    all($("products").children[0], "button")[0].fire("click");
-    assert.deepEqual(quantities(), { "Flat White with whole milk": 1 });
-    const chosen = ({ option_id, option_name }) =>
-      ({ product_id: "flat", name: "Flat White", price_cents: 460, quantity: 1, line_cents: 460, option_id, option_name });
-    const stored = { total_cents: 2120, lines: [...options.map(chosen), { ...line("mug", 1), option_id: null, option_name: null }] };
+    adds("flat", "whole milk");
+    const chosen = (option) => line("flat", 1, undefined, option);
+    const stored = { total_cents: 2120, lines: [chosen("whole"), chosen("oat"), line("mug", 1)] };
     replies[ORDER] = [201, order(stored)];
     await orders();
     const names = $("order-lines").children.map((each) => all(each, "td")[0].textContent);
@@ -627,6 +920,38 @@ const SCENARIOS = {
     const lines = /1 × Flat White with whole milk, 1 × Flat White with oat milk, 1 × Stoneware Mug/;
     assert.match($("result-details").textContent, lines);
     assert.match($("orders").textContent, lines);
+  },
+
+  // Order made, paid, receipt sent, or stopped (ADR 0014, Section 7): what is recorded and no more.
+  async the_steps_of_an_order_are_shown_as_they_are_recorded() {
+    await orders();
+    servePaid(paid(GOING, 0, 0));
+    const answers = [paid(GOING, 0, 0), paid(GOING, 1, 0), paid()];
+    const shown = [];
+    replies[READ] = () => {
+      shown.push(steps());
+      return [200, answers.length > 1 ? answers.shift() : answers[0]];
+    };
+    await confirms();
+    shown.push(steps());
+    const seen = shown.map((each) => each.join(", ")).filter((each, at, every) => each && each !== every[at - 1]);
+    assert.deepEqual(seen, ["Order made", "Order made, Paid $12.50", "Order made, Paid $12.50, Receipt sent"]);
+    // Each has its time, and one that is there already is not written again: it is read out once.
+    for (const each of $("result-steps").children) {
+      assert.match(all(each, "span").at(-1).textContent, /\d/);
+      assert.equal(all(each, "strong")[0].writes, 1);
+    }
+    const items = [...$("result-steps").children];
+    await shows(0);
+    assert.deepEqual($("result-steps").children.map((each, at) => each === items[at]), [true, true, true]);
+    // A second charge is a step of its own, and a payment that failed has stopped.
+    await lists(paid({}, 2), paid({ ...SECOND, status: "run_failed" }, 0, 0));
+    await shows(1);
+    assert.deepEqual(steps(), ["Order made", "Paid $12.50", "Paid again $12.50", "Receipt sent"]);
+    await shows(0);
+    assert.deepEqual(steps(), ["Order made", "Stopped"]);
+    await logsOut();
+    assert.deepEqual(steps(), []);
   },
 
   async a_refused_order_says_why_and_shows_nothing_to_pay() {
@@ -1137,12 +1462,14 @@ const SCENARIOS = {
     $("assistant-text").value = "a text not sent";
     await orders();
     $("delete-password").value = "a long password";
+    adds("flat"); // the page still asks for the milk when the session ends
     await logsOut();
+    assert.equal($("choice").open, false);
     // The next user's list does not come.
     replies[LIST] = DOWN;
     await logsIn("bob");
     assert.equal($("signed-in").hidden, false);
-    for (const id of ["orders", "statement", "basket-lines", "order-lines"]) {
+    for (const id of ["orders", "statement", "basket-lines", "order-lines", "result-steps"]) {
       assert.equal($(id).children.length, 0, id);
     }
     for (const id of ["order", "result", "order-form", "assistant-answer", "statement-double", "unanswered"]) {
