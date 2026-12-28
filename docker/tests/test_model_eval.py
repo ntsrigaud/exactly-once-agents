@@ -506,12 +506,19 @@ class StandInStack:
                 stack.requests.append(("GET", self.path, None))
                 self.answer(*stack.get(self.path, self.headers))
 
-            def do_POST(self):
+            def change(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 stack.requests.append((self.command, self.path, body))
                 self.answer(*stack.change(self.command, self.path, self.headers, body))
 
-            do_PATCH = do_DELETE = do_POST
+            def do_POST(self):
+                self.change()
+
+            def do_PATCH(self):
+                self.change()
+
+            def do_DELETE(self):
+                self.change()
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
