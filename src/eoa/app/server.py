@@ -1,6 +1,6 @@
 """The process of the web application: `python -m eoa.app` (ADR 0012, Sections 1, 3 and 7).
 
-It reads its settings from the environment, creates the application's five tables when they do
+It reads its settings from the environment, creates the application's six tables when they do
 not exist, and serves the application with uvicorn, with no access log, as the tool services
 are served. Beside the first requests it sends the model one warm-up request (Section 11), and
 `GET /health` answers 503 until that one has ended, so a start that waits for a healthy
