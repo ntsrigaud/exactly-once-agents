@@ -3,6 +3,7 @@
 **Date**: 2026-10-24
 **Status**: Accepted — Amends [0016](./0016-read-only-allowlist.md)
 **Amended by**: [0023](./0023-review-commands-never-run-writing-scripts.md)
+**Amended**: 2026-12-24 (issues #1600 and #1205): every adapter passes `is_script`: Claude Code, Grok Build, Antigravity, and Neo (the amendment below).
 
 ## Context
 
@@ -47,3 +48,15 @@ A path in the line is resolved in the checkout the reviewer runs in, which is th
 ## Validation
 
 `.agents/policy/tests/test_policy.py` (`ReviewerRepositoryScriptTest`) allows an exact entry and a `*` prefix entry for the reviewer, denies each variant in Decision items 1 and 2, a symlink, and a missing file, denies the form without `is_script`, keeps a project without script entries and the main session as before, and checks that another line is not lexed for the form. `.agents/policy/tests/test_adapters.py` (`ReviewScriptCheckTest`) checks the adapter's predicate on a regular file, a symlinked file, a symlinked `scripts/` directory, a missing file, and a directory without `.git`. The policy's 100 KB brace timing test still passes.
+
+## Amendment: Every Adapter Passes `is_script` (2026-12-24, issues #1600 and #1205)
+
+**Context.** Decision item 3 and the second trade-off say only the Claude Code adapter passes `is_script`, so the form was denied under every other runtime. The Grok Build adapter has passed it since #1162. Under Antigravity, bound Reviewers were denied the configured `python3 scripts/rule_repeats.py` and `python3 scripts/pr_checks.py --local ...` lines in Sprint 91 (#1600), and Neo passed no predicate either (#1205).
+
+**Decision.**
+
+1. Every adapter passes `is_script`: Claude Code, Grok Build, Antigravity, and Neo. The predicate keeps one home, `script_predicate` in `.agents/policy/adapter_claude.py`; each other adapter imports it and resolves it against the directory the command runs in (Grok Build: the payload's `cwd`; Antigravity: the command's `Cwd`; Neo: the command's `cwd` below the workspace; each falls back to the workspace). An adapter whose import of it fails passes `None` and gets the old decision: the form is never allowed.
+2. Under Neo the predicate changes no decision yet: Neo's payload names no agent, so every call is judged as the main session's and no line is judged for an agent in `read_only_agents`. It takes effect once the payload names the agent.
+3. Decision item 3's sentence "An adapter that does not pass it (the Antigravity adapter today)" and the trade-off "Only the Claude Code adapter passes `is_script`" no longer hold; the form is denied only to a direct caller of `policy.evaluate` that passes no predicate.
+
+**Validation.** `.agents/policy/tests/test_adapter_agy.py` (`AgyReviewScriptTest`) lets a bound Antigravity Reviewer run both scripts, checks that the predicate passed is the Claude adapter's, and that an import failure denies as before; `.agents/policy/tests/test_adapter_neo.py` (`NeoReviewScriptTest`) checks the same pass-through and fallback for Neo.
