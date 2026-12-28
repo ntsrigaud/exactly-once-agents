@@ -605,6 +605,30 @@ const SCENARIOS = {
     assert.equal(focused, $("result-title"));
   },
 
+  // ADR 0014, Section 2: a drink added without a choice of milk gets its first option.
+  async the_milk_of_a_drink_is_shown_wherever_the_order_is() {
+    const flat = { product_id: "flat", name: "Flat White", description: "about it", price_cents: 460 };
+    const options = [["whole", "whole milk"], ["oat", "oat milk"]]
+      .map(([option_id, option_name]) => ({ option_id, option_name }));
+    replies["GET /api/catalogue"] = [200, { products: [{ ...flat, options }], max_lines: 5, max_quantity: 10 }];
+    $("products").replaceChildren();
+    await logsIn("alice");
+    all($("products").children[0], "button")[0].fire("click");
+    assert.deepEqual(quantities(), { "Flat White with whole milk": 1 });
+    const chosen = ({ option_id, option_name }) =>
+      ({ product_id: "flat", name: "Flat White", price_cents: 460, quantity: 1, line_cents: 460, option_id, option_name });
+    const stored = { total_cents: 2120, lines: [...options.map(chosen), { ...line("mug", 1), option_id: null, option_name: null }] };
+    replies[ORDER] = [201, order(stored)];
+    await orders();
+    const names = $("order-lines").children.map((each) => all(each, "td")[0].textContent);
+    assert.deepEqual(names, ["Flat White with whole milk", "Flat White with oat milk", "Stoneware Mug"]);
+    servePaid(paid(stored));
+    await confirms();
+    const lines = /1 × Flat White with whole milk, 1 × Flat White with oat milk, 1 × Stoneware Mug/;
+    assert.match($("result-details").textContent, lines);
+    assert.match($("orders").textContent, lines);
+  },
+
   async a_refused_order_says_why_and_shows_nothing_to_pay() {
     await orders();
     const said = new Set();
@@ -1910,6 +1934,13 @@ const OPERATIONS = {
     assert.deepEqual(textsOf($("story"), "note"), ["The server's note events_incomplete."]);
     assert.match(listed()[1], /shown below/);
     assert.doesNotMatch(listed()[0], /shown below/);
+  },
+
+  async the_milk_of_a_drink_is_shown_on_the_operations_page() {
+    const drink = { ...line("ground", 2), name: "Flat White", option_id: "oat", option_name: "oat milk" };
+    await sees(ran(1, "both", "none", { lines: [drink] }));
+    assert.match(listed()[0], /2 × Flat White with oat milk/);
+    assert.match($("story").textContent, /2 × Flat White with oat milk/);
   },
 
   async a_newer_order_is_opened_unless_the_user_chose_another_and_then_it_is_said() {
