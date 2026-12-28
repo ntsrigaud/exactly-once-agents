@@ -1983,6 +1983,19 @@ class SettingsExemptionsTest(unittest.TestCase):
                 self.assertNotIn(rule, permissions.get("ask", []))
 
 
+class ProjectSettingsTest(unittest.TestCase):
+    """Ticket #240, AC1: what a template update must leave in `.agents/config.json`."""
+
+    def test_a_template_update_keeps_the_projects_settings(self):
+        import json
+        config = json.loads((POLICY_DIR.parent / "config.json").read_text())
+        # Maintainer, 2026-12-28: CI deletes merged branches, never an agent.
+        self.assertEqual(config["remote_cleanup"], "ci")
+        self.assertEqual(config["release_publishing"], "ci")
+        # The reviewer reads CI logs through it, so no ticket PR an agent merges changes it.
+        self.assertIn("scripts/job_log.py", config["protected_paths"])
+
+
 class TemplateAllowedFormsTest(ProjectPolicyTestCase):
     """The read forms the template allows stay allowed (plan Section 5.4, AC4's `config`)."""
 
