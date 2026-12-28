@@ -51,7 +51,10 @@ const shop = {
   viewed: "", // the id of the order whose result is on the screen
   shown: 0, // counts the results put on the screen: an older one's answer is dropped
   listed: 0, // counts the reads of the list: an older read's answer is dropped
-  list: "", // what the list of orders was last made from
+  list: "", // the ids of the orders the list was last made from
+  items: new Map(), // the elements of each order of the list, by its id
+  going: false, // whether a payment on the list has not ended
+  follower: null, // the one loop that reads the list again while that is so
   charges: new Map(), // how often the statement shows each order, by its id
   bought: new Set(), // the ids of the orders whose products were taken out of the basket
   unanswered: [], // the confirmations without an answer: each may have started a payment
@@ -74,6 +77,11 @@ function often(count) {
   return count === 2 ? "twice" : `${count} times`;
 }
 
+// What only a screen reader needs, after a text that everybody sees: the space is its own.
+function unseen(text) {
+  return make("span", "unseen", ` ${text}`);
+}
+
 function row(name, ...cells) {
   return make("tr", name, ...cells.map((cell) => make("td", "", cell)));
 }
@@ -81,7 +89,7 @@ function row(name, ...cells) {
 // --- the products -----------------------------------------------------------------------------
 
 function productCard(product) {
-  const add = make("button", "", make("span", "", "Add"), make("span", "unseen", product.name));
+  const add = make("button", "", make("span", "", "Add"), unseen(product.name));
   add.type = "button";
   add.addEventListener("click", () => addByHand(product));
   return make("li", "product",
@@ -121,14 +129,14 @@ function basketLine({ product_id, name, price_cents }) {
     return option;
   }));
   line.select.addEventListener("change", () => changeQuantity(line, Number(line.select.value)));
-  line.remove = make("button", "plain small", make("span", "", "Remove"), make("span", "unseen", name));
+  line.remove = make("button", "plain small", make("span", "", "Remove"), unseen(name));
   line.remove.type = "button";
   line.remove.addEventListener("click", () => removeByHand(line));
   line.total = make("span", "line-total", "");
   line.notes = make("div", "marks");
   line.node = make("li", "line",
     make("div", "line-name", make("strong", "", name), make("span", "hint", `${money(price_cents)} each`)),
-    make("label", "line-quantity", make("span", "", "Quantity"), make("span", "unseen", `of ${name}`), line.select),
+    make("label", "line-quantity", make("span", "", "Quantity"), unseen(`of ${name}`), line.select),
     line.total,
     line.remove,
     line.notes);
@@ -238,15 +246,28 @@ function takeOut(order) {
 
 // --- the assistant --------------------------------------------------------------------------------
 
-function answered(kind, text, cut = "", missing = "") {
+function answered(kind, text, { cut = "", check = "", missing = "", filled = false } = {}) {
   $("assistant-status").textContent = "";
   $("assistant-told").textContent = text;
-  $("assistant-cut").textContent = cut;
-  $("assistant-cut").hidden = !cut;
-  $("assistant-missing").textContent = missing;
-  $("assistant-missing").hidden = !missing;
+  for (const [id, more] of [["assistant-cut", cut], ["assistant-check", check], ["assistant-missing", missing]]) {
+    $(id).textContent = more;
+    $(id).hidden = !more;
+  }
+  $("assistant-next").hidden = !filled;
   $("assistant-answer").className = `notice ${kind}`;
   $("assistant-answer").hidden = !text;
+}
+
+// The marks of the lines that were added, said once in the answer: the basket may be far below
+// it, and a mark there is not read out. The lines themselves carry the sentences of `MARKS`.
+function toCheck(added) {
+  const marked = (mark) => added.filter(({ marks }) => marks.includes(mark)).map(({ name }) => name);
+  const [unclear, counts] = [marked("product"), marked("quantity")];
+  const names = (each) => each.join(", ").replace(/, (?=[^,]*$)/, " and ");
+  return [
+    unclear.length ? `Please check ${names(unclear)}: your text does not clearly name ${unclear.length > 1 ? "them" : "it"}.` : "",
+    counts.length ? `Please check the quantity of ${names(counts)}: it may not be the one in your text.` : "",
+  ].filter(Boolean).join(" ");
 }
 
 function addLines(text, lines) {
@@ -255,7 +276,7 @@ function addLines(text, lines) {
     const known = shop.basket.some((each) => each.product_id === line.product_id);
     const quantity = put(line, line.quantity, line.marks.filter((mark) => mark !== "missing"));
     if (quantity) {
-      added.push({ name: line.name, quantity });
+      added.push({ name: line.name, quantity, marks: line.marks });
     }
     if (quantity < line.quantity) {
       (known || quantity ? full : beyond).push(line.name);
@@ -266,12 +287,12 @@ function addLines(text, lines) {
     beyond.length ? `${mostLines()}, so this was not added: ${beyond.join(", ")}.` : "",
   ].filter(Boolean).join(" ");
   const missing = lines.some(({ marks }) => marks.includes("missing")) ? MARKS.missing : "";
-  const check = missing || cut || lines.some(({ marks }) => marks.length);
+  const check = toCheck(added);
   $("basket-status").textContent = "";
   showBasket();
-  answered(check ? "notice-wait" : "notice-good", added.length
+  answered(missing || cut || check ? "notice-wait" : "notice-good", added.length
     ? `From “${text}”, added to your basket: ${someOf(added)}.`
-    : `Nothing was added to your basket from “${text}”.`, cut, missing);
+    : `Nothing was added to your basket from “${text}”.`, { cut, check, missing, filled: added.length > 0 });
 }
 
 async function askAssistant() {
@@ -535,7 +556,9 @@ function outcomeOf(order) {
   if (!ended(order)) {
     return ["", "Paying", `Your card is being charged ${total}, and your receipt is being sent.`];
   }
-  const sent = `${receipts === 1 ? "The receipt was" : `${receipts} receipts were`} sent to ${order.recipient}.`;
+  const sent = receipts
+    ? `${receipts === 1 ? "The receipt was" : `${receipts} receipts were`} sent to ${order.recipient}.`
+    : "No receipt was sent.";
   if (charges === 1 && statusOf(order) === "run_complete") {
     return ["good", "Paid", `Thank you. Your card was charged once, ${total}. ${sent}`];
   }
@@ -620,33 +643,78 @@ const STATUSES = {
   run_failed: "payment failed",
 };
 
+// The elements of an order are made once, as a basket line's: only its status changes.
 function orderItem(order) {
-  const charges = shop.charges.get(order.order_id) || 0;
-  const status = charges > 1 ? `paid ${often(charges)}` : STATUSES[statusOf(order)] || statusOf(order);
-  const show = make("button", "plain small", make("span", "", "Show"), make("span", "unseen", `the order of ${clock(order.created_at)}`));
+  const show = make("button", "plain small", make("span", "", "Show"), unseen(`the order of ${clock(order.created_at)}`));
   show.type = "button";
   show.addEventListener("click", () => {
     say(""); // what it says is about something before this
     return watch(order.order_id, true);
   });
-  return make("li", charges > 1 ? "past bad" : "past",
+  const badge = make("span", "badge", "");
+  const node = make("li", "past",
     make("div", "past-what",
       make("strong", "", someOf(order.lines)),
       make("span", "hint", `${clock(order.created_at)}, ${money(order.total_cents)}`)),
-    make("span", "badge", status),
+    badge,
     show);
+  return { node, badge };
+}
+
+function showStatus({ node, badge }, order) {
+  const charges = shop.charges.get(order.order_id) || 0;
+  const kind = charges > 1 || statusOf(order) === "run_failed" ? "bad" : "good";
+  node.className = ended(order) || charges > 1 ? `past ${kind}` : "past";
+  badge.textContent = charges > 1 ? `paid ${often(charges)}` : STATUSES[statusOf(order)] || statusOf(order);
 }
 
 // The orders that were confirmed, the newest first. One that was not is no purchase: it is on the
 // screen until it is confirmed or cancelled, and ends by itself.
 function showOrders(orders) {
   const confirmed = orders.filter((order) => order.run).reverse();
-  const list = JSON.stringify(confirmed.map((order) => [order, shop.charges.get(order.order_id)]));
-  if (list !== shop.list) { // a list that is the same is left alone, with the focus in it
+  for (const order of confirmed) {
+    if (!shop.items.has(order.order_id)) {
+      shop.items.set(order.order_id, orderItem(order));
+    }
+    showStatus(shop.items.get(order.order_id), order);
+  }
+  const list = confirmed.map((order) => order.order_id).join();
+  if (list !== shop.list) { // a list of the same orders is left alone, with the focus in it
     shop.list = list;
-    $("orders").replaceChildren(...confirmed.map(orderItem));
+    $("orders").replaceChildren(...confirmed.map((order) => shop.items.get(order.order_id).node));
   }
   $("orders-none").hidden = confirmed.length > 0;
+  shop.going = !confirmed.every(ended);
+  if (shop.going && !shop.follower) {
+    follow();
+  }
+}
+
+// Read the list again until every payment on it has ended, also one that no result on the screen
+// is read for: after the page was loaded again, or while another order is shown.
+async function follow() {
+  const mine = {};
+  shop.follower = mine;
+  while (shop.follower === mine && shop.going) {
+    await pause(POLL_SLOW_MS);
+    if (shop.follower !== mine) {
+      return;
+    }
+    try {
+      await readOrders();
+    } catch (error) {
+      if (!passes(error)) {
+        if (shop.follower === mine) {
+          shop.follower = null;
+        }
+        await explain(error);
+        return;
+      }
+    }
+  }
+  if (shop.follower === mine) {
+    shop.follower = null;
+  }
 }
 
 function showStatement({ lines, total_cents: total }, orders) {
@@ -673,13 +741,13 @@ function showStatement({ lines, total_cents: total }, orders) {
 async function readOrders() {
   shop.listed += 1;
   const mine = shop.listed;
-  const { orders } = await api("GET", "/api/orders");
+  const { orders } = await readOwn("/api/orders");
   if (mine !== shop.listed) {
     return; // a later read has the newer list
   }
   recognise(orders);
   showOrders(orders);
-  const statement = await api("GET", "/api/statement");
+  const statement = await readOwn("/api/statement");
   if (mine !== shop.listed) {
     return;
   }
@@ -719,6 +787,9 @@ function forgetShop() {
   shop.shown += 1;
   shop.listed += 1;
   shop.list = "";
+  shop.items = new Map();
+  shop.going = false;
+  shop.follower = null;
   shop.charges = new Map();
   shop.bought = new Set();
   shop.unanswered = [];
