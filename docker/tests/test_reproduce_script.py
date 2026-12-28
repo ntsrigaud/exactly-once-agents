@@ -1297,6 +1297,22 @@ class Guide(Script):
         self.assertIn("Qwen RESEARCH LICENSE AGREEMENT", text)
         self.assertIn("research and evaluation only", text)
 
+    def test_ac3_the_readme_s_help_names_the_archive_s_commands_beside_make_s(self) -> None:
+        text = (ROOT / "README.md").read_text(encoding="utf-8")
+        for title, commands in {
+            "If the Application Runs on Another Machine": (
+                "`EOA_APP_PORT=9000 sh scripts/reproduce.sh app`",
+            ),
+            "If It Does Not Work": (
+                "`sh scripts/reproduce.sh app`",
+                "`sh scripts/reproduce.sh app stop`",
+            ),
+        }.items():
+            part = text.partition(f"\n### {title}\n")[2].partition("\n### ")[0]
+            for command in commands:
+                with self.subTest(title, command=command):
+                    self.assertIn(command, part)
+
     def test_the_guide_has_every_command(self) -> None:
         text = GUIDE.read_text(encoding="utf-8")
         listed = re.findall(r"^  (\w+) ", self.script("help").stdout, flags=re.MULTILINE)
