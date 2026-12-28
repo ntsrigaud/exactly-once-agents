@@ -75,9 +75,8 @@ def test_the_model_is_asked_for_the_fields_of_a_wish_and_requires_none() -> None
     asked = order.FIND_TOOL["function"]["parameters"]
     assert "required" not in asked
     assert list(asked["properties"]) == [*wish.VALUES, "max_price"]
-    for field, values in wish.VALUES.items():
-        told = re.findall(r"\w+", asked["properties"][field]["description"])
-        assert set(values) <= set(told), field
+    told = dict(re.findall(r"(\w+): ([^;]+)", order.FIND_TOOL["function"]["description"]))
+    assert {field: tuple(each.split(", ")) for field, each in told.items()} == dict(wish.VALUES)
     (lines,) = order.FILL_TOOL["function"]["parameters"]["properties"].values()
     assert lines["items"]["required"] == ["id", "qty"]
     told = re.findall(r"\w+", lines["items"]["properties"]["milk"]["description"])
@@ -108,18 +107,35 @@ TEMPLATE = (
 )
 
 
+# The words of the products' names and ids that no other text has often, so they are split.
+RARE = {
+    word
+    for each in MENU.values()
+    for word in (each.product_id, *each.name.casefold().split())
+    if word not in ("coffee", "tea", "medium", "paper", "white", "garden", "night")
+}
+
+
 def tokens_about(text: str) -> int:
-    """More tokens than Qwen2.5's tokenizer is expected to give, which is not at hand here.
+    """About how many tokens Qwen2.5's tokenizer gives, on the safe side: it is not at hand here.
 
     It splits a text as this pattern does: a word with the one blank or sign before it, each digit
-    alone, a run of signs, line ends. A run of signs is one token here, and a word is one for each
-    six letters begun: a common word is one token however long it is, and only names and rare words
-    are split. For the payment prompt of commit 907c7cf, of which the server counted 467 tokens,
-    this gives more.
+    alone, a run of signs, line ends; the marks of its template are one token each. A run of signs
+    is counted as one. A common word is one token however long it is, but here it is one for each
+    seven letters begun, and a word of a product's name one for each four.
+
+    Checked by hand against the one count the server gave for such a prompt: the payment prompt of
+    commit 907c7cf has 467 tokens, and this gives 474.
     """
+    text = re.sub(r"<\|im_(?:start|end)\|>|</?tool_call>", "\0", text)
     pieces = re.findall(r"[^\r\n\w]?[^\W\d_]+|\d| ?(?:[^\s\w]|_)+[\r\n]*|\s*[\r\n]+|\s+", text)
-    letters = [sum(char.isalpha() for char in each) for each in pieces]
-    return sum(max(1, math.ceil(each / 6)) for each in letters)
+    words = [re.sub(r"[\W\d_]", "", each).casefold() for each in pieces]
+    return sum(max(1, math.ceil(len(each) / (4 if each in RARE else 7))) for each in words)
+
+
+def test_the_estimate_counts_a_text_as_the_pattern_of_the_tokenizer_splits_it() -> None:
+    # `two`, ` mugs`, `,`, ` `, `1`, `0`, ` "`, `cold`, `"`, ` lemonade` for two, and the line end.
+    assert tokens_about('two mugs, 10 "cold" lemonade\n') == 12
 
 
 def test_the_fixed_part_is_at_most_800_tokens() -> None:
