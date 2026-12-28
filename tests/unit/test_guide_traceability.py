@@ -23,7 +23,7 @@ TABLE = ROOT / "docs" / "guide-traceability.md"
 GUIDE = ROOT / "docs" / "testing.md"
 README = ROOT / "README.md"
 ROW = re.compile(r"^\| ([RS]\d) \| (.*) \|$", re.M)
-M04 = ("#18", "#19", "#20", "#21", "#22", "#23")
+M04 = ("#19", "#20", "#21", "#22", "#23")
 TOP = ("src/", "tests/", "docker/", "deploy/", "docs/", "experiments/", ".github/")
 AT_THE_ROOT = ("Makefile", "README.md", "pyproject.toml", "uv.lock")
 # The guide itself is the maintainer's and is not in the repository.
@@ -105,7 +105,18 @@ class TheTable(unittest.TestCase):
                 met, _, later = self.rows[number][-1].partition("**Not yet**")
                 self.assertTrue(named(met) or later, f"{number} names nothing")
                 if later:
-                    self.assertTrue(any(ticket in later for ticket in M04), later)
+                    waits_for = re.findall(r"#\d+", later)
+                    self.assertTrue(waits_for, later)
+                    self.assertEqual([each for each in waits_for if each not in M04], [])
+
+    def test_the_use_of_ai_is_the_shop_s_assistant_with_its_measurement(self) -> None:
+        # #210, AC4: R2 is met by the assistant, and the figures are those of its table.
+        met = self.rows["R2"][-1]
+        self.assertIn("`src/eoa/model/order.py`", met)
+        (table,) = re.findall(r"`(experiments/model/results/orders-[^`]+\.md)`", met)
+        measured = (ROOT / table).read_text(encoding="utf-8")
+        (exact,) = re.findall(r"(\d+) of the 30 orders", met)
+        self.assertRegex(measured, rf"\b{exact}(?:/| of (?:the )?)30\b")
 
     def test_every_place_personal_information_is_stored_is_named(self) -> None:
         # AC2: the tables the application creates, and the eight a run writes to.
