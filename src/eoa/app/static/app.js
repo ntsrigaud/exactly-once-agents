@@ -1,9 +1,9 @@
 "use strict";
 
 // What every page of the application needs (ADR 0012, Section 3; ADR 0013, Section 5): the
-// requests, the words for a refusal, and the account: registration with its consent, login,
-// logout and deletion. The page's own script is loaded after this one, uses what is declared
-// here, and calls `start` with what it does itself.
+// requests, the words for a refusal and for how an order went, and the session: login and logout.
+// The page's own script is loaded after this one, uses what is declared here, and calls `start`
+// with what it does itself.
 //
 // It talks to the API of the same host and to nothing else. Every value from a user, the
 // assistant or a service is written with `textContent`, which a browser never reads as markup.
@@ -12,16 +12,19 @@ const $ = (id) => document.getElementById(id);
 
 const state = {
   csrf: "", // the forgery value of the session, sent with every change
-  consentVersion: "",
   session: 0, // counts the sessions that ended: an earlier session's answer is dropped
 };
 
 // What the page's own script gives to `start`:
+// - `welcome()` reads and shows what somebody without a session needs beside the login;
 // - `forget()` takes everything of the user off its part of the page;
 // - `show()` reads and shows what the user has, once they are logged in;
 // - `unsettled()` is what is said when the session ends while something of the user is not known
 //   to have ended, without a value of theirs, or "".
 let own = null;
+
+const POLL_MS = 700; // between two readings of an order whose payment is going
+const POLL_SLOW_MS = 2000; // between two readings of anything else
 
 // --- the API ------------------------------------------------------------------------------
 
@@ -99,16 +102,17 @@ async function api(method, path, body) {
   return data;
 }
 
-// Read what a list holds of the user. The browser's tabs share one login, so the answer may be of
-// a user who logged in from another tab: it is given only while the session is still the one this
-// page knows, whose forgery value no other session has.
-async function readOwn(path) {
-  const data = await api("GET", path);
+// Read what the paths hold of the user, and give the answers in the paths' order. The browser's
+// tabs share one login, so an answer may be of a user who logged in from another tab: the answers
+// are given only while the session is still the one this page knows, whose forgery value no other
+// session has.
+async function readOwn(...paths) {
+  const answers = await Promise.all(paths.map((path) => api("GET", path)));
   const { csrf } = await api("GET", "/api/session");
   if (csrf !== state.csrf) {
     throw new Refused(403, "forgery_check_failed");
   }
-  return data;
+  return answers;
 }
 
 // Whether to ask again: no answer, or an error of the server's own, says nothing of what was
@@ -154,6 +158,18 @@ function make(tag, name, ...held) {
     element.append(...held);
   }
   return element;
+}
+
+// What only a screen reader needs, after a text that everybody sees: the space is its own.
+function unseen(text) {
+  return make("span", "unseen", ` ${text}`);
+}
+
+// Write a text only when it changes: a live region is read out each time it is written.
+function write(id, text) {
+  if ($(id).textContent !== text) {
+    $(id).textContent = text;
+  }
 }
 
 // Bring what has appeared to the top of the window and to a screen reader's attention.
@@ -229,6 +245,43 @@ function onSubmit(form, button, work) {
   });
 }
 
+// --- the words both pages have for an order -------------------------------------------------
+
+function some({ name, quantity }) {
+  return `${quantity}\u00a0×\u00a0${name}`; // the number is not left alone at the end of a line
+}
+
+function someOf(lines) {
+  return lines.map(some).join(", ");
+}
+
+function often(count) {
+  return count === 2 ? "twice" : `${count} times`;
+}
+
+function paidMore(total, charges) {
+  return `${money(total * charges)} instead of ${money(total)}`;
+}
+
+function isOver(status) {
+  return status === "run_complete" || status === "run_failed";
+}
+
+// What the customer is told of an order first, by its status and how often it was charged. The
+// shop shows it, and the operations page says that it does.
+function titleOf(status, charges) {
+  if (charges > 1) {
+    return `You paid ${often(charges)}`;
+  }
+  if (status === "interrupted") {
+    return "Not known yet";
+  }
+  if (!isOver(status)) {
+    return "Paying";
+  }
+  return charges === 1 && status === "run_complete" ? "Paid" : "The payment failed";
+}
+
 // --- the session --------------------------------------------------------------------------
 
 // Take everything of the user off the page. What is on its way for them is dropped (`api`).
@@ -236,7 +289,6 @@ function forget() {
   state.csrf = "";
   state.session += 1;
   [...busy.keys()].forEach(release);
-  $("delete-password").value = "";
   own.forget();
 }
 
@@ -245,9 +297,7 @@ async function signedOut() {
   $("who").hidden = true;
   $("signed-in").hidden = true;
   $("signed-out").hidden = false;
-  const consent = await api("GET", "/api/consent");
-  state.consentVersion = consent.version;
-  $("consent-text").textContent = consent.text;
+  await own.welcome();
 }
 
 async function signedIn(session) {
@@ -280,30 +330,11 @@ async function readSession() {
 async function login(username, password) {
   const session = await api("POST", "/api/login", { username, password });
   $("login-password").value = "";
-  $("register-password").value = "";
-  $("register-consent").checked = false;
   await signedIn(session);
 }
 
 onSubmit($("login-form"), $("login-button"), () =>
   login($("login-username").value, $("login-password").value));
-
-onSubmit($("register-form"), $("register-button"), async () => {
-  const username = $("register-username").value;
-  const password = $("register-password").value;
-  // The box is `required`; without it no version is sent, and the server refuses.
-  const version = $("register-consent").checked ? state.consentVersion : "";
-  await api("POST", "/api/register", { username, password, consent_version: version });
-  await login(username, password);
-});
-
-onSubmit($("delete-form"), $("delete-button"), async () => {
-  const password = $("delete-password").value;
-  $("delete-password").value = "";
-  await api("DELETE", "/api/account", { password });
-  $("who-name").textContent = "";
-  await signedOut();
-});
 
 $("logout").addEventListener("click", () =>
   during($("logout"), async () => {
