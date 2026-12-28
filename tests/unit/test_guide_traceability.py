@@ -118,6 +118,28 @@ class TheTable(unittest.TestCase):
         (exact,) = re.findall(r"(\d+) of the 30 orders", met)
         self.assertRegex(measured, rf"\b{exact}(?:/| of (?:the )?)30\b")
 
+    def test_the_recorded_run_is_named_by_the_commit_of_its_page(self) -> None:
+        # #210: each document that says which run is recorded says the one the page holds.
+        page = (ROOT / "docs/app/recorded-run.md").read_text(encoding="utf-8")
+        (commit,) = re.findall(r"^\| Commit \| ([0-9a-f]{40}) \|$", page, re.M)
+        guide = GUIDE.read_text(encoding="utf-8")
+        for name, text in (
+            ("S4", self.rows["S4"][-1]),
+            ("What Is Still Missing", self.section("What Is Still Missing")),
+            (
+                "The Recorded Run",
+                guide.partition("\n### The Recorded Run\n")[2].partition("\n### ")[0],
+            ),
+            (
+                "Where It Has Run",
+                README.read_text(encoding="utf-8")
+                .partition("\n### Where It Has Run\n")[2]
+                .partition("\n## ")[0],
+            ),
+        ):
+            with self.subTest(name):
+                self.assertIn(f"`{commit[:7]}`", text)
+
     def test_every_place_personal_information_is_stored_is_named(self) -> None:
         # AC2: the tables the application creates, and the eight a run writes to.
         stored = self.section("Where Personal Information Is Stored")
