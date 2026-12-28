@@ -282,6 +282,12 @@ class Api:
         assert self.login(user).status_code == 200
         return user
 
+    def older_proposal(self, user: User) -> str:
+        """The id of a typed payment's proposal, as a start before left it: it has no lines."""
+        proposal_id = self.ordered(user)
+        del self.store.order_lines[proposal_id]
+        return proposal_id
+
     def user_id(self, user: User) -> int:
         account = self.store.account(user.username)
         assert account is not None
