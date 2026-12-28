@@ -237,7 +237,8 @@ def test_what_changes_is_announced_and_what_appears_can_take_the_focus(shop: Pag
 
 def test_the_deletion_says_beforehand_when_it_is_possible(shop: Page) -> None:
     part = text_of("index.html").partition('id="delete-title"')[2]
-    assert "about a minute after its last payment has ended" in part.partition('id="delete-form"')[0]
+    before = part.partition('id="delete-form"')[0]
+    assert "about a minute after its last payment has ended" in before
     # The refusal, and what is said of a read that a changed session has spoilt.
     said = sentences("app.js", "MESSAGES")
     assert "is still running" in said["run_in_flight"]
