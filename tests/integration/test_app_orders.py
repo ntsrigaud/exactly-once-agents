@@ -10,16 +10,22 @@ use.
 - AC4: another user's order is an unknown one on every route that names an order.
 - AC5: an order charged twice, by a crash at T4 without the fix, has two statement lines.
 - AC6: no table holds a trace of a deleted account's orders, and an expired order takes its lines.
+- AC7: a database of the version before starts, keeps its accounts, and stores nothing new for them.
+- AC9: a customer's way from the registration to the deletion leaves no value in the output of
+  the process nor in Postgres's own log, which is read where `test_app_accounts.py` reads it; and
+  Postgres is set to log no statement and no parameter, on every launcher.
 
 It skips where `test_app.py` does.
 """
 
 from __future__ import annotations
 
+import re
 import secrets
 import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -44,8 +50,11 @@ from test_app_accounts import end, tables_holding
 
 if HAVE_DEPS:
     import psycopg
+    from psycopg import sql
+    from psycopg.conninfo import make_conninfo
 
     from eoa.app import postgres
+    from eoa.app.passwords import Hasher
     from eoa.app.postgres import PostgresStore
     from eoa.app.store import ConfirmRefusedError, OrderLine
     from eoa.services import contract
@@ -346,3 +355,188 @@ def test_ac6_an_order_and_the_deletion_of_its_account_do_not_deadlock(app: App) 
         holder.commit()
         assert ordering.result(timeout=30) is None
     assert tables_holding(app.dsn, new) == {}
+
+
+# --- AC7: a database of the version before ----------------------------------------------------
+
+# The tables as v0.3.0's Sprint 5b left them, before the shop: what `make app-up` had made.
+TABLES_BEFORE = (
+    "CREATE TABLE app_users (user_id BIGSERIAL PRIMARY KEY, username TEXT NOT NULL UNIQUE,"
+    " password_hash TEXT NOT NULL, consent_version TEXT NOT NULL,"
+    " consented_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+    "CREATE TABLE app_sessions (token_hash TEXT PRIMARY KEY,"
+    " user_id BIGINT NOT NULL REFERENCES app_users ON DELETE CASCADE,"
+    " created_at TIMESTAMPTZ NOT NULL DEFAULT now(), expires_at TIMESTAMPTZ NOT NULL)",
+    "CREATE TABLE app_proposals (proposal_id TEXT PRIMARY KEY,"
+    " user_id BIGINT NOT NULL REFERENCES app_users ON DELETE CASCADE,"
+    " amount_cents INTEGER NOT NULL, recipient TEXT NOT NULL,"
+    " state TEXT NOT NULL CHECK (state IN ('proposed', 'confirmed')),"
+    " created_at TIMESTAMPTZ NOT NULL DEFAULT now(), expires_at TIMESTAMPTZ NOT NULL)",
+    "CREATE TABLE app_runs (run_id TEXT PRIMARY KEY,"
+    " user_id BIGINT NOT NULL REFERENCES app_users ON DELETE CASCADE,"
+    " proposal_id TEXT NOT NULL UNIQUE REFERENCES app_proposals ON DELETE CASCADE,"
+    " fix TEXT NOT NULL, fault TEXT NOT NULL, status TEXT NOT NULL"
+    " CHECK (status IN ('started', 'run_complete', 'run_failed', 'interrupted')),"
+    " restarts INTEGER NULL, started_at TIMESTAMPTZ NOT NULL DEFAULT now(),"
+    " ended_at TIMESTAMPTZ NULL)",
+)
+
+
+@pytest.fixture
+def before(dsn: str) -> Iterator[tuple[str, User]]:
+    """A database of its own with the tables of the version before, and an account of it that
+    agreed to version 1 and has one payment, ended an hour ago."""
+    name = sql.Identifier(f"eoa_before_{uuid.uuid4().hex[:12]}")
+    query(dsn, sql.SQL("CREATE DATABASE {}").format(name))
+    try:
+        older = make_conninfo(dsn, dbname=name.as_string().strip('"'))
+        for statement_before in TABLES_BEFORE:
+            query(older, statement_before)
+        user = User(f"it-{uuid.uuid4().hex[:16]}", f"password {uuid.uuid4().hex}")
+        query(
+            older,
+            "INSERT INTO app_users (username, password_hash, consent_version, consented_at)"
+            " VALUES (%s, %s, '1', now())",
+            (user.username, Hasher().hash(user.password)),
+        )
+        query(
+            older,
+            "INSERT INTO app_proposals"
+            " (proposal_id, user_id, amount_cents, recipient, state, expires_at)"
+            " SELECT %s, user_id, 1250, 'old@example.test', 'confirmed', now() FROM app_users",
+            (UNKNOWN,),
+        )
+        query(
+            older,
+            "INSERT INTO app_runs"
+            " (run_id, user_id, proposal_id, fix, fault, status, restarts, ended_at)"
+            " SELECT 'app-before', user_id, %s, 'both', 'none', 'run_complete', 0,"
+            " now() - interval '1 hour' FROM app_users",
+            (UNKNOWN,),
+        )
+        yield older, user
+    finally:
+        query(dsn, sql.SQL("DROP DATABASE {} WITH (FORCE)").format(name))
+
+
+def test_ac7_a_database_of_the_version_before_starts_and_keeps_its_accounts(
+    before: tuple[str, User], tmp_path: Path
+) -> None:
+    older, alice = before
+    with serving(older, tmp_path / "output.log") as app:
+        assert app.login(alice).status_code == 200
+        (run,) = app.request("GET", "/api/runs", user=alice).json()["runs"]
+        assert (run["run_id"], run["amount_cents"]) == ("app-before", 1250)
+        assert app.request("GET", "/api/orders", user=alice).json() == {"orders": []}
+        # No tool service has started on this database: there is no ledger to read.
+        assert statement(app, alice) == {"lines": [], "total_cents": 0}
+        asked = app.request("POST", "/api/assistant", {"text": "2 dark"}, alice)
+        assert asked.json()["lines"][0]["product_id"] == "dark"
+
+        body = {"lines": DEFAULT, "recipient": "a@example.test"}
+        refused = app.request("POST", "/api/orders", body, alice)
+        assert answer(refused) == (422, {"error": "consent_required"})
+        assert query(older, "SELECT count(*) FROM app_proposals") == [(1,)]
+        assert query(older, "SELECT count(*) FROM app_order_lines") == [(0,)]
+
+        # A new account of the same database shops, and the old one can be deleted.
+        bob = app.user()
+        kept = order(app, bob)["order_id"]
+        password = {"password": alice.password}
+        assert app.request("DELETE", "/api/account", password, alice).status_code == 204
+        assert tables_holding(older, alice.username) == {}
+        assert read(app, bob, kept).status_code == 200
+
+
+# --- AC9: the logs ----------------------------------------------------------------------------
+
+RUN = r"app-[0-9a-f]{32}"
+# Every line the process may write, after the time, the level and the logger's name. A quantity is
+# one digit, which no search could tell from another number, so the lines are held to these forms.
+FORMS = (
+    r"warm-up done seconds=\d+\.\d{3}",
+    r"start: \d+ runs were left started and are interrupted",
+    r"serving on 127\.0\.0\.1:\d+",
+    r"register: an account was created",
+    r"login: user \d+",
+    r"(?:order [a-z_]+|proposal) seconds=\d+\.\d{3}",
+    r"assistant: user \d+ (?:has a basket|was refused, [a-z_]+)",
+    r"order: user \d+ has an order",
+    r"propose: user \d+ has a proposal",
+    rf"confirm: user \d+ started run {RUN}",
+    rf"run {RUN}: run_complete \(answered 200\)",
+    rf"lookup: run {RUN} (?:ended, run_complete|is not shown ended \(\w+\))",
+    r"delete: user \d+ was deleted with its data",
+)
+LINE = rf"\d{{4}}-\d\d-\d\d [\d:,]+ INFO eoa\.[a-z.]+ (?:{'|'.join(FORMS)})"
+
+
+def shopping(app: App) -> list[str]:
+    """A customer's way from the registration to the deletion: the values no log may hold."""
+    user, text = app.user(), f"7 travel for {uuid.uuid4().hex}"
+    asked = app.request("POST", "/api/assistant", {"text": text}, user).json()["lines"]
+    assert [line["quantity"] for line in asked] == [7]
+    made = order(app, user, ("travel", 7), ("press", 1))
+    order(app, user)  # one that is never confirmed
+    bad = {"lines": [{"product_id": text, "quantity": 7}], "recipient": made["recipient"]}
+    assert app.request("POST", "/api/orders", bad, user).status_code == 422
+    bad = {"lines": DEFAULT, "recipient": f"{made['recipient']} {user.username}"}
+    assert app.request("POST", "/api/orders", bad, user).status_code == 422
+    run_id = paid(app, user, made["order_id"])
+    assert read(app, user, made["order_id"]).status_code == 200
+    assert statement(app, user)["total_cents"] == made["total_cents"] == 20000
+    assert confirm(app, user, made["order_id"]).status_code == 409
+    end(app.dsn, run_id, 61)
+    password = {"password": user.password}
+    assert app.request("DELETE", "/api/account", password, user).status_code == 204
+    values = [user.username, user.password, text, made["recipient"], made["order_id"]]
+    for line in (*made["lines"], *asked):
+        values += [line["product_id"], line["name"], line["price_cents"], line["line_cents"]]
+    return [str(value) for value in (*values, made["total_cents"])]
+
+
+def written(values: list[str], text: str) -> list[str]:
+    return [value for value in values if re.search(rf"\b{re.escape(value)}\b", text)]
+
+
+def test_ac9_the_output_of_the_process_holds_no_value_of_an_order(app: App) -> None:
+    values = shopping(app)
+    output = app.output()
+    for done in ("assistant: user", "order: user", "confirm: user", "delete: user"):
+        assert done in output, "the search is not of an empty output"
+    assert [line for line in output.splitlines() if not re.fullmatch(LINE, line)] == []
+    assert written([*values, *app.secrets], output) == []
+
+
+def test_ac9_postgres_s_own_log_holds_no_value_of_an_order(app: App) -> None:
+    ((data_directory,),) = query(app.dsn, "SHOW data_directory")
+    log = Path(data_directory).parent / "postgres.log"
+    if not log.is_file():
+        pytest.skip("Postgres's log is another container's output here, not a file to read")
+    before = log.stat().st_size
+    values = shopping(app)
+    # What the application avoids, done on purpose: the log is the right one, and it is not empty.
+    with pytest.raises(psycopg.errors.UndefinedTable):
+        query(app.dsn, "SELECT 1 FROM no_such_table_of_the_shop")
+    lines = log.read_bytes()[before:].decode("utf-8", errors="replace").splitlines()
+    assert any("no_such_table_of_the_shop" in line for line in lines)
+    ours = [line for line in lines if "no_such_table_of_the_shop" not in line]
+    # No statement failed, so none is written: an error, its detail or a statement is the one way
+    # a quantity could get there. A checkpoint's line is of numbers of its own.
+    kinds = re.compile(r"\b(?:ERROR|FATAL|PANIC|WARNING|DETAIL|CONTEXT|STATEMENT|PARAMETERS):")
+    assert [line for line in ours if kinds.search(line)] == []
+    texts = [line.partition("LOG:")[2] for line in ours if "LOG:  checkpoint" not in line]
+    assert written(values, "\n".join(texts)) == []
+
+
+def test_ac9_postgres_is_set_to_log_no_statement_and_no_parameter(app: App) -> None:
+    settings = {
+        "log_statement": "none",
+        "log_duration": "off",
+        "log_min_duration_statement": "-1",
+        "log_min_duration_sample": "-1",
+        "log_transaction_sample_rate": "0",
+        "log_parameter_max_length_on_error": "0",
+    }
+    asked = "SELECT name, setting FROM pg_settings WHERE name = ANY(%s)"
+    assert dict(query(app.dsn, asked, (list(settings),))) == settings
