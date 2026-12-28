@@ -29,8 +29,7 @@ exception from the guard, and the caller's session from `authenticate`.
 - `GET /api/orders/{order_id}`: 200, the order with its `ledger`; 404 `not_found`.
 - `POST /api/orders/{order_id}/confirm`: as a proposal's.
 - `GET /api/statement`: 200 `{"lines": [statement line], "total_cents"}`.
-- `GET /`, `GET /app.js`, `GET /app.css`: the page's three files (`static/`).
-- `GET /shop.js`: a fourth one, the script of the shop.
+- `GET /`, `GET /app.js`, `GET /shop.js`, `GET /app.css`: the page's four files (`static/`).
 - `GET /health`: 200 `{"status": "ok"}`; 503 `warming_up` until the model's warm-up has ended,
   well or not, while every other route is served; 503 `unavailable` when Postgres does not answer.
 
