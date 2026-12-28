@@ -308,7 +308,8 @@ def test_a_word_with_two_meanings_gives_the_other_product_too(api: Api) -> None:
     alice = api.user("alice")
     api.assistant.reply = tool_reply("fill_basket", {"lines": [{"id": "decaf", "qty": 1}]})
     (given,) = barista(api, alice, text="a decaf").json()["lines"]
-    assert (given["product_id"], given["marks"], given["others"]) == ("decaf", ["which"], ["siesta"])
+    assert given["product_id"] == "decaf"
+    assert (given["marks"], given["others"]) == (["which"], ["siesta"])
 
 
 def test_a_wish_needs_a_session(api: Api) -> None:
