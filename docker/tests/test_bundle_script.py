@@ -196,6 +196,9 @@ class Bundle(unittest.TestCase):
         return done.stdout
 
     def refused(self, done: subprocess.CompletedProcess[str], *words: str) -> None:
+        if done.returncode == 0:
+            # A bundle that is there would fail the next subtest too, for another reason.
+            shutil.rmtree(self.here / "out")
         self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
         for each in words:
             self.assertIn(each, done.stderr)
