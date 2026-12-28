@@ -407,11 +407,14 @@ search() {
 # The files that need more than a search of their bytes. An archive hides what it holds. In a text of
 # two bytes for each letter (UTF-16), a NUL stands between them: a copy without it is searched too.
 sort_out() {
-  # The -I, after the -a, lists what grep takes for no text. The second search adds the forms that
-  # may hold no NUL byte.
-  search -rLI -e '' "$@"
-  mv "$work/hits" "$work/names"
-  search -rlE -e "$(printf '^(%%PDF-|BZh[1-9]|\\(\265/\375)')" "$@"
+  # With -I, after the -a, grep lists what it takes for text, and the rest is what is wanted: for
+  # that, -L would list it on Linux and nothing on macOS. The second search adds the forms that may
+  # hold no NUL byte: PDF, bzip2, and zstd, whose second byte is no letter.
+  find "$@" -type f | sort > "$work/all"
+  search -rlI -e '' "$@"
+  sort "$work/hits" > "$work/text-files"
+  comm -23 "$work/all" "$work/text-files" > "$work/names"
+  search -rlE -e '^(%PDF-|BZh[1-9]|\([^[:print:][:space:]])' "$@"
   cat "$work/hits" >> "$work/names"
   sort -u "$work/names" > "$work/all"
   while IFS= read -r file; do
