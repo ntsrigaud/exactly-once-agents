@@ -1,8 +1,9 @@
 """What the web application keeps, and where (ADR 0012, Sections 3 and 5; ADR 0013, Section 4).
 
-`Store` is the operations the routes need on the application's five tables, `app_users`,
-`app_sessions`, `app_proposals`, `app_order_lines` and `app_runs`, and on the eight tables that
-hold something of a run (`RUN_TABLES`). An order of the shop is a proposal that has lines.
+`Store` is the operations the routes need on the application's six tables, `app_users`,
+`app_sessions`, `app_proposals`, `app_order_lines`, `app_runs` and `app_shop_settings`, and on
+the eight tables that hold something of a run (`RUN_TABLES`), of which it only reads and deletes
+rows. An order of the shop is a proposal that has lines.
 `eoa.app.postgres.PostgresStore` is the application's store;
 `MemoryStore` holds the same rows in memory for the unit tests, as `MemoryLedger` does for a
 tool service. This module imports no psycopg, so it loads where libpq is absent.
@@ -15,7 +16,7 @@ import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from typing import Protocol
+from typing import Literal, Protocol
 
 from eoa.effects.intents import INTENT_TABLE
 from eoa.services.contract import LEDGER_TABLES, SERVICES, TOOLS
@@ -30,6 +31,12 @@ STATES = (*NOT_ENDED, *ENDED)
 # How many runs of all users may be not ended at once: the agent host runs 4 (`EOA_AGENT_HOST_RUNS`,
 # which the application's stack does not set). A confirmation above it is refused.
 MAX_NOT_ENDED = 4
+
+# The values of the settings, the default first (ADR 0013, Section 8): `both` is the fix on; `T4`
+# is a crash of the agent just after the payment, `T3` a lost reply of the payment. The rest of
+# the experiment's matrix is not offered.
+Fix = Literal["both", "none"]
+NextFault = Literal["none", "T3", "T4"]
 
 # Why a confirmation is refused (`ConfirmRefusedError`), each also the code the route answers.
 NOT_FOUND = "not_found"
@@ -77,11 +84,23 @@ class Proposal:
 
 
 @dataclass(frozen=True)
+class ShopSettings:
+    """The user's choices on the operations page (ADR 0013, Section 8); the default is what holds
+    for a user who has no row."""
+
+    fix: Fix = "both"
+    next_fault: NextFault = "none"
+
+
+@dataclass(frozen=True)
 class Confirmed:
-    """What a confirmed proposal holds, and so what its one run is given."""
+    """What the one run of a confirmed proposal is given: the proposal's amount and recipient,
+    and the fix and the failure of the user's settings."""
 
     amount_cents: int
     recipient: str
+    fix: Fix
+    fault: NextFault
 
 
 class ConfirmRefusedError(Exception):
@@ -230,19 +249,24 @@ class Store(Protocol):
         """The rows of the payments ledger for the runs of the user's orders, oldest first."""
         ...
 
+    def settings(self, user_id: int) -> ShopSettings:
+        """The user's settings, or the default when none are stored."""
+        ...
+
+    def change_settings(
+        self, user_id: int, fix: Fix | None, next_fault: NextFault | None
+    ) -> ShopSettings | None:
+        """Store what is given, leave what is `None` as it is, and return the settings as they
+        are stored; `None`, and nothing written, when the account was deleted meanwhile."""
+        ...
+
     def confirm(
-        self,
-        user_id: int,
-        proposal_id: str,
-        run_id: str,
-        fix: str,
-        fault: str,
-        *,
-        order: bool = False,
+        self, user_id: int, proposal_id: str, run_id: str, *, order: bool = False
     ) -> Confirmed:
-        """Mark the user's proposal `confirmed` and write its run as `started`, in one step
-        that no other confirmation and no deletion can interleave with, and return what the
-        proposal holds.
+        """Mark the user's proposal `confirmed` and write its run as `started`, with the fix and
+        the failure of the user's settings, and set that failure back to `none`, in one step
+        that no other confirmation and no deletion can interleave with. Return what the run is
+        given.
 
         A `ConfirmRefusedError`, and nothing written, when the proposal is unknown, another
         user's or, by `order`, an order where none is meant or the reverse (`not_found`), is not
@@ -334,6 +358,7 @@ class MemoryStore:
         self.proposals: dict[str, _Proposal] = {}
         self.order_lines: dict[str, tuple[OrderLine, ...]] = {}
         self.run_rows: dict[str, tuple[int, Run]] = {}
+        self.shop_settings: dict[int, ShopSettings] = {}
         self.entries: list[tuple[str, Entry]] = []
         # The eight tables of `RUN_TABLES`: each row as the run it belongs to and its text.
         self.rows: dict[str, list[tuple[str, str]]] = {table: [] for table, _ in RUN_TABLES}
@@ -481,15 +506,26 @@ class MemoryStore:
             ]
         return sorted(charges, key=lambda charge: (charge.charged_at, charge.effect_id))
 
+    def settings(self, user_id: int) -> ShopSettings:
+        with self._lock:
+            return self.shop_settings.get(user_id, ShopSettings())
+
+    def change_settings(
+        self, user_id: int, fix: Fix | None, next_fault: NextFault | None
+    ) -> ShopSettings | None:
+        with self._lock:
+            if user_id not in self.users:
+                return None
+            held = self.settings(user_id)
+            changed = ShopSettings(
+                held.fix if fix is None else fix,
+                held.next_fault if next_fault is None else next_fault,
+            )
+            self.shop_settings[user_id] = changed
+            return changed
+
     def confirm(
-        self,
-        user_id: int,
-        proposal_id: str,
-        run_id: str,
-        fix: str,
-        fault: str,
-        *,
-        order: bool = False,
+        self, user_id: int, proposal_id: str, run_id: str, *, order: bool = False
     ) -> Confirmed:
         with self._lock:
             now = self.clock()
@@ -503,11 +539,14 @@ class MemoryStore:
             if len(self.not_ended()) >= MAX_NOT_ENDED:
                 raise ConfirmRefusedError(BUSY)
             self.proposals[proposal_id] = replace(held, state="confirmed")
+            chosen = self.settings(user_id)
+            if user_id in self.shop_settings:
+                self.shop_settings[user_id] = replace(chosen, next_fault="none")
             run = Run(
                 run_id,
                 "started",
-                fix,
-                fault,
+                chosen.fix,
+                chosen.next_fault,
                 restarts=None,
                 started_at=now,
                 ended_at=None,
@@ -516,7 +555,7 @@ class MemoryStore:
                 proposal_id=proposal_id,
             )
             self.run_rows[run_id] = (user_id, run)
-            return Confirmed(held.amount_cents, held.recipient)
+            return Confirmed(held.amount_cents, held.recipient, chosen.fix, chosen.next_fault)
 
     def interrupt(self, run_id: str) -> bool:
         with self._lock:
@@ -581,6 +620,7 @@ class MemoryStore:
             }
             self._cascade()
             self.sessions = {key: held for key, held in self.sessions.items() if held[0] != user_id}
+            self.shop_settings.pop(user_id, None)
             self.users.pop(user_id, None)
             return True
 
