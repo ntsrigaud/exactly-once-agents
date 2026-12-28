@@ -161,6 +161,17 @@ def test_every_note_is_one_of_table_10_in_its_order() -> None:
     adr = (ROOT / "docs" / "adr" / "0013-the-shop.md").read_text(encoding="utf-8")
     table = adr.partition("**Table 10,")[2].partition("**The comparison**")[0]
     assert re.findall(r"^\| `(\w+)` \|", table, re.M) == list(NOTES)
+    # The sentences stand in the amendment of 2026-12-28.
+    said_there = adr.partition("**Table 14,")[2].partition("**Table 15,")[0]
+    assert dict(re.findall(r"^\| `(\w+)` \| (.+?) \|$", said_there, re.M)) == NOTES
+
+
+def test_the_first_step_says_only_what_the_row_of_the_run_proves() -> None:
+    """The agent host may never have received the run of an order that was confirmed."""
+    told = tell(a_run(status="interrupted"), [], None, None)
+    assert [step.text for step in told.steps] == [
+        "The order was confirmed and its run was recorded."
+    ]
 
 
 # --- each step's own condition --------------------------------------------------------------------

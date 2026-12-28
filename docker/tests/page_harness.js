@@ -1899,8 +1899,9 @@ const OPERATIONS = {
     assert.match($("story").textContent, /\$25\.00 instead of \$12\.50/);
     const times = textsOf($("story"), "step-time");
     assert.match(times[0], /\d:02:00/);
-    assert.deepEqual(times.slice(1), ["+0.4 s", "concluded", "+1.2 s", "+1.6 s", "+2.0 s"]);
-    assert.match($("story").textContent, /“Concluded”/, "what that word means is said");
+    assert.deepEqual(times.slice(1), ["+0.4 s", "worked out from the other steps", "+1.2 s", "+1.6 s", "+2.0 s"]);
+    assert.match($("story").textContent, /worked out has no time of its own/, "why it has none is said");
+    assert.doesNotMatch($("story").textContent, /concluded|no record holds/i);
     // Another is opened by its button, and its notes stand with it.
     await opens(1);
     assert.equal(focused, $("story-title"));
@@ -1926,7 +1927,7 @@ const OPERATIONS = {
     held.push(ran(4, "none", "T3"));
     await sees(...held);
     assert.deepEqual(sentencesOf("story"), TABLE_8["T4 both"].map(sentence));
-    assert.match(newer(), /newer order.*\d:04:00/);
+    assert.match(newer(), /newer order.*\d:03:51/, "the time the shop gives it");
     $("show-newer").fire("click");
     await settled();
     assert.deepEqual(sentencesOf("story"), TABLE_8["T3 none"].map(sentence));
@@ -1941,11 +1942,29 @@ const OPERATIONS = {
     held.push(ran(6, "none", "T3"));
     await sees(...held);
     assert.deepEqual(sentencesOf("story"), PLAIN.map(sentence));
-    assert.match(newer(), /\d:06:00/);
+    assert.match(newer(), /\d:05:51/);
     await opens(0);
     assert.equal(newer(), "", "it is open now");
     await logsOut();
     assert.equal($("newer-order").textContent, "");
+  },
+
+  // The shop names an order by the time it was made (`shop.js`: "Order of ..."). It is confirmed
+  // and paid some seconds later, so those times alone would not lead from one page to the other.
+  async an_order_has_the_time_that_the_shop_gives_it() {
+    await sees(ran(1, "none", "T4"), ran(2, "both", "T4"));
+    const made = page.clock("2026-12-26T10:01:51Z");
+    const [newest] = listed();
+    assert.ok(newest.includes(`${made}, $12.50`), "the shop's list says it so too");
+    assert.doesNotMatch(newest, /:02:00/);
+    assert.match(all($("orders"), "button")[0].textContent, new RegExp(`the order of ${made}$`));
+    for (const id of ["story", "story-on"]) {
+      const [about] = textsOf($(id), "story-about");
+      assert.ok(about.includes(`Order of ${made}, $12.50, paid at `), about);
+    }
+    assert.ok($("pair-on").children[0].textContent.startsWith(`${made}, $12.50`));
+    // The step keeps the time of what it tells.
+    assert.match(textsOf($("story"), "step-time")[0], /:02:00/);
   },
 
   async an_order_is_called_paid_only_when_it_was_charged() {
@@ -2462,6 +2481,34 @@ const OPERATIONS = {
     assert.equal($("saving").hidden, true);
   },
 
+  async a_double_click_on_a_choice_sends_it_once() {
+    const answer = later(CHOOSE);
+    picks("fault-crash");
+    picks("fault-crash");
+    await settled();
+    replies[CHOOSE] = changesSettings;
+    answer.answer(changesSettings({ next_fault: "T4" }));
+    await settled();
+    assert.deepEqual(stored(), [{ next_fault: "T4" }]);
+    // Once it was answered it can be chosen again: an order may have used it up meanwhile.
+    picks("fault-crash");
+    await settled();
+    assert.equal(stored().length, 2);
+    // So it can after a refusal, also while the page still reads what is stored.
+    replies[CHOOSE] = LOST;
+    const reading = later(SETTINGS);
+    picks("fix-none");
+    await settled();
+    replies[CHOOSE] = changesSettings;
+    picks("fix-none");
+    await settled();
+    replies[SETTINGS] = givesSettings;
+    reading.answer(givesSettings());
+    await settled();
+    assert.deepEqual(stored().slice(2), [{ fix: "none" }, { fix: "none" }]);
+    assert.deepEqual(chosen(), ["fix-none", "fault-crash"]);
+  },
+
   async a_choice_made_while_the_settings_are_read_after_a_lost_answer_is_sent_by_itself() {
     const reading = later(SETTINGS);
     replies[CHOOSE] = LOST;
@@ -2647,6 +2694,32 @@ const OPERATIONS = {
       settings = { fix: "both", next_fault: "none" };
       await logsOut();
     }
+  },
+
+  async an_earlier_user_s_choices_send_nothing_beside_the_next_user_s() {
+    // Alice's choice is refused, and the session is still being read when she logs out.
+    await logsIn("alice");
+    replies[CHOOSE] = [403, { error: "forgery_check_failed" }];
+    const session = later("GET /api/session");
+    picks("fix-none");
+    await settled();
+    await logsOut();
+    await logsIn("bob");
+    const before = stored().length;
+    const first = later(CHOOSE);
+    picks("fix-none");
+    picks("fault-reply");
+    await settled();
+    const { answer } = first;
+    session.answer([200, { username: "alice", csrf: "c5rf of alice", expires_at: EXPIRES }]);
+    await settled();
+    assert.deepEqual(stored().slice(before), [{ fix: "none" }], "bob's second choice waits for his first");
+    replies[CHOOSE] = changesSettings;
+    answer(changesSettings({ fix: "none" }));
+    await settled();
+    assert.deepEqual(stored().slice(before), [{ fix: "none" }, { next_fault: "T3" }]);
+    assert.deepEqual(chosen(), ["fix-none", "fault-reply"]);
+    assert.equal($("who-name").textContent, "bob");
   },
 
   async another_tab_s_user_is_not_shown_under_the_old_name_on_the_operations_page() {

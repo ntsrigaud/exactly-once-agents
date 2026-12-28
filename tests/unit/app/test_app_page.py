@@ -280,6 +280,25 @@ def test_the_operations_page_offers_the_fix_and_each_failure_with_what_it_does(
     assert by_id["next-order"].get("role") == "status"
 
 
+def test_the_operations_page_says_in_plain_words_what_it_is_and_how_the_fix_works(
+    operations: Page,
+) -> None:
+    text = operations.text()
+    assert "Your orders, as the shop's operator sees them." in text
+    assert "1. Choose what happens to the next order" in text
+    for awkward in ("next order meets", "side of who"):
+        assert awkward not in text
+    # Both halves of the fix (ADR 0007): the agent's own record and its check, and the service.
+    html = text_of("operations.html")
+    how = html.partition('id="fix-how">')[2].partition("<")[0]
+    assert how.startswith("How the fix works: ")
+    assert "the agent writes down each payment before it makes it" in how
+    assert "the payment service" in how
+    assert how.endswith(".") and how.count(".") == 1, "one sentence"
+    pair = html.partition('id="pair-title"')[2]
+    assert "order the same products" in pair.partition('id="pair-missing"')[0]
+
+
 def test_the_operations_page_has_the_orders_one_story_and_two_side_by_side(
     operations: Page,
 ) -> None:
@@ -333,6 +352,9 @@ def test_the_fields_hold_what_the_routes_take(shop: Page) -> None:
 def test_the_marks_are_the_assistants_word_for_word() -> None:
     # The reply carries the codes alone, and the page says each in the words of `MARKS`.
     assert sentences("shop.js", "MARKS") == order.MARKS
+    # And so does the record (its amendment of 2026-12-28).
+    table = ADR.read_text(encoding="utf-8").partition("**Table 15,")[2].partition("\n\n- ")[0]
+    assert dict(re.findall(r"^\| `(\w+)` \| (.+?) \|$", table, re.M)) == order.MARKS
 
 
 def test_the_limits_before_the_catalogue_is_read_are_the_catalogues() -> None:

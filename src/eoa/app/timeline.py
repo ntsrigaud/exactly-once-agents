@@ -22,7 +22,7 @@ from eoa.services.contract import EVENTS
 # The sentence of each step (ADR 0013, Table 9), in the table's order, which is also the order of
 # steps that have one time. `stopped` is the sentence of a `crashed` that no user chose.
 TEXTS = {
-    "started": "The order was confirmed and the agent started.",
+    "started": "The order was confirmed and its run was recorded.",
     "charged": "The card was charged.",
     "reply_lost": (
         "The payment service's answer was lost, as chosen for this order, so the agent did not"
