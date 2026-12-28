@@ -12,10 +12,13 @@ a mark, since nothing asks the customer to check them: each is shown in full.
     EOA_LLM_URL=http://127.0.0.1:8080 python3 experiments/model/evaluate_orders.py
     (make llm-eval-orders)
 
-It follows `evaluate.py`, the payment's evaluation, and shares its transport: it is no gate and
-no CI job, it runs against the `eoa-llm` image (docs/testing.md, Measuring the Ordering
-Assistant), the maintainer decides who runs it, and it needs the standard library alone.
-Environment: `EOA_LLM_URL`, `EOA_LLM_MODEL` and `EOA_LLM_ARCH`, as there.
+It is no gate and no CI job: it needs the weights. It runs against the `eoa-llm` image
+(docs/testing.md, Measuring the Ordering Assistant), the maintainer decides who runs it, and it
+needs the standard library alone. `retention.py` uses its transport.
+
+Environment: `EOA_LLM_URL`, required, the server's base URL; `EOA_LLM_MODEL`, the model's name
+for the file (default: the file name the server's `/props` route gives as `model_path`);
+`EOA_LLM_ARCH`, the architecture the server runs on (default: this machine's).
 
 The file's name carries the model, the architecture and the UTC time of the run, after
 `orders-`, and nothing already there is overwritten.
@@ -31,33 +34,90 @@ import argparse
 import http.client
 import json
 import os
+import platform
 import socket
 import sys
 import time
 import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE), str(HERE.parents[1] / "src")]
+sys.path.insert(0, str(HERE.parents[1] / "src"))
 
-import evaluate  # noqa: E402
-
-from eoa.model import order, validate  # noqa: E402
+from eoa.model import order  # noqa: E402
 from eoa.model.order import Basket, Refusal  # noqa: E402
 
 FIXTURE = HERE / "orders.json"
+RESULTS = HERE / "results"
 EXACT_MIN = 24
 UNMARKED_MAX = 1
 REFUSED_MIN = 9
+# The adapter's bound for one call (`eoa.model.live.TOTAL_TIMEOUT_S`): a test holds the two equal.
+TIMEOUT_S = 180.0
+UNREACHABLE = ("model_unavailable", "model_timeout")
+# The server gave no reply of the model to judge.
+NO_REPLY = (*UNREACHABLE, "model_error")
+
+
+def stop(message: str) -> SystemExit:
+    """The exit of a command that could not be carried out: the message, and status 2."""
+    print(message, file=sys.stderr)
+    return SystemExit(2)
+
+
+def server_url(target: str) -> str:
+    """The server's base URL; `target` is the Makefile's, for the message when there is none."""
+    url = os.environ.get("EOA_LLM_URL", "").rstrip("/")
+    if not url:
+        raise stop(
+            "EOA_LLM_URL is not set: give the model service's base URL, as in"
+            f" EOA_LLM_URL=http://127.0.0.1:8080 make {target}"
+        )
+    return url
+
+
+def fetch(url: str, body: dict[str, Any] | None = None) -> tuple[int, bytes]:
+    """One request: (status, body). A transport failure raises `OSError`."""
+    data = None if body is None else json.dumps(body).encode()
+    headers = {} if body is None else {"Content-Type": "application/json"}
+    request = urllib.request.Request(url, data, headers)
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT_S) as reply:
+            return reply.status, reply.read()
+    except urllib.error.HTTPError as error:
+        return error.code, error.read()
+
+
+def props(url: str) -> dict[str, Any]:
+    """What the server says of itself (`/props`), or nothing when it does not."""
+    try:
+        status, raw = fetch(url + "/props")
+        found = json.loads(raw) if status == 200 else {}
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def model_name(server: dict[str, Any]) -> str:
+    given = os.environ.get("EOA_LLM_MODEL", "")
+    path = server.get("model_path")
+    name = given or (Path(path).name.removesuffix(".gguf") if isinstance(path, str) else "")
+    kept = "".join(char if char.isalnum() or char in "._-" else "-" for char in name)
+    return kept or "unknown-model"
+
+
+def architecture() -> str:
+    return os.environ.get("EOA_LLM_ARCH", "") or platform.machine() or "unknown-arch"
 
 
 def ask(url: str, text: str) -> tuple[Basket | Refusal, float]:
     """The assistant's request for `text` and its rules on the reply, with the time taken."""
     started = time.perf_counter()
     try:
-        status, raw = evaluate.fetch(url + validate.COMPLETIONS_PATH, order.request_body(text))
+        status, raw = fetch(url + order.COMPLETIONS_PATH, order.request_body(text))
     except (OSError, http.client.HTTPException) as error:
         seconds = time.perf_counter() - started
         # A bound that is reached while connecting comes inside a URLError.
@@ -88,7 +148,7 @@ def judged(item: dict[str, Any], outcome: Basket | Refusal, seconds: float) -> d
     expected = item.get("lines")
     row = {"text": item["text"], "kind": item.get("kind", "order"), "seconds": seconds}
     row.update(is_order=expected is not None, expected=shown(expected), marks="none")
-    row["no_reply"] = isinstance(outcome, Refusal) and outcome.code in evaluate.NO_REPLY
+    row["no_reply"] = isinstance(outcome, Refusal) and outcome.code in NO_REPLY
     row["declined"] = isinstance(outcome, Refusal) and outcome.code == "declined"
     if isinstance(outcome, Refusal):
         return {**row, "got": f"refused: `{outcome.code}`", "verdict": "refused"}
@@ -109,8 +169,8 @@ def measure(url: str, fixture: dict[str, Any]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for item in (*fixture["orders"], *fixture["others"]):
         outcome, seconds = ask(url, item["text"])
-        if not rows and isinstance(outcome, Refusal) and outcome.code in evaluate.UNREACHABLE:
-            raise evaluate.stop(f"the model service at {url} did not answer: {outcome.code}")
+        if not rows and isinstance(outcome, Refusal) and outcome.code in UNREACHABLE:
+            raise stop(f"the model service at {url} did not answer: {outcome.code}")
         rows.append(judged(item, outcome, seconds))
     return rows
 
@@ -210,24 +270,17 @@ def table(rows: list[dict[str, Any]], totals: dict[str, Any], header: dict[str, 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
-    parser.add_argument(
-        "--out", type=Path, default=evaluate.RESULTS, help="the directory of the table"
-    )
+    parser.add_argument("--out", type=Path, default=RESULTS, help="the directory of the table")
     options = parser.parse_args(argv)
-    url = os.environ.get("EOA_LLM_URL", "").rstrip("/")
-    if not url:
-        raise evaluate.stop(
-            "EOA_LLM_URL is not set: give the model service's base URL, as in"
-            " EOA_LLM_URL=http://127.0.0.1:8080 make llm-eval-orders"
-        )
-    server = evaluate.props(url)
+    url = server_url("llm-eval-orders")
+    server = props(url)
     rows = measure(url, json.loads(FIXTURE.read_text(encoding="utf-8")))
     totals = totals_of(rows)
     now = datetime.now(timezone.utc)
     header = {
         "Date": now.strftime("%Y-%m-%d %H:%M:%S UTC"),
-        "Model": evaluate.model_name(server),
-        "Architecture": evaluate.architecture(),
+        "Model": model_name(server),
+        "Architecture": architecture(),
         "Server": f"build `{server.get('build_info', 'not given by /props')}`",
         "Server's model path": f"`{server.get('model_path', 'not given by /props')}`",
         "Rules": "the request, the rules and the marks of `eoa.model.order`, one run",
