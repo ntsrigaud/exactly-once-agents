@@ -42,6 +42,30 @@ class ProjectPolicyTestCase(unittest.TestCase):
             with self.subTest(command=command, agent=agent):
                 self.assertEqual(self.decide(command, agent), "deny")
 
+    def without(self, *rule_ids):
+        """The project policy as it would be with the named rules deleted from the file: gone
+        from `RULES` and from `_SEGMENT_RULES`, which `exempt` reads. Taken out of `RULES`
+        alone, a rule still keeps `exempt` from lifting the template's deny, and a form only
+        that rule holds back looks denied by the template (#240)."""
+        import re
+        project = policy.load_project_policy(PROJECT_FILE)
+        project.RULES = [rule for rule in project.RULES if rule.id not in rule_ids]
+        project._SEGMENT_RULES = tuple(re.compile(rule.pattern) for rule in project.RULES
+                                       if rule.assignments is None)
+        return project
+
+    def decide_with(self, project, command, agent=None):
+        return policy.evaluate(command, policy.load_config(), project=project,
+                               agent=agent).action
+
+    def own_reason(self, command):
+        """The reason a project rule gives for `command`: the template's `compose-lifecycle`
+        rule, which comes first since v0.38.0, is left out."""
+        from unittest import mock
+        rules = tuple(rule for rule in policy.SHARED_RULES if rule.id != "compose-lifecycle")
+        with mock.patch.object(policy, "SHARED_RULES", rules):
+            return policy.evaluate(command, policy.load_config(), project=self.project).reason
+
 
 class ProjectFileTest(ProjectPolicyTestCase):
     def test_the_project_file_defines_exempt(self):
@@ -322,19 +346,18 @@ class ComposeFileTest(ProjectPolicyTestCase):
 
 class ComposeFileOnStdinTest(ProjectPolicyTestCase):
     """Ticket #138: a Compose command that names standard input as its file is denied,
-    whatever its verb, project name and option order (ADR 0003, amended on 2026-12-24). The
-    template's `compose-lifecycle` rule does not read a bare `-` among the options before the
-    verb (ntsrigaud/skills#1796), so each form of the two tables below is allowed with the
-    project rule `compose-file-on-stdin` taken out. `LIFECYCLE_FORMS` is where the template's
-    fix shows: when the installed template denies them all itself,
-    `test_the_template_still_allows_the_lifecycle_forms` fails and the project rule goes.
-    `OTHER_VERB_FORMS` is the project's own decision, which a fixed template still allows:
+    whatever its verb, project name and option order (ADR 0003, amended on 2026-12-24 and
+    2026-12-29). Since v0.38.0 the template's `compose-lifecycle` rule reads a bare `-` as an
+    option's value (ntsrigaud/skills#1796) and denies `LIFECYCLE_FORMS` itself. The project
+    rule `compose-file-on-stdin` stays for `STILL_OPEN_FORMS`: lifecycle commands the
+    template allows without it, for any project (#240). When the installed template denies
+    those too, `test_the_template_still_allows_the_open_forms` fails and the rule may go.
+    `OTHER_VERB_FORMS` is the project's own decision, which the template allows:
     `test_the_other_verb_forms_are_denied_by_the_project_rule_alone` pins what removing the
     rule gives back."""
 
     RULE = "compose-file-on-stdin"
-    # Verbs the template's `compose-lifecycle` rule denies once it reads the options: the
-    # template allows each form today, and its fix denies each without this project's rule.
+    # Denied by the template itself since v0.38.0, with or without this project's rule.
     LIFECYCLE_FORMS = (
         "docker compose -f - up -d",
         "docker compose -p other -f - up -d",
@@ -349,6 +372,21 @@ class ComposeFileOnStdinTest(ProjectPolicyTestCase):
         "docker compose -p eoa-probe -f deploy/compose.yaml -f - up -d",
         "docker compose -f - pause",
     )
+    # The template takes the first word after a flag, after `--` or after an option's value
+    # for the verb and reads no further; Compose may skip that word and run the verb further
+    # right (`project_policy.py`, where the rule stops reading). Only this rule denies them.
+    STILL_OPEN_FORMS = (
+        "docker compose - up -d",
+        "docker compose -- - up -d",
+        "docker compose -- y -f - up -d",
+        "docker compose -- y -- -f - down",
+        "docker compose -p other -- y -p - down",
+        "docker compose --parallel -1 y -f - up -d",
+        "docker compose --dry-run y -f - up -d",
+        "docker compose -p other --dry-run y -p - down",
+        "docker compose -p other --verbose y -p - down",
+        "docker compose -p other -v y -p - down",
+    )
     # Verbs the template allows with any file (`ps`, `logs`, `config`, `exec`,
     # `run --no-deps`): its fix does not deny these, so their deny is this project's alone.
     OTHER_VERB_FORMS = (
@@ -360,33 +398,31 @@ class ComposeFileOnStdinTest(ProjectPolicyTestCase):
         "docker compose -p eoa-probe -f - config",
     )
 
-    def reason(self, command):
-        return policy.evaluate(command, policy.load_config(), project=self.project).reason
-
-    def without_the_rule(self):
-        """The project policy with the stdin rule taken out, as the removal check reads it."""
-        import types
-        rules = [rule for rule in self.project.RULES if rule.id != self.RULE]
-        return types.SimpleNamespace(RULES=rules, exempt=self.project.exempt)
-
     def test_the_project_has_the_rule(self):
         self.assertIn(self.RULE, [rule.id for rule in self.project.RULES])
 
-    def test_the_template_still_allows_the_lifecycle_forms(self):
-        project = self.without_the_rule()
-        allowed = [command for command in self.LIFECYCLE_FORMS
-                   if policy.evaluate(command, policy.load_config(),
-                                      project=project).action == "allow"]
-        self.assertTrue(
-            allowed,
-            "The installed template denies every form of LIFECYCLE_FORMS without the project "
-            f"rule {self.RULE}: the template's fix (ntsrigaud/skills#1796) is installed. "
-            "Remove the rule and this class's tests of it by an amendment of ADR 0003 (the "
-            "passage of ticket #138, 'The rule is temporary'); the forms of OTHER_VERB_FORMS "
-            "are then allowed again, unless that amendment keeps their deny.")
+    def test_the_template_denies_the_lifecycle_forms_itself(self):
+        project = self.without(self.RULE)
+        for command in self.LIFECYCLE_FORMS:
+            self.assert_denied(command)
+            for agent in (None, "implementer", "integrator", "reviewer"):
+                with self.subTest(command=command, agent=agent, project="without the rule"):
+                    self.assertEqual(self.decide_with(project, command, agent), "deny")
+
+    def test_the_template_still_allows_the_open_forms(self):
+        project = self.without(self.RULE)
+        for command in self.STILL_OPEN_FORMS:
+            self.assert_denied(command)
+            with self.subTest(command=command, project="without the rule"):
+                self.assertEqual(
+                    self.decide_with(project, command), "allow",
+                    "The template denies this form itself now: move it to LIFECYCLE_FORMS. "
+                    f"When STILL_OPEN_FORMS is empty, the rule {self.RULE} may go, by an "
+                    "amendment of ADR 0003 (the passage of ticket #240); the forms of "
+                    "OTHER_VERB_FORMS are then allowed again, unless it keeps their deny.")
 
     def test_the_other_verb_forms_are_denied_by_the_project_rule_alone(self):
-        project = self.without_the_rule()
+        project = self.without(self.RULE)
         for command in self.OTHER_VERB_FORMS:
             with self.subTest(command=command):
                 self.assertEqual(
@@ -397,8 +433,9 @@ class ComposeFileOnStdinTest(ProjectPolicyTestCase):
                     "'The rule is temporary') and take the form out of OTHER_VERB_FORMS.")
                 self.assert_denied(command)
 
-    def test_the_two_tables_share_no_form(self):
-        self.assertFalse(set(self.LIFECYCLE_FORMS) & set(self.OTHER_VERB_FORMS))
+    def test_the_tables_share_no_form(self):
+        forms = self.LIFECYCLE_FORMS + self.STILL_OPEN_FORMS + self.OTHER_VERB_FORMS
+        self.assertEqual(len(forms), len(set(forms)))
 
     def test_short_option_and_up(self):
         self.assert_denied("docker compose -f - up -d")
@@ -568,7 +605,7 @@ class ComposeFileOnStdinTest(ProjectPolicyTestCase):
         for command in ("docker compose -f - up -d", "docker-compose --file - down",
                         "docker compose -p eoa-probe -f - config"):
             with self.subTest(command=command):
-                reason = self.reason(command)
+                reason = self.own_reason(command)
                 self.assertIn("standard input", reason)
                 self.assertIn("ADR 0003", reason)
 
@@ -736,7 +773,8 @@ class ComposeDashNotAFileTest(ProjectPolicyTestCase):
 
     def test_the_same_shapes_without_a_dash_at_an_option_position(self):
         self.assert_allowed("docker compose --dry-run exec -T app cat -")
-        self.assert_allowed("docker compose --frobnicate exec -T app cat -")
+        # Allowed before template v0.38.0, which denies a global option it does not know.
+        self.assert_denied("docker compose --frobnicate exec -T app cat -")
         self.assert_allowed("docker compose -- exec -T app cat -")
         self.assert_allowed("docker compose --parallel -1 exec -T postgres psql -f -")
         self.assert_allowed("docker compose --profile -x exec -T postgres psql -f -")
@@ -770,23 +808,31 @@ class ComposeQuotedOptionValueTest(ProjectPolicyTestCase):
     backslash before the space), an option's value or an option and its value in one quoted
     word, or is an option word the policy writes in quotes for any other reason (a character
     outside `A-Za-z0-9_@%+=:,./-`: `(`, `$`, `'`, `;`, `&`, `*`, `~`, a backquote, a non-ASCII
-    letter), whatever the project name and the option order (ADR 0003, amended on 2026-12-24).
-    The template's `compose-lifecycle` rule reads an option word as a run of characters
-    without a space that starts with `-`, and a value as such a run right after an option
-    word (ntsrigaud/skills#1803), so each form of `LIFECYCLE_FORMS` is allowed with
-    the project rule `compose-quoted-option-value` taken out. When the installed template
-    denies them all itself, `test_the_template_still_allows_the_lifecycle_forms` fails and the
-    project rule goes. The rule names the template's verbs and no other, so it has no table
-    of other verbs: a read verb after such a word keeps its decision."""
+    letter), whatever the project name and the option order (ADR 0003, amended on 2026-12-24
+    and 2026-12-29). Since v0.38.0 the template's `compose-lifecycle` rule reads the words as
+    the shell splits them (ntsrigaud/skills#1803) and matches every form of
+    `LIFECYCLE_FORMS`. The project rule `compose-quoted-option-value` stays for what is
+    allowed without it (#240): `OWN_PROJECT_FORMS`, which `exempt` lifts from the template's
+    deny as the project's own, and the shapes of `test_the_shapes_the_rule_denies_by_mistake`,
+    where the template takes the quoted word, or the word after a flag, for the verb. The
+    rule names the template's verbs and no other, so it has no table of other verbs: a read
+    verb after such a word keeps its decision."""
 
     RULE = "compose-quoted-option-value"
     STDIN_RULE = "compose-file-on-stdin"
     OWN = "docker compose -p eoa-it-1 -f deploy/compose.yaml"
     VERBS = ("down", "stop", "restart", "build", "kill", "rm", "up", "create", "start", "pause",
              "unpause", "scale", "watch")
+    # The forms of `LIFECYCLE_FORMS` on the project's own stack: `exempt` takes any value for
+    # `--profile`, so without this rule it lifts the template's deny of each.
+    OWN_PROJECT_FORMS = (
+        "docker compose -p eoa-it-1 -f deploy/compose.yaml --profile 'a b' up -d",
+        "docker compose --profile 'a b' -p eoa-it-1 -f deploy/compose.yaml down",
+        'docker compose -p eoa-it-1 -f deploy/compose.yaml --profile="a(b)" up -d',
+    )
     # The nine commands of the ticket's Context list and the Lead's `eoa x`, then other
-    # spellings and orders. The template allows each form today, and its fix denies each
-    # without this project's rule.
+    # spellings and orders. The template denies each without this project's rule, since
+    # v0.38.0, but for `OWN_PROJECT_FORMS`.
     LIFECYCLE_FORMS = (
         "docker compose -p 'a b' down",
         'docker compose -p "a b" down',
@@ -855,15 +901,6 @@ class ComposeQuotedOptionValueTest(ProjectPolicyTestCase):
         "docker compose -p other '--ansi(1)' never stop",
     )
 
-    def reason(self, command):
-        return policy.evaluate(command, policy.load_config(), project=self.project).reason
-
-    def without(self, *rule_ids):
-        """The project policy with the named rules taken out, as the removal check reads it."""
-        import types
-        rules = [rule for rule in self.project.RULES if rule.id not in rule_ids]
-        return types.SimpleNamespace(RULES=rules, exempt=self.project.exempt)
-
     def pattern(self, rule_id):
         import re
         return re.compile(next(rule.pattern for rule in self.project.RULES
@@ -876,26 +913,25 @@ class ComposeQuotedOptionValueTest(ProjectPolicyTestCase):
         for command in self.LIFECYCLE_FORMS:
             self.assert_denied(command)
 
-    def test_the_lifecycle_forms_are_denied_by_the_project_rule_alone(self):
+    def test_the_template_denies_the_lifecycle_forms_itself(self):
         project = self.without(self.RULE)
         for command in self.LIFECYCLE_FORMS:
+            if command in self.OWN_PROJECT_FORMS:
+                continue
+            for agent in (None, "implementer", "integrator", "reviewer"):
+                with self.subTest(command=command, agent=agent):
+                    self.assertEqual(self.decide_with(project, command, agent), "deny")
+
+    def test_exempt_lifts_the_own_project_forms_without_the_rule(self):
+        project = self.without(self.RULE)
+        for command in self.OWN_PROJECT_FORMS:
+            self.assertIn(command, self.LIFECYCLE_FORMS)
             with self.subTest(command=command):
                 self.assertEqual(
-                    policy.evaluate(command, policy.load_config(), project=project).action,
-                    "allow")
-
-    def test_the_template_still_allows_the_lifecycle_forms(self):
-        project = self.without(self.RULE)
-        allowed = [command for command in self.LIFECYCLE_FORMS
-                   if policy.evaluate(command, policy.load_config(),
-                                      project=project).action == "allow"]
-        self.assertTrue(
-            allowed,
-            "The installed template denies every form of LIFECYCLE_FORMS without the project "
-            f"rule {self.RULE}, the words with a space and the option words in quotes for "
-            "another reason: the template's fix (ntsrigaud/skills#1803) is installed. "
-            "Remove the rule and this class's tests of it by an amendment of ADR 0003 (the "
-            "passage of ticket #141, 'The rule is temporary').")
+                    self.decide_with(project, command), "allow",
+                    f"This form is denied without the project rule {self.RULE} now: say so in "
+                    "ADR 0003 (the passage of ticket #240) and take it out of "
+                    "OWN_PROJECT_FORMS.")
 
     def test_the_rule_names_the_verbs_of_the_template_rule(self):
         template = next(rule.pattern for rule in policy.SHARED_RULES
@@ -935,7 +971,7 @@ class ComposeQuotedOptionValueTest(ProjectPolicyTestCase):
                         "docker compose '--profile=a b' down",
                         "docker compose -p 'eoa x' -f deploy/compose.yaml down"):
             with self.subTest(command=command):
-                reason = self.reason(command)
+                reason = self.own_reason(command)
                 self.assertIn("quoted value", reason)
                 self.assertIn("ADR 0003", reason)
 
@@ -992,7 +1028,7 @@ class ComposeQuotedOptionValueTest(ProjectPolicyTestCase):
                         'docker-compose --project-directory="x(1)" stop',
                         "docker compose --file=café.yml down"):
             with self.subTest(command=command):
-                reason = self.reason(command)
+                reason = self.own_reason(command)
                 self.assertIn("quoted value", reason)
                 self.assertIn("in one quoted word", reason)
                 self.assertIn("ADR 0003", reason)
@@ -1000,15 +1036,16 @@ class ComposeQuotedOptionValueTest(ProjectPolicyTestCase):
     def test_the_reason_is_true_of_a_word_nobody_quoted(self):
         # The second review of PR #143: the reason must hold for a word nobody quoted, for
         # a quoted option word without a value, and for a space behind a backslash too. It
-        # names the two classes by what the word holds, and says what to write instead.
+        # names the two classes by what the word holds, and says what to write instead. (The
+        # quoted option word without a value, `'--ansi(1)'`, gets the template's reason
+        # since v0.38.0: a global option it does not know.)
         for command in ("docker compose --file=café.yml down",
                         "docker compose -pé pause",
-                        "docker compose '--ansi(1)' up -d",
                         "docker compose -p a\\ b down",
                         "docker compose -p 'a b' down",
                         'docker compose --file="x(1)/compose.yaml" down'):
             with self.subTest(command=command):
-                reason = self.reason(command)
+                reason = self.own_reason(command)
                 self.assertIn("a word that holds whitespace", reason)
                 self.assertIn("quoted value", reason)
                 self.assertIn("quoted or not", reason)
@@ -1041,15 +1078,13 @@ class ComposeQuotedOptionValueTest(ProjectPolicyTestCase):
                 self.assert_denied(command)
 
     def test_an_unquoted_expansion_attached_to_an_option(self):
-        # `ask` on `dev`, never allowed. The word is an option word in quotes in the segment,
-        # so the rule denies it now.
+        # The word is an option word in quotes in the segment, so the rule denies it; so does
+        # the template since v0.38.0 (it asked before), as the shell builds the value.
         project = self.without(self.RULE)
         for command in ("docker compose -p$X down",
                         "docker compose --file=$HOME/other/compose.yaml down"):
             with self.subTest(command=command):
-                self.assertEqual(
-                    policy.evaluate(command, policy.load_config(), project=project).action,
-                    "ask")
+                self.assertEqual(self.decide_with(project, command), "deny")
                 self.assert_denied(command)
 
     def test_an_expansion_where_compose_looks_for_the_command(self):
@@ -1096,12 +1131,10 @@ class ComposeQuotedOptionValueTest(ProjectPolicyTestCase):
         for rule_id in (self.RULE, self.STDIN_RULE):
             with self.subTest(rule=rule_id):
                 self.assertIsNotNone(self.pattern(rule_id).search(command))
-                self.assertEqual(
-                    policy.evaluate(command, policy.load_config(),
-                                    project=self.without(rule_id)).action, "deny")
+                self.assertEqual(self.decide_with(self.without(rule_id), command), "deny")
+        # And the template by itself since v0.38.0, which allowed it before.
         self.assertEqual(
-            policy.evaluate(command, policy.load_config(),
-                            project=self.without(self.RULE, self.STDIN_RULE)).action, "allow")
+            self.decide_with(self.without(self.RULE, self.STDIN_RULE), command), "deny")
 
     def test_both_shapes_in_other_orders(self):
         self.assert_denied("docker compose -f - -p 'a b' down")
@@ -1175,7 +1208,6 @@ class ComposeQuotedOptionValueTest(ProjectPolicyTestCase):
             #    its command there and finds none.
             "docker compose --dry-run 'a b' down",
             "docker compose --verbose 'a b' stop",
-            "docker compose -p other --frobnicate 'a b' up -d",
             # 2. A read verb read as the value of the option word before it, after a quoted
             #    value: a lifecycle verb's name at an option position after it is read as
             #    the verb.
@@ -1205,6 +1237,9 @@ class ComposeQuotedOptionValueTest(ProjectPolicyTestCase):
                 self.assertEqual(
                     policy.evaluate(command, policy.load_config(), project=project).action,
                     "allow")
+        # Of shape 1, with an option no Compose documents: the template denies it by itself
+        # since v0.38.0, as it denies every global option it does not know.
+        self.assert_denied("docker compose -p other --frobnicate 'a b' up -d")
 
     def test_the_same_shapes_without_a_space_are_the_templates_own_denies(self):
         # The template's rule reads the verb as a value the same way: shapes 2 and 3 above
