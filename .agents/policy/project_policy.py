@@ -31,8 +31,10 @@ words of one simple command, quotes removed, then each word that needs it quoted
 options (`policy._strip_globals`). A word holding a quote, whitespace, a backslash, a `$` or a
 backtick is always written in quotes, so a rule that wants a bare word refuses all of them.
 A rule's `assignments` pattern sees the leading assignments. Docker's global options (`-H`,
-`--host`, `-c`, `--context`, `--config`) reach neither, so this file cannot deny them
-(ADR 0003, Known limits).
+`--host`, `-c`, `--context`, `--config`) are in neither. The policy does not ask an `exempt`
+without a `globals` parameter, like this one, about a command that has one, so
+`docker -H tcp://other stop eoa-x` stays denied. What the template allows by itself (`ps`,
+`run`) is allowed with them: no rule here has a `globals` pattern (ADR 0003, Known limits).
 """
 import re
 import shlex
@@ -97,12 +99,13 @@ _DAEMON_VARIABLES = (r"\ADOCKER_(?:HOST|CONTEXT|CONFIG)(?:\[|\+?=|\Z)"
 # spellings `-f-`, `-f=-` and `--file=-`, whatever the verb. Since v0.38.0 the template's
 # `compose-lifecycle` rule reads a bare `-` as an option's value and denies the lifecycle verb
 # after it (ntsrigaud/skills#1796). It takes the first word after a flag, after `--` or after
-# an option's value for the verb, though, and reads no further, where Compose may skip that
-# word (below): `docker compose -- y -f - up -d` and `docker compose -p other --dry-run y -p -
-# down` are allowed for any project without this rule. Remove it when the installed template
-# denies the forms of `STILL_OPEN_FORMS` in `tests/test_project_policy.py` itself
-# (`test_the_template_still_allows_the_open_forms` fails); the forms of `OTHER_VERB_FORMS`
-# there are then allowed again (ADR 0003).
+# an option's value for the verb, though, and reads no further, where Compose skips one word
+# after `--` and after `--parallel -1` and runs the verb behind it (tested, ADR 0003):
+# `docker compose -- y -f - up -d` and `docker compose --parallel -1 y -f - up -d` are allowed
+# for any project without this rule (ntsrigaud/skills#2067, the reason that remains). Remove
+# it when that is fixed and the installed template denies the forms of `STILL_OPEN_FORMS` in
+# `tests/test_project_policy.py` itself (`test_the_template_still_allows_the_open_forms`
+# fails); the forms of `OTHER_VERB_FORMS` there are then allowed again (ADR 0003).
 #
 # Where the rule stops reading. A word is read as the policy writes it: bare, or with the
 # quoted pieces of `shlex.quote`. After `docker compose` or `docker-compose`, the rule reads a
@@ -162,10 +165,12 @@ _COMPOSE_FILE_ON_STDIN = (rf"^(?:docker-compose|docker\s+compose)(?:\s+{_COMPOSE
 # A Compose lifecycle command with a quoted option value (ADR 0003, amended on 2026-12-24,
 # ticket #141, and on 2026-12-29, ticket #240). Since v0.38.0 the template also reads the
 # words as the shell splits them (ntsrigaud/skills#1803), so it matches a lifecycle verb after
-# such a word by itself. The rule stays for what is allowed without it: the project's own
-# stack with a `--profile` value of this class, which `exempt` lifts from the template's deny
-# (`OWN_PROJECT_FORMS` in `tests/test_project_policy.py`), and the commands whose verb the
-# template reads elsewhere (`--dry-run 'a b' down`, `-p 'a b' --dry-run foo down`).
+# such a word by itself. The rule stays for what is allowed without it: on any project, a verb
+# behind a word that Compose skips, after a quoted value (`-f 'my file.yml' -- y down`,
+# ntsrigaud/skills#2067); and the project's own stack with a `--profile` value of this class,
+# which `exempt` lifts from the template's deny (`OWN_PROJECT_FORMS` in
+# `tests/test_project_policy.py`). The `--dry-run` shapes (`--dry-run 'a b' down`) are allowed
+# without it too, and harmless: Compose prints its usage there.
 #
 # The rest of this paragraph is the template's pattern over the segment, which is all it had
 # before v0.38.0. It reads the segment's characters, not
@@ -190,8 +195,9 @@ _COMPOSE_FILE_ON_STDIN = (rf"^(?:docker-compose|docker\s+compose)(?:\s+{_COMPOSE
 # in quotes, wherever the template's rule reads that word or not, when the verb is one the
 # template's rule names (`COMPOSE_LIFECYCLE_VERBS`, and `run` without its `--no-deps`
 # option, the template's own `_RUN_WITHOUT_DEPS`). A read verb keeps its decision, as the
-# template allows it with any project and file. Removing the rule needs a decision recorded
-# in ADR 0003, on the forms named above that are then allowed.
+# template allows it with any project and file. Removing the rule needs the fix of
+# ntsrigaud/skills#2067 and a decision recorded in ADR 0003, on the forms named above that
+# are then allowed.
 # `_RUN_WITHOUT_DEPS` is a private name of the template: if an update renames
 # it, `load_project_policy` raises on this file and every test of the project policy fails
 # in the template-update pull request.
