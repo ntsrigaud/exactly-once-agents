@@ -1,10 +1,10 @@
-"""What the application's page does (tickets 5.5, #169, AC1 and AC4, and 5.6, #170, AC11), run in
-Node.js.
+"""What the shop's page does (tickets 5.5, #169, 5.6, #170, and 5c.4, #206), run in Node.js.
 
-`page_harness.js` runs `src/eoa/app/static/app.js` on the page's own elements, with a stand-in
-for the document and for the server, and checks one scenario at a time: what a click sends, that
-a double click confirms once, that a value holding markup stays text, what each outcome shows,
-and that nothing of another payment or another user is left on the page.
+`page_harness.js` runs `src/eoa/app/static/app.js` and `shop.js` on the page's own elements, with
+a stand-in for the document and for the server, and checks one scenario at a time: how the basket
+is filled by hand and by the assistant, that the order shown is the server's, that a double click
+confirms once, that a value holding markup stays text, what each outcome shows, and that nothing
+of another order or another user is left on the page.
 No browser is started: the look of the page is for a person. Without `node` these tests skip;
 `tests/unit/app/test_app_page.py` reads the files everywhere.
 
@@ -26,46 +26,65 @@ STATIC = HERE.parents[1] / "src" / "eoa" / "app" / "static"
 HARNESS = HERE / "page_harness.js"
 NODE = shutil.which("node")
 SCENARIOS = (
-    "confirms_what_is_shown",
+    "the_shop_shows_its_products_the_assistant_the_basket_the_orders_and_the_statement",
+    "products_that_cannot_be_read_are_said_and_the_orders_are_still_shown",
+    "a_basket_is_filled_changed_and_emptied_by_hand",
+    "the_basket_keeps_within_its_limits_and_says_so",
+    "the_assistant_fills_the_basket_beside_what_is_there",
+    "what_does_not_fit_of_the_assistant_s_lines_is_said",
+    "lines_to_check_are_marked_with_the_reason_in_words",
+    "a_refusal_shows_its_reason_and_adds_nothing",
+    "the_page_stays_usable_while_the_assistant_reads",
+    "without_the_assistant_an_order_is_made_by_hand",
+    "confirms_the_order_the_server_stored",
+    "a_refused_order_says_why_and_shows_nothing_to_pay",
+    "an_order_that_is_not_answered_is_said_to_have_charged_nothing",
+    "an_account_of_an_earlier_consent_text_is_told_what_to_do",
+    "a_basket_that_changed_beside_an_order_is_said",
+    "what_was_paid_leaves_the_basket_and_nothing_else_does",
     "a_double_click_confirms_once",
     "a_crash_without_the_fix_shows_two_charges",
+    "a_crash_with_the_fix_shows_one_charge",
     "every_value_is_shown_as_text",
-    "a_refusal_shows_its_reason_and_offers_nothing_to_confirm",
-    "busy_keeps_the_proposal",
-    "an_old_proposal_is_taken_off_the_screen",
+    "busy_keeps_the_order",
+    "an_old_order_is_taken_off_the_screen",
+    "an_unpaid_order_is_not_listed_among_the_orders",
     "a_lost_answer_says_the_payment_may_have_started",
-    "a_run_not_ended_is_read_again_until_it_has_ended",
+    "a_payment_not_ended_is_read_again_until_it_has_ended",
     "an_account_is_created_with_the_consent_that_was_shown",
-    "the_text_is_that_of_the_payment_shown_when_two_ended_alike",
+    "an_account_is_deleted_with_its_password",
+    "the_text_is_that_of_the_order_shown_when_two_ended_alike",
     "the_text_says_whether_the_failed_payment_shown_was_charged",
     "a_poll_that_finds_nothing_new_is_not_read_out",
-    "another_payment_s_card_is_not_left_while_the_next_is_read",
+    "another_order_s_card_is_not_left_while_the_next_is_read",
     "a_late_answer_of_the_model_is_not_shown_to_the_next_user",
+    "a_late_order_is_not_shown_to_the_next_user",
     "a_late_confirmation_changes_nothing_for_the_next_user",
-    "a_confirmation_takes_only_its_own_proposal_off_the_screen",
+    "a_confirmation_takes_only_its_own_order_off_the_screen",
     "nothing_of_a_user_is_left_for_the_next",
+    "an_expired_session_takes_everything_of_the_user_off_the_page",
+    "a_session_that_changed_in_another_tab_is_read_again_and_keeps_the_basket",
     "a_late_list_is_not_shown_to_the_next_user",
     "an_older_list_does_not_replace_a_newer_one",
-    "an_earlier_payment_s_result_is_labelled_after_a_refusal",
-    "an_earlier_payment_s_result_is_labelled_until_the_new_one_is_confirmed",
-    "a_payment_confirmed_before_a_newer_request_is_an_earlier_one",
+    "an_earlier_order_s_result_is_labelled_until_the_new_one_is_confirmed",
+    "an_order_confirmed_before_a_newer_one_is_an_earlier_one",
     "an_application_that_cannot_be_reached_after_a_confirmation_is_said_and_tried_again",
-    "what_cannot_be_read_is_not_said_of_another_payment_or_user",
-    "a_payment_whose_confirmation_was_lost_is_an_earlier_one_after_a_new_request",
-    "without_a_request_no_payment_is_called_an_earlier_one",
+    "what_cannot_be_read_is_not_said_of_another_order_or_user",
+    "a_payment_whose_confirmation_was_lost_is_an_earlier_one_after_a_refused_order",
+    "without_an_order_of_this_page_no_order_is_called_an_earlier_one",
     "a_payment_whose_confirmation_was_lost_is_looked_for_and_shown",
     "a_payment_that_does_not_show_is_given_up_and_said",
-    "another_payment_alike_is_not_taken_for_the_lost_one",
+    "another_order_alike_is_not_taken_for_the_lost_one",
     "a_lost_payment_is_found_whatever_a_second_confirmation_chose",
-    "a_new_request_ends_the_search_for_a_lost_payment",
-    "a_lost_payment_given_up_is_said_beside_a_new_proposal_until_the_user_has_looked",
-    "a_lost_payment_is_said_while_another_payment_is_shown_and_when_it_is_found",
-    "a_cancelled_proposal_is_not_said_to_be_there_to_confirm_again",
+    "a_new_order_ends_the_search_for_a_lost_payment",
+    "a_lost_payment_given_up_is_said_beside_a_new_order_until_the_user_has_looked",
+    "a_lost_payment_is_said_while_another_order_is_shown_and_when_it_is_found",
+    "a_cancelled_order_is_not_said_to_be_there_to_confirm_again",
     "a_payment_that_may_have_started_is_said_when_the_session_ends",
     "a_list_that_another_read_replaced_is_not_said_to_have_been_read",
     "a_later_answer_of_the_server_settles_a_lost_confirmation",
     "an_error_of_the_server_does_not_say_that_no_payment_started",
-    "a_confirmation_lost_after_a_newer_request_is_said_and_takes_nothing_over",
+    "a_confirmation_lost_after_a_newer_order_is_said_and_takes_nothing_over",
     "a_result_that_was_read_stays_known_when_only_the_list_fails",
 )
 
@@ -103,12 +122,14 @@ class PageScript(unittest.TestCase):
         # The harness has the page's elements without their text, so the words are read here.
         page = " ".join((STATIC / "index.html").read_text(encoding="utf-8").split())
         for name, words in (
-            ("result-earlier", ("earlier payment, not of your latest request",)),
+            ("result-earlier", ("an earlier order",)),
             ("result-unread", ("cannot be reached", "keeps trying", "Do not pay again")),
-            ("proposal-uncharged", ("Nothing has been charged for this proposal yet",)),
+            ("order-uncharged", ("Nothing has been charged for this order yet",)),
+            ("order-changed", ("basket has changed", "what is shown here")),
+            ("products-none", ("could not be read", "Reload")),
             # A page that is loaded again knows nothing of the confirmation it had sent, so
             # what to do then is always there, beside the list.
-            ("payments-hint", ("loaded again", "before you pay again", "may have started")),
+            ("orders-hint", ("loaded again", "before you pay again", "may have started")),
         ):
             told = page.partition(f'id="{name}"')[2].partition("</p>")[0]
             for each in words:
@@ -123,7 +144,7 @@ class PageScript(unittest.TestCase):
             elements.write_text(json.dumps(page.found), encoding="utf-8")
             for scenario in SCENARIOS:
                 with self.subTest(scenario):
-                    result = self.node(str(STATIC / "app.js"), str(elements), scenario)
+                    result = self.node(str(STATIC), str(elements), scenario)
                     self.assertEqual(result.returncode, 0, result.stderr)
 
 
