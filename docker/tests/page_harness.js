@@ -1,10 +1,11 @@
 "use strict";
 
-// Runs the shop's page scripts (src/eoa/app/static/app.js, then shop.js, as the page loads them)
-// in Node.js, on a small stand-in for the browser's document and for the server, and checks one
-// scenario. The stand-in server answers as ADR 0013, Section 5, says.
+// Runs the scripts of one page (src/eoa/app/static/app.js, then shop.js or operations.js, as the
+// page loads them) in Node.js, on a small stand-in for the browser's document and for the server,
+// and checks one scenario. The stand-in server answers as ADR 0013, Section 5, says.
 // test_app_page_script.py starts it: node page_harness.js <static/> <elements.json> <scenario>.
-// elements.json is the page's own elements with an id, as [{id, tag, attrs}].
+// elements.json is the page's own elements with an id, as [{id, tag, attrs}]. The page is the one
+// whose list has the scenario: SCENARIOS are the shop's, OPERATIONS the operations page's.
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -12,7 +13,6 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const [folder, elements, scenario] = process.argv.slice(2);
-const SCRIPTS = ["app.js", "shop.js"];
 const MARKUP = '<img src=x onerror="alert()">';
 const EXPIRES = "2026-12-26T10:10:00+00:00";
 
@@ -24,6 +24,7 @@ class Element {
     this.open = "open" in attrs;
     this.disabled = false;
     this.value = attrs.value || "";
+    this.name = attrs.name || "";
     this.className = attrs.class || "";
     this.children = [];
     this.parent = null;
@@ -172,7 +173,7 @@ async function fetch(address, options) {
   let reply = replies[name];
   assert.ok(reply, `no reply for ${name}`);
   if (typeof reply === "function") {
-    reply = await reply();
+    reply = await reply(sent.at(-1).body);
   }
   if (reply instanceof Error) {
     throw reply;
@@ -311,6 +312,9 @@ async function ordersAnother() {
 
 // What the server answers from the first request on, where a scenario needs it otherwise.
 const BEFORE = {
+  without_a_session_the_operations_page_leads_to_the_login() {
+    replies["GET /api/session"] = [401, { error: "unauthenticated" }];
+  },
   products_that_cannot_be_read_are_said_and_the_orders_are_still_shown() {
     replies["GET /api/catalogue"] = DOWN;
     answersWith(paid());
@@ -579,8 +583,7 @@ const SCENARIOS = {
     servePaid(paid({ total_cents: 4300, recipient: stored.recipient, lines: stored.lines }));
     await confirms();
     const [request] = asked(CONFIRM);
-    // Until ticket 5d.1 the two choices of the demonstration, and nothing else.
-    assert.deepEqual(request.body, { fix: "both", fault: "none" });
+    assert.deepEqual(request.body, {}, "the shop knows no fix and no failure to choose");
     assert.equal(request.headers["X-EOA-CSRF"], "c5rf");
     assert.equal(request.headers["Content-Type"], "application/json");
     assert.equal($("order").hidden, true);
@@ -694,14 +697,10 @@ const SCENARIOS = {
     assert.equal(asked(CONFIRM).length, 1);
   },
 
-  async a_crash_without_the_fix_shows_two_charges() {
+  async an_order_charged_twice_shows_both_charges() {
     await orders();
-    $("fix-both").checked = false;
-    $("fix-none").checked = true;
-    $("fault-crash").checked = true;
     servePaid(paid({}, 2));
     await confirms();
-    assert.deepEqual(asked(CONFIRM)[0].body, { fix: "none", fault: "T4" });
     assert.equal(outcome()[0], "You paid twice");
     assert.equal($("outcome").className, "outcome bad");
     assert.match(outcome()[1], /charged twice for this one order.*\$25\.00 instead of \$12\.50/);
@@ -718,9 +717,6 @@ const SCENARIOS = {
     for (const id of ["outcome-title", "outcome-text", "result-details", "orders", "statement", "statement-double"]) {
       assert.doesNotMatch($(id).textContent, /\b(?:fix|fault|crash|key|agent|ledger|run)\b/i, id);
     }
-    // The failure was for that order: the next one has none until it is chosen again.
-    await ordersAnother();
-    assert.equal($("fault-crash").checked, false);
     // It is still said after the page is loaded again, when no result is on the screen.
     await logsOut();
     assert.equal($("statement-double").hidden, true);
@@ -729,12 +725,10 @@ const SCENARIOS = {
     assert.equal($("statement-double").hidden, false);
   },
 
-  async a_crash_with_the_fix_shows_one_charge() {
+  async an_order_charged_once_shows_one_charge() {
     await orders();
-    $("fault-crash").checked = true;
     servePaid(paid());
     await confirms();
-    assert.deepEqual(asked(CONFIRM)[0].body, { fix: "both", fault: "T4" });
     assert.equal(outcome()[0], "Paid");
     assert.match(outcome()[1], /charged once, \$12\.50/);
     assert.equal($("orders").children.length, 1);
@@ -1095,10 +1089,6 @@ const SCENARIOS = {
     await types("two dark roasts and a kettle");
     $("assistant-text").value = "a text not sent";
     await orders();
-    $("fix-both").checked = false;
-    $("fix-none").checked = true;
-    $("fault-crash").checked = true;
-    $("demonstration").open = true;
     $("delete-password").value = "a long password";
     await logsOut();
     // The next user's list does not come.
@@ -1121,9 +1111,6 @@ const SCENARIOS = {
       assert.equal($(id).value, "", id);
     }
     assert.doesNotMatch($("basket-link").textContent, /\d/);
-    assert.deepEqual([$("fix-both").checked, $("fix-none").checked], [true, false]);
-    assert.equal($("fault-crash").checked, false, "the crash is off until it is chosen");
-    assert.equal($("demonstration").open, false);
     assert.equal($("products").children.length, PRODUCTS.length, "the products are everybody's");
   },
 
@@ -1373,14 +1360,12 @@ const SCENARIOS = {
     assert.equal(asked("GET /api/orders/o9").length, 0);
   },
 
-  async a_lost_payment_is_found_whatever_a_second_confirmation_chose() {
+  async a_lost_payment_is_found_after_a_second_confirmation_was_lost_too() {
     await losesConfirmation();
-    // The first one did start, with the fix on. The second, with the fix off, is lost too.
+    // The first one did start.
     answersWith(paid());
-    $("fix-both").checked = false;
-    $("fix-none").checked = true;
     await confirms();
-    assert.deepEqual(asked(CONFIRM).map((each) => each.body.fix), ["both", "none"]);
+    assert.equal(asked(CONFIRM).length, 2);
     assert.match($("message").textContent, /did start/);
     assert.equal(outcome()[0], "Paid");
     assert.equal(warned(), "");
@@ -1626,27 +1611,252 @@ const SCENARIOS = {
   },
 };
 
+// --- the operations page ----------------------------------------------------------------------------
+
+const SETTINGS = "GET /api/operations/settings";
+const CHOOSE = "PATCH /api/operations/settings";
+const COMPARISON = "GET /api/operations/comparison";
+const UNKNOWN_SESSION = [401, { error: "unauthenticated" }];
+
+// The settings the server holds, which a change writes and answers with.
+let settings = { fix: "both", next_fault: "none" };
+const givesSettings = () => [200, { ...settings }];
+function changesSettings(body) {
+  settings = { ...settings, ...body };
+  return givesSettings();
+}
+replies[SETTINGS] = givesSettings;
+replies[CHOOSE] = changesSettings;
+replies[COMPARISON] = [200, { orders: 0, charges: 0, expected_cents: 0, charged_cents: 0, not_ended: 0, rows: [] }];
+
+const RADIOS = ["fix-both", "fix-none", "fault-none", "fault-crash", "fault-reply"];
+const chosen = () => RADIOS.filter((id) => $(id).checked);
+const nextOrder = () => $("next-order").textContent;
+
+// What a browser does when a radio is chosen: it is marked before the page hears of it.
+function picks(id) {
+  for (const each of RADIOS.filter((other) => $(other).name === $(id).name)) {
+    $(each).checked = each === id;
+  }
+  $(id).fire("change");
+}
+
+const OPERATIONS = {
+  async what_the_next_order_will_meet_is_said_in_words() {
+    assert.deepEqual(chosen(), ["fix-both", "fault-none"]);
+    assert.match(nextOrder(), /next order you pay.*fix is on.*no failure is chosen/i);
+    picks("fix-none");
+    await settled();
+    assert.deepEqual(asked(CHOOSE).at(-1).body, { fix: "none" }, "the failure is not sent, so it cannot come back");
+    assert.equal(asked(CHOOSE).at(-1).headers["X-EOA-CSRF"], "c5rf");
+    assert.match(nextOrder(), /fix is off/);
+    picks("fault-crash");
+    await settled();
+    assert.deepEqual(asked(CHOOSE).at(-1).body, { next_fault: "T4" });
+    assert.deepEqual(chosen(), ["fix-none", "fault-crash"]);
+    // The failure is for one order, and the fix stays.
+    assert.match(nextOrder(), /next order you pay.*fix is off.*crashes just after the payment.*orders after it.*fix stays off.*no failure/i);
+    picks("fault-reply");
+    await settled();
+    assert.deepEqual(asked(CHOOSE).at(-1).body, { next_fault: "T3" });
+    assert.match(nextOrder(), /reply is lost/);
+  },
+
+  async a_failure_that_an_order_used_up_is_not_shown_as_chosen_any_more() {
+    picks("fault-crash");
+    await settled();
+    settings = { fix: "both", next_fault: "none" }; // an order was paid in the shop
+    await settled();
+    assert.deepEqual(chosen(), ["fix-both", "fault-none"]);
+    assert.doesNotMatch(nextOrder(), /crash/);
+  },
+
+  async a_choice_is_shown_as_chosen_only_once_the_server_has_confirmed_it() {
+    const answer = later(CHOOSE);
+    picks("fix-none");
+    assert.deepEqual(chosen(), ["fix-both", "fault-none"]);
+    assert.equal($("saving").hidden, false);
+    await settled();
+    assert.deepEqual(chosen(), ["fix-both", "fault-none"]);
+    assert.match(nextOrder(), /fix is on/);
+    // What the server answers is shown, whatever was asked for.
+    settings = { fix: "none", next_fault: "T3" };
+    answer.answer(givesSettings());
+    await settled();
+    assert.deepEqual(chosen(), ["fix-none", "fault-reply"]);
+    assert.equal($("saving").hidden, true);
+  },
+
+  async a_choice_made_while_another_is_on_its_way_is_sent_after_it() {
+    const answer = later(CHOOSE);
+    picks("fix-none");
+    picks("fault-crash");
+    picks("fault-reply");
+    await settled();
+    assert.equal(asked(CHOOSE).length, 1);
+    replies[CHOOSE] = changesSettings;
+    answer.answer(changesSettings({ fix: "none" }));
+    await settled();
+    assert.deepEqual(asked(CHOOSE).map(({ body }) => body), [{ fix: "none" }, { next_fault: "T3" }]);
+    assert.deepEqual(chosen(), ["fix-none", "fault-reply"]);
+  },
+
+  async an_older_reading_does_not_undo_a_choice() {
+    const old = later(SETTINGS);
+    await settled();
+    picks("fix-none");
+    await settled();
+    assert.deepEqual(chosen(), ["fix-none", "fault-none"]);
+    const shown = [];
+    replies[SETTINGS] = () => {
+      shown.push(chosen()[0]);
+      return givesSettings();
+    };
+    old.answer([200, { fix: "both", next_fault: "none" }]);
+    await settled();
+    assert.ok(shown.length > 0);
+    assert.ok(!shown.includes("fix-both"), "the reading was asked for before the choice was stored");
+  },
+
+  async a_refused_choice_is_said_and_the_stored_one_stays() {
+    replies[CHOOSE] = [422, { error: "consent_required" }];
+    picks("fix-none");
+    await settled();
+    assert.deepEqual(chosen(), ["fix-both", "fault-none"]);
+    assert.equal($("message").hidden, false);
+    assert.match($("message").textContent, /text.*has changed/);
+    assert.match($("message").textContent, /in the shop/, "the account is deleted there");
+    // The page can be used again.
+    replies[CHOOSE] = changesSettings;
+    picks("fix-none");
+    await settled();
+    assert.deepEqual(chosen(), ["fix-none", "fault-none"]);
+    assert.equal($("message").hidden, true);
+  },
+
+  async a_choice_without_an_answer_is_said_and_what_is_stored_is_read_again() {
+    // It was stored, and only the answer was lost.
+    replies[CHOOSE] = (body) => {
+      changesSettings(body);
+      return LOST;
+    };
+    picks("fix-none");
+    await settled();
+    assert.deepEqual(chosen(), ["fix-none", "fault-none"]);
+    assert.match($("message").textContent, /not answered/);
+    // Neither the choice nor the settings can be read: nothing is shown as chosen.
+    replies[CHOOSE] = DOWN;
+    replies[SETTINGS] = DOWN;
+    picks("fault-crash");
+    await settled();
+    assert.deepEqual(chosen(), []);
+    assert.match(nextOrder(), /not known/);
+    replies[SETTINGS] = givesSettings;
+    await settled();
+    assert.deepEqual(chosen(), ["fix-none", "fault-none"], "it is read as soon as it can be");
+  },
+
+  async without_a_session_the_operations_page_leads_to_the_login() {
+    assert.equal($("signed-out").hidden, false);
+    assert.equal($("signed-in").hidden, true);
+    assert.equal($("who").hidden, true);
+    assert.deepEqual(chosen(), []);
+    assert.equal(sent.filter(({ name }) => name.includes("/api/operations/")).length, 0);
+    await logsIn("alice");
+    assert.equal($("signed-in").hidden, false);
+    assert.equal($("signed-out").hidden, true);
+    assert.deepEqual(chosen(), ["fix-both", "fault-none"]);
+  },
+
+  async an_expired_session_leads_from_the_operations_page_to_the_login() {
+    settings = { fix: "none", next_fault: "T4" };
+    await settled();
+    assert.deepEqual(chosen(), ["fix-none", "fault-crash"]);
+    for (const name of ["GET /api/session", SETTINGS, COMPARISON, LIST]) {
+      replies[name] = UNKNOWN_SESSION;
+    }
+    await settled();
+    assert.equal($("signed-in").hidden, true);
+    assert.equal($("signed-out").hidden, false);
+    assert.match($("message").textContent, /session has ended/);
+    assert.deepEqual(chosen(), []);
+    assert.equal(nextOrder(), "");
+    const reads = sent.length;
+    await settled();
+    assert.equal(sent.length, reads, "nothing is read without a session");
+  },
+
+  async a_late_choice_changes_nothing_for_the_next_user() {
+    for (const late of [[200, { fix: "none", next_fault: "T4" }], LOST, [422, { error: "invalid_fix" }]]) {
+      await logsIn("alice");
+      const answer = later(CHOOSE);
+      picks("fix-none");
+      await settled();
+      await logsOut();
+      assert.deepEqual(chosen(), []);
+      await logsIn("bob");
+      answer.answer(late);
+      await settled();
+      assert.deepEqual(chosen(), ["fix-both", "fault-none"]);
+      assert.equal($("message").hidden, true, $("message").textContent);
+      assert.equal($("saving").hidden, true);
+      replies[CHOOSE] = changesSettings;
+      picks("fault-reply");
+      await settled();
+      assert.deepEqual(chosen(), ["fix-both", "fault-reply"], "bob's own choice");
+      settings = { fix: "both", next_fault: "none" };
+      await logsOut();
+    }
+  },
+
+  async another_tab_s_user_is_not_shown_under_the_old_name_on_the_operations_page() {
+    await logsIn("alice");
+    const seen = [];
+    const looks = () => seen.push([$("who-name").textContent, chosen().includes("fix-none")]);
+    replies["GET /api/session"] = () => {
+      looks();
+      return [200, { username: "bob", csrf: "c5rf of bob", expires_at: EXPIRES }];
+    };
+    settings = { fix: "none", next_fault: "none" }; // bob's
+    await settled();
+    looks();
+    assert.ok(seen.length > 1);
+    assert.deepEqual(seen.filter(([name, his]) => name === "alice" && his), []);
+    assert.deepEqual(seen.at(-1), ["bob", true]);
+    assert.match($("message").textContent, /another tab/);
+  },
+};
+
+const PAGES = [["shop.js", SCENARIOS], ["operations.js", OPERATIONS]];
+
 async function main() {
+  const [script, scenarios] = PAGES.find(([, each]) => scenario in each);
   if (BEFORE[scenario]) {
     BEFORE[scenario]();
   }
   const context = vm.createContext({
-    document: { getElementById: $, createElement: (tag) => new Element(tag) },
+    document: {
+      hidden: false,
+      getElementById: $,
+      createElement: (tag) => new Element(tag),
+      addEventListener() {},
+    },
+    window: {},
     fetch,
     // Every wait of the page is over at once.
     setTimeout: (work) => setImmediate(work),
   });
-  for (const name of SCRIPTS) {
+  for (const name of ["app.js", script]) {
     vm.runInContext(fs.readFileSync(path.join(folder, name), "utf8"), context, { filename: name });
   }
   await settled();
-  assert.equal($("signed-in").hidden, false);
-  await SCENARIOS[scenario]();
+  assert.equal($("signed-in").hidden, replies["GET /api/session"][0] === 401);
+  await scenarios[scenario]();
   await settled();
 }
 
 if (scenario === "--list") {
-  console.log(JSON.stringify(Object.keys(SCENARIOS)));
+  console.log(JSON.stringify(PAGES.map(([, each]) => Object.keys(each))));
 } else {
   // The page goes on reading a payment that has not ended, so a scenario's end is the end.
   main().then(() => process.exit(0), (error) => {
