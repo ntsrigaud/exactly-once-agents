@@ -25,6 +25,7 @@ from eoa.app.passwords import Hasher
 from eoa.app.web import create_app
 from eoa.model import order as assistant
 from eoa.model.live import LiveChatModel
+from eoa.shop import catalogue
 from eoa.shop.catalogue import CATALOGUE
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -36,6 +37,8 @@ LINES_SHOWN = [
     {
         "product_id": "dark",
         "name": "Lantern Dark Roast",
+        "option_id": None,
+        "option_name": None,
         "price_cents": 1450,
         "quantity": 2,
         "line_cents": 2900,
@@ -43,6 +46,8 @@ LINES_SHOWN = [
     {
         "product_id": "mug",
         "name": "Hearth Stoneware Mug",
+        "option_id": None,
+        "option_name": None,
         "price_cents": 1200,
         "quantity": 1,
         "line_cents": 1200,
@@ -66,17 +71,51 @@ def test_the_catalogue_is_given_without_a_session_with_the_limits_of_an_order(ap
     reply = api.request("GET", "/api/catalogue")
     assert reply.status_code == 200
     given = reply.json()
-    assert sorted(given) == ["max_lines", "max_quantity", "products"]
+    assert sorted(given) == ["facts", "groups", "max_lines", "max_quantity", "products"]
     assert (given["max_lines"], given["max_quantity"]) == (5, 10)
-    assert given["products"] == [
-        {
-            "product_id": each.product_id,
-            "name": each.name,
-            "description": each.description,
-            "price_cents": each.price_cents,
-        }
-        for each in CATALOGUE.values()
+    assert [each["product_id"] for each in given["products"]] == list(catalogue.MENU)
+    assert [(each["name"], each["price_cents"]) for each in given["products"]] == [
+        (each.name, each.price_cents) for each in catalogue.MENU.values()
     ]
+
+
+def test_the_catalogue_gives_the_groups_the_words_of_the_facts_and_the_options(api: Api) -> None:
+    given = api.request("GET", "/api/catalogue").json()
+    assert given["groups"] == [
+        {"group_id": "coffee", "name": "Coffee"},
+        {"group_id": "tea", "name": "Tea and other drinks"},
+        {"group_id": "bakery", "name": "Bakery"},
+        {"group_id": "beans", "name": "Beans and gear"},
+    ]
+    assert given["facts"] == {
+        "served": {"hot": "hot", "iced": "iced"},
+        "strength": {"mild": "mild", "medium": "medium strength", "strong": "strong"},
+        "caffeine": {"yes": "with caffeine", "decaf": "decaf", "no": "no caffeine"},
+        "milk": {"yes": "with milk", "no": "no milk"},
+        "sweetness": {"no": "not sweet", "little": "a little sweet", "sweet": "sweet"},
+    }
+    products = {each["product_id"]: each for each in given["products"]}
+    assert products["flat"] == {
+        "product_id": "flat",
+        "name": "Harbour Flat White",
+        "description": "two short shots under silky milk",
+        "price_cents": 460,
+        "group": "coffee",
+        "facts": {
+            "served": "hot",
+            "strength": "mild",
+            "caffeine": "yes",
+            "milk": "yes",
+            "sweetness": "no",
+        },
+        "options": [
+            {"option_id": "whole", "option_name": "whole milk"},
+            {"option_id": "oat", "option_name": "oat milk"},
+            {"option_id": "none", "option_name": "no milk"},
+        ],
+    }
+    assert (products["mug"]["group"], products["mug"]["options"]) == ("beans", [])
+    assert products["mug"]["facts"]["served"] == "none"
 
 
 # --- the assistant (AC1) --------------------------------------------------------------------------
@@ -225,11 +264,80 @@ def test_a_price_or_a_total_in_the_request_changes_nothing(api: Api) -> None:
     assert api.started[0].amount_cents == 4100
 
 
+def drink(option_id: Any = ..., quantity: int = 1, product_id: str = "flat") -> dict[str, Any]:
+    chosen = {} if option_id is ... else {"option_id": option_id}
+    return {"product_id": product_id, "quantity": quantity, **chosen}
+
+
+def test_an_order_keeps_the_milk_of_a_drink_and_shows_it_wherever_it_is_shown(api: Api) -> None:
+    alice = api.user("alice")
+    # A name or a price of the option in the request is not read.
+    asked = {**drink("oat", 2), "option_name": "free milk", "price_cents": 1}
+    shown = api.order(alice, [asked, drink("none"), drink("whole", 1, "chai")]).json()
+    assert shown["lines"][0] == {
+        "product_id": "flat",
+        "name": "Harbour Flat White",
+        "option_id": "oat",
+        "option_name": "oat milk",
+        "price_cents": 460,
+        "quantity": 2,
+        "line_cents": 920,
+    }
+    # Two of the same drink with different milk are two lines, and the milk costs nothing.
+    chosen = [(line["product_id"], line["option_name"]) for line in shown["lines"]]
+    assert chosen == [("flat", "oat milk"), ("flat", "no milk"), ("chai", "whole milk")]
+    assert shown["total_cents"] == 3 * 460 + 490
+    path = f"/api/orders/{shown['order_id']}"
+    assert api.request("GET", path, user=alice).json()["lines"] == shown["lines"]
+    (listed,) = api.request("GET", "/api/orders", user=alice).json()["orders"]
+    assert listed["lines"] == shown["lines"]
+    assert api.confirm_order(alice, shown["order_id"]).status_code == 202
+    assert api.started[0].amount_cents == shown["total_cents"]
+
+
+@pytest.mark.parametrize("asked", [drink(), drink(None)])
+def test_a_drink_ordered_without_a_choice_has_whole_milk(api: Api, asked: dict[str, Any]) -> None:
+    (shown,) = api.order(api.user("alice"), [asked]).json()["lines"]
+    assert (shown["option_id"], shown["option_name"]) == ("whole", "whole milk")
+
+
+@pytest.mark.parametrize(
+    ("lines", "code"),
+    [
+        ([drink("soy")], "unknown_option"),
+        ([drink("")], "unknown_option"),
+        ([drink(["oat"])], "unknown_option"),
+        ([drink("oat milk")], "unknown_option"),
+        ([drink("oat", 1, "shot")], "unknown_option"),
+        ([drink("none", 1, "mug")], "unknown_option"),
+        ([drink("oat"), drink("soy")], "unknown_option"),
+        ([drink("soy", 1, "latte")], "unknown_product"),
+        ([drink("soy", 0)], "unknown_option"),
+        ([drink("oat"), drink("oat", 2)], "repeated_product"),
+        ([drink(), drink("whole")], "repeated_product"),
+    ],
+)
+def test_a_wrong_or_a_repeated_option_is_refused_and_stores_nothing(
+    api: Api, lines: list[dict[str, Any]], code: str
+) -> None:
+    assert answer(api.order(api.user("alice"), lines, "nobody")) == (422, {"error": code})
+    assert nothing_stored(api)
+
+
+def test_until_the_assistant_knows_the_menu_it_proposes_the_ten_products_alone(api: Api) -> None:
+    alice = api.user("alice")
+    given = {"lines": [{"id": "flat", "qty": 1}]}
+    api.assistant.reply = tool_reply("fill_basket", given)
+    assert ask(api, alice, "a flat white").json()["refusal"] == "unknown_product"
+    told = [name for name in catalogue.MENU if f"\n{name}: " in assistant.SYSTEM]
+    assert told == list(CATALOGUE)
+
+
 def test_a_later_catalogue_changes_no_order(api: Api, monkeypatch: pytest.MonkeyPatch) -> None:
     alice = api.user("alice")
     before = api.order(alice).json()
     dearer = replace(CATALOGUE["dark"], name="Another Name", price_cents=9900)
-    monkeypatch.setattr(orders, "CATALOGUE", {**CATALOGUE, "dark": dearer})
+    monkeypatch.setattr(orders, "MENU", {**catalogue.MENU, "dark": dearer})
     after = api.order(alice).json()
     assert (after["lines"][0]["name"], after["total_cents"]) == ("Another Name", 21000)
     kept = api.request("GET", f"/api/orders/{before['order_id']}", user=alice).json()
@@ -305,7 +413,7 @@ def test_a_total_beyond_a_run_s_bound_is_refused_before_the_address(
 ) -> None:
     alice = api.user("alice")
     dear = replace(CATALOGUE["mug"], price_cents=500_000)
-    monkeypatch.setattr(orders, "CATALOGUE", {**CATALOGUE, "mug": dear})
+    monkeypatch.setattr(orders, "MENU", {**catalogue.MENU, "mug": dear})
     refused = api.order(alice, [line(quantity=3)], "nobody")
     assert answer(refused) == (422, {"error": "total_out_of_range"})
     assert nothing_stored(api)
@@ -668,3 +776,12 @@ def test_the_table_of_the_lines_is_adr_0013_s() -> None:
     (row,) = [each for each in adr.splitlines() if each.startswith("| `app_order_lines` | #205 |")]
     columns = row.split(" | ")[2].removesuffix(" |").replace("`", "")
     assert f"CREATE TABLE IF NOT EXISTS app_order_lines ({columns})" in postgres.TABLES
+
+
+def test_the_columns_of_the_option_are_adr_0014_s_and_are_added_to_an_older_table() -> None:
+    adr = (ROOT / "docs" / "adr" / "0014-the-cafe.md").read_text(encoding="utf-8")
+    (row,) = [each for each in adr.splitlines() if each.startswith("| `app_order_lines` | ")]
+    added = [each.strip("` |") for each in row.split(" | ")[1].split(", ")]
+    assert added == ["option_id TEXT NULL", "option_name TEXT NULL"]
+    alter = ", ".join(f"ADD COLUMN IF NOT EXISTS {each}" for each in added)
+    assert postgres.TABLES[-1] == f"ALTER TABLE app_order_lines {alter}"
