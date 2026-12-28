@@ -13,6 +13,7 @@
 window.name = "eoa-shop";
 
 const LOOKS = 15; // how often the list is read for a payment whose confirmation was not answered
+const LONGEST_MS = 180000; // how long the page waits, in all, for a payment that does not end
 const EXAMPLE = "Two bags of dark roast and a mug, please";
 const READING = "The assistant is reading your text. This takes a few seconds, and up to three minutes on a slow machine. You can go on adding products by hand.";
 const BY_HAND = "You can still add products by hand, with their Add buttons.";
@@ -51,12 +52,15 @@ const shop = {
   ordered: false, // whether an order was asked for on this page
   latest: "", // the id of the order asked for last, once the server has made it
   viewed: "", // the id of the order whose result is on the screen
+  known: false, // whether that result says how its payment ended
+  watching: false, // whether the page is reading that result
   shown: 0, // counts the results put on the screen: an older one's answer is dropped
   listed: 0, // counts the reads of the list: an older read's answer is dropped
   list: "", // the ids of the orders the list was last made from
   items: new Map(), // the elements of each order of the list, by its id
   going: false, // whether a payment on the list has not ended
   follower: null, // the one loop that reads the list again while that is so
+  waited: 0, // how long that loop has waited, in all, since the user last asked for something
   charges: new Map(), // how often the statement shows each order, by its id
   bought: new Set(), // the ids of the orders whose products were taken out of the basket
   unanswered: [], // the confirmations without an answer: each may have started a payment
@@ -553,7 +557,7 @@ function showResult(order) {
 }
 
 // Show what became of the order and read it again until its payment has ended, or until another
-// order is shown.
+// order is shown. A payment that does not end is read for LONGEST_MS; then the user is asked.
 async function watch(orderId, focus) {
   shop.shown += 1;
   const mine = shop.shown;
@@ -562,6 +566,10 @@ async function watch(orderId, focus) {
     shop.viewed = orderId;
     $("result").hidden = true;
   }
+  shop.known = false;
+  shop.watching = true;
+  shop.waited = 0;
+  $("reading-ended").hidden = true;
   labelResult();
   for (const each of shop.unanswered.filter(({ order, stage }) => stage !== SENT && order.order_id === orderId)) {
     settle(each); // the user is shown what became of it
@@ -569,7 +577,13 @@ async function watch(orderId, focus) {
   $("result-unread").hidden = true;
   let unread = true;
   let wait = POLL_MS;
-  while (mine === shop.shown) {
+  for (let waited = 0; waited < LONGEST_MS; waited += wait) {
+    if (waited) {
+      await pause(wait);
+      if (mine !== shop.shown) {
+        return;
+      }
+    }
     let known = false; // whether this try read how the payment ended
     try {
       const order = await api("GET", `/api/orders/${orderId}`);
@@ -578,6 +592,7 @@ async function watch(orderId, focus) {
       }
       showResult(order);
       known = ended(order);
+      shop.known = known;
       $("result-unread").hidden = true;
       if (unread && focus) {
         unread = false; // once: a later try does not take the focus back from the user
@@ -589,6 +604,9 @@ async function watch(orderId, focus) {
       }
       if (known) {
         await readOrders();
+        if (mine === shop.shown) {
+          shop.watching = false;
+        }
         return;
       }
       wait = statusOf(order) === "started" ? POLL_MS : POLL_SLOW_MS;
@@ -598,13 +616,32 @@ async function watch(orderId, focus) {
       }
       if (!passes(error)) {
         $("result-unread").hidden = true;
+        shop.watching = false; // `readOrders` takes it up again when the list says it has ended
         await explain(error);
         return;
       }
       $("result-unread").hidden = known;
       wait = POLL_SLOW_MS;
     }
-    await pause(wait);
+  }
+  shop.watching = false;
+  $("result-unread").hidden = true;
+  $("reading-ended").hidden = shop.known;
+}
+
+// The user asks for what the page has stopped reading. The button goes, so the focus moves on.
+async function readAgain() {
+  $("reading-ended").hidden = true;
+  shop.waited = 0;
+  goTo($($("result").hidden ? "orders-title" : "result-title"));
+  if (shop.viewed && !shop.known && !shop.watching) {
+    watch(shop.viewed, false);
+  }
+  try {
+    await readOrders();
+  } catch (error) {
+    $("reading-ended").hidden = shop.watching || shop.follower !== null;
+    throw error;
   }
 }
 
@@ -665,11 +702,14 @@ function showOrders(orders) {
 }
 
 // Read the list again until every payment on it has ended, also one that no result on the screen
-// is read for: after the page was loaded again, or while another order is shown.
+// is read for: after the page was loaded again, or while another order is shown. It ends as
+// `watch` does when a payment does not end.
 async function follow() {
   const mine = {};
   shop.follower = mine;
-  while (shop.follower === mine && shop.going) {
+  shop.waited = 0;
+  while (shop.follower === mine && shop.going && shop.waited < LONGEST_MS) {
+    shop.waited += POLL_SLOW_MS;
     await pause(POLL_SLOW_MS);
     if (shop.follower !== mine) {
       return;
@@ -688,6 +728,7 @@ async function follow() {
   }
   if (shop.follower === mine) {
     shop.follower = null;
+    $("reading-ended").hidden = !shop.going || shop.watching;
   }
 }
 
@@ -727,6 +768,10 @@ async function readOrders() {
   }
   showStatement(statement, orders);
   showOrders(orders); // an order that was charged twice says so
+  // The result on the screen may have been given up while its payment was going.
+  if (!shop.known && !shop.watching && orders.some((each) => each.order_id === shop.viewed && ended(each))) {
+    watch(shop.viewed, false);
+  }
 }
 
 // --- the account ------------------------------------------------------------------------------------
@@ -751,7 +796,10 @@ onSubmit($("delete-form"), $("delete-button"), async () => {
   $("delete-password").value = "";
   await api("DELETE", "/api/account", { password });
   $("who-name").textContent = "";
-  await signedOut();
+  const shown = signedOut();
+  $("deleted").hidden = false;
+  window.scrollTo(0, 0);
+  await shown;
 });
 
 // --- what each control does, and what `app.js` calls ------------------------------------------------
@@ -771,6 +819,8 @@ $("cancel").addEventListener("click", () => {
   goTo($("basket-title"));
 });
 
+$("read-again").addEventListener("click", () => during($("read-again"), readAgain));
+
 // A confirmation that was only just sent stays: its answer may still be lost.
 $("unanswered-seen").addEventListener("click", () => {
   for (const each of shop.unanswered.filter(({ stage }) => stage !== SENT)) {
@@ -783,6 +833,8 @@ function forgetShop() {
   shop.ordered = false;
   shop.latest = "";
   shop.viewed = "";
+  shop.known = false;
+  shop.watching = false;
   shop.shown += 1;
   shop.listed += 1;
   shop.list = "";
@@ -798,7 +850,7 @@ function forgetShop() {
   for (const id of ["basket-lines", "order-lines", "orders", "statement"]) {
     $(id).replaceChildren();
   }
-  for (const id of ["result", "result-unread", "orders-none", "statement-table", "statement-none", "statement-double"]) {
+  for (const id of ["deleted", "result", "result-unread", "reading-ended", "orders-none", "statement-table", "statement-none", "statement-double"]) {
     $(id).hidden = true;
   }
   for (const id of [
