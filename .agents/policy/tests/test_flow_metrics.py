@@ -82,8 +82,12 @@ FAKE_GH = textwrap.dedent('''\
     if rest[0] == "issues" and len(rest) == 3 and rest[2] == "timeline":
         answer(state["timelines"].get(rest[1], []))
     if rest == ["issues"]:
-        found = [i for i in issues.values()
-                 if str((i.get("milestone") or {}).get("number")) == query.get("milestone")]
+        found = list(issues.values())
+        if "milestone" in query:
+            found = [i for i in found
+                     if str((i.get("milestone") or {}).get("number")) == query["milestone"]]
+        elif query.get("state") != "all" or "since" not in query:
+            fail("fake gh: an issue list without state=all and since")
         if "labels" in query:
             found = [i for i in found
                      if query["labels"] in [l["name"] for l in i.get("labels", [])]]
@@ -133,6 +137,13 @@ def review(at, word, head="0123456789abcdef0123456789abcdef01234567", created=No
     if created is not None:
         item["created_at"] = created
     return item
+
+
+def escape(number, line, **fields):
+    """An issue filed after a merge whose body carries `line` on a line of its own (#1830)."""
+    return {"number": number, "title": f"fix(scripts): defect {number}", "state": "open",
+            "body": f"## Context\n\n{line}\n\nFound after the merge.\n", "labels": [],
+            "milestone": None, **fields}
 
 
 def event(name, at):
@@ -272,6 +283,172 @@ class FlowMetricsTest(unittest.TestCase):
     def ticket_row(self, rows, number):
         return next(r for r in rows if r["ticket"] == f"#{number}")
 
+    def given_escapes(self, *issues, state=None):
+        state = state or demo_state()
+        state["issues"].update({str(i["number"]): i for i in issues})
+        self.given(state)
+
+    def escape_calls(self):
+        return [a for call in self.calls() for a in call
+                if a.startswith(f"repos/{REPO}/issues?state=all")]
+
+    # --- post-merge escapes (#1830) --------------------------------------------------------
+
+    def test_escapes_are_counted_per_ticket_in_csv_and_text(self):
+        # AC1: one number or several on the line; a ticket without an escape shows 0.
+        self.given_escapes(escape(301, "**Escaped from**: #201"),
+                           escape(302, "**Escaped from**: #201, #202", state="closed",
+                                  state_reason="completed"))
+        rows = self.rows("--sprint", "100")
+        first = self.ticket_row(rows, 101)
+        self.assertEqual((first["escapes"], first["escape_issues"]), ("2", "#301 #302"))
+        second = self.ticket_row(rows, 102)
+        self.assertEqual((second["escapes"], second["escape_issues"]), ("1", "#302"))
+        for number in (103, 104, 105):
+            row = self.ticket_row(rows, number)
+            self.assertEqual((row["escapes"], row["escape_issues"]), ("0", ""), number)
+        out = self.run_script("--sprint", "100").stdout
+        self.assertIn("escapes", out)
+        line = next(x for x in out.splitlines() if x.strip().startswith("#101"))
+        self.assertTrue(line.endswith("#301 #302"), line)
+        self.assertIn(" 2 ", line)
+
+    def test_the_sprint_summary_gives_the_escape_rate_over_approved_merged_prs(self):
+        # AC2: #201 and #202 merged after an APPROVE; one of them has two escapes.
+        self.given_escapes(escape(301, "**Escaped from**: #201"),
+                           escape(302, "**Escaped from**: #201"))
+        out = self.run_script("--sprint", "100").stdout
+        self.assertIn("escapes: 2 merged PRs with an APPROVE, 1 with an escape, "
+                      "2 escapes in total, escape rate 50.0%", out)
+        total = self.ticket_row_named(self.rows("--sprint", "100"), "#100", "escapes")
+        self.assertEqual((total["approved_merged"], total["escaped_prs"], total["escapes"],
+                          total["escape_rate"]), ("2", "1", "2", "0.500"))
+
+    def ticket_row_named(self, rows, sprint_cell, name):
+        return next(r for r in rows if r["sprint"] == sprint_cell and r["ticket"] == name)
+
+    def test_a_merged_pr_without_an_approve_is_outside_the_escape_rate(self):
+        # AC2: the row still shows the escape; the summary counts approved PRs only.
+        state = demo_state()
+        state["timelines"]["202"] = [event("merged", t(16))]
+        self.given_escapes(escape(301, "**Escaped from**: #202"), state=state)
+        rows = self.rows("--sprint", "100")
+        self.assertEqual(self.ticket_row(rows, 102)["escapes"], "1")
+        total = self.ticket_row_named(rows, "#100", "escapes")
+        self.assertEqual((total["approved_merged"], total["escaped_prs"], total["escapes"],
+                          total["escape_rate"]), ("1", "0", "0", "0.000"))
+
+    def test_the_escape_rate_is_n_a_without_an_approved_merged_pr(self):
+        # AC2: Sprint #100 reduced to its open PR and its ticket without a PR.
+        self.change(links={"100": [103, 104], "110": [111]})
+        out = self.run_script("--sprint", "100").stdout
+        self.assertIn("escapes: 0 merged PRs with an APPROVE, 0 with an escape, "
+                      "0 escapes in total, escape rate n/a", out)
+        total = self.ticket_row_named(self.rows("--sprint", "100"), "#100", "escapes")
+        self.assertEqual((total["approved_merged"], total["escape_rate"]), ("0", "n/a"))
+
+    def test_a_milestone_gives_the_escape_figures_over_all_its_sprints(self):
+        # AC2: #201, #202 and #211 are approved and merged; #201 and #211 have escapes.
+        self.given_escapes(escape(301, "**Escaped from**: #201"),
+                           escape(302, "**Escaped from**: #201, #211"))
+        result = self.run_script("--milestone", "M9")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("escapes: 3 merged PRs with an APPROVE, 2 with an escape, "
+                      "3 escapes in total, escape rate 66.7%", result.stdout)
+        rows = self.rows("--milestone", "M9")
+        total = self.ticket_row_named(rows, "milestone", "escapes")
+        self.assertEqual((total["approved_merged"], total["escaped_prs"], total["escapes"],
+                          total["escape_rate"]), ("3", "2", "3", "0.667"))
+        self.assertEqual(self.ticket_row_named(rows, "#110", "escapes")["escapes"], "1")
+
+    def test_lines_that_are_no_escape_of_the_sprint_do_not_count(self):
+        # AC3, each case alone, so that one counted line cannot hide behind another.
+        fence = "`" * 3
+        fenced = f"{fence}\n**Escaped from**: #201\n{fence}"
+        cases = {
+            "a fenced line": escape(301, fenced),
+            # A fence GitHub shows as code below a line the plain fence reader stops at, and a
+            # line GitHub hides: none is an escape (review of PR #1868).
+            "a fenced line below an HTML block": escape(
+                301, f"<details>\nx\n</details>\n\n{fenced}"),
+            "a fenced line below an HTML comment": escape(301, f"<!-- note -->\n\n{fenced}"),
+            "a fenced line below a fence in a list item": escape(
+                301, f"- item\n  {fence}\n  make test\n  {fence}\n\n{fenced}"),
+            "a line in an HTML comment": escape(301, "<!--\n**Escaped from**: #201\n-->"),
+            "a line in an unclosed fence": escape(301, f"{fence}\n**Escaped from**: #201"),
+            "a code span": escape(301, "`**Escaped from**: #201`"),
+            "a number in a code span": escape(301, "**Escaped from**: `#201`"),
+            "no number": escape(301, "**Escaped from**: the review of ticket 9.1"),
+            "a bare number": escape(301, "**Escaped from**: 201"),
+            "not a line of its own": escape(301, "See **Escaped from**: #201 for the cause."),
+            "an issue number": escape(301, "**Escaped from**: #101"),
+            "a PR of another sprint": escape(301, "**Escaped from**: #211"),
+            "a PR that is not merged": escape(301, "**Escaped from**: #204"),
+            "closed as not planned": escape(301, "**Escaped from**: #201", state="closed",
+                                            state_reason="not_planned"),
+            "the body of a pull request": escape(301, "**Escaped from**: #201",
+                                                 pull_request={"url": "x"}),
+            "no body": escape(301, "", body=None),
+        }
+        for name, issue in cases.items():
+            with self.subTest(case=name):
+                self.given_escapes(issue)
+                rows = self.rows("--sprint", "100")
+                for number in (101, 102, 103, 104, 105):
+                    row = self.ticket_row(rows, number)
+                    self.assertEqual((row["escapes"], row["escape_issues"]), ("0", ""), number)
+                self.assertEqual(self.ticket_row_named(rows, "#100", "escapes")["escapes"], "0")
+
+    def test_a_shown_line_below_html_or_a_list_fence_still_counts(self):
+        # AC1 beside AC3: the strict reading drops what GitHub hides, not the line below it.
+        fence = "`" * 3
+        cases = {
+            "below an HTML comment": "<!-- note -->\n\n**Escaped from**: #201",
+            "below an HTML block": "<details>\nx\n</details>\n\n**Escaped from**: #201",
+            "below a fence in a list item":
+                f"- item\n  {fence}\n  make test\n  {fence}\n\n**Escaped from**: #201",
+            "below a closed fence": f"{fence}\nmake test\n{fence}\n**Escaped from**: #201",
+        }
+        for name, body in cases.items():
+            with self.subTest(case=name):
+                self.given_escapes(escape(301, body))
+                row = self.ticket_row(self.rows("--sprint", "100"), 101)
+                self.assertEqual((row["escapes"], row["escape_issues"]), ("1", "#301"))
+
+    def test_an_issue_that_names_one_pr_twice_counts_once(self):
+        # AC3: twice on one line, and again on a second line.
+        self.given_escapes(escape(301, "**Escaped from**: #201, #201\n**Escaped from**: #201"))
+        row = self.ticket_row(self.rows("--sprint", "100"), 101)
+        self.assertEqual((row["escapes"], row["escape_issues"]), ("1", "#301"))
+
+    def test_the_escape_lookup_is_one_paginated_call_per_run(self):
+        # AC4: one read for a sprint and one for a whole milestone, from the earliest merge on.
+        for args in (("--sprint", "100"), ("--milestone", "M9")):
+            with self.subTest(args=args):
+                self.log.write_text("")
+                self.assertEqual(self.run_script(*args).returncode, 0)
+                found = self.escape_calls()
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("since=2026-01-01T05%3A00%3A00Z", found[0])
+                call = next(c for c in self.calls() if found[0] in c)
+                self.assertIn("--paginate", call)
+
+    def test_a_run_without_a_merged_pr_makes_no_escape_call(self):
+        self.change(links={"100": [103, 104], "110": [111]})
+        self.assertEqual(self.run_script("--sprint", "100").returncode, 0)
+        self.assertEqual(self.escape_calls(), [])
+
+    def test_the_docstring_names_the_escape_call_and_its_rules(self):
+        doc = load_module().__doc__
+        self.assertIn("**Escaped from**: #<pr>", doc)
+        self.assertIn("issues?state=all&since=", doc)
+        self.assertIn("one more paginated read per run", doc)
+        self.assertIn("not planned", doc)
+        self.assertIn("n/a", doc)
+        # The reader of the line and the population of the escapes in total are both stated.
+        self.assertIn("`strict_lines` of `scripts/lib/fences.py`", doc)
+        self.assertIn("HTML comment", doc)
+
     # --- per-ticket metrics ----------------------------------------------------------------
 
     def test_a_merged_ticket_with_a_changes_round_and_a_rebase(self):
@@ -361,6 +538,23 @@ class FlowMetricsTest(unittest.TestCase):
         other = review("2026-01-01T02:01:00Z", "CHANGES")
         other["body"] = other["body"].replace("Review.", "Other findings.")
         state["timelines"]["201"].insert(2, other)
+        self.given(state)
+        row = self.ticket_row(self.rows("--sprint", "100"), 101)
+        self.assertEqual(row["changes_rounds"], "2")
+
+    def test_a_body_only_changes_on_the_next_verdict_s_head_is_no_round(self):
+        # #1790, #1771 AC6: the merge helper's count, through scripts/lib/verdicts.py: a
+        # CHANGES marked `REVIEW-SCOPE: body` whose next verdict names its head is no round.
+        state = demo_state()
+        marked = verdict(t(3), "CHANGES")
+        marked["body"] = marked["body"].replace("REVIEW-VERDICT:", "REVIEW-SCOPE: body\n"
+                                                                   "REVIEW-VERDICT:")
+        state["timelines"]["201"].insert(4, marked)
+        self.given(state)
+        row = self.ticket_row(self.rows("--sprint", "100"), 101)
+        self.assertEqual(row["changes_rounds"], "1")
+        # On another head than the next verdict's, it counts.
+        marked["body"] = marked["body"].replace("0123456789abcdef", "fedcba9876543210", 1)
         self.given(state)
         row = self.ticket_row(self.rows("--sprint", "100"), 101)
         self.assertEqual(row["changes_rounds"], "2")
@@ -499,7 +693,8 @@ class FlowMetricsTest(unittest.TestCase):
     # --- failures and read-only -----------------------------------------------------------
 
     def test_a_failing_gh_call_exits_3_naming_it(self):
-        for needle in ("issues/100/sub_issues", "issues/201/timeline", "activity", "pulls"):
+        for needle in ("issues/100/sub_issues", "issues/201/timeline", "activity", "pulls",
+                       "issues?state=all"):
             with self.subTest(needle=needle):
                 self.change(fail=[needle])
                 result = self.run_script("--sprint", "100")
@@ -512,8 +707,8 @@ class FlowMetricsTest(unittest.TestCase):
         self.assertTrue(calls)
         for call in calls:
             self.assertFalse({"-X", "--method", "-f", "-F", "--input"} & set(call), call)
-        # Two calls for the sprint, at most three per ticket (5 tickets).
-        self.assertLessEqual(len([c for c in calls if c[0] == "api"]), 2 + 3 * 5)
+        # Two calls for the sprint, at most three per ticket (5 tickets), one for the escapes.
+        self.assertLessEqual(len([c for c in calls if c[0] == "api"]), 2 + 3 * 5 + 1)
 
     # --- isolation from the project (#1079) -----------------------------------------------
 
