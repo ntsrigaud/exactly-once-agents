@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Operations: Exactly-Once Coffee</title>
+  <title>Operations: Exactly-Once Café</title>
   <link rel="stylesheet" href="/app.css">
   <script src="/app.js" defer></script>
   <script src="/operations.js" defer></script>
@@ -11,15 +11,17 @@
 <body>
   <header class="top">
     <div class="top-inner">
-      <h1>Exactly-Once Coffee: operations</h1>
+      <h1>Exactly-Once Café: operations</h1>
       <div class="top-user" id="who" hidden>
-        <a class="top-link" href="/#top" target="eoa-shop">The shop<span class="unseen">, opens in another tab</span></a>
+        <nav class="top-nav" aria-label="Main">
+          <a class="top-link" href="/#top" target="eoa-shop">The shop<span class="unseen">, opens in another tab</span></a>
+        </nav>
         <span class="top-name"><span class="unseen">Signed in as</span> <strong id="who-name"></strong></span>
         <button type="button" class="plain small" id="logout">Log out</button>
       </div>
     </div>
-    <p class="notice notice-bad" id="message" role="alert" hidden></p>
   </header>
+  <p class="notice notice-bad said" id="message" role="alert" hidden></p>
 
   <main>
     <p class="intro">Your orders, as the shop's operator sees them. A program, the agent, takes each payment and sends the receipt. Here you choose what goes wrong with it, and see what it then did and what the customer paid.</p>
