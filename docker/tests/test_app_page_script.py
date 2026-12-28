@@ -4,9 +4,9 @@
 `page_harness.js` runs `src/eoa/app/static/app.js` and the page's own script on the page's own
 elements, with a stand-in for the document and for the server, and checks one scenario at a time.
 Of the shop: how the menu is narrowed, how the basket is filled by hand, with the milk of a drink,
-by the assistant and from an earlier order, and how its last change is undone, that the order shown is the
-server's, that a double click confirms once, that a value holding markup stays text, what each
-outcome shows, and that nothing of another order or another user is left on the page. Of the
+by the assistant and from an earlier order, and how its last change is undone, that the order shown
+is the server's, that a double click confirms once, that a value holding markup stays text, what
+each outcome shows, and that nothing of another order or another user is left on the page. Of the
 operations page: that a choice is shown once the server has it, how orders and charges are
 compared, how an order's steps are shown, and which step of two orders is the first to differ.
 No browser is started: the look of the page is for a person. Without `node` these tests skip;
