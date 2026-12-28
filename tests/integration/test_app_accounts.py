@@ -97,6 +97,14 @@ APP_TABLES = {
         "created_at",
         "expires_at",
     ],
+    "app_order_lines": [
+        "proposal_id",
+        "position",
+        "product_id",
+        "name",
+        "price_cents",
+        "quantity",
+    ],
     "app_runs": [
         "run_id",
         "user_id",
@@ -385,6 +393,33 @@ def add_run(dsn: str, user: User, address: str, status: str = "started") -> str:
         return write_run(conn, user_id, address, status)
 
 
+def add_line(dsn: str, order_id: str, name: str) -> None:
+    query(
+        dsn,
+        "INSERT INTO app_order_lines (proposal_id, position, product_id, name, price_cents,"
+        " quantity) VALUES (%s, 1, 'mug', %s, 1250, 1)",
+        (order_id, name),
+    )
+
+
+def add_orders(dsn: str, user: User, run_id: str, address: str) -> list[str]:
+    """Order lines for the run's proposal and for an order of the user that is not confirmed:
+    the ids of both and the name that each line holds, which no other row does."""
+    ((confirmed,),) = query(dsn, "SELECT proposal_id FROM app_runs WHERE run_id = %s", (run_id,))
+    unconfirmed = secrets.token_hex(16)
+    query(
+        dsn,
+        "INSERT INTO app_proposals"
+        " (proposal_id, user_id, amount_cents, recipient, state, expires_at)"
+        " VALUES (%s, %s, 1250, %s, 'proposed', now() + interval '10 minutes')",
+        (unconfirmed, user_id_of(dsn, user), address),
+    )
+    names = [f"Mug {uuid.uuid4().hex}" for _ in range(2)]
+    for order_id, name in zip((confirmed, unconfirmed), names, strict=True):
+        add_line(dsn, order_id, name)
+    return [str(confirmed), unconfirmed, *names]
+
+
 def perform(dsn: str, run_id: str, address: str) -> None:
     """Run W1 for `address` with fix `both`, so the run has rows in all eight tables."""
     from langgraph.checkpoint.postgres import PostgresSaver
@@ -425,7 +460,7 @@ def end(dsn: str, run_id: str, seconds_ago: int) -> None:
 # --- the tables, AC1 and AC2 --------------------------------------------------------------------
 
 
-def test_the_application_creates_its_four_tables_with_the_adr_s_columns(app: App) -> None:
+def test_the_application_creates_its_five_tables_with_the_adrs_columns(app: App) -> None:
     for table, columns in APP_TABLES.items():
         found = query(
             app.dsn,
@@ -439,7 +474,7 @@ def test_the_application_creates_its_four_tables_with_the_adr_s_columns(app: App
 
 def test_ac1_nothing_is_stored_without_consent(app: App) -> None:
     user = app.new_user()
-    for version in ("", "0", "2"):
+    for version in ("", "0", "1"):
         reply = app.register(user, version)
         assert (reply.status_code, reply.json()) == (422, {"error": "consent_required"})
     assert tables_holding(app.dsn, user.username) == {}
@@ -620,10 +655,12 @@ def test_ended_at_is_the_time_the_end_was_recorded_not_the_transaction_s_start(a
 def test_ac5_the_deletion_leaves_no_trace_of_the_user_and_another_s_rows_whole(app: App) -> None:
     alice, bob = app.user(), app.user()
     addresses = {user.username: app.new_address() for user in (alice, bob)}
-    run_ids = {}
+    run_ids, ordered = {}, {}
     for user in (alice, bob):
         address = addresses[user.username]
         run_ids[user.username] = run_id = add_run(app.dsn, user, address)
+        # Order lines, those of an order that is not confirmed among them (#205, AC6).
+        ordered[user.username] = add_orders(app.dsn, user, run_id, address)
         perform(app.dsn, run_id, address)
         end(app.dsn, run_id, 61)
     gone, kept = run_ids[alice.username], run_ids[bob.username]
@@ -634,8 +671,12 @@ def test_ac5_the_deletion_leaves_no_trace_of_the_user_and_another_s_rows_whole(a
     assert {"app_proposals", "checkpoint_blobs", "checkpoint_writes"} <= set(
         tables_holding(app.dsn, addresses[alice.username])
     )
+    for value in ordered[alice.username]:
+        assert "app_order_lines" in tables_holding(app.dsn, value)
     whole = rows_of(app.dsn, kept)
     shown = app.request("GET", f"/api/runs/{kept}", user=bob).json()
+    orders = app.request("GET", "/api/orders", user=bob).json()
+    assert len(orders["orders"]) == 2
 
     reply = app.delete(alice)
     assert (reply.status_code, reply.content) == (204, b"")
@@ -645,11 +686,13 @@ def test_ac5_the_deletion_leaves_no_trace_of_the_user_and_another_s_rows_whole(a
         alice.username,
         gone,
         sessions.token_hash(alice.token),
+        *ordered[alice.username],
     ):
         assert tables_holding(app.dsn, value) == {}
     assert app.request("GET", "/api/session", user=alice).status_code == 401
     assert rows_of(app.dsn, kept) == whole
     assert app.request("GET", f"/api/runs/{kept}", user=bob).json() == shown
+    assert app.request("GET", "/api/orders", user=bob).json() == orders
 
 
 @pytest.mark.parametrize("state", ["started", "interrupted"])

@@ -138,9 +138,9 @@ def test_the_payment_request_is_unchanged() -> None:
     assert hashlib.sha256(canonical).hexdigest() == PAYMENT_SHA256
 
 
-def test_the_warm_up_is_still_the_payments() -> None:
-    """Ticket 5c.3 switches it, with the application's routes."""
+def test_the_warm_up_is_the_assistants() -> None:
+    """Ticket 5c.3 (#205, AC8): the server has read what all orders share before the first one."""
     requests: list[httpx.Request] = []
     asyncio.run(serving(recorder(requests, declining())).warm_up())
     sent = json.loads(requests[0].content)
-    assert sent["tools"] == [validate.PROPOSE_TOOL, validate.DECLINE_TOOL]
+    assert sent["tools"] == list(order.TOOLS)

@@ -54,7 +54,7 @@ if HAVE_DEPS:
 
     from eoa.app import consent, postgres, sessions
     from eoa.app.postgres import PostgresStore
-    from eoa.model import live, validate
+    from eoa.model import live, order, validate
     from eoa.runtime.client import AgentHostClient, agent_host_url
     from eoa.services import contract, email, payments
     from eoa.services.ledger import args_hash
@@ -68,6 +68,10 @@ WEB_MEMORY_MIB = 384
 BUSY = (503, {"error": "busy"})
 NOT_CONFIRMABLE = (409, {"error": "not_confirmable"})
 NOT_FOUND = (404, {"error": "not_found"})
+CLEAR_RUNS = (
+    "UPDATE app_runs SET status = 'run_failed', ended_at = now()"
+    " WHERE status IN ('started', 'interrupted')"
+)
 
 
 def query(dsn: str, statement: Any, params: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
@@ -78,6 +82,11 @@ def query(dsn: str, statement: Any, params: tuple[Any, ...] = ()) -> list[tuple[
 
 @pytest.fixture(scope="module")
 def dsn() -> str:
+    return stack_dsn()
+
+
+def stack_dsn() -> str:
+    """The stack's Postgres with every table made; the test skips where there is no stack."""
     if not HAVE_DEPS:
         pytest.skip("langgraph or psycopg is not installed")
     url = os.environ.get(DSN_ENV)
@@ -120,7 +129,8 @@ class ModelService:
                     status, body = service.warm_up_status, b"{}"
                 else:
                     texts.append(sent["messages"][-1]["content"])
-                    body = json.dumps(copying(texts[-1])).encode()
+                    shop = sent["tools"][0]["function"]["name"] == "fill_basket"
+                    body = json.dumps((filling if shop else copying)(texts[-1])).encode()
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -140,7 +150,17 @@ def copying(text: str) -> dict[str, Any]:
     address = re.search(r"[\w.+-]+@[\w.-]+\w", text)
     assert amount is not None and address is not None
     arguments = {"amount": amount.group(), "unit": "dollars", "recipient": address.group()}
-    call = {"name": "propose_payment", "arguments": json.dumps(arguments)}
+    return calling("propose_payment", arguments)
+
+
+def filling(text: str) -> dict[str, Any]:
+    """The assistant's reply with a line for each `<number> <product id>` of `text`."""
+    lines = [{"id": name, "qty": int(n)} for n, name in re.findall(r"(\d+) ([a-z]+)", text)]
+    return calling("fill_basket", {"lines": lines})
+
+
+def calling(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    call = {"name": name, "arguments": json.dumps(arguments)}
     message = {
         "role": "assistant",
         "content": None,
@@ -289,10 +309,17 @@ class App:
 
 @pytest.fixture(scope="module")
 def app(dsn: str, tmp_path_factory: pytest.TempPathFactory) -> Iterator[App]:
+    with serving(dsn, tmp_path_factory.mktemp("app") / "output.log") as served:
+        yield served
+
+
+@contextlib.contextmanager
+def serving(dsn: str, log: Path) -> Iterator[App]:
+    """The application on `dsn`, with a stand-in for the model service."""
     model = ModelService()
     answering = threading.Thread(target=model.server.serve_forever, daemon=True)
     answering.start()
-    served = App(dsn, tmp_path_factory.mktemp("app") / "output.log", model)
+    served = App(dsn, log, model)
     try:
         served.start()
         yield served
@@ -307,13 +334,9 @@ def app(dsn: str, tmp_path_factory: pytest.TempPathFactory) -> Iterator[App]:
 def no_run_in_flight(dsn: str) -> Iterator[None]:
     """The count of a confirmation is of every user's runs, so a test starts with none left by
     another, and leaves none."""
-    clear = (
-        "UPDATE app_runs SET status = 'run_failed', ended_at = now()"
-        " WHERE status IN ('started', 'interrupted')"
-    )
-    query(dsn, clear)
+    query(dsn, CLEAR_RUNS)
     yield
-    query(dsn, clear)
+    query(dsn, CLEAR_RUNS)
 
 
 def rows(dsn: str, run_id: str) -> dict[str, int]:
@@ -524,7 +547,7 @@ def test_a_start_warms_the_model_up_once_and_writes_no_row(
     app: App, status: int, outcome: str
 ) -> None:
     def held() -> list[int]:
-        tables = ("app_users", "app_sessions", "app_proposals", "app_runs")
+        tables = ("app_users", "app_sessions", "app_proposals", "app_order_lines", "app_runs")
         counts = [int(query(app.dsn, f"SELECT count(*) FROM {each}")[0][0]) for each in tables]
         return [*counts, ledger_rows(app.dsn)]
 
@@ -537,7 +560,7 @@ def test_a_start_warms_the_model_up_once_and_writes_no_row(
     finally:
         app.model.warm_up_status = 200
     assert app.model.warm_ups[asked:] == [
-        {**validate.request_body(live.WARM_UP_TEXT), "max_tokens": 1}
+        {**order.request_body(live.WARM_UP_TEXT), "max_tokens": 1}
     ]
     assert held() == before
     assert app.output().count("warm-up ") == lines + 1

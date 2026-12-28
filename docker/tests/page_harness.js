@@ -71,7 +71,7 @@ const sent = [];
 const replies = {
   "GET /api/session": [200, { username: "alice", csrf: "c5rf", expires_at: EXPIRES }],
   "GET /api/runs": [200, { runs: [] }],
-  "GET /api/consent": [200, { version: "1", text: "the text" }],
+  "GET /api/consent": [200, { version: "2", text: "the text" }],
   "POST /api/proposals": [200, proposal()],
 };
 
@@ -384,7 +384,7 @@ const SCENARIOS = {
     assert.equal(asked("POST /api/register")[0].body.consent_version, "", "a box not ticked is no consent");
     $("register-consent").checked = true;
     await $("register-form").fire("submit");
-    assert.equal(asked("POST /api/register")[1].body.consent_version, "1");
+    assert.equal(asked("POST /api/register")[1].body.consent_version, "2");
     assert.equal($("signed-in").hidden, false);
     assert.equal($("register-password").value, "", "no password is left in the page");
   },
