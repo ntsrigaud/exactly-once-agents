@@ -694,6 +694,14 @@ class TheRecording(unittest.TestCase):
                 ],
             )
 
+    def test_the_page_does_not_claim_that_the_reply_was_lost_with_the_fix_on(self):
+        # ADR 0013, Section 8: that case rests on the choice alone, so no result proves it.
+        with StandInStack() as stack:
+            _, out, _ = self.record(stack)
+        results = out.partition("## The Four Results")[2].partition("\n## ")[0]
+        self.assertIn("the records are the same whether or not the reply was really lost", results)
+        self.assertNotIn("one failure was made on purpose", out)
+
     def test_the_steps_it_expects_are_those_of_the_record(self):
         self.assertEqual(
             {case: (list(steps), charges) for case, (steps, charges) in record_run.CASES.items()},
