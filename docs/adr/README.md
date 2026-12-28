@@ -11,7 +11,7 @@ The Status column follows each ADR's own header, and `tests/unit/test_adr_index.
 | 0003 | [Docker Images, Launchers and the Agent Exemption for eoa- Projects](./0003-docker-images-launchers-and-agent-exemption.md) | Accepted (amended by 0009; amended 2026-12-24) | 2026-12-21 |
 | 0004 | [Self-Hosted Runner Classes on Four Paddock Hosts](./0004-self-hosted-runner-classes.md) | Accepted | 2026-12-18 |
 | 0005 | [Frozen Harness Interfaces: Ledger, Crash Points, Run Protocol, Run Directory, Verdict](./0005-frozen-harness-interfaces.md) | Accepted (amended by 0007; amended 2026-12-26) | 2026-12-22 |
-| 0006 | [The Scripted Model Adapter Is the Only Model of the MVP](./0006-scripted-model-adapter.md) | Accepted (amended 2026-12-26) | 2026-12-22 |
+| 0006 | [The Scripted Model Adapter Is the Only Model of the MVP](./0006-scripted-model-adapter.md) | Accepted (amended by 0012; amended 2026-12-28) | 2026-12-22 |
 | 0007 | [The Fix Protocol: Keyed Calls, an Intent Log with Reconcile, and Server Dedup with a Stored Reply](./0007-fix-protocol-intent-log-and-server-dedup.md) | Accepted (amends 0005; amended 2026-12-26) | 2026-12-24 |
 | 0008 | [Statistics: 30 Runs per Cell, Wilson 95% Intervals, What Counts as a Duplicate, Cross-Architecture Comparison](./0008-statistics-wilson-intervals-and-verdict-definitions.md) | Accepted (amended 2026-12-24) | 2026-12-22 |
 | 0009 | [One Image, Two Launchers: Compose and All-in-One](./0009-one-image-two-launchers.md) | Accepted (amends 0003; amended 2026-12-26) | 2026-12-21 |
