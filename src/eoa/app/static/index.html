@@ -66,18 +66,20 @@
             <form id="assistant-form">
               <label class="unseen" for="assistant-text">What you would like, in your own words</label>
               <textarea id="assistant-text" name="text" rows="2" maxlength="500" aria-describedby="assistant-hint" required></textarea>
-              <p class="hint" id="assistant-hint">For example: <q id="example-text"></q></p>
-              <div class="actions">
-                <button type="submit" id="assistant-button">Add it to my basket</button>
-                <button type="button" class="plain" id="example">Use the example</button>
+              <div class="example">
+                <p class="hint" id="assistant-hint">For example: <q id="example-text"></q></p>
+                <button type="button" class="plain small" id="example">Use the example</button>
               </div>
+              <button type="submit" id="assistant-button">Add it to my basket</button>
             </form>
             <p class="working" id="assistant-status" role="status"></p>
             <div id="assistant-region" role="status">
               <div class="notice" id="assistant-answer" hidden>
                 <p id="assistant-told"></p>
                 <p id="assistant-cut" hidden></p>
+                <p id="assistant-check" hidden></p>
                 <p id="assistant-missing" hidden></p>
+                <p class="next" id="assistant-next" hidden><a href="#basket">Go to your basket</a></p>
               </div>
             </div>
           </section>
