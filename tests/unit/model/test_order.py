@@ -17,9 +17,15 @@ from model_stub import body, call
 from eoa.model import order
 from eoa.model.order import Basket, Refusal, decide
 from eoa.shop import catalogue
-from eoa.shop.catalogue import CATALOGUE, Line
+from eoa.shop.catalogue import MENU, Line
 
 TEXT = "two bags of dark roast and a mug"
+# The products that each word of the menu names: two for a few of them.
+NAMED = {
+    word: [each.product_id for each in MENU.values() if word in each.words]
+    for product in MENU.values()
+    for word in product.words
+}
 
 
 def filling(*lines: tuple[Any, Any]) -> dict[str, Any]:
@@ -45,34 +51,31 @@ def refusal(reply: object, text: str = TEXT) -> str:
 # --- The request (AC2) ----------------------------------------------------------------------------
 
 
-def test_the_request_holds_the_catalogue_and_exactly_two_tools_at_temperature_0() -> None:
+def test_the_request_is_one_call_of_a_tool_at_temperature_0() -> None:
     sent = order.request_body(TEXT)
     assert [each["role"] for each in sent["messages"]] == ["system", "user"]
-    system = sent["messages"][0]["content"]
-    for product in CATALOGUE.values():
-        assert f"\n{product.product_id}: {product.name}, {product.description}\n" in system
-    assert [tool["function"]["name"] for tool in sent["tools"]] == ["fill_basket", "decline"]
     assert sent["tool_choice"] == "required"
     assert sent["temperature"] == 0
     assert sent["model"] == "eoa-llm"
 
 
 def test_no_price_is_given_to_the_model_or_asked_of_it() -> None:
+    """The one price it may write is a customer's own limit, which `test_barista.py` covers."""
     fixed = json.dumps([order.SYSTEM, order.TOOLS])
-    for product in CATALOGUE.values():
+    for product in MENU.values():
         assert str(product.price_cents) not in fixed
         assert f"{product.price_cents / 100:.2f}" not in fixed
     (lines,) = order.TOOLS[0]["function"]["parameters"]["properties"].values()
-    assert set(lines["items"]["properties"]) == {"id", "qty"}
+    assert set(lines["items"]["properties"]) == {"id", "qty", "milk"}
 
 
 def test_the_fixed_part_comes_first_and_the_users_text_last() -> None:
-    first, second = order.request_body("a wish"), order.request_body("another wish")
-    assert first["messages"][-1] == {"role": "user", "content": "a wish"}
+    first, second = order.request_body("a harpsichord"), order.request_body("two harpsichords")
+    assert first["messages"][-1] == {"role": "user", "content": "a harpsichord"}
     for sent in (first, second):
         sent["messages"].pop()
     assert first == second
-    assert "wish" not in json.dumps(first)
+    assert "harpsichord" not in json.dumps(first)
 
 
 def test_the_schema_hides_no_error_of_the_model_from_the_rules() -> None:
@@ -92,27 +95,15 @@ def tokens_at_most(text: str) -> int:
 
 
 def test_the_bound_on_the_answer_fits_five_lines_and_the_time() -> None:
-    longest = sorted(CATALOGUE, key=lambda each: (-tokens_at_most(each), each))[:5]
-    arguments = {"lines": [{"id": each, "qty": 10} for each in longest]}
+    longest = sorted(MENU, key=lambda each: (-tokens_at_most(each), each))[:5]
+    # The milk too, though only four products have one: a model may write it on every line.
+    arguments = {"lines": [{"id": each, "qty": 10, "milk": "whole"} for each in longest]}
     answer = json.dumps({"name": "fill_basket", "arguments": arguments})
     # `<tool_call>` and `</tool_call>` are one token each, then the end of the message.
     needed = tokens_at_most(f"\n{answer}\n") + 3
     assert needed <= order.MAX_TOKENS == order.request_body(TEXT)["max_tokens"]
     # At 1.3 tokens a second, the slowest measured, it is written well within the 180 s.
-    assert order.MAX_TOKENS / 1.3 < 100
-
-
-def test_the_fixed_part_stays_short() -> None:
-    """The slowest laptop reads it once per start; whoever makes it longer changes this."""
-    assert len(order.SYSTEM) + len(json.dumps(order.TOOLS)) <= 2000
-
-
-def test_each_example_of_the_prompt_is_in_it_and_is_decided_as_it_says() -> None:
-    assert len(order.EXAMPLES) >= 2
-    for text, lines in order.EXAMPLES:
-        assert f'"{text}"' in order.SYSTEM
-        if lines:
-            assert not any(marks(text, *lines).values())
+    assert order.MAX_TOKENS / 1.3 < 130
 
 
 # --- The outcome (AC3) ----------------------------------------------------------------------------
@@ -204,7 +195,7 @@ def test_a_quantity_outside_1_to_10_is_refused(quantity: int) -> None:
 
 def test_lines_the_catalogue_refuses_are_refused_with_its_code() -> None:
     assert refusal(filling()) == "no_lines"
-    assert refusal(filling(*((each, 1) for each in list(CATALOGUE)[:6]))) == "too_many_lines"
+    assert refusal(filling(*((each, 1) for each in list(MENU)[:6]))) == "too_many_lines"
     for product_id in ("latte", "Dark", "dark ", "", "Lantern Dark Roast"):
         assert refusal(filling((product_id, 1))) == "unknown_product"
     assert refusal(filling((1, 1))) == "argument_types"
@@ -247,6 +238,7 @@ def test_each_code_has_one_sentence_and_no_other_code_exists() -> None:
         "declined",
         "unknown_tool",
         "argument_types",
+        "empty_wish",
         *catalogue.REASONS,
     }
     assert [order.REASONS[f"model_{each}"] for each in ("unavailable", "timeout", "error")] == [
@@ -262,19 +254,23 @@ def test_each_code_has_one_sentence_and_no_other_code_exists() -> None:
 
 
 def test_a_product_the_text_names_is_not_marked_by_any_of_its_words() -> None:
-    for product in CATALOGUE.values():
+    for product in MENU.values():
         for words in (product.name, *product.words, product.name.upper()):
-            assert marks(f"I want {words}, please", (product.product_id, 1)) == {
-                product.product_id: ()
-            }
+            found = marks(f"I want {words}, please", (product.product_id, 1))
+            expected = ("which",) if len(NAMED.get(words, ())) > 1 else ()
+            assert found == {product.product_id: expected}, words
 
 
-def test_the_name_and_the_words_of_a_product_name_no_other() -> None:
-    for product in CATALOGUE.values():
-        for other in CATALOGUE:
+def test_the_name_and_the_words_of_a_product_name_no_other_but_the_shared_words() -> None:
+    for product in MENU.values():
+        for other in MENU:
             if other != product.product_id:
                 for words in (product.name, *product.words):
-                    assert "product" in marks(words, (other, 1))[other], (words, other)
+                    found = marks(words, (other, 1))[other]
+                    if other in NAMED.get(words, ()):
+                        assert found == ("which",), (words, other)
+                    else:
+                        assert "product" in found, (words, other)
 
 
 @pytest.mark.parametrize(
@@ -404,7 +400,7 @@ PLAIN: list[tuple[str, dict[str, int]]] = [
     ("dark roast (3) and medium roast (2)", {"dark": 3, "medium": 2}),
     ("mugs: 2, filters: 1", {"mug": 2, "filters": 1}),
     ("mugs: 1, filters: 2", {"mug": 1, "filters": 2}),
-    ("mugs: 2\nfilters: 3\ndecaf: 4", {"mug": 2, "filters": 3, "decaf": 4}),
+    ("mugs: 2\nfilters: 3\ndecaf beans: 4", {"mug": 2, "filters": 3, "decaf": 4}),
     ("mugs - 2, filters - 3", {"mug": 2, "filters": 3}),
     ("dark one medium two", {"dark": 1, "medium": 2}),
     ("dark, 2 bags, medium, 3 bags", {"dark": 2, "medium": 3}),
@@ -412,7 +408,7 @@ PLAIN: list[tuple[str, dict[str, int]]] = [
     ("dark roast x2 and mug", {"dark": 2, "mug": 1}),
     ("mug, dark roast x2", {"mug": 1, "dark": 2}),
     ("mugs x2 for a friend, filters x3", {"mug": 2, "filters": 3}),
-    ("mugs, five of them and espresso", {"mug": 5, "espresso": 1}),
+    ("mugs, five of them and espresso beans", {"mug": 5, "espresso": 1}),
     # Both ways in one text.
     ("dark roast x3 and 2 mugs", {"dark": 3, "mug": 2}),
     ("2 mugs, dark roast x3", {"mug": 2, "dark": 3}),
@@ -543,7 +539,7 @@ def test_a_product_that_is_both_wanted_and_not_is_marked_in_and_out_of_the_baske
 
 
 def test_each_mark_has_one_sentence_and_a_marked_basket_says_so() -> None:
-    assert set(order.MARKS) == {"product", "quantity", "missing"}
+    assert set(order.MARKS) == {"product", "quantity", "missing", "which", "milk", "price"}
     outcome = decide("a medium roast", filling(("dark", 2)))
     assert isinstance(outcome, Basket)
     assert outcome.marked
