@@ -69,38 +69,19 @@ def test_a_run_names_the_proposal_it_was_started_from_to_its_owner_only(api: Api
 
 
 @pytest.mark.parametrize("fix", ["both", "none"])
-@pytest.mark.parametrize("fault", ["none", "T4"])
-def test_the_fix_and_the_fault_are_those_chosen_at_the_confirmation(
+@pytest.mark.parametrize("fault", ["none", "T3", "T4"])
+def test_the_fix_and_the_fault_are_those_of_the_user_s_settings(
     api: Api, fix: str, fault: str
 ) -> None:
+    # ADR 0013, Section 8: from #207 on no confirmation reads them from its request.
     alice = api.user("alice")
-    reply = api.confirm(alice, api.proposal(alice), {"fix": fix, "fault": fault})
+    assert api.choose(alice, fix=fix, next_fault=fault).status_code == 200
+    reply = api.confirm(alice, api.proposal(alice), {"fix": "client", "fault": "T2"})
     assert reply.status_code == 202
     (config,) = api.started
     assert (config.fix, config.fault, config.occurrence) == (fix, fault, 1)
     (run,) = api.store.runs(api.user_id(alice))
     assert (run.fix, run.fault) == (fix, fault)
-
-
-@pytest.mark.parametrize(
-    ("body", "code"),
-    [
-        ({"fix": "client"}, "invalid_fix"),
-        ({"fix": None}, "invalid_fix"),
-        ({"fix": ["both"]}, "invalid_fix"),
-        ({"fault": "T2"}, "invalid_fault"),
-        ({"fix": "none", "fault": True}, "invalid_fault"),
-    ],
-)
-def test_a_value_of_the_matrix_the_page_does_not_offer_is_refused(
-    api: Api, body: dict[str, object], code: str
-) -> None:
-    alice = api.user("alice")
-    proposal_id = api.proposal(alice)
-    assert answer(api.confirm(alice, proposal_id, body)) == (422, {"error": code})
-    assert api.started == []
-    # Nothing was written: the proposal can still be confirmed.
-    assert api.confirm(alice, proposal_id).status_code == 202
 
 
 def test_an_amount_or_a_recipient_in_the_confirmation_changes_nothing(api: Api) -> None:

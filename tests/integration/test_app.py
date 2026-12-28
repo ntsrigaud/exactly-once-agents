@@ -291,8 +291,15 @@ class App:
         assert shown["recipient"] == address
         return shown
 
-    def confirm(self, user: User, proposal_id: str, **chosen: str) -> httpx.Response:
-        return self.request("POST", f"/api/proposals/{proposal_id}/confirm", chosen, user)
+    def confirm(self, user: User, proposal_id: str) -> httpx.Response:
+        return self.request("POST", f"/api/proposals/{proposal_id}/confirm", user=user)
+
+    def choose(self, user: User, **chosen: str) -> dict[str, str]:
+        """Set the fix, the failure of the next order (`next_fault`), or both: the settings."""
+        reply = self.request("PATCH", "/api/operations/settings", chosen, user)
+        assert reply.status_code == 200, reply.text
+        settings: dict[str, str] = reply.json()
+        return settings
 
     def run(self, user: User, run_id: str) -> dict[str, Any]:
         """The run as the page reads it, once it has ended."""
@@ -547,8 +554,8 @@ def test_a_start_warms_the_model_up_once_and_writes_no_row(
     app: App, status: int, outcome: str
 ) -> None:
     def held() -> list[int]:
-        tables = ("app_users", "app_sessions", "app_proposals", "app_order_lines", "app_runs")
-        counts = [int(query(app.dsn, f"SELECT count(*) FROM {each}")[0][0]) for each in tables]
+        own = ("users", "sessions", "proposals", "order_lines", "runs", "shop_settings")
+        counts = [int(query(app.dsn, f"SELECT count(*) FROM app_{each}")[0][0]) for each in own]
         return [*counts, ledger_rows(app.dsn)]
 
     user = app.user()
@@ -579,7 +586,8 @@ def test_across_a_restart_the_model_is_not_called_again_and_the_run_is_ended_by_
     asked = len(app.model.texts)
     shown = app.propose(user)
     assert len(app.model.texts) == asked + 1
-    run_id = app.confirm(user, shown["proposal_id"], fix="both", fault="T4").json()["run_id"]
+    app.choose(user, fix="both", next_fault="T4")
+    run_id = app.confirm(user, shown["proposal_id"]).json()["run_id"]
     deadline = time.monotonic() + 30
     while never_sent(run_id):
         assert time.monotonic() < deadline, app.output()
@@ -610,7 +618,8 @@ def test_a_crash_at_t4_charges_twice_without_the_fix_and_once_with_it(
     user = app.user()
     asked = len(app.model.texts)
     proposal_id = app.propose(user)["proposal_id"]
-    reply = app.confirm(user, proposal_id, fix=fix, fault="T4")
+    app.choose(user, fix=fix, next_fault="T4")
+    reply = app.confirm(user, proposal_id)
     assert reply.status_code == 202
     run = app.run(user, reply.json()["run_id"])
     assert (run["status"], run["restarts"], run["fix"], run["fault"]) == (

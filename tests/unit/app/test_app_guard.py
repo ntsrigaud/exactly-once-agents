@@ -338,6 +338,9 @@ def test_the_guard_is_the_one_and_outermost_middleware_of_the_whole_application(
         ("POST", "/api/orders"),
         ("POST", f"/api/orders/{'0' * 32}/confirm"),
         ("GET", "/api/statement"),
+        ("PATCH", "/api/operations/settings"),
+        ("GET", f"/api/operations/orders/{'0' * 32}/timeline"),
+        ("GET", "/api/operations/comparison"),
         ("GET", "/api/runs"),
     ):
         assert route in asked

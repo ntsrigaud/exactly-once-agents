@@ -1,7 +1,7 @@
 """The application's store on Postgres (ADR 0012, Sections 3 and 5; ADR 0013, Section 4).
 
-The five tables are created when the application starts, with `CREATE TABLE IF NOT EXISTS`, in
-the stack's one database, so a database of the version before gets the one it lacks and keeps
+The six tables are created when the application starts, with `CREATE TABLE IF NOT EXISTS`, in
+the stack's one database, so a database of the version before gets those it lacks and keeps
 its rows. Every value is a bound parameter, never part of a statement's text,
 so a statement Postgres logs with an error holds no value; and no statement can fail a
 constraint with a user's value in it: registration inserts with `ON CONFLICT (username) DO
@@ -10,8 +10,8 @@ NOTHING` and reads the row count (Section 6).
 psycopg needs libpq, which the native CI runners lack: this module imports it when it opens a
 connection, never when it loads, so the module loads there as every other of `eoa.app` does
 (`tests/unit/test_eoa_no_libpq.py`). Its tests are `tests/integration/test_app_accounts.py`,
-`tests/integration/test_app.py` and `tests/integration/test_app_orders.py`, which run in the
-image.
+`tests/integration/test_app.py`, `tests/integration/test_app_orders.py` and
+`tests/integration/test_app_operations.py`, which run in the image.
 
 A transaction here runs at Postgres's default isolation, READ COMMITTED, which nothing
 changes: the deletion's read of the user's runs, and the confirmation's reads of the proposal
@@ -38,13 +38,17 @@ from eoa.app.store import (
     Confirmed,
     ConfirmRefusedError,
     Entry,
+    Fix,
+    NextFault,
     Order,
     OrderLine,
     Proposal,
     Run,
     Session,
+    ShopSettings,
 )
-from eoa.services.contract import LEDGER_TABLES, SERVICES
+from eoa.effects.intents import COMMITTED, INTENT_TABLE
+from eoa.services.contract import LEDGER_TABLES, SERVICES, TOOLS
 
 if TYPE_CHECKING:
     import psycopg
@@ -96,6 +100,10 @@ TABLES: tuple[str, ...] = (
     "price_cents INTEGER NOT NULL, "
     "quantity INTEGER NOT NULL CHECK (quantity BETWEEN 1 AND 10), "
     "PRIMARY KEY (proposal_id, position))",
+    "CREATE TABLE IF NOT EXISTS app_shop_settings ("
+    "user_id BIGINT PRIMARY KEY REFERENCES app_users ON DELETE CASCADE, "
+    "fix TEXT NOT NULL CHECK (fix IN ('both', 'none')), "
+    "next_fault TEXT NOT NULL CHECK (next_fault IN ('none', 'T3', 'T4')))",
 )
 
 REGISTER = (
@@ -185,6 +193,31 @@ START_RUN = (
     "INSERT INTO app_runs (run_id, user_id, proposal_id, fix, fault, status)"
     " VALUES (%s, %s, %s, %s, %s, 'started')"
 )
+# When the agent's own record held the result of the run's payment, for its timeline. A run has
+# one charge step, so at most one such intent.
+CHARGE_KNOWN_AT = (
+    f"SELECT min(committed_at) FROM {INTENT_TABLE}"
+    f" WHERE run_id = %s AND tool = %s AND state = '{COMMITTED}'"
+)
+# The settings of the operations page (ADR 0013, Sections 4 and 8). No row means the default. The
+# first change inserts from the user's row, as `PROPOSE` does, so an account deleted meanwhile
+# gives no row and no error; a field that is not given (NULL) keeps what is stored.
+SETTINGS = "SELECT fix, next_fault FROM app_shop_settings WHERE user_id = %s"
+CHANGE_SETTINGS = (
+    "INSERT INTO app_shop_settings AS held (user_id, fix, next_fault)"
+    " SELECT user_id, COALESCE(%s::text, 'both'), COALESCE(%s::text, 'none')"
+    " FROM app_users WHERE user_id = %s FOR KEY SHARE"
+    " ON CONFLICT (user_id) DO UPDATE SET fix = COALESCE(%s::text, held.fix),"
+    " next_fault = COALESCE(%s::text, held.next_fault)"
+    " RETURNING fix, next_fault"
+)
+# The confirmation's own. A row that is there is held to the end of its transaction, so a change
+# waits and is for the next order. Without a row nothing is held: the order gets the default, and
+# a first change can be committed before the transaction ends. That one is for the next order too,
+# so `USE_FAULT` runs only after `TAKE_SETTINGS` found a row. Two confirmations never meet here:
+# the second waits for the run lock, and then reads what was committed meanwhile.
+TAKE_SETTINGS = SETTINGS + " FOR UPDATE"
+USE_FAULT = "UPDATE app_shop_settings SET next_fault = 'none' WHERE user_id = %s"
 INTERRUPT_STARTED = "UPDATE app_runs SET status = 'interrupted' WHERE status = 'started'"
 INTERRUPT_RUN = INTERRUPT_STARTED + " AND run_id = %s"
 RUNS = (
@@ -388,19 +421,26 @@ class PostgresStore:
             rows = conn.execute(STATEMENT, (user_id,)).fetchall()
         return [Charge(*row) for row in rows]
 
+    def settings(self, user_id: int) -> ShopSettings:
+        with self._connect() as conn:
+            row = conn.execute(SETTINGS, (user_id,)).fetchone()
+        return ShopSettings() if row is None else ShopSettings(*row)
+
+    def change_settings(
+        self, user_id: int, fix: Fix | None, next_fault: NextFault | None
+    ) -> ShopSettings | None:
+        values = (fix, next_fault, user_id, fix, next_fault)
+        with self._connect() as conn:
+            row = conn.execute(CHANGE_SETTINGS, values).fetchone()
+        return None if row is None else ShopSettings(*row)
+
     def confirm(
-        self,
-        user_id: int,
-        proposal_id: str,
-        run_id: str,
-        fix: str,
-        fault: str,
-        *,
-        order: bool = False,
+        self, user_id: int, proposal_id: str, run_id: str, *, order: bool = False
     ) -> Confirmed:
         """One transaction under the run lock (ADR 0012, Section 2): the proposal is read, the
-        runs that are not ended are counted, and the proposal and its run are written together.
-        A refusal leaves the block by its exception, which rolls the transaction back; and
+        runs that are not ended are counted, the user's settings are taken, and the proposal, its
+        run and the failure that is used up are written together (ADR 0013, Section 8). A refusal
+        leaves the block by its exception, which rolls the transaction back; and
         `app_runs.proposal_id` is unique, so not even a mistake here could start two runs."""
         with self._connect(autocommit=False) as conn:
             conn.execute(RUN_LOCK)
@@ -415,8 +455,12 @@ class PostgresStore:
             held = conn.execute(CONFIRM_PROPOSAL, (proposal_id,)).fetchone()
             if held is None:
                 raise ConfirmRefusedError(NOT_CONFIRMABLE)
-            conn.execute(START_RUN, (run_id, user_id, proposal_id, fix, fault))
-        return Confirmed(int(held[0]), str(held[1]))
+            found = conn.execute(TAKE_SETTINGS, (user_id,)).fetchone()
+            chosen = ShopSettings() if found is None else ShopSettings(*found)
+            conn.execute(START_RUN, (run_id, user_id, proposal_id, chosen.fix, chosen.next_fault))
+            if found is not None:
+                conn.execute(USE_FAULT, (user_id,))
+        return Confirmed(int(held[0]), str(held[1]), chosen.fix, chosen.next_fault)
 
     def interrupt(self, run_id: str) -> bool:
         with self._connect() as conn:
@@ -446,6 +490,13 @@ class PostgresStore:
                 rows = conn.execute(_ledger_rows(table), (run_id,)).fetchall()
                 entries.extend(Entry(service, int(row[0]), str(row[1]), row[2]) for row in rows)
         return entries
+
+    def charge_known_at(self, run_id: str) -> datetime | None:
+        with self._connect() as conn:
+            if not _exists(conn, INTENT_TABLE):
+                return None
+            row = conn.execute(CHARGE_KNOWN_AT, (run_id, TOOLS["payments"])).fetchone()
+        return None if row is None else row[0]
 
     def not_ended(self, user_id: int | None = None) -> list[str]:
         query = NOT_ENDED_RUNS + NOT_ENDED_ORDER

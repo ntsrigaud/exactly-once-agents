@@ -17,8 +17,9 @@ exception from the guard, and the caller's session from `authenticate`.
 - `GET /api/runs/{run_id}`: 200, the run with its ledger entries; 404 `not_found`.
 - `POST /api/proposals` `{"text"}`: 200 `{"proposal_id", "amount_cents", "recipient",
   "expires_at"}` or 200 `{"refusal", "reason"}`; 422 `invalid_text`. It starts nothing.
-- `POST /api/proposals/{proposal_id}/confirm` `{"fix", "fault"}`: 202 `{"run_id"}`; 404
-  `not_found`; 409 `not_confirmable`; 422 `invalid_fix` or `invalid_fault`; 503 `busy`.
+- `POST /api/proposals/{proposal_id}/confirm`: 202 `{"run_id"}`; 404 `not_found`; 409
+  `not_confirmable`; 503 `busy`. It reads nothing of its body: the fix and the failure are the
+  user's settings, and the failure is used up.
 - `GET /api/catalogue`: 200 `{"products": [product], "max_lines", "max_quantity"}`, without a
   session. The objects of the shop's replies are ADR 0013, Table 6.
 - `POST /api/assistant` `{"text"}`: 200 `{"lines": [basket line]}` or 200 `{"refusal",
@@ -29,6 +30,13 @@ exception from the guard, and the caller's session from `authenticate`.
 - `GET /api/orders/{order_id}`: 200, the order with its `ledger`; 404 `not_found`.
 - `POST /api/orders/{order_id}/confirm`: as a proposal's.
 - `GET /api/statement`: 200 `{"lines": [statement line], "total_cents"}`.
+- `GET /api/operations/settings`: 200 `{"fix", "next_fault"}`, the caller's.
+- `PATCH /api/operations/settings` `{"fix"}`, `{"next_fault"}` or both: 200 as above; 422
+  `consent_required`, `invalid_request`, `invalid_fix` or `invalid_fault`.
+- `GET /api/operations/orders/{order_id}/timeline`: 200 `{"order_id", "status", "fix", "fault",
+  "restarts", "steps", "notes"}`; 404 `not_found`.
+- `GET /api/operations/comparison`: 200 `{"orders", "charges", "expected_cents",
+  "charged_cents", "not_ended", "rows"}`, a row for each of the caller's confirmed orders.
 - `GET /`, `GET /app.js`, `GET /app.css`: the page's three files (`static/`).
 - `GET /health`: 200 `{"status": "ok"}`; 503 `warming_up` until the model's warm-up has ended,
   well or not, while every other route is served; 503 `unavailable` when Postgres does not answer.
@@ -58,10 +66,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 
-from eoa.app import consent, orders, proposals, sessions
+from eoa.app import consent, operations, orders, proposals, sessions, timeline
 from eoa.app.guard import Guard
 from eoa.app.passwords import Hasher, valid_password, valid_username
-from eoa.app.runs import Events, look_up, look_up_all
+from eoa.app.runs import Events, end_of, look_up, look_up_all, read_events, record_end
 from eoa.app.store import (
     BUSY,
     NOT_CONFIRMABLE,
@@ -73,6 +81,7 @@ from eoa.app.store import (
     Order,
     OrderLine,
     Run,
+    ShopSettings,
     Store,
 )
 from eoa.model.live import LiveChatModel
@@ -151,6 +160,16 @@ def authenticate(request: Request) -> Caller:
     if session is None:
         raise ApiError(401, "unauthenticated", end_session=True)
     return Caller(token, session.user_id, session.username, session.expires_at)
+
+
+def check_consent(store: Store, caller: Caller) -> None:
+    """The first check of a route that stores something new of the user (ADR 0013, Section 7): an
+    account of another version stores nothing that its text does not name."""
+    account = store.account_of(caller.user_id)
+    if account is None:
+        raise ApiError(401, "unauthenticated", end_session=True)
+    if account.consent_version != consent.VERSION:
+        raise ApiError(422, "consent_required")
 
 
 def _iso(moment: datetime) -> str:
@@ -268,6 +287,55 @@ def charge_json(charge: Charge) -> dict[str, Any]:
         "order_id": charge.order_id,
         "amount_cents": charge.amount_cents,
         "charged_at": _iso(charge.charged_at),
+    }
+
+
+def settings_json(settings: ShopSettings) -> dict[str, str]:
+    return {"fix": settings.fix, "next_fault": settings.next_fault}
+
+
+def timeline_json(order_id: str, run: Run | None, told: timeline.Timeline) -> dict[str, Any]:
+    """The story of an order; it names no run id, no key, no hash and no address."""
+    return {
+        "order_id": order_id,
+        "status": None if run is None else run.status,
+        "fix": None if run is None else run.fix,
+        "fault": None if run is None else run.fault,
+        "restarts": None if run is None else run.restarts,
+        "steps": [
+            {
+                "step": step.step,
+                "source": step.source,
+                "at": None if step.at is None else _iso(step.at),
+                "text": step.text,
+            }
+            for step in told.steps
+        ],
+        "notes": [{"code": note.code, "text": note.text} for note in told.notes],
+    }
+
+
+def comparison_json(compared: operations.Comparison) -> dict[str, Any]:
+    return {
+        "orders": compared.orders,
+        "charges": compared.charges,
+        "expected_cents": compared.expected_cents,
+        "charged_cents": compared.charged_cents,
+        "not_ended": compared.not_ended,
+        "rows": [
+            {
+                "order_id": row.order_id,
+                "started_at": _iso(row.run.started_at),
+                "status": row.run.status,
+                "fix": row.run.fix,
+                "fault": row.run.fault,
+                "total_cents": row.total_cents,
+                "charges": row.charges,
+                "over_cents": row.over_cents,
+                "as_expected": row.as_expected,
+            }
+            for row in compared.rows
+        ],
     }
 
 
@@ -455,29 +523,20 @@ def create_app(
             "expires_at": _iso(stored.expires_at),
         }
 
-    def start_run(
-        request: Request, proposal_id: str, body: object, *, order: bool
-    ) -> dict[str, str]:
-        """Confirm a proposal, an order's or a typed payment's by `order`, and start its run."""
+    def start_run(request: Request, proposal_id: str, *, order: bool) -> dict[str, str]:
+        """Confirm a proposal, an order's or a typed payment's by `order`, and start its run.
+
+        Nothing of the request's body is read: the amount and the recipient are the proposal's,
+        the fix and the failure the user's settings."""
         caller = authenticate(request)
         held = context(request)
         if not proposals.is_proposal_id(proposal_id):
             raise ApiError(404, "not_found")
-        # The amount and the recipient are the proposal's: any the body holds are not read.
-        fields = _fields(body)
-        fix = fields.get("fix", proposals.FIXES[0])
-        fault = fields.get("fault", proposals.FAULTS[0])
-        if fix not in proposals.FIXES:
-            raise ApiError(422, "invalid_fix")
-        if fault not in proposals.FAULTS:
-            raise ApiError(422, "invalid_fault")
         # Before the transaction, which holds the run lock and must not wait for the agent host.
         look_up_all(held.store, held.events, held.store.not_ended())
         run_id = proposals.new_run_id()
         try:
-            confirmed = held.store.confirm(
-                caller.user_id, proposal_id, run_id, fix, fault, order=order
-            )
+            confirmed = held.store.confirm(caller.user_id, proposal_id, run_id, order=order)
         except ConfirmRefusedError as refusal:
             raise ApiError(CONFIRM_STATUS[refusal.code], refusal.code) from None
         # The row is committed. This is the only call that sends a run, and it is reached once
@@ -486,8 +545,8 @@ def create_app(
             RunConfig(
                 run_id=run_id,
                 durability="sync",
-                fault=fault,
-                fix=fix,
+                fault=confirmed.fault,
+                fix=confirmed.fix,
                 amount_cents=confirmed.amount_cents,
                 recipient=confirmed.recipient,
             )
@@ -496,8 +555,8 @@ def create_app(
         return {"run_id": run_id}
 
     @app.post("/api/proposals/{proposal_id}/confirm", status_code=202)
-    def confirm(proposal_id: str, request: Request, body: JsonBody = None) -> dict[str, str]:
-        return start_run(request, proposal_id, body, order=False)
+    def confirm(proposal_id: str, request: Request) -> dict[str, str]:
+        return start_run(request, proposal_id, order=False)
 
     # --- the shop (ADR 0013, Section 5) -------------------------------------------------------
 
@@ -523,12 +582,7 @@ def create_app(
     def make_order(request: Request, body: JsonBody = None) -> dict[str, Any]:
         caller = authenticate(request)
         held = context(request)
-        account = held.store.account_of(caller.user_id)
-        if account is None:
-            raise ApiError(401, "unauthenticated", end_session=True)
-        # First: an account of another version stores nothing that its text does not name.
-        if account.consent_version != consent.VERSION:
-            raise ApiError(422, "consent_required")
+        check_consent(held.store, caller)
         try:
             lines, recipient = orders.read(_fields(body))
         except orders.OrderRefusedError as refusal:
@@ -566,8 +620,8 @@ def create_app(
         return {**order_json(order), "ledger": [entry_json(entry) for entry in entries]}
 
     @app.post("/api/orders/{order_id}/confirm", status_code=202)
-    def confirm_order(order_id: str, request: Request, body: JsonBody = None) -> dict[str, str]:
-        return start_run(request, order_id, body, order=True)
+    def confirm_order(order_id: str, request: Request) -> dict[str, str]:
+        return start_run(request, order_id, order=True)
 
     @app.get("/api/statement")
     def get_statement(request: Request) -> dict[str, Any]:
@@ -577,6 +631,66 @@ def create_app(
             "lines": [charge_json(charge) for charge in charges],
             "total_cents": sum(charge.amount_cents for charge in charges),
         }
+
+    # --- the operations page (ADR 0013, Section 8) --------------------------------------------
+
+    @app.get("/api/operations/settings")
+    def get_settings(request: Request) -> dict[str, str]:
+        caller = authenticate(request)
+        return settings_json(context(request).store.settings(caller.user_id))
+
+    @app.patch("/api/operations/settings")
+    def change_settings(request: Request, body: JsonBody = None) -> dict[str, str]:
+        caller = authenticate(request)
+        held = context(request)
+        check_consent(held.store, caller)
+        try:
+            fix, next_fault = operations.read(body)
+        except operations.ChangeRefusedError as refusal:
+            raise ApiError(422, refusal.code) from None
+        changed = held.store.change_settings(caller.user_id, fix, next_fault)
+        if changed is None:
+            raise ApiError(401, "unauthenticated", end_session=True)
+        log.info("settings: user %d changed them", caller.user_id)
+        return settings_json(changed)
+
+    @app.get("/api/operations/orders/{order_id}/timeline")
+    def get_timeline(order_id: str, request: Request) -> dict[str, Any]:
+        caller = authenticate(request)
+        held = context(request)
+        if not orders.is_order_id(order_id):
+            raise ApiError(404, "not_found")
+        order = held.store.order(caller.user_id, order_id)
+        if order is None:
+            raise ApiError(404, "not_found")
+        run = order.run
+        if run is None:
+            return timeline_json(order_id, None, timeline.Timeline((), ()))
+        run_id = run.run_id
+        events = read_events(held.events, run_id)
+        if run.status in NOT_ENDED:
+            # One reading serves the lookup and the story. The order is read again whoever wrote
+            # the end; when it was the wait for the run's answer, these events are too old.
+            if events is not None:
+                record_end(held.store, run_id, events)
+            order = held.store.order(caller.user_id, order_id)
+            if order is None or order.run is None:
+                raise ApiError(404, "not_found")
+            run = order.run
+            stale = events is not None and end_of(events) is None
+            if stale and run.status not in NOT_ENDED:
+                events = read_events(held.events, run_id)
+        entries, known_at = held.store.ledger(run_id), held.store.charge_known_at(run_id)
+        return timeline_json(order_id, run, timeline.tell(run, entries, known_at, events))
+
+    @app.get("/api/operations/comparison")
+    def get_comparison(request: Request) -> dict[str, Any]:
+        caller = authenticate(request)
+        store = context(request).store
+        look_up_all(store, context(request).events, store.not_ended(caller.user_id))
+        # The orders first: a run that has ended by then has all the charges it will get.
+        confirmed = store.orders(caller.user_id)
+        return comparison_json(operations.compare(confirmed, store.statement(caller.user_id)))
 
     def add_page_file(path: str, name: str, media_type: str) -> None:
         content = (STATIC / name).read_bytes()
