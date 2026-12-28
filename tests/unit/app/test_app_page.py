@@ -29,12 +29,6 @@ FILES = {
     "/shop.js": ("shop.js", "text/javascript; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
 }
-# `web.PAGE` names the page's files, and follows once #205 is merged. Strict: this fails as soon
-# as the file is served, so the mark cannot stay.
-NOT_SERVED_YET = pytest.mark.xfail(strict=True, reason="web.PAGE gets /shop.js after #205")
-SERVED = [
-    pytest.param(path, marks=NOT_SERVED_YET if path == "/shop.js" else ()) for path in sorted(FILES)
-]
 
 
 def text_of(name: str) -> str:
@@ -77,7 +71,7 @@ def page() -> Page:
     return parsed
 
 
-@pytest.mark.parametrize("path", SERVED)
+@pytest.mark.parametrize("path", sorted(FILES))
 def test_each_file_is_served_to_anyone_with_its_type_and_the_policy(api: Api, path: str) -> None:
     name, kind = FILES[path]
     reply = api.request("GET", path)
