@@ -1,4 +1,4 @@
-"""From the text a user typed to a proposal, and what a confirmation may say (ADR 0012, Section 2).
+"""From the text a user typed to a proposal (ADR 0012, Section 2).
 
 The text is given to the model's adapter once, as one `HumanMessage`. The adapter answers with
 W1's two tool calls or with a refusal (`eoa.model.live`). `read` takes from the calls the two
@@ -21,11 +21,6 @@ from eoa.workloads import w1
 # The longest request, in characters, and how long a proposal can be confirmed.
 TEXT_MAX = 500
 LIFETIME_S = 600
-
-# What a confirmation may choose, the default first (ADR 0012, Section 2). The rest of the
-# experiment's matrix is not offered.
-FIXES = ("both", "none")
-FAULTS = ("none", "T4")
 
 _PROPOSAL_ID = re.compile(r"[0-9a-f]{32}")
 
