@@ -847,37 +847,21 @@ class TheRecording(unittest.TestCase):
 
 
 class TheRecordedRun(unittest.TestCase):
-    """`docs/app/recorded-run.md`: the page the script printed on the maintainer's machine, or,
-    until a run of the shop is committed, the page of the version before it, which says so."""
-
-    # The commit of the one run that was recorded before the shop.
-    BEFORE = "10111e19b3ffbfb6089822750b6a737da5caa526"
+    """`docs/app/recorded-run.md`: the page the script printed on the maintainer's machine."""
 
     def setUp(self):
         self.text = (ROOT / "docs" / "app" / "recorded-run.md").read_text(encoding="utf-8")
-        self.old = self.BEFORE in self.text
 
     def test_it_says_where_the_run_was_made_and_not_by_whom(self):
         for text in (record_run.FORM, self.text):
             self.assertIn("printed this page; it was run on the maintainer's machine (", text)
             self.assertNotIn("the maintainer ran it", text)
 
-    def test_a_run_of_the_version_before_the_shop_is_marked_in_one_line(self):
-        marks = [line for line in self.text.splitlines() if "before the shop" in line]
-        self.assertEqual(len(marks), 1 if self.old else 0)
-        if self.old:
-            self.assertEqual(self.text.splitlines()[2], marks[0], "it stands under the title")
-
     def test_another_document_is_not_read_as_a_recording(self):
         with self.assertRaises(ValueError):
             record_run.read("# Another document\n")
 
     def test_the_run_of_the_shop_has_the_scripts_form_and_the_expected_charges(self):
-        if self.old:
-            self.skipTest(
-                "docs/app/recorded-run.md still holds the run of the version before the shop:"
-                " the maintainer's run is not committed yet (docs/testing.md, The Recorded Run)"
-            )
         values = record_run.read(self.text)
         self.assertEqual(record_run.render(values), self.text)
         self.assertEqual(record_run.problems(values), [])
