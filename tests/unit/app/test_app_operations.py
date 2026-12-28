@@ -17,13 +17,14 @@ from typing import Any
 
 import httpx
 import pytest
-from app_fakes import Api, User
+from app_fakes import RECIPIENT, Api, User
 
 from eoa.app import postgres
 
 ROOT = Path(__file__).resolve().parents[3]
 UNKNOWN = "0" * 32
 SETTINGS = "/api/operations/settings"
+COMPARISON = "/api/operations/comparison"
 DEFAULT = {"fix": "both", "next_fault": "none"}
 
 
@@ -224,10 +225,125 @@ def test_of_two_orders_confirmed_at_once_one_gets_the_failure(api: Api) -> None:
     assert sorted(config.fault for config in api.started) == ["T4", "none", "none"]
 
 
+# --- the orders beside the charges (AC6) ----------------------------------------------------------
+
+NOTHING = {"orders": 0, "charges": 0, "expected_cents": 0, "charged_cents": 0, "not_ended": 0}
+
+
+def comparison(api: Api, user: User) -> tuple[dict[str, int], list[dict[str, Any]]]:
+    """The sums and the rows of the user's comparison."""
+    reply = api.request("GET", COMPARISON, user=user)
+    assert reply.status_code == 200
+    shown = reply.json()
+    assert list(shown) == [*NOTHING, "rows"]
+    return shown, shown.pop("rows")
+
+
+def left(api: Api, user: User, charges: int, status: str | None, *lines: tuple[str, int]) -> str:
+    """A confirmed order as its run left it, with `status` as its end: the order's id."""
+    order_id = api.ordered(user, *lines)
+    reply = api.confirm_order(user, order_id)
+    assert reply.status_code == 202
+    for _ in range(charges):
+        api.clock.advance(1)
+        api.store.add_entry("payments", reply.json()["run_id"])
+    # A receipt is no charge.
+    api.store.add_entry("email", reply.json()["run_id"])
+    if status is not None:
+        api.events.ended(reply.json()["run_id"], status)
+    return order_id
+
+
+def test_a_user_without_a_confirmed_order_has_nothing_to_compare(api: Api) -> None:
+    alice = api.user("alice")
+    api.ordered(alice)
+    assert comparison(api, alice) == (NOTHING, [])
+
+
+def test_each_order_whose_charges_are_not_exactly_one_is_named(api: Api) -> None:
+    alice, bob = api.user("alice"), api.user("bob")
+    api.choose(alice, fix="none", next_fault="T3")
+    twice = left(api, alice, 2, "run_complete")
+    # The same products again: two payments, and no error.
+    again = left(api, alice, 1, "run_complete")
+    never = left(api, alice, 0, "run_failed", ("mug", 1))
+    api.ordered(alice)
+    left(api, bob, 3, "run_complete")
+
+    sums, rows = comparison(api, alice)
+    assert sums == {
+        "orders": 3,
+        "charges": 3,
+        "expected_cents": 2 * 4100 + 1200,
+        "charged_cents": 3 * 4100,
+        "not_ended": 0,
+    }
+    assert rows[0] == {
+        "order_id": twice,
+        "started_at": "2026-12-26T12:00:00+00:00",
+        "status": "run_complete",
+        "fix": "none",
+        "fault": "T3",
+        "total_cents": 4100,
+        "charges": 2,
+        "over_cents": 4100,
+        "as_expected": False,
+    }
+    found = [(row["order_id"], row["charges"], row["over_cents"]) for row in rows]
+    assert found == [(twice, 2, 4100), (again, 1, 0), (never, 0, -1200)]
+    assert [row["as_expected"] for row in rows] == [False, True, False]
+
+
+@pytest.mark.parametrize("charges", [0, 1, 2])
+def test_a_run_that_is_not_ended_is_counted_apart_and_in_no_sum(api: Api, charges: int) -> None:
+    alice = api.user("alice")
+    going = left(api, alice, charges, None)
+    api.clock.advance(1)
+    ended = left(api, alice, 1, "run_complete", ("mug", 1))
+    sums, rows = comparison(api, alice)
+    assert sums == {
+        "orders": 1,
+        "charges": 1,
+        "expected_cents": 1200,
+        "charged_cents": 1200,
+        "not_ended": 1,
+    }
+    assert [row["order_id"] for row in rows] == [going, ended]
+    assert (rows[0]["status"], rows[0]["charges"]) == ("started", charges)
+    assert (rows[0]["as_expected"], rows[0]["over_cents"]) == (None, None)
+
+
+def test_the_rows_are_in_the_order_the_orders_were_confirmed(api: Api) -> None:
+    alice = api.user("alice")
+    first, second = api.ordered(alice), api.ordered(alice)
+    for order_id in (second, first):
+        api.clock.advance(1)
+        assert api.confirm_order(alice, order_id).status_code == 202
+    _, rows = comparison(api, alice)
+    assert [row["order_id"] for row in rows] == [second, first]
+
+
+def test_the_comparison_shows_no_run_id_and_no_address(api: Api) -> None:
+    alice = api.user("alice")
+    left(api, alice, 1, "run_complete")
+    text = api.request("GET", COMPARISON, user=alice).text
+    (run,) = api.store.runs(api.user_id(alice))
+    for hidden in (run.run_id, RECIPIENT, "hash", "key", "pid", "effect"):
+        assert hidden not in text
+
+
 # --- the session (AC7) ----------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("method", "path"), [("GET", SETTINGS), ("PATCH", SETTINGS)])
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", SETTINGS),
+        ("PATCH", SETTINGS),
+        ("GET", COMPARISON),
+        ("GET", f"/api/operations/orders/{UNKNOWN}/timeline"),
+    ],
+)
 def test_without_a_session_every_route_answers_401(api: Api, method: str, path: str) -> None:
     reply = api.request(method, path, body={"fix": "none"})
     assert answer(reply) == (401, {"error": "unauthenticated"})
