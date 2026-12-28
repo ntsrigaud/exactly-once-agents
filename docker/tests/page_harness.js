@@ -1962,11 +1962,10 @@ const OPERATIONS = {
       assert.match(about(), /paid at/);
     }
     // Before its steps are read, nothing is known of a charge.
-    const answer = later(timelineOf("o1"));
-    runs(ran(1, "both", "none"), ran(4, "both", "none"));
-    replies[timelineOf("o1")] = () => new Promise((done) => { answer.answer = done; });
+    runs(ran(4, "both", "none"), ran(5, "both", "none"));
+    later(timelineOf("o4"));
     await settled();
-    assert.match(about(), /paid at \d+:04:00/);
+    assert.match(about(), /paid at \d+:05:00/);
     await opens(1);
     assert.match($("story").textContent, /being read/);
     assert.doesNotMatch(about(), /paid/);
@@ -2536,7 +2535,12 @@ const OPERATIONS = {
   async an_older_reading_does_not_undo_a_choice() {
     const old = later(SETTINGS);
     await settled();
+    const { answer } = old;
+    // The first choice is stored, and the second is on its way, when the reading is answered.
+    const second = {};
+    replies[CHOOSE] = (body) => (body.fix ? changesSettings(body) : new Promise((done) => { second.answer = done; }));
     picks("fix-none");
+    picks("fault-crash");
     await settled();
     assert.deepEqual(chosen(), ["fix-none", "fault-none"]);
     const shown = [];
@@ -2544,10 +2548,14 @@ const OPERATIONS = {
       shown.push(chosen()[0]);
       return givesSettings();
     };
-    old.answer([200, { fix: "both", next_fault: "none" }]);
+    answer([200, { fix: "both", next_fault: "none" }]);
     await settled();
     assert.ok(shown.length > 0);
     assert.ok(!shown.includes("fix-both"), "the reading was asked for before the choice was stored");
+    second.answer(changesSettings({ next_fault: "T4" }));
+    await settled();
+    assert.deepEqual(chosen(), ["fix-none", "fault-crash"]);
+    assert.ok(!shown.includes("fix-both"));
   },
 
   async a_refused_choice_is_said_and_the_stored_one_stays() {
