@@ -112,13 +112,14 @@ def read(app: App, user: User, order_id: str) -> Any:
     return app.request("GET", f"/api/orders/{order_id}", user=user)
 
 
-def confirm(app: App, user: User, order_id: str, **chosen: str) -> Any:
-    return app.request("POST", f"/api/orders/{order_id}/confirm", chosen, user)
+def confirm(app: App, user: User, order_id: str, **sent: str) -> Any:
+    """Confirm the order; what is `sent` is not read (#207)."""
+    return app.request("POST", f"/api/orders/{order_id}/confirm", sent, user)
 
 
-def paid(app: App, user: User, order_id: str, **chosen: str) -> str:
+def paid(app: App, user: User, order_id: str) -> str:
     """Confirm the order and wait for its run's end: the run's id."""
-    reply = confirm(app, user, order_id, **chosen)
+    reply = confirm(app, user, order_id)
     assert reply.status_code == 202, reply.text
     run_id: str = reply.json()["run_id"]
     assert app.run(user, run_id)["status"] == "run_complete"
@@ -264,7 +265,7 @@ def test_ac4_another_user_s_order_is_unknown_on_every_route_that_names_one(app: 
     store, bob_id = PostgresStore(app.dsn), user_id_of(app.dsn, bob)
     assert store.order(bob_id, first["order_id"]) is None
     with pytest.raises(ConfirmRefusedError, match="not_found"):
-        store.confirm(bob_id, first["order_id"], "app-never", "both", "none", order=True)
+        store.confirm(bob_id, first["order_id"], "app-never", order=True)
 
 
 # --- AC5: the statement -----------------------------------------------------------------------
@@ -274,10 +275,12 @@ def test_ac5_an_order_charged_twice_has_two_lines_and_one_with_the_fix_has_one(a
     alice, bob = app.user(), app.user()
     assert statement(app, alice) == {"lines": [], "total_cents": 0}
     twice = order(app, alice)["order_id"]
-    run_id = paid(app, alice, twice, fix="none", fault="T4")
+    app.choose(alice, fix="none", next_fault="T4")
+    run_id = paid(app, alice, twice)
     assert rows(app.dsn, run_id) == {"payments": 2, "email": 1}
     once = order(app, alice, ("grinder", 1))["order_id"]
-    paid(app, alice, once, fix="both", fault="T4")
+    app.choose(alice, fix="both", next_fault="T4")
+    paid(app, alice, once)
     order(app, alice)  # not confirmed
     # A payment typed to the old request is no order, and Bob's charge is Bob's.
     old = app.confirm(alice, app.propose(alice)["proposal_id"]).json()["run_id"]
@@ -462,6 +465,7 @@ FORMS = (
     r"(?:order [a-z_]+|proposal) seconds=\d+\.\d{3}",
     r"assistant: user \d+ (?:has a basket|was refused, [a-z_]+)",
     r"order: user \d+ has an order",
+    r"settings: user \d+ changed them",
     r"propose: user \d+ has a proposal",
     rf"confirm: user \d+ started run {RUN}",
     rf"run {RUN}: run_complete \(answered 200\)",

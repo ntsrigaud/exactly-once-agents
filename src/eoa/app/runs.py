@@ -57,6 +57,21 @@ def look_up(store: Store, events: Events, run_id: str) -> bool:
         # Not evidence: the row stays as it is. The class is logged, never the message.
         log.info("lookup: run %s is not shown ended (%s)", run_id, type(error).__name__)
         return False
+    return record_end(store, run_id, text)
+
+
+def read_events(events: Events, run_id: str) -> str | None:
+    """The run's events for its timeline (ADR 0013, Section 8); `None` when the agent host does
+    not give them."""
+    try:
+        return events(run_id)
+    except httpx.HTTPError as error:
+        log.info("events: run %s has none to read (%s)", run_id, type(error).__name__)
+        return None
+
+
+def record_end(store: Store, run_id: str, text: str) -> bool:
+    """Write the end that the run's events `text` show, if any; `True` when this call wrote it."""
     end = end_of(text)
     if end is None:
         return False
