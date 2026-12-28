@@ -74,7 +74,7 @@ Three orders show the whole project. The first one goes well.
 
 1. Open `http://127.0.0.1:8000` in a browser on the same machine.
 2. Under **Create an account**, make up a username in lower-case letters and a password of at least 12 characters. Read what is stored, tick **I have read this and I agree** and press **Create the account**.
-3. Under **Tell the assistant what you would like**, press **Use the example**, then **Add it to my basket**. The assistant reads "Two bags of dark roast and a mug, please". This took 4.4 seconds on an Apple laptop. A slower machine needs longer; the application waits at most 180 seconds.
+3. Under **Tell the assistant what you would like**, press **Use the example**, then **Add it to my basket**. The assistant reads "Two bags of dark roast and a mug, please". This took 4.4 seconds on an Apple laptop. A slower machine needs longer: 8 to 95 seconds for each order read on the i5-6300U laptop named at the end. The application waits at most 180 seconds.
 4. **Your basket** now holds two bags of **Lantern Dark Roast** and one **Hearth Stoneware Mug**, for $41.00. Under **Email address for the receipt**, type a made-up address such as `customer@example.org`, and press **Review my order**.
 5. **Check your order** shows what you are about to pay. Press **Pay $41.00**. A payment took about 2 seconds on the same laptop.
 
@@ -93,7 +93,7 @@ The Operations tab says why, under **3. One order, step by step**. The card was 
 ### 6. The Same Crash, With the Fix On
 
 1. On the Operations page, choose **Fix on**, and again **The agent crashes just after the payment**, since a failure is for one order only.
-2. In the shop, buy the same mug again: **Add**, **Review my order**, **Pay $12.00**.
+2. In the shop, buy the same mug again: **Add**, **Review my order**, **Pay $12.00**. Until you pay, the red **You paid twice** of the order before is still shown below, with the words "This is an earlier order, not your latest one."
 
 The shop says **Paid**: the card was charged once. The agent crashed all the same. On the Operations page, **4. The same failure with the fix off and on** shows the two orders side by side, with a mark at the **first difference**, step 5:
 
@@ -138,7 +138,8 @@ Running `make app-up` again is safe. It keeps the steps that were finished; only
 
 ### Where It Has Run
 
-- **The shop** ran on arm64, a Mac with Docker Desktop, at commit `f863fa8`: four orders, each of the two failures with the fix off and on. Each failure charged twice with the fix off and once with it on.
+- **The shop on arm64**, a Mac with Docker Desktop, at commit `44287e6`: steps 4 to 6 above, with the charges they name, and the [recorded run](docs/app/recorded-run.md) of four orders, each of the two failures with the fix off and on. Each failure charged twice with the fix off and once with it on.
+- **The shop on x86_64**, the i5-6300U laptop below, at the same commit: the application started, and the assistant read six orders of six correctly. No payment of the shop was made there.
 - **The version before the shop**, in which a user typed one payment, ran on a Mac too, and on x86_64: two laptops with Ubuntu 26.04.1, an Intel Core i5-6300U with 7.1 GiB of memory and an i7-7500U with 7.2 GiB. On all three, the crash charged twice with the fix off and once with it on. While the i7-7500U was busy with CI jobs, its first three requests to the model were not answered in time; with those jobs paused, the next three were.
 
 The details are in [docs/testing.md](docs/testing.md), Where the Application Has Run.
