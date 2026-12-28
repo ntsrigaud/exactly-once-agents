@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Changed
+
+- **Governance**: the agentic template is updated from v0.36.1 to v0.38.0; the project's two Compose deny rules stay, since the template does not yet deny every form they do (#240)
+
 ## [0.3.0] - 2026-12-28
 
 ### Highlights
