@@ -12,9 +12,9 @@ runs it beside the processes `docker/allinone.sh` starts. It then reads what the
 
 The matrix file itself is pinned by the unit tests; here the matrix is built in the test, with a
 prefix of its own, since the stack's ledgers and agent host keep every run they ever saw. Two
-tests read the image's own file, `/app/experiments/matrix.yaml`: it is the only file of
-`experiments/` in the image, and the command line runs one cell of its `smoke` matrix without
-being given a file, which is the plain form of the entrypoint's `matrix` role (AC4).
+tests read the image's own file, `/app/experiments/matrix.yaml`: beside it the image holds only
+the frozen results of `experiments/`, and the command line runs one cell of its `smoke` matrix
+without being given a file, which is the plain form of the entrypoint's `matrix` role (AC4).
 
 It skips unless `langgraph` and `psycopg` are installed and `EOA_PG_DSN` is set. The commit of
 `versions.json` is `EOA_GIT_SHA` when the launcher set it, else a placeholder of this test: the
@@ -316,12 +316,13 @@ def test_ac4_the_shards_aggregate_lies_beside_its_run_directories(made: Made) ->
     assert path.read_text(encoding="utf-8") in made.output
 
 
-def test_ac4_the_image_carries_the_matrix_file_and_nothing_else_of_experiments(dsn: str) -> None:
-    # docker/Dockerfile.dockerignore lets in experiments/matrix.yaml alone: no run directory of
-    # a host's experiments/runs/ is ever in an image, whichever tool built it.
+def test_ac4_the_image_carries_no_run_directory_of_experiments(dsn: str) -> None:
+    # docker/Dockerfile.dockerignore lets in experiments/matrix.yaml and, since ticket 6.2
+    # (#216), the frozen results: no run directory of a host's experiments/runs/ is ever in an
+    # image, whichever tool built it.
     default = cli.matrix_file({})
     assert default == Path(__file__).resolve().parents[2] / "experiments" / "matrix.yaml"
-    assert sorted(path.name for path in default.parent.iterdir()) == ["matrix.yaml"]
+    assert sorted(path.name for path in default.parent.iterdir()) == ["matrix.yaml", "results"]
     assert sorted(read_matrix(default).matrices) == ["baseline", "full", "smoke"]
 
 

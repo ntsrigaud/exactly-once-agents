@@ -1,0 +1,31 @@
+{
+  "matrix": {
+    "name": "full",
+    "commit": "f36312e466a1c6565488e852ab1cc1e163025744",
+    "workflow": ".github/workflows/matrix.yml",
+    "ci_runs": {
+      "arm64": 51881692998,
+      "amd64": 51883138572
+    },
+    "attempts": {
+      "arm64": 1,
+      "amd64": 1
+    },
+    "failed_shards": {
+      "arm64": 0,
+      "amd64": 0
+    }
+  },
+  "benchmark": {
+    "commit": "8150dd90cf923454b591fa2b0e97df622aecefc5",
+    "workflow": ".github/workflows/bench.yml",
+    "ci_runs": {
+      "arm64": 51909117895,
+      "amd64": 51909117895
+    },
+    "attempts": {
+      "arm64": 1,
+      "amd64": 1
+    }
+  }
+}

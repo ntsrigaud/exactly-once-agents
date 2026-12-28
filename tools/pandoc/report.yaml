@@ -1,0 +1,27 @@
+# Pandoc's options for the report (docs/report/Dockerfile): `pandoc --defaults report.yaml`.
+# `${.}` is this file's directory.
+from: markdown
+pdf-engine: tectonic
+number-sections: true
+# A figure that rsvg-convert cannot turn into PDF, or a citation without an entry, is only a
+# warning of pandoc's: here it fails the build.
+fail-if-warnings: true
+citeproc: true
+include-in-header:
+  - ${.}/header.tex
+variables:
+  documentclass: scrartcl
+  classoption:
+    - titlepage
+    - headings=small
+  papersize: a4
+  fontsize: 10pt
+  # 25 mm: the text column is then 160 mm, the width the figures are drawn at.
+  geometry:
+    - margin=25mm
+    - top=20mm
+  linestretch: 1.03
+  colorlinks: true
+  linkcolor: black
+  citecolor: black
+  urlcolor: MidnightBlue

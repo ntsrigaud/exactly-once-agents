@@ -1,0 +1,55 @@
+{
+  "percentile": "nearest-rank",
+  "percentile_definition": "the value at rank ceil(percent / 100 * n) of the n times sorted in increasing order, ranks counted from 1: a time that was measured, never an interpolation",
+  "percentiles": [
+    50,
+    99
+  ],
+  "unit": "ms",
+  "clock": "time.perf_counter_ns",
+  "timed": "one call of the tool worker.bind_tools gives, inside a node execution",
+  "tool": "payments.charge",
+  "fixes": [
+    "none",
+    "client",
+    "server",
+    "both"
+  ],
+  "calls": 200,
+  "repetitions": 5,
+  "order": [
+    [
+      "none",
+      "client",
+      "server",
+      "both"
+    ],
+    [
+      "client",
+      "server",
+      "both",
+      "none"
+    ],
+    [
+      "server",
+      "both",
+      "none",
+      "client"
+    ],
+    [
+      "both",
+      "none",
+      "client",
+      "server"
+    ],
+    [
+      "none",
+      "client",
+      "server",
+      "both"
+    ]
+  ],
+  "order_definition": "repetition r runs one block of calls per fix value, in the order of the fix values rotated left by r, before repetition r + 1 starts; order[r] is that order as it was run",
+  "durability": "sync",
+  "fault": "none"
+}

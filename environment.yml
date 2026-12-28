@@ -1,0 +1,16 @@
+# The tools that build the report (docs/report/), and nothing else: the experiment and the
+# application run in the images of docker/. docs/report/Dockerfile installs this environment, so
+# no host needs conda. Every tool is pinned; each version exists for linux-64 and linux-aarch64.
+name: eoa-report
+channels:
+  - conda-forge
+  - nodefaults
+dependencies:
+  # Markdown to LaTeX, and the citations.
+  - pandoc=3.11
+  # LaTeX to PDF. It downloads the TeX files it needs from its own bundle during the build.
+  - tectonic=0.17.0
+  # rsvg-convert, with which pandoc turns the figures' SVG files into PDF.
+  - librsvg=2.62.4
+  # DejaVu Sans, the face "sans-serif" stands for in the figures.
+  - font-ttf-dejavu=2.37
