@@ -563,11 +563,11 @@ def earlier_heads_warnings(base, body, cleanup=None):
                 f"{still}they are {agents_clean.CI_DELETES}, so that run kept them; only as "
                 f"fallbacks: the maintainer starts the sweep {agents_clean.CI_SWEEP}, or the "
                 f"Lead runs `{command}`, which the maintainer confirms at its prompt "
-                "(`agent-delivery` Section 9, One cleanup path)")
+                "(`agent-delivery` Section 9, Remote ticket heads)")
             continue
         warnings.append(
             f"{still}the Lead deletes them with `{command}`, which the maintainer confirms at "
-            "its prompt (`agent-delivery` Section 9, One cleanup path)")
+            "its prompt (`agent-delivery` Section 9, Remote ticket heads)")
     if unjudged:
         warnings.append(f"Warning: `gh` could not judge {', '.join(unjudged)} on origin; list "
                         f"the merged heads of earlier sprints with {listing}")
