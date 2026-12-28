@@ -240,6 +240,36 @@ def test_ac2_a_change_made_during_a_confirmation_is_for_the_next_order(app: App)
     assert settings(app, user) == {"fix": "both", "next_fault": "T3"}
 
 
+@pytest.mark.parametrize("at_once", [1, 2])
+def test_ac2_a_first_choice_made_during_a_confirmation_is_used_once_or_still_chosen(
+    app: App, at_once: int
+) -> None:
+    """A user who never changed a setting has no row for the confirmation to lock. The holder has
+    the user's row, so the confirmation stops at the insert of its run, after it read the
+    settings; the first choice is committed there. With a second confirmation, which waits for
+    the run lock meanwhile, that one gets the choice; without one, it is still chosen."""
+    user = app.user()
+    user_id = user_id_of(app.dsn, user)
+    order_ids = [order(app, user)["order_id"] for _ in range(at_once)]
+    assert query(app.dsn, HELD, (user_id,)) == []
+    statements = ("INSERT INTO app_runs", postgres.RUN_LOCK)
+    with ThreadPoolExecutor(at_once) as pool, psycopg.connect(app.dsn) as holder:
+        holder.execute("SELECT 1 FROM app_users WHERE user_id = %s FOR UPDATE", (user_id,))
+        confirming = []
+        for order_id, statement in zip(order_ids, statements, strict=False):
+            confirming.append(pool.submit(never_sent, app, user, order_id))
+            waits_for_a_lock(app.dsn, confirming[-1], statement)
+        change = (None, "T4", user_id, None, "T4")
+        assert holder.execute(postgres.CHANGE_SETTINGS, change).fetchone() == ("both", "T4")
+        holder.commit()
+        run_ids = [each.result(timeout=30) for each in confirming]
+    given = "SELECT fault FROM app_runs WHERE run_id = %s"
+    faults = [query(app.dsn, given, (run_id,)) for run_id in run_ids]
+    assert faults == [[("none",)], [("T4",)]][:at_once]
+    left = "T4" if at_once == 1 else "none"
+    assert settings(app, user) == {"fix": "both", "next_fault": left}
+
+
 # --- AC3 and AC4: the four rows of Table 8 ----------------------------------------------------
 
 STARTED, CHARGED = ("started", "run"), ("charged", "ledger")
