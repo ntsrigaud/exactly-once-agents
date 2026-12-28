@@ -131,7 +131,7 @@ class TheWorkflow(unittest.TestCase):
             if path.name != "release-image.yml"
         )
         used = re.findall(r"uses: (\S+@[0-9a-f]{40} # \S+)", self.text)
-        self.assertEqual(len(used), self.text.count("uses:"))
+        self.assertEqual(len(used), self.text.count(" uses: "))
         for each in used:
             with self.subTest(each):
                 self.assertIn(each, others)
