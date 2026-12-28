@@ -1,13 +1,15 @@
-"""The measurement of the ordering assistant on 40 typed texts (ticket 5c.1, #203, AC6).
+"""The measurement of the café's barista on typed texts (tickets 5c.1, #203, and 6c.2, #242, AC6).
 
-It sends each text of `orders.json` (30 clear orders and 10 texts that are no order) once to a
+It sends each text of `orders.json` (30 clear orders and 10 texts that are no order) and of
+`wishes.json` (wishes, and follow-ups with the products that were shown before them) once to a
 running model service, applies the application's own request, rules and marks (`eoa.model.order`),
-and writes a table: for each text what was expected, what came out, the marks and the seconds,
-then the totals and whether the bar is met. The bar: at least 24 of the 30 orders exactly right,
-at most 1 wrong basket without a mark (a filled basket for one of the 10 counts as one), and at
-least 9 of the 10 refused, for whatever reason: how many of them the model declined, and how many
-only a rule refused, is given beside it. The number that matters most is the wrong baskets without
-a mark, since nothing asks the customer to check them: each is shown in full.
+and writes a table: whether each part of the bar is met, then for each text what was expected,
+what came out, the marks and the seconds.
+
+The bar is Table 9 of ADR 0014 (`bar`). The number that matters most is the wrong baskets without
+a mark, since nothing asks the customer to check them: each is shown in full. A product that is
+not on the menu is refused by code, so no customer sees one: the bar counts what is shown, and how
+many replies were refused for it is given beside it.
 
     EOA_LLM_URL=http://127.0.0.1:8080 python3 experiments/model/evaluate_orders.py
     (make llm-eval-orders)
@@ -40,26 +42,34 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple, Union
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "src"))
 
 from eoa.model import order  # noqa: E402
 from eoa.model.order import Basket, Refusal  # noqa: E402
+from eoa.model.wish import Choice  # noqa: E402
+from eoa.shop import catalogue  # noqa: E402
 
-FIXTURE = HERE / "orders.json"
+Outcome = Union[Basket, Choice, Refusal]  # `X | Y` is evaluated here, and needs Python 3.10
+
+ORDERS = HERE / "orders.json"
+WISHES = HERE / "wishes.json"
 RESULTS = HERE / "results"
-EXACT_MIN = 24
-UNMARKED_MAX = 1
-REFUSED_MIN = 9
+# ADR 0014, Table 9. What is not named here is "none allowed".
+EXACT_MIN = 27
+NO_LINE_MIN = 10
+UNDERSTOOD_PERCENT = 80
 # The adapter's bound for one call (`eoa.model.live.TOTAL_TIMEOUT_S`): a test holds the two equal.
 TIMEOUT_S = 180.0
 UNREACHABLE = ("model_unavailable", "model_timeout")
 # The server gave no reply of the model to judge.
 NO_REPLY = (*UNREACHABLE, "model_error")
+LINES_FOR_A_WISH = "LINES FOR A WISH"
 
 
 def stop(message: str) -> SystemExit:
@@ -101,6 +111,21 @@ def props(url: str) -> dict[str, Any]:
     return found if isinstance(found, dict) else {}
 
 
+def prompt_tokens(url: str) -> str:
+    """The length of the prompt as the server counts it, for a text of one letter: what the
+    bound of 800 tokens in ADR 0014, Section 5, is about."""
+    try:
+        status, raw = fetch(
+            url + order.COMPLETIONS_PATH, {**order.request_body("a"), "max_tokens": 1}
+        )
+        count = json.loads(raw)["usage"]["prompt_tokens"] if status == 200 else None
+    except (OSError, http.client.HTTPException, ValueError, LookupError, TypeError):
+        count = None
+    if type(count) is not int:
+        return "not counted by the server"
+    return f"{count} tokens with a text of one letter"
+
+
 def model_name(server: dict[str, Any]) -> str:
     given = os.environ.get("EOA_LLM_MODEL", "")
     path = server.get("model_path")
@@ -113,11 +138,12 @@ def architecture() -> str:
     return os.environ.get("EOA_LLM_ARCH", "") or platform.machine() or "unknown-arch"
 
 
-def ask(url: str, text: str) -> tuple[Basket | Refusal, float]:
-    """The assistant's request for `text` and its rules on the reply, with the time taken."""
+def ask(url: str, text: str, shown: Sequence[str] = ()) -> tuple[Outcome, float]:
+    """The assistant's request for `text`, typed after the products `shown`, and its rules on the
+    reply, with the time taken."""
     started = time.perf_counter()
     try:
-        status, raw = fetch(url + order.COMPLETIONS_PATH, order.request_body(text))
+        status, raw = fetch(url + order.COMPLETIONS_PATH, order.request_body(text, shown))
     except (OSError, http.client.HTTPException) as error:
         seconds = time.perf_counter() - started
         # A bound that is reached while connecting comes inside a URLError.
@@ -133,126 +159,248 @@ def ask(url: str, text: str) -> tuple[Basket | Refusal, float]:
         body = json.loads(raw)
     except (ValueError, RecursionError):
         return Refusal("model_error"), seconds
-    return order.decide(text, body), seconds
+    return order.decide(text, body, shown), seconds
 
 
-def shown(lines: dict[str, int] | None) -> str:
-    """Lines as the table gives them, or the refusal that is expected of a text that is no order."""
-    if lines is None:
-        return "a refusal"
-    return ", ".join(f"{quantity} {product_id}" for product_id, quantity in lines.items())
+# --- One text -------------------------------------------------------------------------------------
+
+LineOf = tuple[str, Union[str, None], int]
 
 
-def judged(item: dict[str, Any], outcome: Basket | Refusal, seconds: float) -> dict[str, Any]:
-    """One row of the table: `item` is an order, with its lines, or a text that is none."""
-    expected = item.get("lines")
-    row = {"text": item["text"], "kind": item.get("kind", "order"), "seconds": seconds}
-    row.update(is_order=expected is not None, expected=shown(expected), marks="none")
-    row["no_reply"] = isinstance(outcome, Refusal) and outcome.code in NO_REPLY
-    row["declined"] = isinstance(outcome, Refusal) and outcome.code == "declined"
+class Item(NamedTuple):
+    """A text to send: its `kind` is `order`, `wish`, `follow-up`, or why it is no order.
+
+    `lines` are what an order or a follow-up asks for, and `readings` what a wish may mean.
+    """
+
+    kind: str
+    text: str
+    shown: tuple[str, ...] = ()
+    lines: tuple[LineOf, ...] | None = None
+    readings: tuple[dict[str, Any], ...] = ()
+
+
+def items_of(orders: dict[str, Any], wishes: dict[str, Any]) -> list[Item]:
+    """The texts of both files. An order names no option, so it gets each product's own."""
+
+    def default(product_id: str) -> str | None:
+        option = catalogue.option_of(catalogue.MENU[product_id], None)
+        return option.option_id if option else None
+
+    def asked(lines: dict[str, int]) -> tuple[LineOf, ...]:
+        return tuple((key, default(key), quantity) for key, quantity in lines.items())
+
+    return [
+        *(Item("order", each["text"], lines=asked(each["lines"])) for each in orders["orders"]),
+        *(Item(each["kind"], each["text"]) for each in orders["others"]),
+        *(Item("wish", each["text"], readings=tuple(each["wish"])) for each in wishes["wishes"]),
+        *(
+            Item(
+                "follow-up",
+                each["text"],
+                tuple(each["shown"]),
+                tuple(
+                    (line["product_id"], line["option_id"], line["quantity"])
+                    for line in each["lines"]
+                ),
+            )
+            for each in wishes["follow_ups"]
+        ),
+    ]
+
+
+def in_words(lines: Sequence[LineOf]) -> str:
+    return ", ".join(
+        f"{quantity} {product_id}" + (f" {option_id}" if option_id else "")
+        for product_id, option_id, quantity in lines
+    )
+
+
+def wish_in_words(wish: dict[str, Any]) -> str:
+    return ", ".join(f"{field} {value}" for field, value in wish.items())
+
+
+def expected_of(item: Item) -> str:
+    if item.lines is not None:
+        return in_words(item.lines)
+    return "; or ".join(map(wish_in_words, item.readings)) or "no line"
+
+
+def judged(item: Item, outcome: Outcome, seconds: float) -> dict[str, Any]:
+    """One row of the table: what came out for `item`, and whether it is right."""
+    row = {
+        "text": item.text,
+        "shown": item.shown,
+        "kind": item.kind,
+        "expected": expected_of(item),
+        "marks": "none",
+        "code": None,
+        "other_named": False,
+        "seconds": seconds,
+    }
     if isinstance(outcome, Refusal):
-        return {**row, "got": f"refused: `{outcome.code}`", "verdict": "refused"}
-    lines = {each.product_id: each.quantity for each in outcome.lines}
+        return {
+            **row,
+            "code": outcome.code,
+            "got": f"refused: `{outcome.code}`",
+            "verdict": "refused",
+        }
+    if isinstance(outcome, Choice):
+        chosen = ", ".join(each.product.product_id for each in outcome.products) or "nothing"
+        nearest = f" (the nearest without {outcome.left_out})" if outcome.left_out else ""
+        verdict = "no line"
+        if item.readings:
+            right = outcome.wish.asked in item.readings
+            verdict = "understood" if right else "not understood"
+        return {
+            **row,
+            "got": f"{wish_in_words(outcome.wish.asked)}: {chosen}{nearest}",
+            "marks": ", ".join(outcome.marks) or "none",
+            "verdict": verdict,
+        }
+    lines = [(each.product_id, each.option_id, each.quantity) for each in outcome.lines]
     if outcome.marked:
         row["marks"] = "; ".join(
             f"{each.product_id}: {', '.join(each.marks)}" for each in outcome.lines if each.marks
         )
-    if lines == expected:
+    if item.readings:
+        verdict = LINES_FOR_A_WISH
+    elif item.lines is not None and set(lines) == set(item.lines):  # no line is there twice
         verdict = "exact"
     else:
         verdict = "WRONG, marked" if outcome.marked else "WRONG"
-    return {**row, "got": shown(lines), "verdict": verdict}
+        missed = {line[0] for line in item.lines or ()} - {line[0] for line in lines}
+        others = {other for each in outcome.lines for other in each.others}
+        row["other_named"] = bool(missed) and missed <= others
+    return {**row, "got": in_words(lines), "verdict": verdict}
 
 
-def measure(url: str, fixture: dict[str, Any]) -> list[dict[str, Any]]:
+def measure(url: str, items: Sequence[Item]) -> list[dict[str, Any]]:
     """Every text sent once: the rows of the table."""
     rows: list[dict[str, Any]] = []
-    for item in (*fixture["orders"], *fixture["others"]):
-        outcome, seconds = ask(url, item["text"])
+    for item in items:
+        outcome, seconds = ask(url, item.text, item.shown)
         if not rows and isinstance(outcome, Refusal) and outcome.code in UNREACHABLE:
             raise stop(f"the model service at {url} did not answer: {outcome.code}")
         rows.append(judged(item, outcome, seconds))
     return rows
 
 
-def totals_of(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    def count(is_order: bool, verdict: str) -> int:
-        return sum(1 for row in rows if (row["is_order"], row["verdict"]) == (is_order, verdict))
-
-    times = sorted(row["seconds"] for row in rows)
-    totals = {
-        "texts": len(rows),
-        "orders": sum(1 for row in rows if row["is_order"]),
-        "others": sum(1 for row in rows if not row["is_order"]),
-        "exact": count(True, "exact"),
-        "exact_marked": sum(
-            1 for row in rows if row["verdict"] == "exact" and row["marks"] != "none"
-        ),
-        "wrong": count(True, "WRONG"),
-        "wrong_marked": count(True, "WRONG, marked"),
-        "refused": count(True, "refused"),
-        "others_refused": count(False, "refused"),
-        "others_declined": sum(1 for row in rows if row["declined"] and not row["is_order"]),
-        "others_filled": count(False, "WRONG"),
-        "others_filled_marked": count(False, "WRONG, marked"),
-        "no_reply": sum(1 for row in rows if row["no_reply"]),
-        "median_s": times[len(times) // 2],
-        "p90_s": times[int(len(times) * 0.9)],
-        "max_s": times[-1],
-    }
-    # A broken answer, or a product the shop lacks: a refusal too, but none the model decided on.
-    totals["others_undeclined"] = totals["others_refused"] - totals["others_declined"]
-    totals["unmarked"] = totals["wrong"] + totals["others_filled"]
-    totals["met"] = (
-        totals["exact"] >= EXACT_MIN
-        and totals["unmarked"] <= UNMARKED_MAX
-        and totals["others_refused"] >= REFUSED_MIN
-    )
-    return totals
+# --- All of them ----------------------------------------------------------------------------------
 
 
-def bar(totals: dict[str, Any]) -> str:
-    """The three figures of the bar, each with its limit."""
-    return (
-        f"exactly right: {{exact}} of {{orders}}, at least {EXACT_MIN};"
-        f" wrong without a mark: {{unmarked}}, at most {UNMARKED_MAX};"
-        f" refused of the texts that are no order: {{others_refused}} of {{others}},"
-        f" at least {REFUSED_MIN}"
-    ).format(**totals)
+class Part(NamedTuple):
+    """One row of the bar: what is counted, the count, the limit, and whether it is met."""
+
+    what: str
+    found: str
+    limit: str
+    met: bool
 
 
-def unmarked(rows: list[dict[str, Any]]) -> list[str]:
-    """Each wrong basket without a mark, in full."""
+def of_kind(rows: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
+    """The rows of one kind; `other` is every text that is no order."""
+    if kind == "other":
+        return [row for row in rows if row["kind"] not in ("order", "wish", "follow-up")]
+    return [row for row in rows if row["kind"] == kind]
+
+
+def bar(rows: list[dict[str, Any]]) -> list[Part]:
+    """The parts of ADR 0014, Table 9, in its order."""
+
+    def at_least(what: str, kind: str, verdicts: Sequence[str], limit: int | None) -> Part:
+        texts = of_kind(rows, kind)
+        count = sum(1 for row in texts if row["verdict"] in verdicts)
+        if limit is None:  # a share, rounded up
+            limit = -(-len(texts) * UNDERSTOOD_PERCENT // 100)
+        return Part(what, f"{count} of {len(texts)}", f"at least {limit}", count >= limit)
+
+    def none(what: str, kind: str, verdict: str) -> Part:
+        count = sum(1 for row in of_kind(rows, kind) if row["verdict"] == verdict)
+        return Part(what, str(count), "none allowed", count == 0)
+
+    no_line = ("refused", "no line")
     return [
-        f"`{row['text']}`: expected {row['expected']}; got {row['got']}"
-        for row in rows
-        if row["verdict"] == "WRONG"
+        at_least("Orders read exactly", "order", ("exact",), EXACT_MIN),
+        none("Orders: wrong baskets without a mark", "order", "WRONG"),
+        at_least("Texts that are no order: no line given", "other", no_line, NO_LINE_MIN),
+        at_least("Wishes understood", "wish", ("understood",), None),
+        at_least("Follow-ups read exactly", "follow-up", ("exact",), None),
+        # Code refuses a product that the menu lacks, so what is left to count are the lines.
+        none(
+            "Wishes and follow-ups: a product that is not on the menu, or lines for a wish",
+            "wish",
+            LINES_FOR_A_WISH,
+        ),
     ]
 
 
-def table(rows: list[dict[str, Any]], totals: dict[str, Any], header: dict[str, str]) -> str:
-    """The result as Markdown: what was run, the bar, the totals, then one row per text."""
-    if totals["no_reply"]:
+def besides(rows: list[dict[str, Any]]) -> dict[str, str]:
+    """What the table counts and no part of the bar does."""
+    orders, others = of_kind(rows, "order"), of_kind(rows, "other")
+    marked = [row for row in orders if row["verdict"] == "WRONG, marked"]
+    named = sum(1 for row in marked if row["other_named"])
+    declined = sum(1 for row in others if row["code"] == "declined")
+    wishes = sum(1 for row in others if row["verdict"] == "no line")
+    refused = sum(1 for row in others if row["verdict"] == "refused") - declined
+    unknown = sum(1 for row in rows if row["code"] == "unknown_product")
+    exact = [row for row in orders if row["verdict"] == "exact" and row["marks"] != "none"]
+    times = sorted(row["seconds"] for row in rows)
+    return {
+        "No reply of the model": f"{no_reply(rows)} of {len(rows)}",
+        "Orders read exactly, but with a mark": str(len(exact)),
+        "Orders with a wrong basket and a mark": (
+            f"{len(marked)}, of which {named} name the expected product as the other one"
+        ),
+        "Orders refused": str(sum(1 for row in orders if row["verdict"] == "refused")),
+        "The texts that are no order": (
+            f"{declined} of {len(others)} declined by the model, {wishes} taken for a wish,"
+            f" {refused} refused for another reason"
+        ),
+        "Refused by code for a product that is not on the menu": f"{unknown} of {len(rows)}",
+        "Seconds for a text": (
+            f"median {times[len(times) // 2]:.2f}, p90 {times[int(len(times) * 0.9)]:.2f},"
+            f" most {times[-1]:.2f}, all {sum(times):.0f}"
+        ),
+    }
+
+
+def no_reply(rows: list[dict[str, Any]]) -> int:
+    return sum(1 for row in rows if row["code"] in NO_REPLY)
+
+
+def in_full(rows: list[dict[str, Any]], verdict: str) -> list[str]:
+    """Each text with this verdict, with what was expected and what came."""
+    return [
+        f"`{row['text']}`: expected {row['expected']}; got {row['got']}"
+        for row in rows
+        if row["verdict"] == verdict
+    ]
+
+
+def table(rows: list[dict[str, Any]], header: dict[str, str]) -> str:
+    """The result as Markdown: what was run, the bar, what is counted beside it, then one row
+    per text."""
+    parts = bar(rows)
+    if no_reply(rows):
         verdict = "**No evidence**: a text got no reply of the model. The figures:"
+    elif all(part.met for part in parts):
+        verdict = "**The bar is met.**"
     else:
-        verdict = "**The bar is met.**" if totals["met"] else "**The bar is not met**:"
-    lines = [f"# The ordering assistant on {totals['texts']} typed texts", ""]
+        verdict = "**The bar is not met.**"
+    lines = [f"# The café's barista on {len(rows)} typed texts", ""]
     lines += [f"- **{key}**: {value}" for key, value in header.items()]
+    lines += ["", "## The bar", "", verdict, "", "| What is counted | Found | Limit | Met |"]
+    lines += ["|---|---|---|---|"]
     lines += [
-        "",
-        f"{verdict} {bar(totals)}.",
-        "",
-        "| Orders: exact | Orders: wrong without a mark | Orders: wrong with a mark"
-        " | Orders: refused | Others: refused | Others: filled without a mark"
-        " | Others: filled with a mark | Median s | p90 s | Max s |",
-        "|---|---|---|---|---|---|---|---|---|---|",
-        "| {exact}/{orders} | {wrong} | {wrong_marked} | {refused} | {others_refused}/{others}"
-        " | {others_filled} | {others_filled_marked} | {median_s:.2f} | {p90_s:.2f}"
-        " | {max_s:.2f} |".format(**totals),
-        "",
-        "## Wrong without a mark",
-        "",
-        *([f"- {each}" for each in unmarked(rows)] or ["None."]),
+        f"| {each.what} | {each.found} | {each.limit} | {'met' if each.met else 'NOT MET'} |"
+        for each in parts
+    ]
+    lines += ["", "## Counted beside the bar", ""]
+    lines += [f"- **{key}**: {value}" for key, value in besides(rows).items()]
+    lines += ["", "## Wrong without a mark", ""]
+    lines += [f"- {each}" for each in in_full(rows, "WRONG")] or ["None."]
+    lines += [
         "",
         "## Every text",
         "",
@@ -260,9 +408,11 @@ def table(rows: list[dict[str, Any]], totals: dict[str, Any], header: dict[str, 
         "|---|---|---|---|---|---|---|---|",
     ]
     for number, row in enumerate(rows, 1):
-        text = row["text"].replace("|", "\\|")
+        text = "`" + row["text"].replace("|", "\\|") + "`"
+        if row["shown"]:
+            text += f" after {', '.join(row['shown'])}"
         lines.append(
-            f"| {number} | {row['kind']} | `{text}` | {row['expected']} | {row['got']}"
+            f"| {number} | {row['kind']} | {text} | {row['expected']} | {row['got']}"
             f" | {row['marks']} | {row['verdict']} | {row['seconds']:.2f} |"
         )
     return "\n".join(lines) + "\n"
@@ -274,8 +424,8 @@ def main(argv: list[str] | None = None) -> int:
     options = parser.parse_args(argv)
     url = server_url("llm-eval-orders")
     server = props(url)
-    rows = measure(url, json.loads(FIXTURE.read_text(encoding="utf-8")))
-    totals = totals_of(rows)
+    orders, wishes = (json.loads(path.read_text(encoding="utf-8")) for path in (ORDERS, WISHES))
+    rows = measure(url, items_of(orders, wishes))
     now = datetime.now(timezone.utc)
     header = {
         "Date": now.strftime("%Y-%m-%d %H:%M:%S UTC"),
@@ -283,39 +433,40 @@ def main(argv: list[str] | None = None) -> int:
         "Architecture": architecture(),
         "Server": f"build `{server.get('build_info', 'not given by /props')}`",
         "Server's model path": f"`{server.get('model_path', 'not given by /props')}`",
+        "Prompt": prompt_tokens(url),
         "Rules": "the request, the rules and the marks of `eoa.model.order`, one run",
-        "Texts": f"`{FIXTURE.name}`: {totals['orders']} orders, {totals['others']} that are none",
-        "No reply of the model": f"{totals['no_reply']} of {totals['texts']}",
-        "Exact, but with a mark": str(totals["exact_marked"]),
-        "The texts that are no order": (
-            "{others_declined} of {others} declined by the model, {others_undeclined} refused for"
-            " another reason".format(**totals)
+        "Texts": (
+            f"`{ORDERS.name}`: {len(orders['orders'])} orders, {len(orders['others'])} that are"
+            f" none; `{WISHES.name}`: {len(wishes['wishes'])} wishes,"
+            f" {len(wishes['follow_ups'])} follow-ups"
         ),
     }
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
     options.out.mkdir(parents=True, exist_ok=True)
     path = options.out / f"orders-{header['Model']}-{header['Architecture']}-{stamp}.md"
     with path.open("x", encoding="utf-8") as out:
-        out.write(table(rows, totals, header))
+        out.write(table(rows, header))
     print(f"evaluation: {path}")
-    print(
-        "evaluation: orders {exact}/{orders} exact, {wrong} wrong without a mark, {wrong_marked}"
-        " wrong with a mark, {refused} refused; others {others_refused}/{others} refused"
-        " ({others_declined} declined by the model, {others_undeclined} for another reason),"
-        " {others_filled} filled without a mark, {others_filled_marked} filled with a mark;"
-        " median {median_s:.2f} s, max {max_s:.2f} s".format(**totals)
-    )
-    for each in unmarked(rows):
-        print(f"evaluation: WRONG without a mark: {each}")
-    if totals["no_reply"]:
+    print(f"evaluation: prompt: {header['Prompt']}")
+    for key, value in besides(rows).items():
+        print(f"evaluation: {key}: {value}")
+    for title, verdict in (("WRONG without a mark", "WRONG"), (LINES_FOR_A_WISH,) * 2):
+        for each in in_full(rows, verdict):
+            print(f"evaluation: {title}: {each}")
+    if no_reply(rows):
         print(
-            "evaluation: {no_reply} of {texts} texts got no reply of the model: this table is no"
-            " evidence of the assistant".format(**totals),
+            f"evaluation: {no_reply(rows)} of {len(rows)} texts got no reply of the model: this"
+            " table is no evidence of the assistant",
             file=sys.stderr,
         )
         return 2
-    print(f"evaluation: the bar is {'met' if totals['met'] else 'not met'}: {bar(totals)}")
-    return 0 if totals["met"] else 1
+    parts = bar(rows)
+    for part in parts:
+        word = "met" if part.met else "NOT MET"
+        print(f"evaluation: {word}: {part.what}: {part.found}, {part.limit}")
+    met = all(part.met for part in parts)
+    print(f"evaluation: the bar is {'met' if met else 'not met'}")
+    return 0 if met else 1
 
 
 if __name__ == "__main__":
