@@ -13,7 +13,7 @@ import pytest
 
 from eoa.services import contract
 from eoa.shop import catalogue
-from eoa.shop.catalogue import CATALOGUE, Line, LinesError, Product, price
+from eoa.shop.catalogue import MENU, Line, LinesError, Product, price
 
 ADR = Path(__file__).resolve().parents[3] / "docs" / "adr" / "0014-the-cafe.md"
 
@@ -67,10 +67,9 @@ def test_the_ten_products_of_v0_3_0_are_among_them_unchanged() -> None:
         "mug": 1200,
         "travel": 2400,
     }
-    assert {key: each.price_cents for key, each in CATALOGUE.items()} == prices
-    # The assistant's prompt is made of these ten in this order, until #242.
-    assert list(CATALOGUE) == list(prices)
-    assert all(catalogue.MENU[key] is product for key, product in CATALOGUE.items())
+    beans = {key: each for key, each in MENU.items() if each.group == "beans"}
+    assert {key: each.price_cents for key, each in beans.items()} == prices
+    assert list(beans) == list(prices)
 
 
 def test_the_values_of_each_fact_and_their_words_are_the_adr_s() -> None:
@@ -205,16 +204,16 @@ def test_each_product_has_an_id_a_name_a_line_and_whole_cents() -> None:
 
 
 def test_it_holds_products_that_are_easy_to_confuse() -> None:
-    names = [product.name for product in CATALOGUE.values()]
+    names = [product.name for product in MENU.values()]
     assert sum("Roast" in name for name in names) >= 2
     assert sum("Mug" in name for name in names) >= 2
 
 
 def test_it_is_immutable() -> None:
-    entries: Any = CATALOGUE
-    product: Any = CATALOGUE["dark"]
+    entries: Any = MENU
+    product: Any = MENU["dark"]
     with pytest.raises(TypeError):
-        entries["dark"] = CATALOGUE["medium"]
+        entries["dark"] = MENU["medium"]
     with pytest.raises(TypeError):
         del entries["dark"]
     with pytest.raises(dataclasses.FrozenInstanceError):
@@ -229,18 +228,18 @@ def test_it_is_immutable() -> None:
 
 
 def test_the_price_of_the_lines_is_their_sum_in_whole_cents() -> None:
-    dark, mug = CATALOGUE["dark"].price_cents, CATALOGUE["mug"].price_cents
+    dark, mug = MENU["dark"].price_cents, MENU["mug"].price_cents
     total = price([Line("dark", 2), Line("mug", 10)])
     assert type(total) is int
     assert total == 2 * dark + 10 * mug
-    for key, product in CATALOGUE.items():
+    for key, product in MENU.items():
         for quantity in range(1, 11):
             assert price([Line(key, quantity)]) == quantity * product.price_cents
 
 
 def test_five_lines_are_priced_and_a_sixth_is_refused() -> None:
-    lines = [Line(key, 1) for key in list(CATALOGUE)[:6]]
-    assert price(lines[:5]) == sum(CATALOGUE[each.product_id].price_cents for each in lines[:5])
+    lines = [Line(key, 1) for key in list(MENU)[:6]]
+    assert price(lines[:5]) == sum(MENU[each.product_id].price_cents for each in lines[:5])
     assert refused(lines) == "too_many_lines"
 
 
