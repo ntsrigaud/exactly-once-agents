@@ -141,6 +141,7 @@ class Bundle(unittest.TestCase):
             path.mkdir(parents=True)
         # A PDF's text is, for the stand-in, the PDF's own.
         self.program("pdftotext", 'cat "$1"')
+        self.program("pdfinfo", "echo 'Pages: 12'")
         for name in ("report", "design"):
             (self.given / f"{name}.pdf").write_text(f"%PDF-1.7 the {name}\n", encoding="utf-8")
         for suite in SUITES:
@@ -317,7 +318,8 @@ class TheImages(Bundle):
         for each, prefix in (("arm64", ""), ("amd64", "docker.io/library/")):
             tag = f"{prefix}eoa-app:{self.commit[:12]}"
             self.archive(f"eoa-app-{each}.tar.gz", tag, each)
-        self.built()
+        # Their layers are not searched, and the maintainer is told so.
+        self.assertRegex(self.built(), r"not searched[^\n]*:\n  images/eoa-app-amd64\.tar\.gz")
         self.assertEqual(
             {path.name for path in (self.out / "images").iterdir()},
             {"eoa-app-arm64.tar.gz", "eoa-app-amd64.tar.gz"},
@@ -379,6 +381,15 @@ class TheContents(Bundle):
         git(tree, "tag", "--force", TAG)
         del self.options["--results"]
         self.refused(self.build(tree=tree), *gone)
+
+    def test_ac4_each_path_the_bundle_takes_from_the_commit_is_under_an_item(self) -> None:
+        # So one that the commit lacks is named as missing, and not left out unsaid.
+        text = (ROOT / "scripts" / "bundle.sh").read_text(encoding="utf-8")
+        (taken,) = re.findall(r"^FROM_COMMIT='(.+)'$", text, re.M)
+        listed = re.findall(r"^([\w./-]+)\|", text.partition("\nitems() {")[2], re.M)
+        for path in taken.split():
+            with self.subTest(path):
+                self.assertTrue([each for each in listed if f"{each}/".startswith(f"{path}/")])
 
     def test_ac4_a_file_that_is_no_pdf_is_not_the_report(self) -> None:
         (self.given / "report.pdf").write_text("<html>\n", encoding="utf-8")
@@ -541,11 +552,34 @@ class TheContentCheck(Bundle):
             "docs/more.txt": gzip.compress(PRIVATE.encode()),
             "docs/more.bz2": bz2.compress(PRIVATE.encode()),
             "docs/more.xz": lzma.compress(PRIVATE.encode()),
+            # The first bytes of a zstd file, which need hold no NUL.
+            "docs/more.zst": b"\x28\xb5\x2f\xfd$",
             "docs/more.pdf": b"%PDF-1.7 not the report\n",
             "docs/link": Path("/etc/hostname"),
         }.items():
             with self.subTest(path):
                 self.refused(self.build(tree=self.changed(path, held)), path, "cannot be searched")
+
+    def test_ac7_the_author_and_title_of_a_pdf_are_searched_too(self) -> None:
+        self.program("pdfinfo", f"echo 'Author: {PRIVATE}'")
+        self.refused(self.build(), "documents/report.pdf")
+        self.program("pdfinfo", "exit 3")
+        self.refused(self.build(), "report.pdf", "pdfinfo")
+
+    def test_ac7_an_address_of_a_real_domain_is_no_example(self) -> None:
+        for domain in ("test" + ".com", "example" + ".fr", "example.org" + ".uk"):
+            with self.subTest(domain):
+                tree = self.changed("docs/mail.md", f"write to someone@{domain} now")
+                self.refused(self.build(tree=tree), "docs/mail.md")
+
+    def test_ac7_the_list_may_have_blanks_and_the_line_ends_of_windows(self) -> None:
+        for held in (f"{PRIVATE}\r\n", f"  {PRIVATE} \t\n", f"\ufeff{PRIVATE}\r\n\r\n"):
+            with self.subTest(repr(held)):
+                (self.given / "private").write_bytes(held.encode())
+                tree = self.changed("docs/word.md", f"it ran on {PRIVATE}, then")
+                self.refused(self.build(tree=tree), "docs/word.md")
+        (self.given / "private").write_bytes(b"\r\n \r\n # nothing\r\n")
+        self.refused(self.build(), "lists nothing")
 
     def test_ac7_a_pdf_without_text_is_refused(self) -> None:
         self.program("pdftotext", r"printf '\f\n'")
