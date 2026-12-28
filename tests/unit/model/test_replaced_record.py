@@ -27,7 +27,9 @@ def sections(cells: list[str]) -> set[str]:
 
 def test_the_amendment_names_every_section_the_shop_replaced_and_the_last_commit() -> None:
     record = text_of("0012")
-    (header,) = re.findall(r"^\*\*Amended\*\*: 2026-12-28 \(ticket 5d\.5, #211\): .+$", record, re.M)
+    (header,) = re.findall(
+        r"^\*\*Amended\*\*: 2026-12-28 \(ticket 5d\.5, #211\): .+$", record, re.M
+    )
     assert "Section 12" in header
     amendment = record.partition("\n### 12. ")[2].partition("\n## ")[0]
     assert "ADR 0013" in amendment and f"`{LAST_COMMIT}`" in amendment
