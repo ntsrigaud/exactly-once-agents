@@ -510,9 +510,9 @@ def before(dsn: str) -> Iterator[tuple[str, User]]:
         query(
             older,
             "INSERT INTO app_runs"
-            " (run_id, user_id, proposal_id, fix, fault, status, restarts, ended_at)"
+            " (run_id, user_id, proposal_id, fix, fault, status, restarts, started_at, ended_at)"
             " SELECT 'app-before', user_id, %s, 'none', 'T4', 'run_complete', 1,"
-            " now() - interval '1 hour' FROM app_users",
+            " now() - interval '61 minutes', now() - interval '1 hour' FROM app_users",
             (UNKNOWN,),
         )
         yield older, user
