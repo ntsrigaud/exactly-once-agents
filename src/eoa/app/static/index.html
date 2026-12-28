@@ -25,6 +25,10 @@
   <main>
     <p class="intro">Beans, brewers and mugs, with an assistant that fills your basket. This shop is a demonstration: no real card is charged, nothing is delivered and no real email is sent.</p>
 
+    <div id="deleted-region" role="status">
+      <p class="notice notice-good" id="deleted" hidden>Your account was deleted, with your orders and everything recorded for them.</p>
+    </div>
+
     <div id="signed-out" hidden>
       <div class="columns">
         <section class="card" aria-labelledby="login-title">
@@ -137,6 +141,11 @@
 
       <p class="notice notice-wait" id="result-unread" role="status" hidden>The shop cannot be reached just now, so what became of your payment cannot be read. This page keeps trying. Do not pay again until the result is shown.</p>
 
+      <div class="notice notice-wait" id="reading-ended" hidden>
+        <p role="status">It is not known yet how your payment ended, and this page has stopped reading. Do not pay again until the result is shown.</p>
+        <button type="button" class="plain small" id="read-again">Read again</button>
+      </div>
+
       <section class="card" id="result" aria-labelledby="result-title" hidden>
         <h2 id="result-title" tabindex="-1">Your payment</h2>
         <p class="notice notice-wait" id="result-earlier" hidden>This is an earlier order, not your latest one.</p>
@@ -150,7 +159,7 @@
 
       <div class="columns">
         <section class="card" aria-labelledby="orders-title">
-          <h2 id="orders-title">Your orders</h2>
+          <h2 id="orders-title" tabindex="-1">Your orders</h2>
           <p class="hint" id="orders-none">None yet.</p>
           <ul class="lines" id="orders"></ul>
           <p class="hint" id="orders-hint">If this page was closed or loaded again just after you paid, look here before you pay again: the payment may have started, and can take a few seconds to show.</p>
@@ -174,6 +183,7 @@
         <details>
           <summary><h2 id="delete-title">Delete my account</h2></summary>
           <p>This removes your account, your sessions, your orders and everything recorded for them. It cannot be undone.</p>
+          <p>An account can be deleted from about a minute after its last payment has ended.</p>
           <form id="delete-form">
             <label for="delete-password">Your password, again</label>
             <input id="delete-password" name="password" type="password" autocomplete="current-password" required>
