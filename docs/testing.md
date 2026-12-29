@@ -266,7 +266,7 @@ The web application (ADR 0012, #169) is `eoa-app` in its role `app`, `python -m 
 
 ### The Recorded Run
 
-[docs/app/recorded-run.md](./app/recorded-run.md) holds one order of the shop, made four times with the real model: the crash just after the payment and the lost reply, each with the fix off and with it on. It was recorded on 2026-12-28 at `44287e6` on the Mac (arm64), and the charges were the expected 2, 1, 2 and 1. That is version 0.3.0, before the barista: the café has not been recorded yet, and its page will also hold one wish.
+[docs/app/recorded-run.md](./app/recorded-run.md) holds one wish and one order of the café, the order made four times with the real model: the crash just after the payment and the lost reply, each with the fix off and with it on. It was recorded on 2026-12-29 at `6bd2c96` on the Mac (arm64). The wish was understood as in the measurement, and the charges were the expected 2, 1, 2 and 1. The page of version 0.3.0, the same order at `44287e6` with the same charges, is in the commit `ff01f91`.
 
 `experiments/model/record_run.py` makes the recording on the maintainer's machine. It needs Docker, git and `python3`, a checkout of the commit to record (a detached one is enough) with no change to a file git follows, and port 8000 of the loopback address free. It records only when the image of each container was built from this commit's files: it compares the image's label `eoa.inputs` with the fingerprint of the files, and refuses a file that an image takes and git does not have. The label is trusted, so change no file while the images are built. When the shop already runs from an earlier commit and `eoa-app` has changed since, `make up` leaves Postgres on the older image, and the script says so and stops: run `make down`, then `make up`. The script does not look at `deploy/compose.app.yaml`: after a change of that file, also run `make down`, then `make up`, before you record.
 
@@ -371,9 +371,17 @@ Then look at these:
 
 ### Where the Application Has Run
 
-The runs of the whole application that the README rests on; none is in CI. Both laptops have 2 cores with 4 threads and run Ubuntu 26.04.1. The records of the runs, the times and the sizes are in the comments of #190 and of the pull requests #195, #196, #197, #199, #225, #234, #235 and #259.
+The runs of the whole application that the README rests on; none is in CI. Both laptops have 2 cores with 4 threads and run Ubuntu 26.04.1. The records of the runs, the times and the sizes are in the comments of #190 and of the pull requests #195, #196, #197, #199, #225, #234, #235 and #259; those of the café on the Mac are in the table below.
 
-**The café** has started on x86_64, where its barista read two orders of two correctly (The First Request After a Start, above). On the Mac its barista was measured (Measuring the Barista, above). No payment of the café has been recorded yet.
+**The café** has taken payments on the Mac only. On x86_64 it has started and its barista has read orders:
+
+| Machine | Commit | What happened |
+|---|---|---|
+| Mac, arm64, Docker Desktop | `c7040c2` | The barista was measured (Measuring the Barista, above) |
+| Mac, arm64, Docker Desktop | `6bd2c96` | With both images built, `make up` had the web service healthy after 45.9 s |
+| Mac, arm64, Docker Desktop | `6bd2c96` | The recorded run: a wish that was understood, then 2, 1, 2 and 1 charges |
+| Mac, arm64, Docker Desktop | `6bd2c96` | The README's steps 4 to 6, on 2026-12-29: nothing differed from the text. The three typed texts were read right, the wish in about 3.6 s. 3 orders and 4 charges: the orders cost $60.50, and $72.50 was charged. The two orders with the crash took 1.9 s (fix off) and 3.5 s (fix on) |
+| ThinkPad X270, x86_64, 7.6 GB for Docker | `686a93f` | The application started in 83.6 s, and two orders of two were read correctly (The First Request After a Start, above). No payment was made there |
 
 **The shop of version 0.3.0** has taken payments on the Mac only. On x86_64 it has started and its model has read orders:
 
@@ -381,7 +389,7 @@ The runs of the whole application that the README rests on; none is in CI. Both 
 |---|---|---|
 | Mac, arm64, Docker Desktop | `fb560e1` | A typed order was read in 4.4 s. Three payments took 1.8, 2.5 and 2.4 s: one without a failure, one with the crash and the fix off, charged twice, and one with the crash and the fix on, charged once |
 | Mac, arm64, Docker Desktop | `f863fa8` | The four orders of the check above: 2, 1, 2 and 1 charges. The orders cost $77.00, and $130.00 was charged |
-| Mac, arm64, Docker Desktop | `44287e6` | The recorded run: 2, 1, 2 and 1 charges |
+| Mac, arm64, Docker Desktop | `44287e6` | The recorded run of that version, which the café's has replaced: 2, 1, 2 and 1 charges |
 | Mac, arm64, Docker Desktop | `0e35727` | The commands of #246: with both images built, `make up` had the six services healthy after 42.4 s. A second `make up` without a change took 3.2 s, and after `make restart` the web service was healthy in 12.1 s ([#259](https://github.com/ntsrigaud/exactly-once-agents/pull/259#issuecomment-8177868251)) |
 | Mac, arm64, Docker Desktop | `44287e6` | The README's steps 4 to 6 of that version, as written: 3 orders and 4 charges. The orders cost $65.00, and $77.00 was charged. The typed order was read in 4.4 s, and the two payments with the crash took 1.8 s (fix off) and 1.7 s (fix on) |
 | i5-6300U, x86_64, 7.1 GiB | `44287e6` | The application started, and six orders of six were read correctly, in 8.4 to 94.5 s (The First Request After a Start, above). No payment was made there |
