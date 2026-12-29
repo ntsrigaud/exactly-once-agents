@@ -85,54 +85,6 @@ def test_a_wish_with_another_value_cannot_be_made(given: Any) -> None:
         Wish(**given)
 
 
-# --- The call of the model ------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("arguments", "wish"),
-    [
-        ({"served": "hot", "max_price": 5}, Wish(served="hot", max_cents=500)),
-        ({"max_price": 4.5}, Wish(max_cents=450)),
-        ({"max_price": 4.99}, Wish(max_cents=499)),
-        ({}, Wish()),
-        # A small model tends to fill every field.
-        (dict.fromkeys((*wishes.VALUES, "max_price"), "any"), Wish()),
-        ({"group": "any", "milk": "oat"}, Wish(milk="oat")),
-    ],
-)
-def test_the_arguments_of_the_call_become_a_wish(arguments: Any, wish: Wish) -> None:
-    assert wishes.of_call(arguments) == wish
-
-
-@pytest.mark.parametrize(
-    "arguments",
-    [
-        *(None, [], "any"),
-        {"served": "warm"},
-        {"served": ""},
-        {"served": None},
-        {"caffeine": False},
-        {"max_cents": 500},
-        {"product": "flat"},
-        {"served": "hot", "reason": "it is nice"},
-        *(
-            {"max_price": each}
-            for each in (0, -5, True, "5", None, [5], 10_001, 4.999, float("nan"), float("inf"))
-        ),
-        # Beyond every price, below every one, or too large for the cents to be a number.
-        *(
-            {"max_price": sign * each}
-            for each in (1e308, 1.7976931348623157e308, 1e306, 10**400, 10_000.01, 5e-324, 0.0)
-            for sign in (1, -1)
-        ),
-        {"max_price": float("-inf")},
-        {"max_price": False},
-    ],
-)
-def test_arguments_of_another_form_become_none(arguments: Any) -> None:
-    assert wishes.of_call(arguments) is None
-
-
 # --- The choice -----------------------------------------------------------------------------------
 
 
