@@ -26,7 +26,7 @@ from pathlib import Path
 
 import clean_environment  # noqa: F401
 
-ROOT =Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[2]
 LLM = ROOT / "docker" / "llm"
 DOCKERFILE = LLM / "Dockerfile"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
