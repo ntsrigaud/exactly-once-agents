@@ -386,7 +386,7 @@ async function pays(recipient = "ada@example.org") {
     $("basket-link").fire("click");
   }
   $("recipient").value = recipient;
-  await $("order-form").fire("submit");
+  $("order-form").fire("submit"); // not awaited: a scenario may hold the answer back
   await settled();
 }
 
@@ -538,6 +538,12 @@ async function main() {
 if (scenario === "--list") {
   console.log(JSON.stringify(Object.fromEntries(Object.entries(SCENARIOS).map(([part, each]) => [part, Object.keys(each)]))));
 } else {
+  // A scenario that waits for what never comes leaves node with nothing to do, and node would then
+  // end as if all was well, with the rest of the scenario not run.
+  process.on("beforeExit", () => {
+    console.error(`${scenario} waits for something that never comes`);
+    process.exit(1);
+  });
   // The page goes on reading a payment that has not ended, so a scenario's end is the end.
   main().then(() => process.exit(0), (error) => {
     console.error(error);
