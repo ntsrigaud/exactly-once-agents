@@ -24,7 +24,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[2]
+import clean_environment  # noqa: F401
+
+ROOT =Path(__file__).resolve().parents[2]
 MODEL = ROOT / "experiments" / "model"
 sys.path[:0] = [str(MODEL), str(ROOT / "src")]
 
