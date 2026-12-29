@@ -35,7 +35,7 @@ WANTED = (
     *("a hot drink with {}, not sweet", "a tea with {} no sugar", "sugar free, with {}"),
     *("no idea, something with {}", "I don't know. A drink with {}", "no more than $5, with {}"),
     *("a drink with {} for less than 4 dollars", "a tea with {}, nothing over $4.50"),
-    *("I can't start a day without {}","I cannot live without {}", "I can't do without {}"),
+    *("I can't start a day without {}", "I cannot live without {}", "I can't do without {}"),
 )
 # Here a customer may well want it, and "no" is still what is read: it is safe, and stands on the
 # page as a label that the customer can remove.
