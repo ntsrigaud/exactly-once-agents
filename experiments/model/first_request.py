@@ -1,6 +1,7 @@
 """Time the first two orders the assistant reads after a start (#190; #210, AC1; ADR 0013).
 
-Run it right after `make up`, before anything else asks the application: it creates an
+Run it right after `make down` and `make up`, before anything else asks the application: a model
+service that was already running is not started again, and has read texts before. It creates an
 account under a made-up name, has the assistant read two different orders, and prints for each
 the seconds until the reply and whether the basket is what was typed. It makes no order, so
 nothing is charged, and it deletes the account at the end.
