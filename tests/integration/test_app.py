@@ -146,7 +146,8 @@ class ModelService:
 
 def filling(text: str) -> dict[str, Any]:
     """The assistant's reply with a line for each `<number> <product id>` of `text`."""
-    lines = [{"id": name, "qty": int(n)} for n, name in re.findall(r"(\d+) ([a-z]+)", text)]
+    found = re.findall(r"(\d+) ([a-z]+)", text)
+    lines = [{"product": order.NAMES.get(name, name), "qty": int(n)} for n, name in found]
     call = {"name": "fill_basket", "arguments": json.dumps({"lines": lines})}
     message = {
         "role": "assistant",
