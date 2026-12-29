@@ -81,6 +81,16 @@ CHECKOUT = (
     "a_refusal_of_the_one_press_says_what_to_do",
     "an_order_said_to_be_paid_already_is_looked_for_before_its_basket_is_paid_again",
     "a_press_of_an_earlier_user_shows_the_next_one_nothing",
+    "a_slow_answer_of_an_earlier_payment_is_said_beside_the_next_pay",
+    "an_earlier_payment_that_the_list_has_is_known_before_its_answer",
+    "a_late_refusal_of_an_earlier_payment_is_said_of_that_one",
+    "an_earlier_payment_that_is_answered_while_the_next_order_is_made_comes_first",
+    "a_payment_that_was_found_holds_the_next_press_until_the_user_has_seen_it",
+    "how_a_payment_ended_is_said_in_a_sheet_that_shows_something_else",
+    "what_the_order_holds_is_compared_with_the_basket_as_it_is_now",
+    "a_later_list_settles_an_order_that_was_too_old",
+    "what_was_read_before_a_payment_is_not_said_after_it",
+    "a_payment_that_the_page_reads_again_is_not_said_to_be_given_up",
     "closing_the_sheet_hides_nothing_of_a_payment",
     "a_lost_answer_is_said_when_the_sheet_is_closed_too",
     "the_focus_goes_into_a_sheet_and_back",
@@ -194,17 +204,29 @@ PAGES = {
 }
 
 
+VOID = {"br", "hr", "img", "input", "link", "meta"}  # they hold nothing and have no end
+
+
 class Elements(HTMLParser):
-    """The page's elements that have an id."""
+    """The page's elements that have an id, each with the id of the nearest one that holds it."""
 
     def __init__(self) -> None:
         super().__init__()
         self.found: list[dict[str, object]] = []
+        self.open: list[tuple[str, str]] = []  # the elements around, each with its id or ""
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         given = {name: value or "" for name, value in attrs}
         if "id" in given:
-            self.found.append({"id": given["id"], "tag": tag, "attrs": given})
+            within = next((each for _, each in reversed(self.open) if each), "")
+            self.found.append({"id": given["id"], "tag": tag, "attrs": given, "within": within})
+        if tag not in VOID:
+            self.open.append((tag, given.get("id", "")))
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag not in VOID:
+            opened, _ = self.open.pop()
+            assert opened == tag, f"<{opened}> is ended by </{tag}>"
 
 
 @unittest.skipIf(NODE is None, "node is not installed on this host")
@@ -225,6 +247,11 @@ class PageScript(unittest.TestCase):
         self.assertEqual(json.loads(listed.stdout), here)
         # And no file of the directory is left out.
         self.assertEqual({path.stem for path in (HERE / "page").iterdir()}, set(here))
+
+    def test_the_scenarios_of_money_read_only_what_the_customer_sees(self) -> None:
+        # An element keeps its text while it is hidden; the harness's `textOf` fails then.
+        scenarios = (HERE / "page" / "checkout.js").read_text(encoding="utf-8")
+        self.assertNotIn('").textContent', scenarios)
 
     def test_the_notices_say_what_the_scenarios_show_them_for(self) -> None:
         # The harness has the page's elements without their text, so the words are read here.
