@@ -21,6 +21,7 @@ from eoa.app import consent, sessions
 from eoa.app.passwords import Hasher
 from eoa.app.store import MemoryStore
 from eoa.app.web import create_app
+from eoa.model import order
 from eoa.model.live import LiveChatModel
 from eoa.services.contract import RunConfig
 from eoa.shop.catalogue import MENU
@@ -116,7 +117,9 @@ def tool_reply(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
 def filling(text: str) -> dict[str, Any]:
     """The assistant's reply with a line for each `<number> <product id>` of the text."""
     found = re.findall(r"(\d+) (\w+)", text)
-    lines = [{"id": name, "qty": int(number)} for number, name in found if name in MENU]
+    lines = [
+        {"product": order.NAMES[name], "qty": int(number)} for number, name in found if name in MENU
+    ]
     return tool_reply("fill_basket", {"lines": lines}) if lines else tool_reply("decline", {})
 
 
