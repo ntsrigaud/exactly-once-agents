@@ -193,7 +193,7 @@ help:
 	@echo "The shop"
 	@echo "  build            Build only the images whose files changed"
 	@echo "  up               Build what changed, then start the shop on 127.0.0.1:8000"
-	@echo "  restart          Build what changed, then replace the app; accounts stay"
+	@echo "  restart          Build the app if it changed, then replace it; accounts stay"
 	@echo "  status           List the containers; say whether the images are current"
 	@echo "  logs             Print the latest logs (SERVICE=<name> for one service)"
 	@echo "  down             Remove the shop and its data: accounts, payments, password"
@@ -702,9 +702,10 @@ llm-retention:
 # is at http://127.0.0.1:<EOA_APP_PORT>. The maintainer decides who runs these targets: no CI job
 # does (ADR 0011), and no agent on its own.
 # `build` makes an image only when what it is built from has changed; `up` builds both the same way
-# first, and `restart` the application's alone (docker/image_inputs.py, #246). While Postgres runs, no start replaces it, so
-# the accounts, which it keeps in memory, stay: `up` replaces the services whose image has changed,
-# and `restart` the four of the application, always. `down` removes everything.
+# first, and `restart` the application's alone (docker/image_inputs.py, #246). While Postgres runs,
+# no start replaces it, so the accounts, which it keeps in memory, stay: `up` replaces the services
+# whose image has changed, and `restart` the four of the application, always. `down` removes
+# everything.
 # The password of the stack's Postgres is made at the first start from /dev/urandom, 64
 # hexadecimal digits, and written to APP_ENV, which its owner alone can read, in a directory that
 # holds a .gitignore of `*`, written before the password. It is never printed and is no argument
