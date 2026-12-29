@@ -355,7 +355,7 @@ Table \ref{tab:guide} follows the four requirements (R) and the seven items to s
 | S3 | "Any other resources needed to run your project" | `scripts/reproduce.sh`, `docker/Dockerfile` |
 | S4 | "Test cases and results" | `docs/testing.md`, `RESULTS.md` |
 | S5 | "Readme (or any other supplementary docs)" | `README.md`, `docs/REPRODUCE.md` |
-| S6 | "Analysis/design documentation and final report (in PDF)" | `docs/design/design.md` and this report |
+| S6 | "Analysis/design documentation and final report (in PDF)" | The design documentation, a PDF of its own, and this report |
 | S7 | "Demo video" | Shows the application, with an order charged twice and once |
 
 : The course's guide and this project. \label{tab:guide}
