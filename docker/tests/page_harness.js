@@ -386,7 +386,7 @@ const turns = () => $("assistant-talk").children;
 const wordsIn = (name, turn) => (turn ? parts(turn, name).map(({ textContent }) => textContent) : []);
 const mine = (turn = turns().at(-1)) => wordsIn("mine", turn).join();
 const told = (turn = turns().at(-1)) => wordsIn("words", turn).join();
-const checks = (turn = turns().at(-1)) => wordsIn("check", turn);
+const checks = (turn = turns().at(-1)) => wordsIn("check-note", turn);
 const labels = (turn = turns().at(-1)) => wordsIn("label", turn);
 const cards = (turn = turns().at(-1)) => (turn ? parts(turn, "pick") : []);
 const thinks = () => !$("assistant-waiting").hidden;
@@ -986,6 +986,64 @@ const SCENARIOS = {
     adds("dark");
     assert.equal(all(turns()[1], "button").some(({ hidden }) => !hidden), false);
     assert.match(basket()[0][3].join(), /may mean another product with this name/);
+  },
+
+  async a_refused_milk_is_kept_when_the_other_product_is_taken() {
+    const toCheck = /check the milk of Decaf Latte with (?:whole|no) milk/;
+    const swaps = (name) => presses(turns().at(-1), `Take ${name} instead`);
+    const answers = async (only) => {
+      replies[ASSISTANT] = [200, { lines: [only] }];
+      await types("a decaf, I am vegan");
+    };
+    adds("mug");
+    const before = basket();
+    // The beans have no milk, and the latte that comes back has none either.
+    await answers({ ...line("siesta", 1, ["which"], "none"), others: ["decaf"] });
+    swaps("Decaf");
+    assert.deepEqual(quantities(), { "Stoneware Mug": 1, Decaf: 1 });
+    assert.deepEqual(checks(), [], "beans have no milk to check");
+    swaps("Decaf Latte");
+    assert.deepEqual(quantities(), { "Stoneware Mug": 1, "Decaf Latte with no milk": 1 });
+    assert.deepEqual(checks(), []);
+    presses(turns().at(-1), "Undo");
+    assert.deepEqual(basket(), before);
+    // A mark that the server gave to the milk comes back with it.
+    await answers({ ...line("siesta", 1, ["which", "milk"], "none"), others: ["decaf"] });
+    swaps("Decaf");
+    assert.doesNotMatch(checks().join(), /milk/);
+    swaps("Decaf Latte");
+    assert.equal(quantities()["Decaf Latte with no milk"], 1);
+    assert.match(checks().join(), toCheck);
+    presses(turns().at(-1), "Undo");
+    // The answer for beans does not say whether the text refused milk, so the page says to check it.
+    await answers({ ...line("decaf", 1, ["which"]), others: ["siesta"] });
+    for (let times = 0; times < 2; times += 1) {
+      swaps("Decaf Latte");
+      assert.equal(quantities()["Decaf Latte with whole milk"], 1);
+      assert.match(checks().join(), toCheck, "never whole milk without a mark");
+      assert.match($("assistant-said").textContent, toCheck, "it is read out too");
+      assert.match(basket()[1][3].join(), /milk may not be the one you asked for/);
+      swaps("Decaf");
+      assert.deepEqual([basket()[1][3], checks()], [[], []]);
+    }
+    presses(turns().at(-1), "Undo");
+    assert.deepEqual(basket(), before);
+    // Between two drinks the milk goes along, and no mark is added.
+    await answers({ ...line("flat", 1, ["which"], "oat"), others: ["siesta"] });
+    swaps("Decaf Latte");
+    assert.equal(quantities()["Decaf Latte with oat milk"], 1);
+    assert.deepEqual(checks(), []);
+  },
+
+  async a_double_click_takes_the_other_product_once() {
+    replies[ASSISTANT] = [200, { lines: [{ ...line("siesta", 1, ["which"], "whole"), others: ["decaf"] }] }];
+    await types("a decaf");
+    presses(turns()[0], "Take Decaf instead", { detail: 1 });
+    // The button for the way back stands where the first one was.
+    presses(turns()[0], "Take Decaf Latte instead", { detail: 2 });
+    assert.deepEqual(quantities(), { Decaf: 1 });
+    presses(turns()[0], "Take Decaf Latte instead", { detail: 1 });
+    assert.deepEqual(quantities(), { "Decaf Latte with whole milk": 1 });
   },
 
   async an_example_starts_the_talk() {
