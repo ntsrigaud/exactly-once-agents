@@ -634,6 +634,7 @@ class Evaluation(unittest.TestCase):
                 status, out, err, table = self.measure(changed({TEXTS[-1]: broken}))
                 self.assertEqual(status, 2)
                 self.assertIn("1 of 75 texts got no reply of the model", err)
+                self.assertIn("this table is no evidence of the barista", err)
                 self.assertNotIn("the bar is", out)
                 self.assertIn("- **No reply of the model**: 1 of 75", table)
                 self.assertIn("**No evidence**", table)
