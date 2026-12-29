@@ -240,6 +240,38 @@ def test_another_milk_is_never_whole_milk_without_a_mark() -> None:
                     assert "milk" in line.marks, text
 
 
+def test_a_milk_of_an_animal_that_the_shop_does_not_have_is_marked() -> None:
+    for milk in ("goat milk", "goat's milk", "sheep\u2019s milk"):
+        (line,) = lines(f"a chai with {milk}", ("chai", None)).lines
+        assert line.marks == ("milk",), milk
+
+
+def test_a_spelling_of_a_denial_reaches_the_lines_that_the_plain_one_does() -> None:
+    two = (("flat", None), ("chai", None))
+    for text in (
+        "a flat white w/out milk and a chai with no milk",
+        "a flat white with 0 milk and a chai without milk",
+        *("a flat white and a chai, w/out milk", "a flat white and a chai take the milk out"),
+        *("a flat white and a chai, both milkfree", "a flat white and a chai, 0 milk"),
+    ):
+        assert [each.option_id for each in lines(text, *two).lines] == ["none", "none"], text
+    flat, chai = lines("a flat white and a chai w/out milk", *two).lines
+    assert (flat.option_id, flat.marks, chai.option_id, chai.marks) == ("whole", (), "none", ())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *("a chai with milk - less sweet", "a chai with milk, 0 sugar", "a chai with 100% milk"),
+        *("a chai with milk, a gift for a plant lover", "a chai with milk and hazelnut syrup"),
+        "a chai with milk to take out, please",
+    ],
+)
+def test_an_ordinary_milk_beside_such_words_stays(text: str) -> None:
+    (line,) = lines(text, ("chai", None)).lines
+    assert (line.option_id, "milk" in line.marks) == ("whole", False)
+
+
 @pytest.mark.parametrize(
     "text",
     [
