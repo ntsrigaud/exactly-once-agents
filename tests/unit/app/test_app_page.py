@@ -1,5 +1,5 @@
 """The shop's page and the operations page, as the application serves them (tickets 5.5, #169, AC4,
-5c.4, #206, 5d.2, #208, and 6c.3, #243; ADR 0013 and ADR 0014, Section 7).
+5c.4, #206, 5d.2, #208, 6c.3, #243, and 6c.4, #244; ADR 0013 and ADR 0014, Section 7).
 
 These tests read the files: nothing outside the host is named, no value can become markup, and
 every part the criteria name is there, the shop's in words a customer knows. What the pages do
@@ -191,7 +191,9 @@ def test_every_part_of_the_page_is_there(shop: Page) -> None:
         "login-form",
         "products",
         "assistant-form",
-        "example-text",
+        "assistant-examples",
+        "assistant-talk",
+        "assistant-stop",
         "basket-lines",
         "basket-total",
         "recipient",
@@ -227,10 +229,18 @@ def test_every_field_has_a_label_and_the_page_says_its_language(page: Page) -> N
 
 def test_what_changes_is_announced_and_what_appears_can_take_the_focus(shop: Page) -> None:
     by_id = shop.by_id()
-    for name in ("basket-status", "basket-region", "assistant-status", "assistant-region"):
+    for name in ("basket-status", "basket-region", "assistant-status", "assistant-said"):
         assert by_id[name].get("role") == "status", name
         # A region that is hidden when its text changes is not read out.
         assert "hidden" not in by_id[name], name
+    # The barista's clock is a timer, which is not read out at each second, and the talk itself is
+    # no live region: `assistant-said` says each answer once.
+    assert by_id["assistant-clock"].get("role") == "timer"
+    region = by_id["assistant-talk-region"]
+    assert (region.get("role"), region.get("tabindex")) == ("region", "0"), "it can be scrolled"
+    assert region.get("aria-label")
+    part = text_of("index.html").partition('id="assistant-talk-region"')[2].partition("</div>")[0]
+    assert "aria-live" not in part and "status" not in part
     assert by_id["message"].get("role") == "alert"
     for name in ("outcome", "result-steps"):
         assert by_id[name].get("aria-live") == "polite", name
@@ -339,7 +349,7 @@ def test_the_customer_reads_nothing_of_how_the_shop_is_built(shop: Page) -> None
     names = r"\b(?:fix|fault|crash\w*|keys?|agents?|ledger|runs?|proposals?|model)\b"
     built = re.compile(names, re.IGNORECASE)
     # The one other use of such a word: what ADR 0014, Section 7, has the page say of the AI.
-    assert not built.findall(shop.text().replace("An AI that runs on this computer.", ""))
+    assert not built.findall(shop.text().replace("an AI that runs on this computer.", ""))
     assert not {"fix", "fault", "next_fault"} & {attrs.get("name") for _, attrs in shop.elements}
     said = {**sentences("app.js", "MESSAGES"), **sentences("shop.js", "ORDER_MESSAGES")}
     for code, sentence in said.items():
@@ -391,13 +401,41 @@ def test_the_scripts_do_not_copy_the_refusals_the_server_words() -> None:
         assert not [each for each in worded if each in script], name
 
 
-def test_the_example_is_an_order_without_a_mark() -> None:
-    (example,) = re.findall(r'^const EXAMPLE = "(.*)";$', text_of("shop.js"), re.M)
-    arguments = {"lines": [{"product": "dark roast", "qty": 2}, {"product": "mug", "qty": 1}]}
-    call = {"function": {"name": "fill_basket", "arguments": json.dumps(arguments)}}
-    decided = order.decide(example, {"choices": [{"message": {"tool_calls": [call]}}]})
-    assert isinstance(decided, order.Basket)
-    assert not decided.marked
+def test_each_of_the_three_examples_has_an_answer_without_a_mark() -> None:
+    block = text_of("shop.js").partition("\nconst EXAMPLES = [\n")[2].partition("\n];\n")[0]
+    examples = re.findall(r'^  "(.*)",$', block, re.M)
+    calls = (
+        ("find_products", {"wants": ["hot", "mild"]}),
+        (
+            "fill_basket",
+            {"lines": [{"product": "dark roast", "qty": 2}, {"product": "mug", "qty": 1}]},
+        ),
+        ("find_products", {"wants": ["iced", "no caffeine"]}),
+    )
+    assert len(examples) == len(calls) == 3
+    for example, (tool, arguments) in zip(examples, calls, strict=True):
+        call = {"function": {"name": tool, "arguments": json.dumps(arguments)}}
+        decided = order.decide(example, {"choices": [{"message": {"tool_calls": [call]}}]})
+        if isinstance(decided, order.Choice):
+            assert decided.products and not decided.marks and decided.left_out is None, example
+        else:
+            assert isinstance(decided, order.Basket), example
+            assert not decided.marked, example
+
+
+def test_every_field_of_a_wish_that_can_be_left_out_has_words() -> None:
+    assert set(sentences("shop.js", "LEFT_OUT")) == {
+        "sweetness",
+        "strength",
+        "served",
+        "group",
+        "max_cents",
+    }
+
+
+def test_nothing_that_was_typed_to_the_barista_comes_back_with_the_page(shop: Page) -> None:
+    # A browser may fill a field again when a page is loaded again, but for one that says so.
+    assert shop.by_id()["assistant-text"].get("autocomplete") == "off"
 
 
 def contrast(first: str, second: str) -> float:
@@ -479,9 +517,9 @@ def test_the_shop_does_not_say_that_a_drink_is_made(shop: Page) -> None:
     assert not said.search(script.replace("payments are being made", ""))
 
 
-def test_the_page_says_of_the_assistant_what_it_is(shop: Page) -> None:
+def test_the_page_says_of_the_barista_what_it_is(shop: Page) -> None:
     part = text_of("index.html").partition('id="assistant-title"')[2].partition("<form")[0]
-    for words in ("An AI", "runs on this computer", "can make mistakes", "never pays"):
+    for words in ("an AI", "runs on this computer", "can be wrong", "never pays"):
         assert words in part, words
 
 
