@@ -154,7 +154,7 @@ def test_the_barista_s_notes_and_the_registration_share_no_look() -> None:
     form = text_of("index.html").partition('id="register-form"')[2].partition("</form>")[0]
     of_form = {name for names in re.findall(r'class="([^"]+)"', form) for name in names.split()}
     script = scripts_of("index.html")
-    notes = set(re.findall(r'make\("p", "([\w-]+)", (?:each|MARKS\[mark\])\)', script))
+    notes = set(re.findall(r'make\("p", "([\w-]+)", (?:words|cut|MARKS\[mark\])\)', script))
     assert "check" in of_form and len(notes) == 2 and "mark" in notes
     assert not notes & of_form
     rules = re.findall(r"^([^@{}\n]+) \{([^}]*)\}", styles_of("index.html"), re.M)
