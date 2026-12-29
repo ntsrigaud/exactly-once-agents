@@ -13,6 +13,7 @@ import sys
 import unittest
 from pathlib import Path
 
+import clean_environment  # noqa: F401
 from test_testing_guide import RULE, makefile_targets
 
 ROOT = Path(__file__).resolve().parents[2]
