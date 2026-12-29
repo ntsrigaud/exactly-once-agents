@@ -33,15 +33,16 @@ const MARKS = {
 };
 
 const ORDER_MESSAGES = {
-  busy: "4 payments are being made just now, which is the most at once. Nothing was started. Try again in a few seconds.",
+  busy: "Nothing was started, since 4 payments are being made just now, the most at once. Try again in a few seconds.",
+  consent_required: "The text about what is stored has changed since you created this account, so nothing new can be stored for it. You can delete the account under Orders and register again, where you read and agree to the new text.",
   invalid_lines: "The basket could not be read. Reload the page and fill it again.",
   invalid_recipient: "The address for the receipt cannot be used. Give one email address, such as name@example.org.",
   invalid_shown: "The menu has changed since this page was opened. Reload the page and ask again.",
   invalid_text: "Type what you would like, in 1 to 500 characters.",
   invalid_wish: "The menu has changed since this page was opened. Reload the page and ask again.",
   no_lines: "Your basket is empty. Add a product first.",
-  not_confirmable: "This order was already paid or is too old. Nothing was started just now. Look at your orders below.",
-  order_unanswered: "The shop could not take your order. Nothing was charged. Please try again in a moment.",
+  not_confirmable: "This order was already paid or is too old, so nothing was started just now. Look at your orders before you pay again.",
+  order_unanswered: "Nothing was charged for this order: the shop could not take it. Please try again in a moment.",
   quantity_out_of_range: "The quantity of each product must be 1 to 10, and of a drink 1 to 10 with each milk.",
   repeated_product: "The basket names one product twice. Reload the page and fill it again.",
   too_many_lines: "Your order can hold at most 5 different products, and a drink with another milk is one more. Remove one of them.",
