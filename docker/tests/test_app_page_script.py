@@ -49,6 +49,8 @@ SCENARIOS = (
     "the_changed_basket_is_shown_beside_what_was_added_and_can_be_undone",
     "an_answer_that_comes_after_a_change_by_hand_adds_to_what_is_there_then",
     "a_word_with_two_meanings_offers_the_other_product",
+    "a_refused_milk_is_kept_when_the_other_product_is_taken",
+    "a_double_click_takes_the_other_product_once",
     "an_example_starts_the_talk",
     "a_message_is_sent_with_enter_and_never_blank",
     "the_assistant_fills_the_basket_beside_what_is_there",
