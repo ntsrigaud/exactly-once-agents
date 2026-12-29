@@ -52,15 +52,18 @@ NO_MILK = (
     *("no eggs, no nuts, milk or gluten", "neither soy, nuts nor milk", "can't do gluten or milk"),
     *("allergic to: eggs, milk, nuts", "without nuts, cream, eggs", "avoiding meat, dairy, eggs"),
     # No apostrophe, or a letter wrong.
-    *("cant drink milk", "dont give me milk", "I dont do dairy", "i cant with milk", "can t have milk"),
+    *("cant drink milk", "dont give me milk", "I dont do dairy", "i cant with milk"),
     *("whitout milk", "im alergic to milk", "I am lactose intolerent", "can`t have milk"),
+    "can t have milk",
     # The denial after the thing.
     *("milk is not for me", "milk, no thank you", "milk doesn't sit well with me"),
     *("milk and I are not friends", "milk gives me a rash", "milk upsets my tummy"),
-    *("milk wrecks me", "dairy is off the table", "milk: rather not", "milk has never been my thing"),
+    *("milk wrecks me", "dairy is off the table", "milk: rather not", "hot milk? ew"),
+    *("milk has never been my thing", "milk turns me into a balloon", "my body rejects milk"),
     # Other ways.
     *("I'm trying to cut milk", "it shouldn't contain any milk", "my son reacts to milk"),
-    *("I gave up on milk", "a milk alternative", "keep the milk away from it", "I'm not a milk person"),
+    *("I gave up on milk", "a milk alternative", "keep the milk away from it"),
+    "I'm not a milk person",
     *("I must stay clear of dairy", "I'm scared of milk", "ditch the milk", "I had to quit dairy"),
 )
 NO_CAFFEINE = (
@@ -71,7 +74,8 @@ NO_CAFFEINE = (
     *("I'm pregnant, caffeine is out", "had enough caffeine today", "doctor's orders: no caffeine"),
     *("caffeine keeps me up", "dont want caffeine", "no sugar, milk, caffeine", "caffeine, never"),
     *("I'm trying to reduce my caffeine", "limit the caffeine", "caffeine and me? nope"),
-    *("I am anxious and caffeine is bad for that", "nothing caffeinated", "as little caffeine as you can"),
+    *("I am anxious and caffeine is bad for that", "nothing caffeinated"),
+    *("as little caffeine as you can", "I passed on caffeine years ago"),
 )
 
 
@@ -147,7 +151,8 @@ def test_a_denial_that_may_be_for_every_line_leaves_no_line_unmarked() -> None:
     for text in (
         *("a flat white and a chai, I'm allergic to milk", "a flat white and a chai, no milk"),
         *("no milk please, a flat white and a chai", "I can't have milk. a flat white, a chai"),
-        *("a flat white and a chai for my son who avoids dairy", "a flat white, a chai, hold the milk"),
+        "a flat white and a chai for my son who avoids dairy",
+        "a flat white, a chai, hold the milk",
     ):
         for line in lines(text, *two).lines:
             assert line.option_id == "none", text
@@ -157,11 +162,32 @@ def test_a_denial_that_may_be_for_every_line_leaves_no_line_unmarked() -> None:
     # But one that names its own line changes no other.
     for text in (
         *("a flat white and a chai without milk", "a flat white and a chai with no milk"),
-        *("a flat white and a chai, no milk in the chai", "a flat white with milk, a chai without milk"),
+        "a flat white and a chai, no milk in the chai",
+        "a flat white with milk, a chai without milk",
         "no milk in the chai, and a flat white",
     ):
-        found = lines(text, *two).lines
-        assert [(each.option_id, each.marks) for each in found] == [("whole", ()), ("none", ())], text
+        flat, chai = lines(text, *two).lines
+        assert (flat.option_id, flat.marks) == ("whole", ()), text
+        assert (chai.option_id, chai.marks) == ("none", ()), text
+
+
+def test_a_denial_marks_what_has_milk_and_no_choice_of_it() -> None:
+    text = "a flat white, a croissant, a mint tea and a mug, I can't have milk"
+    found = lines(text, ("flat", None), ("sunrise", None), ("mint", None), ("mug", None)).lines
+    assert [each.marks for each in found] == [(), ("milk",), (), ()]
+    assert found[0].option_id == "none"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *("a chai with milk, not too sweet", "a chai, no sugar", "a chai, whole milk, no sugar"),
+        *("I'm not sure. A chai with milk", "not too hot, a chai with milk"),
+    ],
+)
+def test_a_denial_of_something_else_leaves_the_milk_of_a_line(text: str) -> None:
+    (line,) = lines(text, ("chai", None)).lines
+    assert (line.option_id, line.marks) == ("whole", ())
 
 
 def test_oat_milk_stays_beside_a_denial_of_milk() -> None:
