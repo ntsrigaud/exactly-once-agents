@@ -1,8 +1,19 @@
 ## [Unreleased]
 
+### Added
+
+- **Harness**: `scripts/bundle.sh` builds the submission with every item of the course guide and its checksums, and refuses one that lacks an item or holds a secret or model weights (#19)
+- **Harness**: `scripts/bundle.sh tests` runs the test suites and writes their results as files, each with its commit, date and machine (#19)
+- **Harness**: `scripts/reproduce.sh app` starts the application from the unpacked archive with Docker alone, and `app stop` removes it with what it stored (#19)
+- **Image**: the workflow `release-image.yml` pushes `eoa-app` for arm64 and x86_64 to GHCR, at a version's tag or when started by hand (#19)
+- **README**: a section leads from the submitted archive to the application and the experiment on Linux, and `CITATION.cff` says how to cite the project (#19)
+- **Report**: `docs/design/design.md` is the design documentation of the application of v0.3.0, and `bash docs/design/build.sh` builds its PDF in Docker (#249)
+
 ### Changed
 
 - **Governance**: the agentic template is updated from v0.36.1 to v0.38.0; the project's two Compose deny rules stay, since the template does not yet deny every form they do (#240)
+- **Harness**: `scripts/reproduce.sh clean --images` also removes the image of the model service (#19)
+- **Image**: only root can write the files under `/app` in `eoa-app`, whatever their modes on the host that built it (#19)
 
 ## [0.3.0] - 2026-12-28
 
