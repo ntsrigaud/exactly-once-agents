@@ -33,7 +33,7 @@ from eoa.services.contract import DURABILITIES, FAULTS, FIXES  # noqa: E402
 from eoa.shop import catalogue  # noqa: E402
 
 CLASSES = frozen.CLASSES
-PLACEHOLDER = "[AUTHOR NAME AND STUDENT NUMBER: TO BE FILLED IN]"
+PLACEHOLDERS = ("[NAME: TO BE FILLED IN]", "[NUMBER: TO BE FILLED IN]")
 # The barista's evaluation, that of its earlier form, and that of the version before it.
 MEASURED = "experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-"
 EARLIER_FORM = f"{MEASURED}20261229T011352Z.md"
@@ -412,11 +412,13 @@ class BuildTest(unittest.TestCase):
 
     def test_the_build_warns_while_the_author_is_not_filled_in(self):
         report = read("report.md")
-        done = self.build(f"---\nauthor: '{PLACEHOLDER}'\n---\n")
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("WARNING", done.stderr)
-        self.assertIn("author", done.stderr)
-        done = self.build(report.replace(PLACEHOLDER, "A. Student (000000000)"))
+        name, number = PLACEHOLDERS
+        for filled in (report, report.replace(name, "A. Student"), report.replace(number, "0")):
+            done = self.build(filled)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn("WARNING", done.stderr)
+            self.assertIn("author", done.stderr)
+        done = self.build(report.replace(name, "A. Student").replace(number, "000000000"))
         self.assertEqual((done.returncode, done.stderr), (0, ""))
 
     def test_the_title_page_names_the_course(self):
@@ -424,6 +426,29 @@ class BuildTest(unittest.TestCase):
         for words in ("CSIE52400/CSIE71900/CSIEM0140", "Distributed Systems"):
             self.assertIn(words, head)
         self.assertIn("National Dong Hwa University", head)
+
+    def test_the_first_page_has_the_head_of_a_paper(self):
+        # `title-block.lua` shows each of these fields, and the abstract below them.
+        shown = (ROOT / "tools" / "pandoc" / "title-block.lua").read_text(encoding="utf-8")
+        for name in ("report.md", "../design/design.md"):
+            head = read(name).split("\n---\n", 1)[0]
+            for field in re.findall(r'^  \{ "([a-z-]+)", "', shown, re.M):
+                with self.subTest(name, field=field):
+                    self.assertRegex(head, rf'(?m)^{field}: "\S')
+        abstract = read("report.md").split("abstract: |\n", 1)[1].split("\n---\n", 1)[0]
+        self.assertTrue(120 <= len(abstract.split()) <= 220, len(abstract.split()))
+
+    def test_the_abstract_holds_only_numbers_of_the_evaluation(self):
+        report = read("report.md")
+        abstract = report.split("abstract: |\n", 1)[1].split("\n---\n", 1)[0]
+        known = set(NUMBER.findall(sections(report)["Evaluation"])) | REGISTERED
+        self.assertEqual(sorted(set(NUMBER.findall(abstract)) - known), [])
+
+    def test_the_options_name_files_that_are_there(self):
+        options = (ROOT / "tools" / "pandoc" / "report.yaml").read_text(encoding="utf-8")
+        named = re.findall(r"\$\{\.\}/(\S+)", options)
+        files = {path.name for path in (ROOT / "tools" / "pandoc").iterdir()}
+        self.assertEqual(files - {"report.yaml"}, {name for name in named if "`" not in name})
 
 
 class SectionsTest(unittest.TestCase):
