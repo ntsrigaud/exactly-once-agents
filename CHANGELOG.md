@@ -15,6 +15,7 @@
 - **Harness**: `scripts/reproduce.sh clean --images` also removes the image of the model service (#19)
 - **Image**: only root can write the files under `/app` in `eoa-app`, whatever their modes on the host that built it (#19)
 - **README**: the instructions for starting the application are for Linux only, on x86_64 or arm64; those for a Mac are removed (#19)
+- **Developer Commands**: `make` lists 16 targets; `make up`, `restart` and `build` build only what changed, a running shop keeps its accounts, and a setting the shell exports is refused (#246)
 
 ### Fixed
 

@@ -22,6 +22,8 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import clean_environment  # noqa: F401
+
 ROOT = Path(__file__).resolve().parents[2]
 
 # The stub also plays the image store and the engine's containers: `image inspect` prints the
@@ -194,10 +196,15 @@ class NativeTierTargets(StubDocker):
                         r"|--device|--pid|--userns|--network[ =]host)\b",
                     )
 
-    def test_help_names_unit_and_check(self):
-        result, _ = self.make("help")
-        self.assertRegex(result.stdout, r"\n  unit +\S")
-        self.assertRegex(result.stdout, r"\n  check +\S")
+
+def comment_above(line):
+    """The Makefile's comment that ends right above the line which starts so, on one line. The
+    help is short (#246, test_targets.py): what a target does in detail is said there."""
+    before, found, _ = (ROOT / "Makefile").read_text(encoding="utf-8").partition(f"\n{line}")
+    block = re.search(r"(?:\A|\n)((?:#.*(?:\n|\Z))+)\Z", before)
+    if not found or block is None:
+        raise AssertionError(f"no comment above {line}")
+    return re.sub(r"\s*\n# ?", " ", "\n" + block.group(1)).strip()
 
 
 BUILD = r"^build -f docker/Dockerfile -t eoa-app:stub \.$"
@@ -985,34 +992,23 @@ class MatrixTargets(MatrixStub):
         # passed was copied: the comparison above is not one of two empty listings.
         self.assertRegex(seen.read_text(encoding="utf-8"), r"\Aeoa-runs\.\w{6}\n\Z")
 
-    def test_help_names_matrix_and_cell(self):
-        result, _ = self.make("help")
-        self.assertRegex(result.stdout, r"\n  matrix +\S")
-        self.assertRegex(result.stdout, r"\n  cell +\S")
-
-    def test_help_says_that_a_prefix_is_used_once(self):
-        result, _ = self.make("help")
-        matrix = next(line for line in result.lines if line.startswith("  matrix "))
+    def test_the_comment_says_that_a_prefix_is_used_once(self):
+        matrix = comment_above("MATRIX ?=")
         self.assertIn("a prefix is used once", matrix)
-        self.assertIn("never overwritten", matrix)
+        self.assertIn("nothing under a prefix is ever overwritten", matrix)
 
-    def test_help_names_the_refusal_before_the_start_and_the_statuses_of_a_signal(self):
+    def test_the_comment_names_the_refusal_before_the_start_and_the_statuses_of_a_signal(self):
         # #98, AC12: what the recipe refuses before it starts a stack, with its status, and
         # the statuses a signal ends it with, as InterruptedMatrix shows them.
-        result, _ = self.make("help")
-        matrix = next(line for line in result.lines if line.startswith("  matrix "))
-        self.assertRegex(
-            matrix, r"a project that already has containers[^;]* is refused[^;]* with status 3"
-        )
-        # The image is built first (the `image` prerequisite): what is refused is the stack.
-        self.assertIn(" is refused before a stack starts with status 3", matrix)
-        self.assertNotIn("before anything starts", matrix)
-        self.assertIn("make it-down IT_PROJECT=", matrix)
+        matrix = comment_above("MATRIX ?=")
+        self.assertRegex(matrix, r"before a stack starts, the project's containers are listed")
+        self.assertRegex(matrix, r"is refused with the `make it-down` that removes them")
+        self.assertRegex(matrix, r"\b3 \([^)]*the project has containers, networks or volumes")
         for name, status in SIGNALS:
             with self.subTest(signal=name):
                 self.assertRegex(matrix, rf"\bSIG{name}\b")
                 self.assertRegex(matrix, rf"\b{status}\b")
-        self.assertRegex(matrix, r"SIGHUP, SIGINT or SIGTERM [^;]*status 129, 130 or 143\b")
+        self.assertIn("129, 130 or 143 after SIGHUP, SIGINT or SIGTERM", matrix)
 
 
 # A tool of the host that the recipe calls, played by a stand-in that first sends SIGTERM to
@@ -1628,18 +1624,16 @@ class BenchTarget(MatrixStub):
                 r"|--device|--pid|--userns|--network[ =]host)\b",
             )
 
-    def test_help_names_bench_its_counts_its_output_and_its_statuses(self):
-        result, _ = self.make("help")
-        bench = next(line for line in result.lines if line.startswith("  bench "))
+    def test_the_comment_names_its_counts_its_output_and_its_statuses(self):
+        bench = comment_above("BENCH_OUT ?=")
         for wanted in (
             "5 repetitions of 200 payments.charge calls",
-            "none, client, server and both",
-            "experiments/bench/<prefix>/",
+            "for each fix value none, client, server and both",
+            "BENCH_OUT/<prefix>/",
             "bench.csv",
             "a prefix is used once",
-            "is refused before a stack starts with status 3",
-            "make it-down IT_PROJECT=",
-            "status 129, 130 or 143",
+            "is refused with status 3 and the `make it-down` that removes them",
+            "129, 130 or 143 after a signal",
         ):
             with self.subTest(wanted=wanted):
                 self.assertIn(wanted, bench)
@@ -1805,30 +1799,24 @@ class CoverageThreshold(StubDocker):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
-class HelpNamesTheGates(StubDocker):
-    def test_help_names_the_gate_targets(self):
-        result, _ = self.make("help")
-        for target in ("gate-lint", "gate-test", "coverage"):
-            with self.subTest(target=target):
-                self.assertRegex(result.stdout, rf"\n  {target} +\S")
-
-    def test_help_of_check_names_the_paths_its_role_runs_on(self):
+class TheGuideNamesTheGates(unittest.TestCase):
+    def test_the_guide_names_the_paths_the_check_role_runs_on(self):
         # The entrypoint's `check` role and pyproject.toml's mypy files are the source: the
-        # help line follows them (ticket 4a.4 added docker/ to both, #87).
+        # guide's row of the native tier follows them (ticket 4a.4 added docker/ to both, #87).
         entrypoint = (ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
         ruff = re.search(r"python -m ruff check --no-cache ([^|\n]+) \|\|", entrypoint)
         self.assertIsNotNone(ruff, "the check role's ruff line is not found")
         pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-        result, _ = self.make("help")
-        line = [line for line in result.lines if line.startswith("  check ")]
-        self.assertEqual(len(line), 1, line)
-        self.assertIn(f"ruff on {listing(ruff.group(1).split())} and mypy on ", line[0])
-        self.assertIn(f"mypy on {listing(pyproject['tool']['mypy']['files'])} ", line[0])
+        guide = (ROOT / "docs" / "testing.md").read_text(encoding="utf-8")
+        (row,) = [line for line in guide.splitlines() if line.startswith("| Native |")]
+        self.assertIn(f"`ruff format --check` over {listing(ruff.group(1).split())}, ", row)
+        self.assertIn(f"mypy on {listing(pyproject['tool']['mypy']['files'])}, ", row)
 
 
 def listing(names):
-    """`a, b and c`."""
-    return f"{', '.join(names[:-1])} and {names[-1]}"
+    """`a`, `b` and `c`."""
+    quoted = [f"`{name}`" for name in names]
+    return f"{', '.join(quoted[:-1])} and {quoted[-1]}"
 
 
 if __name__ == "__main__":

@@ -179,7 +179,7 @@ class AppStack(unittest.TestCase):
 
     def test_docker_gives_a_service_up_before_a_wait_of_app_up_ends(self) -> None:
         # A wait of Compose that reaches --wait-timeout may end without an error (read in the
-        # source of Compose 2.40.0), and app-up would print the address of a stack that is not
+        # source of Compose 2.40.0), and `make up` would print the address of a stack that is not
         # healthy. A service Docker calls unhealthy is an error, so that has to come first: after
         # the start period, a last check begun within it, and `retries` checks that hang.
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")

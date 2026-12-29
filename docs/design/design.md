@@ -123,7 +123,7 @@ An *image* is the packed file system from which a container starts. The applicat
 - `eoa-app` holds the program, its Python packages and Postgres, each at a fixed version. Five services start from it, each told by a word at its start what to run (`docker/entrypoint.sh`). The experiment uses the same image.
 - `eoa-llm` holds the server of the language model and the model itself. It is built from `docker/llm/`, where the file `docker/llm/pins.env` fixes the version and the checksum of each part. The build stops when the downloaded model has another checksum.
 
-`make app-up` builds both images, makes a random password for the database, starts the six services and waits until each reports that it is healthy. `make app-down` removes them with all their data.
+`make up` builds each image whose files have changed, makes a random password for the database, starts the six services and waits until each reports that it is healthy. `make down` removes them with all their data. In version 0.3.0 these commands are named `app-up`, which always builds both images, and `app-down`; the old names still work.
 
 ## The agent, its workers and its supervisor
 
@@ -402,7 +402,7 @@ Personal information here means the user name, the hash of the password, the ses
 
 : Where personal information is (ADR 0012, Section 5; ADR 0013, Section 4). \label{tab:stored}
 
-**The services keep it in memory only.** The database has its files in a file system that lives in the computer's memory. Removing the application with `make app-down` removes every account, order and payment. The price is that accounts do not outlive the containers, which suits a demonstration and would not suit a real shop (ADR 0012, Section 7).
+**The services keep it in memory only.** The database has its files in a file system that lives in the computer's memory. Removing the application with `make down` removes every account, order and payment. The price is that accounts do not outlive the containers, which suits a demonstration and would not suit a real shop (ADR 0012, Section 7).
 
 ## How an account is deleted
 

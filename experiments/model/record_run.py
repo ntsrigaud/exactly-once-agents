@@ -1,6 +1,6 @@
 """Record one order of the shop, made four times with the real model (#210, AC2; ADR 0013).
 
-It drives the running application (`make app-up`) through its HTTP API, as its two pages do. It
+It drives the running application (`make up`) through its HTTP API, as its two pages do. It
 creates an account under a made-up name, with the consent the application shows. Then, for each
 of the two failures with the fix off and with the fix on, it chooses both on the operations
 page's route, has the assistant read one typed order, checks the basket, makes the order, pays
@@ -13,15 +13,18 @@ the account. What it is doing goes to standard error. It writes no file.
 It runs on the machine's own Python, standard library only, from the checkout the stack was
 started from. The maintainer decides who runs it: no CI job starts that stack (ADR 0011), and no
 agent does on its own. The script reads the commit from git, and the images and the checksum of
-the weights with `docker inspect`. It records nothing when the containers' images are not those
-of the commit or a file git follows has changed.
+the weights with `docker inspect`. It records nothing when a file git follows has changed, or when
+a container's image was not built from the commit's files: the label that the build gives an image
+must be the fingerprint of these files (`docker/image_inputs.py commit`). The image's tag proves
+nothing: a build of a changed tree has the commit's tag, and a commit that changes no input of an
+image leaves the containers under the name of an earlier one.
 
 No personal information: the name is random, the address is on `example.org`, a domain reserved
 for examples, and the machine is described without its host name. The account's password is made
 for the run, kept in memory and never printed. The account is deleted at the end, also when the
 recording fails, which the application allows a minute after the last payment has ended. An
 account whose login fails is left, since only a session can delete it: it goes with the stack at
-`make app-down`.
+`make down`.
 
 Status: 0 when the charges are 2, 1, 2 and 1, with one receipt and the expected steps for each
 order; 1 when the page was printed but something is not as expected, each named on standard error
@@ -231,6 +234,8 @@ def what_ran(project: str) -> dict[str, str]:
     changed = command("git", "status", "--porcelain", "--untracked-files=no").strip()
     if changed:
         raise stop(f"the checkout is not the commit {commit}: {changed}")
+    printed = command(sys.executable, "docker/image_inputs.py", "commit")
+    fingerprints = dict(line.split() for line in printed.splitlines())
     images: dict[str, str] = {}
     for service in (*APP_SERVICES, "llm"):
         name = "eoa-llm" if service == "llm" else "eoa-app"
@@ -238,12 +243,15 @@ def what_ran(project: str) -> dict[str, str]:
             "docker",
             "inspect",
             "--format",
-            "{{.Config.Image}} {{.Image}}",
+            '{{.Config.Image}} {{.Image}} {{index .Config.Labels "eoa.inputs"}}',
             f"{project}-{service}-1",
         )
-        tag, _, image = inspected.strip().partition(" ")
-        if tag != f"{name}:{commit[:12]}":
-            raise stop(f"{service} runs {tag}, which is not of the commit {commit}")
+        tag, image, *label = inspected.split()
+        if label != [fingerprints[name]]:
+            raise stop(
+                f"{service} runs {tag}, which is not built from the files of the commit {commit}:"
+                " remove the shop with `make down`, its accounts too, then start it with `make up`"
+            )
         if images.setdefault(name, image) != image:
             raise stop(f"{service} runs {image}, another image than the other services")
 
@@ -327,7 +335,7 @@ class App:
             if status != 409 or time.monotonic() > until:
                 raise stop(
                     f"the account was not deleted, {status}: {said!r}. It goes with the stack at"
-                    " `make app-down`",
+                    " `make down`",
                     self.who,
                 )
             time.sleep(DELETE_POLL_S)

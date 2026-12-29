@@ -458,6 +458,9 @@ class CheckConfiguration(unittest.TestCase):
         # A helper added beside hello.py and versions.py cannot stay outside the type check.
         helpers = {path.relative_to(ROOT).as_posix() for path in ROOT.glob("docker/*.py")}
         self.assertTrue(helpers)
+        # The one that never runs in the image is type-checked, as strictly, by
+        # test_image_inputs.py (#246): `files` is in pyproject.toml, a protected path.
+        helpers.remove("docker/image_inputs.py")
         self.assertLessEqual(helpers, set(self.tool["mypy"]["files"]))
 
     def test_the_comment_above_ruff_names_the_trees_the_check_role_passes(self):

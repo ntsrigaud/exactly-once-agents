@@ -24,6 +24,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
+import clean_environment  # noqa: F401
+
 ROOT = Path(__file__).resolve().parents[2]
 MODEL = ROOT / "experiments" / "model"
 sys.path[:0] = [str(MODEL), str(ROOT / "src")]
@@ -322,7 +324,7 @@ class Evaluation(unittest.TestCase):
         status, _, err = self.run_main(None)
         self.assertEqual(status, 2)
         self.assertIn("EOA_LLM_URL is not set", err)
-        self.assertIn("make llm-eval-orders", err)
+        self.assertIn("make llm-eval-orders EOA_LLM_URL=http://127.0.0.1:8080", err)
         self.assertFalse(self.out.exists())
 
     def test_a_server_that_does_not_answer_is_no_evaluation(self):
@@ -406,7 +408,7 @@ class TheCommand(unittest.TestCase):
             self.make(["-n", "llm-eval-orders"]).strip(),
             "python3 experiments/model/evaluate_orders.py",
         )
-        self.assertRegex(self.make(["help"]), r"(?m)^  llm-eval-orders  Send the 40 texts ")
+        self.assertRegex(self.make(["help"]), r"(?m)^  llm-eval-orders  \S.* 40 texts ")
 
     def test_no_ci_job_and_no_gate_runs_it(self):
         texts = [path.read_text(encoding="utf-8") for path in (ROOT / ".github").rglob("*.yml")]
@@ -432,7 +434,7 @@ class TheGuide(unittest.TestCase):
             "make llm-image",
             "docker run -d --pull never --name eoa-llm-check -p 127.0.0.1:8080:8080",
             "http://127.0.0.1:8080/health",
-            "EOA_LLM_URL=http://127.0.0.1:8080 make llm-eval-orders",
+            "make llm-eval-orders EOA_LLM_URL=http://127.0.0.1:8080",
             "docker rm -f eoa-llm-check",
             "experiments/model/results/orders-",
         )

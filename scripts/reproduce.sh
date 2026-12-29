@@ -14,7 +14,9 @@
 # released one the file IMAGE names, and the directory ./out of where it is called. `app` alone
 # touches the Compose project eoa-app-local (deploy/compose.app.yaml, one port on 127.0.0.1), the
 # image eoa-llm:<commit> and the directory .eoa-app of this tree: they are those of
-# `make app-up`, so either way of starting finds what the other one made. It never prunes, and
+# `make up`, so either way of starting finds what the other one made. `make up` leaves a running
+# Postgres alone; `app` leaves it to Compose, which replaces it, and so empties the application,
+# when it was started from another image than this commit's present one. It never prunes, and
 # never uses sudo.
 #
 # The commit names the image and is recorded with every run. It is read from the file COMMIT at
@@ -44,7 +46,7 @@ INSTALL=https://docs.docker.com/engine/install/
 DIFFERENT=10
 
 # The application: the project, its file, and what it needs more than the experiment does, as
-# docker/machine.sh asks it of `make app-up`.
+# docker/machine.sh asks it of `make up`.
 APP=eoa-app-local
 APP_FILE=deploy/compose.app.yaml
 APP_STOP='sh scripts/reproduce.sh app stop'
@@ -749,7 +751,7 @@ verify() {
 
 # --- The application -----------------------------------------------------------------------------
 
-# Start the application as `make app-up` does, without Git, make or python3. What it lacks is asked
+# Start the application as `make up` does, without Git, make or python3. What it lacks is asked
 # for first: the model is a download of 2.1 GB.
 app() {
   secrets=$root/.eoa-app

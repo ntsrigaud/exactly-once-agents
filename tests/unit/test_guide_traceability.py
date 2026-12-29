@@ -196,12 +196,12 @@ class TheReadme(unittest.TestCase):
         port = self.value(r"^EOA_APP_PORT \?= (\d+)$", self.make)
         return "\n".join(
             (
-                # Its function `say` prints `app-up: ` before each message.
-                self.machine.replace("${port}", port).replace('say "', 'say "app-up: '),
+                # Its function `say` prints `up: ` before each message.
+                self.machine.replace("${port}", port).replace('say "', 'say "up: '),
                 pull.replace("${tries}", self.value(r"^PULL_TRIES \?= (\d+)$", self.make)),
                 fetch.replace("{TRIES}", self.value(r"^TRIES = (\d+)$", fetch)),
                 page,
-                self.make.replace("$(EOA_APP_PORT)", port).replace("$(IT_ID)", "local"),
+                self.make.replace("$$port", port).replace("$(IT_ID)", "local"),
             )
         )
 
@@ -210,7 +210,7 @@ class TheReadme(unittest.TestCase):
         cells = re.findall(r"^\| (.*?) \| .* \|$", table, re.M)[1:]
         messages = [message for cell in cells for message in named(cell)]
         self.assertGreaterEqual(len(messages), 5)
-        printed = re.findall(r"^app(?:-up)?: .*$", self.start, re.M)
+        printed = re.findall(r"^(?:app|up): .*$", self.start, re.M)
         self.assertEqual(len(printed), 3)
         sources = self.sources()
         for message in (*messages, *printed):

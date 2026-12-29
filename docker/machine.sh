@@ -1,5 +1,5 @@
 #!/bin/sh
-# Ask whether this machine can run the application, before `make app-up` pulls or builds (#189).
+# Ask whether this machine can run the application, before `make up` pulls or builds (#189).
 #
 #   sh docker/machine.sh <Compose project> <port> <IT_ID> <password's directory> <password's file>
 #
@@ -29,19 +29,19 @@ newline='
 '
 
 say() {
-  printf 'app-up: %s\n' "$1" >&2
+  printf 'up: %s\n' "$1" >&2
 }
 
 # The command of this start with a port, and with the IT_ID when it is not the default.
 command_with() {
-  printf 'make app-up EOA_APP_PORT=%s' "$1"
+  printf 'make up EOA_APP_PORT=%s' "$1"
   [ "${id}" = local ] || printf ' IT_ID=%s' "${id}"
 }
 
-# The command that removes what a start with sudo made. sudo does not pass on what the shell
-# exports, so the command names each value that is not the Makefile's default.
+# The command that removes what a start with sudo made. It names each value that is not the
+# Makefile's default.
 removal() {
-  printf 'sudo make app-down'
+  printf 'sudo make down'
   [ "${id}" = local ] || printf ' IT_ID=%s' "${id}"
   [ "${secrets}" = .eoa-app ] || printf ' APP_SECRETS="%s"' "${secrets}"
 }
@@ -87,12 +87,12 @@ if is_number "${cpus}" && [ "${cpus}" -lt "${NEEDS_CPUS}" ]; then
 fi
 
 # The password of Postgres is written after the builds, into a directory that only its owner can
-# open (#198): one that `sudo make app-up` made stops every start without sudo. So what the start
+# open (#198): one that `sudo make up` made stops every start without sudo. So what the start
 # will do there is asked now: write .gitignore, and read the password's file unless it is empty.
-# Root may do all of it. app-down keeps the directory while it holds something else, and says so;
+# Root may do all of it. `make down` keeps the directory while it holds something else, and says so;
 # where the password's file alone is in the way, that does not matter.
 refused=""
-hint=" If app-down says that it keeps the directory, do first what it says."
+hint=" If \`make down\` says that it keeps the directory, do first what it says."
 if [ -d "${secrets}" ]; then
   if [ ! -w "${secrets}" ] || [ ! -x "${secrets}" ]; then
     refused="open ${secrets} and write to it"

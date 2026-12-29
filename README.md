@@ -159,22 +159,22 @@ The first command must show a part called `Server`, whose Engine has version 25 
 - **It cannot connect to Docker.** Docker is not started. Run `sudo systemctl start docker`.
 - **"permission denied".** You are not allowed to use Docker without `sudo`. Write `sudo` before every `docker` and `make` command on this page.
 
-**Use `sudo` for every `make` command of the application, or for none.** The start keeps a password in a file that only the user who made it can open. To change from one to the other, run `sudo make app-down` first.
+**Use `sudo` for every `make` command of the application, or for none.** The start keeps a password in a file that only the user who made it can open. To change from one to the other, run `sudo make down` first.
 
 ### 3. Start It
 
 Close other programs first, also what runs in the background: **a build or a CI job can keep the assistant from answering in time.** Then run:
 
 ```sh
-make app-up
+make up
 ```
 
 It checks Docker and your machine first, and stops with a message before it downloads anything when something is missing. A warning about memory does not stop it. Then it downloads, builds and starts. You see many lines from Docker, and among the last ones these:
 
 ```text
-app-up: starting; the first start can take several minutes on a slow disk
+up: starting; the first start can take several minutes on a slow disk
 app: open http://127.0.0.1:8000 in a browser
-app: stop and remove it with: make app-down IT_ID=local
+app: stop and remove it with: make down IT_ID=local
 ```
 
 How long it takes, as measured on the machines named at the end:
@@ -221,10 +221,22 @@ If you like, do the same two orders with the other failure, **The payment's repl
 ### 7. Stop It
 
 ```sh
-make app-down
+make down
 ```
 
-This does the same as the `make app-down IT_ID=local` that the start printed. It removes the containers with every account, order and payment. The two images stay, so the next start is quicker. To remove your account alone, use **Delete my account** at the end of the shop's page, from about a minute after your last payment.
+This does the same as the `make down IT_ID=local` that the start printed. It removes the containers with every account, order and payment. The two images stay, so the next start is quicker. To remove your account alone, use **Delete my account** at the end of the shop's page, from about a minute after your last payment.
+
+### After a Change
+
+This part is for a copy made with Git alone. `make` lists the commands. While the shop runs, these need no stop:
+
+```sh
+make restart
+make status
+make logs SERVICE=web
+```
+
+`make restart` builds the application only if its files have changed, then replaces its four services. The model and Postgres go on running, so the accounts, orders and payments stay; an order that is being paid at that moment is cut off. It leaves the model as it is, even when the model's files have changed: `make up` builds and replaces both, each only when its files have changed, and also keeps the accounts. `make status` lists the containers and says whether each image is up to date, and `make logs` prints the latest lines, of one service when you name it.
 
 ### If the Application Runs on Another Machine
 
@@ -234,21 +246,22 @@ The page can be opened only on the machine that runs it. If you reach that machi
 ssh -L 8000:127.0.0.1:8000 user@machine
 ```
 
-Then open `http://127.0.0.1:8000` on your computer. Both ports must be the same, because the application refuses any other. If 8000 is in use on your computer, start the application with `make app-up EOA_APP_PORT=9000`, or from the submitted archive with `EOA_APP_PORT=9000 sh scripts/reproduce.sh app`, and write 9000 in both places and in the address.
+Then open `http://127.0.0.1:8000` on your computer. Both ports must be the same, because the application refuses any other. If 8000 is in use on your computer, start the application with `make up EOA_APP_PORT=9000`, or from the submitted archive with `EOA_APP_PORT=9000 sh scripts/reproduce.sh app`, and write 9000 in both places and in the address.
 
 ### If It Does Not Work
 
-Running `make app-up` again is safe. It keeps the steps that were finished; only a download of the model that broke off starts from the beginning.
+Running `make up` again is safe. It keeps the steps that were finished; only a download of the model that broke off starts from the beginning.
 
-With the submitted archive, use `sh scripts/reproduce.sh app` for `make app-up`, and `sh scripts/reproduce.sh app stop` for `make app-down`. Its messages start with `app:` or `reproduce:` and have other words, but what to do is the same.
+With the submitted archive, use `sh scripts/reproduce.sh app` for `make up`, and `sh scripts/reproduce.sh app stop` for `make down`. Its messages start with `app:` or `reproduce:` and have other words, but what to do is the same.
 
 | What you see | What to do |
 |---|---|
-| `app-up: Docker does not answer (its own error is above).` The error above says that it cannot connect | Start Docker (step 2), then run the command again |
+| `up: Docker does not answer (its own error is above).` The error above says that it cannot connect | Start Docker (step 2), then run the command again |
 | The same message, and the error above says "permission denied" | Use `sudo` for every command (step 2) |
 | `pull: ... was not pulled in 5 tries, and nothing is built.` or `fetch: ... was not downloaded in 10 tries`, or another download that fails | Check the network, then run the command again |
-| `app-up: port 8000 of 127.0.0.1 is in use by another program.` | Run the command that the message gives, with `sudo` before it if you use `sudo`. The page is then at the new port |
-| `app-up: ... did not become healthy, and is left as it is.` | Run `make app-down`, close other programs and start again. More causes are in [docs/testing.md](docs/testing.md), The Application |
+| `up: port 8000 of 127.0.0.1 is in use by another program.` | Run the command that the message gives, with `sudo` before it if you use `sudo`. The page is then at the new port |
+| `up: ... did not become healthy, and is left as it is.` | Run `make down`, close other programs and start again. More causes are in [docs/testing.md](docs/testing.md), The Application |
+| `... comes from the environment: unset it` | Your shell exports the setting that the message names. Run `unset` with that name, and give the value with the command, as in `make up EOA_APP_PORT=9000` |
 | `The assistant took too long to answer. Please try again.` | Add the products by hand: that needs no model. Before you ask the assistant again, wait a few minutes, since the model may still be busy with the text that was given up, and close what else is running |
 | The assistant finds no order in your text | It is a small model and sometimes declines a clear order. Write it in other words, or add the products by hand |
 
