@@ -89,7 +89,10 @@ SPELLINGS = (
     *("take the {} out", "please keep the {} out", "leave the {} out", "leave the {} off"),
     *("hold the {}", "skip the {}", "cut the {} out", "keep {} out", "take out the {}"),
     *("take any {} off", "leave out the {}", "with the {} left out", "keep out the {}"),
+    *("take the {} and sugar out", "keep the sugar and {} out", "leave the sugar and {} out"),
+    *("take out the sugar and {}", "keep out the {} and sugar", "leave out the sugar and {}"),
 )
+PLANT_BASED = ("plant based", "plant-based", "plantbased")
 SENTENCES = (
     *("{}", "something hot {}", "something hot, {}", "{}. thanks", "hi, {} please"),
     *("strong and {}", "sweet but {}", "{}, and warm", "one for me {} and quick"),
@@ -204,6 +207,50 @@ def test_the_spellings_of_the_second_review_deny_milk(text: str) -> None:
 def test_the_spellings_of_the_second_review_deny_caffeine() -> None:
     for text in ("a tea w/out caffeine", "something hot with 0 caffeine", "a caffeinefree tea"):
         assert words.read(text)["caffeine"] == {"no"}, text
+
+
+@pytest.mark.parametrize("spelling", PLANT_BASED)
+def test_plant_based_is_read_as_vegan_is(spelling: str) -> None:
+    for sentence in (*SENTENCES, "something hot and {}", "a {} coffee", "a {} cake, not too sweet"):
+        text = sentence.format(spelling)
+        assert words.read(text) == words.read(sentence.format("vegan")), text
+        assert words.wished(text, ["no milk"])["milk"] == "no", text
+        assert words.wished(text, ["milk"])["milk"] == "no", text
+    for text, shown in (
+        (f"a {spelling} flat white", ()),
+        (f"a flat white, {spelling}", ()),
+        (f"the first one, {spelling}", ("flat",)),
+    ):
+        for milk, marks in ((None, ()), ("none", ()), ("whole", ("milk",))):
+            (line,) = lines(text, ("flat", milk), shown=shown).lines
+            assert (line.option_id, line.marks) == (milk or "none", marks), (text, milk)
+
+
+@pytest.mark.parametrize(
+    "denial",
+    [
+        *("take the milk and sugar out", "keep the sugar and milk out"),
+        *("take out the sugar and milk", "keep the milk and sugar out"),
+        "leave the milk and sugar out",
+    ],
+)
+def test_milk_that_is_left_out_with_sugar_is_denied(denial: str) -> None:
+    assert words.read(denial) == {"milk": {"no"}, "sweetness": {"no"}}
+    (line,) = lines(f"a chai, {denial}", ("chai", None)).lines
+    assert (line.option_id, line.marks) == ("none", ())
+    (line,) = lines(f"a chai, {denial}", ("chai", "whole")).lines
+    assert line.marks == ("milk",)
+
+
+def test_it_is_left_out_only_when_the_text_names_milk_or_caffeine() -> None:
+    for text in (
+        "I'd like to take it out and have something hot",
+        "I'd like to take them out and have something hot",
+    ):
+        assert words.read(text) == {"served": {"hot"}}, text
+    assert words.read("milk? keep it out")["milk"] == {"no"}
+    assert words.read("caffeine: take it out please")["caffeine"] == {"no"}
+    assert "milk" not in words.read("a gift for a plant lover")
 
 
 def test_a_spelling_of_a_denial_changes_no_ordinary_order() -> None:
