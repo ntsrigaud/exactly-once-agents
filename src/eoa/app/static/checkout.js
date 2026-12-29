@@ -48,15 +48,20 @@ const checkoutState = {
   waited: 0, // how long that loop has waited, in all, since the user last asked for something
   charges: new Map(), // how often the statement shows each order, by its id
   bought: new Set(), // the ids of the orders whose products were taken out of the basket
-  unanswered: [], // the confirmations without an answer: each may have started a payment
+  why: "", // what of the order on the screen was not as the sheet had shown it, or ""
+  // The confirmations whose end the user has not seen. One that is not `found` has no answer, so it
+  // may have started a payment; a `found` one has started one, by its answer or by the list.
+  unanswered: [],
 };
 
-// How far the page is with a confirmation that has no answer.
+// How far the page is with a confirmation.
 const SENT = "sent"; // its answer may still come: the notice says nothing of it
 const SEARCHED = "searched"; // the answer was lost, and the page looks for the payment
 const LEFT = "left"; // the page does not look for it any more, but knows it from any list it reads
 
 const CHANGED = "Your basket was changed after you pressed Pay.";
+const OTHERS = "The shop's order has other products or quantities than your basket.";
+const OPEN = "It is not known yet whether an earlier payment of yours has started, so this order is not paid yet.";
 
 function row(name, ...cells) {
   return make("tr", name, ...cells.map((cell) => make("td", "", cell)));
@@ -150,10 +155,23 @@ function showFace() {
   }
   $("result-wait").hidden = !$("result").hidden || !shop.watching;
   $("result-back").hidden = !shop.basket.length && !shop.order;
-  if (face === "result" && shop.known && $("basket").open) {
-    shop.seen = shop.viewed;
+  if (face === "result" && $("basket").open && !$("result").hidden) {
+    markSeen();
   }
+  showNotice();
+  showEarlier();
   showHeader();
+}
+
+// The user has the result before them: what it says of the payment is said nowhere else any more.
+function markSeen() {
+  for (const each of shop.unanswered.filter(({ found, order }) => found && order.order_id === shop.viewed)) {
+    each.shown = newsKey(each);
+  }
+  if (shop.known) {
+    shop.seen = shop.viewed;
+    shop.unanswered = shop.unanswered.filter(({ found, order }) => !found || order.order_id !== shop.viewed);
+  }
 }
 
 // What the header says of a payment, so that closing the sheet hides nothing of it.
@@ -482,19 +500,16 @@ function asShown() {
   return { lines, total: basketTotal(), recipient: $("recipient").value, changes: shop.changes };
 }
 
-// Why the press on Pay does not confirm this order, or "" when it does: the server has stored just
-// what the sheet showed at that press, nothing has changed since, and no earlier payment is open.
+// What of this order is not as the press on Pay had it, or "" when the server has stored just what
+// the sheet showed at that press and nothing has changed since.
 function whyNot(order, shown) {
   const now = asShown();
-  if (maybeStarted() || busy.has($("confirm-button"))) {
-    return "It is not known yet whether an earlier payment of yours has started, so this order is not paid yet.";
-  }
   if (now.changes !== shown.changes || now.recipient !== shown.recipient) {
     return CHANGED;
   }
   const stored = shown.lines.map((line) => order.lines.find((each) => isAlike(each, line)));
   if (order.lines.length !== shown.lines.length || stored.some((each, at) => !each || each.quantity !== shown.lines[at].quantity)) {
-    return "The shop's order has other products or quantities than your basket.";
+    return OTHERS;
   }
   const at = stored.findIndex((each, place) => each.price_cents !== shown.lines[place].price_cents);
   if (at >= 0) {
@@ -506,8 +521,15 @@ function whyNot(order, shown) {
   return order.recipient === shown.recipient ? "" : "The receipt would go to another address than the one you typed.";
 }
 
+// Whether an earlier payment keeps the press from confirming a new order: one that is not known to
+// have started, or one that did and of which the user has not seen what there is to know.
+function isHeld() {
+  return busy.has($("confirm-button")) || untold().length > 0 || shop.unanswered.some((each) => !each.found || !each.shown);
+}
+
 function showOrder(order, why) {
   shop.order = order;
+  shop.why = why;
   $("order-why").textContent = why;
   $("order-lines").replaceChildren(...order.lines.map((line) =>
     row("", named(line), String(line.quantity), money(line.price_cents), money(line.line_cents))));
@@ -529,13 +551,14 @@ function hideOrder(which = shop.order) {
   }
 }
 
-// Say it when the basket is not what the order on the screen holds.
+// Say it when the basket is not what the order on the screen holds. The basket may change while the
+// order waits, so what was said of it at the press is said only while it is so.
 function compareWithOrder() {
   const of = (lines) => lines.map(({ product_id, option_id, quantity }) => `${product_id} ${option_id ?? ""} ${quantity}`).sort().join();
-  $("order-changed").hidden = !shop.order || of(shop.order.lines) === of(shop.basket);
+  const differs = Boolean(shop.order) && of(shop.order.lines) !== of(shop.basket);
+  $("order-changed").hidden = !differs;
   // One of the two is enough to say that the basket has changed.
-  const why = $("order-why").textContent;
-  $("order-why").hidden = !why || (why === CHANGED && !$("order-changed").hidden);
+  $("order-why").hidden = !shop.why || (shop.why === CHANGED && differs) || (shop.why === OTHERS && !differs);
 }
 
 // Say it when the result on the screen is not that of the order asked for last. Before the first
@@ -559,15 +582,16 @@ async function placeOrder() {
   warn(); // what was the latest order's confirmation is an earlier one's from here on
   bringFace();
   const lines = shown.lines.map(({ price_cents, ...line }) => line); // no price leaves the page
-  let why = "";
+  let held = false;
   try {
     const order = await api("POST", "/api/orders", { lines, recipient: shown.recipient });
     shop.latest = order.order_id;
-    why = whyNot(order, shown);
+    const why = whyNot(order, shown);
+    held = Boolean(why) || isHeld();
     shop.placing = null;
-    shop.direct = why ? null : order;
+    shop.direct = held ? null : order;
     showOrder(order, why);
-    if (why) {
+    if (held) {
       bringFace();
     }
   } catch (error) {
@@ -583,7 +607,7 @@ async function placeOrder() {
       await first(readOrders); // the search has ended: the list may know the payment by now
     }
   }
-  if (!why) {
+  if (!held) {
     // With the button of the order itself, so that no other press confirms it meanwhile. There was
     // no wait since the order was compared, so it is that order and that basket.
     during($("confirm-button"), confirmOrder);
@@ -600,11 +624,14 @@ async function confirmOrder() {
   // An order that is confirmed again after a lost answer keeps its place: a refusal of the
   // second confirmation says nothing of the first.
   const before = shop.unanswered.find((each) => each.order === order);
-  const mine = before || { order, stage: SENT, read: false, found: false };
+  const mine = before || { order, stage: SENT, read: false, found: false, shown: "" };
   if (!before) {
     shop.unanswered.push(mine);
     warn(); // from here on the payment may have started
   }
+  // What an older list said of no orders and no charges may not be so any more: the next one says.
+  $("orders-none").hidden = true;
+  $("statement-none").hidden = true;
   try {
     await api("POST", `/api/orders/${order.order_id}/confirm`);
   } catch (error) {
@@ -624,21 +651,22 @@ async function confirmOrder() {
         await readOrders();
       } finally {
         mine.stage = LEFT;
-        if (mine.read) {
-          settle(mine); // the list has none of it
-        } else {
-          warn();
-        }
+        warn(); // `recognise` has settled it, or will with the next list that is read
       }
-    } else if (!before) {
+    } else if (!before && !mine.found) {
       settle(mine);
     }
     showUnpaid(order);
+    if (shop.order && shop.order !== order && !endsSession(error)) {
+      say(`Your earlier order of ${money(order.total_cents)}: ${messageOf(error)}`); // not the one shown
+      return;
+    }
     throw error;
   }
-  settle(mine);
   hideOrder(order);
   takeOut(order);
+  // It stays among them until the user has seen what became of it: another order may be shown.
+  Object.assign(mine, { stage: LEFT, found: true, lost: false });
   watch(order.order_id, true);
 }
 
@@ -667,11 +695,53 @@ function isLatest(order) {
   return order.order_id === shop.latest;
 }
 
-function sentenceOf({ order, stage, read, found }) {
+// What there is to know of a payment that has started, to tell whether the user has seen just that.
+function newsKey({ status = "started", charges = 0 }) {
+  return charges > 1 ? `charged ${charges}` : status;
+}
+
+// The payments that did start and of which the user has not seen what is known by now: not the one
+// whose result the sheet shows, or shows as soon as it is opened.
+function untold() {
+  return shop.unanswered.filter((each) =>
+    each.found && each.shown !== newsKey(each) && !(shop.front && shop.viewed === each.order.order_id));
+}
+
+// Keep what is known by now of a payment that has started: its status, and how often it was
+// charged, or `undefined` while that was not read since the status is what it is.
+function learn(order, charges) {
+  for (const each of shop.unanswered.filter((one) => one.found && one.order.order_id === order.order_id)) {
+    const holds = each.status === statusOf(order) || each.charges > 1; // no charge is taken back
+    each.charges = charges ?? (holds ? each.charges : undefined);
+    each.status = statusOf(order);
+  }
+}
+
+function startedSentence({ order, status = "started", charges }) {
+  const which = `Your ${isLatest(order) ? "" : "earlier "}payment of ${money(order.total_cents)}`;
+  if (charges > 1) {
+    return `${which} was charged ${often(charges)}: you paid ${paidMore(order.total_cents, charges)}.`;
+  }
+  if (status === "interrupted") {
+    return `${which} has started, and it is not known yet how it ends.`;
+  }
+  if (!isOver(status)) {
+    return `${which} has started.`;
+  }
+  if (charges === undefined) {
+    return `${which} has ended.`;
+  }
+  if (status === "run_complete" && charges) {
+    return `${which} went through.`;
+  }
+  return `${which} failed, ${charges ? "but your card was charged" : "and your card was not charged"}.`;
+}
+
+function sentenceOf({ order, stage, read, found, lost, ...known }) {
   const earlier = !isLatest(order);
   const which = `The shop did not answer when you paid ${money(order.total_cents)}${earlier ? " earlier" : ""}`;
   if (found) {
-    return `${which}, but that payment did start: it is among your orders.`;
+    return lost ? `${which}, but that payment did start: it is among your orders.` : startedSentence({ order, ...known });
   }
   if (earlier) {
     return `${which}. That payment may have started: look at your orders before you pay again.`;
@@ -686,14 +756,33 @@ function sentenceOf({ order, stage, read, found }) {
   return `The shop did not answer, so your payment may have started: ${seen}. ${next}`;
 }
 
-// Say it of every confirmation whose answer was lost, beside whatever else is on the page, until
-// its payment is shown, or the user says to have looked. That is offered once there is nothing
-// else to wait for: its payment was found, or another order was asked for.
-function warn() {
-  const told = shop.unanswered.filter((each) => each.stage !== SENT);
+// Say it of every confirmation whose answer was lost, and of a payment that started without the user
+// having seen it, beside whatever else is on the page, until its payment is shown, or the user says
+// to have looked. That is offered once there is nothing else to wait for: its payment was found, or
+// another order was asked for. What `showEarlier` says of a payment is not said here too.
+function showNotice() {
+  const known = $("basket").open && faceNow() === "order" ? [] : untold();
+  const told = shop.unanswered.filter((each) => (each.found ? known.includes(each) : each.stage !== SENT));
   const text = told.map(sentenceOf).join(" ");
   write("unanswered-text", text);
   $("unanswered").hidden = !text;
+  $("unanswered-seen").hidden = !told.every((each) => each.found || !isLatest(each.order));
+}
+
+// Say beside the button that pays the order what is known by now of a payment before it: that may
+// become known, or change, while the order is shown.
+function showEarlier() {
+  const before = shop.order ? shop.unanswered.filter(({ order }) => order !== shop.order) : [];
+  const text = [
+    before.some((each) => !each.found) ? OPEN : "",
+    ...untold().filter((each) => before.includes(each)).map(startedSentence),
+  ].filter(Boolean).join(" ");
+  write("order-earlier-text", text);
+  $("order-earlier").hidden = !text;
+}
+
+// Show what has changed in what is known of the confirmations.
+function warn() {
   // The order says that nothing was charged only while no confirmation of it was sent, or once
   // the answer said that nothing was started, which takes the confirmation out of the list.
   const mine = shop.unanswered.find((each) => each.order === shop.order);
@@ -701,7 +790,6 @@ function warn() {
   if (shop.order) {
     $("confirm-button").textContent = `${mine && mine.stage === SENT ? "Paying" : "Pay"} ${money(shop.order.total_cents)}`;
   }
-  $("unanswered-seen").hidden = !told.every((each) => each.found || !isLatest(each.order));
   showFace();
 }
 
@@ -711,6 +799,7 @@ function warn() {
 // which `warn` names and which is not put on the screen in place of the new order's.
 async function lookFor(lost) {
   const latest = () => shop.unanswered.includes(lost) && isLatest(lost.order);
+  lost.lost = true;
   lost.stage = latest() ? SEARCHED : LEFT;
   warn();
   if (!latest()) {
@@ -736,22 +825,28 @@ async function lookFor(lost) {
     warn();
   }
   if (latest() && lost.found) {
-    say("The shop did not answer, but your payment did start. You see here what became of it.");
+    say("The shop did not answer, but your payment did start.");
     watch(lost.order.order_id, true);
   }
 }
 
-// Find the payments of the confirmations whose answer was lost in the list that was just read. An
-// order starts at most one payment, so its id alone decides.
+// Find the payments of the confirmations that have no answer in the list that was just read. An
+// order starts at most one payment, so its id alone decides. The latest order's own answer is waited
+// for, unless it was lost; that of an earlier one is not, since another order may be paid beside it.
 function recognise(orders) {
-  for (const lost of shop.unanswered.filter((each) => (each.stage !== SENT || each.refused) && !each.found)) {
-    lost.found = orders.some((each) => each.order_id === lost.order.order_id && each.run);
-    lost.read = !lost.found;
-    if (lost.found) {
-      hideOrder(lost.order);
-      takeOut(lost.order);
+  const waits = ({ stage, refused, order }) => stage === SENT && !refused && isLatest(order);
+  for (const each of shop.unanswered.filter((one) => !one.found && !waits(one))) {
+    each.found = orders.some((one) => one.order_id === each.order.order_id && one.run);
+    each.read = !each.found;
+    if (each.found) {
+      each.stage = LEFT;
+      hideOrder(each.order);
+      takeOut(each.order);
     }
   }
+  // An order that was refused as paid or too old, and has no payment, cannot start one any more.
+  shop.unanswered = shop.unanswered.filter((each) => !(each.refused && each.read));
+  orders.forEach((order) => learn(order));
   warn();
 }
 
@@ -854,9 +949,6 @@ async function watch(orderId, focus) {
   shop.waited = 0;
   $("reading-ended").hidden = true;
   labelResult();
-  for (const each of shop.unanswered.filter(({ order, stage }) => stage !== SENT && order.order_id === orderId)) {
-    settle(each); // the user is shown what became of it
-  }
   $("result-unread").hidden = true;
   showFace();
   let unread = true;
@@ -875,13 +967,16 @@ async function watch(orderId, focus) {
         return;
       }
       showResult(order);
+      learn(order, order.ledger.filter(({ service }) => service === "payments").length);
       known = ended(order);
       shop.known = known;
       $("result-unread").hidden = true;
       showFace();
       if (unread && focus) {
         unread = false; // once: a later try does not take the focus back from the user
-        bringFace();
+        if (shop.front) {
+          bringFace(); // it stays where it is while another order is shown
+        }
         await readOrders();
         if (mine !== shop.shown) {
           return;
@@ -999,6 +1094,9 @@ function showOrders(orders) {
   }
   $("orders-none").hidden = confirmed.length > 0;
   shop.going = !confirmed.every(ended);
+  if (!shop.going || !shop.follower) {
+    $("reading-ended").hidden = true; // it is known how each has ended, or the page reads again
+  }
   if (shop.going && !shop.follower) {
     follow();
   }
@@ -1071,6 +1169,8 @@ async function readOrders() {
     return;
   }
   showStatement(statement, orders);
+  orders.forEach((order) => learn(order, shop.charges.get(order.order_id) || 0));
+  warn();
   showOrders(orders); // an order that was charged twice says so
   // The result on the screen may have been given up while its payment was going.
   if (!shop.known && !shop.watching && orders.some((each) => each.order_id === shop.viewed && ended(each))) {
@@ -1102,6 +1202,7 @@ $("cancel").addEventListener("click", () => {
 $("basket-link").addEventListener("click", openBasket);
 $("orders-link").addEventListener("click", openOrders);
 $("unanswered-orders").addEventListener("click", openOrders);
+$("order-earlier-orders").addEventListener("click", openOrders);
 for (const [button, sheet] of [["basket-close", "basket"], ["result-done", "basket"], ["orders-close", "orders-sheet"]]) {
   $(button).addEventListener("click", () => $(sheet).close());
 }
@@ -1112,7 +1213,10 @@ $("result-back").addEventListener("click", () => {
 });
 for (const sheet of ["basket", "orders-sheet"]) {
   // However it was closed, also with the Escape key: what is said must not stay behind in it.
-  $(sheet).addEventListener("close", placeNotices);
+  $(sheet).addEventListener("close", () => {
+    placeNotices();
+    showFace();
+  });
 }
 
 $("read-again").addEventListener("click", () => during($("read-again"), readAgain));
@@ -1151,6 +1255,7 @@ function forgetCheckout() {
   shop.charges = new Map();
   shop.bought = new Set();
   shop.unanswered = [];
+  shop.why = "";
   hideOrder();
   labelResult();
   sayLeft("");
