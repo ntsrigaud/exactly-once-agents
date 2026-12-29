@@ -1,14 +1,15 @@
 """The table that traces the course's guide names what exists (ticket 5.6, #170, AC1 and AC2).
 
 `docs/guide-traceability.md` says for each of the guide's four requirements and seven items to
-submit which files, tests and documents meet it, or which ticket of milestone M04 will. A test
+submit which files, tests and documents meet it, or which ticket of milestone M05 will. A test
 is named there as `<path>::<name>`, and a file by its path from the repository's root, both in
 backticks, so every name can be looked up here: a file that moves or a test that is renamed
 fails until the table follows. The README's messages, versions and ports are held to the
-application's in the same way (ticket 5b.4, #191).
+application's in the same way (ticket 5b.4, #191), and so are the products, the prices and the
+figures of the barista's measurement (ticket 6c.5, #245).
 
 The image holds the ADRs and no other document, so these tests skip there; the native tier runs
-them on a checkout. They import nothing of `eoa`.
+them on a checkout.
 """
 
 from __future__ import annotations
@@ -17,13 +18,28 @@ import re
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+from eoa.model.wish import Choice, Wish, choose
+from eoa.shop.catalogue import MENU
+
+ROOT =Path(__file__).resolve().parents[2]
 TABLE = ROOT / "docs" / "guide-traceability.md"
 # A document beside the table: where it is missing too, this is the image and no checkout.
 GUIDE = ROOT / "docs" / "testing.md"
 README = ROOT / "README.md"
 ROW = re.compile(r"^\| ([RS]\d) \| (.*) \|$", re.M)
-M04 = ("#19", "#20", "#21", "#22", "#23")
+ADR = ROOT / "docs" / "adr" / "0014-the-cafe.md"
+# The café's second measurement, which the maintainer accepted: the figures come from its table.
+MEASURED = (
+    "experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261229T051018Z.md"
+)
+# The tickets of milestone M05 — Submission (v0.5.0). The café is M04 — Café (v0.4.0).
+M05 = ("#19", "#20", "#21", "#22", "#23")
+# How README.md and the table say the figures of its three parts.
+FORMS = {
+    "Orders read exactly": "{} of the {} plain orders",
+    "Wishes understood": "{} of the {} wishes",
+    "Follow-ups read exactly": "{} of the {} follow-ups",
+}
 TOP = ("src/", "tests/", "docker/", "deploy/", "docs/", "experiments/", ".github/")
 AT_THE_ROOT = ("Makefile", "README.md", "pyproject.toml", "uv.lock")
 # The guide itself is the maintainer's and is not in the repository.
@@ -38,6 +54,17 @@ def named(text: str) -> list[str]:
 def section(text: str, title: str) -> str:
     """The body of the `## <title>` section of `text`."""
     return text.partition(f"\n## {title}\n")[2].partition("\n## ")[0]
+
+
+def counts() -> dict[str, tuple[str, str]]:
+    """How many of how many, for each part of the bar that the measurement's table counts so."""
+    table = (ROOT / MEASURED).read_text(encoding="utf-8")
+    rows = re.findall(r"^\| ([^|]+) \| (\d+) of (\d+) \| at least ", table, re.M)
+    return {part: (found, of) for part, found, of in rows}
+
+
+def dollars(cents: int) -> str:
+    return f"${cents // 100}.{cents % 100:02}"
 
 
 def defined(path: Path, name: str) -> bool:
@@ -98,7 +125,11 @@ class TheTable(unittest.TestCase):
                 self.assertIn("::", met)
                 self.assertNotIn("**Not yet**", met)
 
-    def test_each_item_names_what_meets_it_or_the_ticket_of_m04_that_will(self) -> None:
+    def test_the_milestones_have_their_names(self) -> None:
+        self.assertIn("M04 — Café (v0.4.0)", self.text)
+        self.assertIn("M05 — Submission (v0.5.0)", self.text)
+
+    def test_each_item_names_what_meets_it_or_the_ticket_of_m05_that_will(self) -> None:
         self.assertNotIn("NOT YET FILLED", self.text)
         for number in ("S1", "S2", "S3", "S4", "S5", "S6", "S7"):
             with self.subTest(number):
@@ -107,16 +138,21 @@ class TheTable(unittest.TestCase):
                 if later:
                     waits_for = re.findall(r"#\d+", later)
                     self.assertTrue(waits_for, later)
-                    self.assertEqual([each for each in waits_for if each not in M04], [])
+                    self.assertEqual([each for each in waits_for if each not in M05], [])
 
-    def test_the_use_of_ai_is_the_shop_s_assistant_with_its_measurement(self) -> None:
-        # #210, AC4: R2 is met by the assistant, and the figures are those of its table.
+    def test_the_use_of_ai_is_the_barista_with_its_measurement(self) -> None:
+        # #245, AC3: R2 is met by the barista, and the figures are those of its table.
         met = self.rows["R2"][-1]
-        self.assertIn("`src/eoa/model/order.py`", met)
-        (table,) = re.findall(r"`(experiments/model/results/orders-[^`]+\.md)`", met)
-        measured = (ROOT / table).read_text(encoding="utf-8")
-        (exact,) = re.findall(r"(\d+) of the 30 orders", met)
-        self.assertRegex(measured, rf"\b{exact}(?:/| of (?:the )?)30\b")
+        self.assertIn("barista", met)
+        self.assertNotIn("assistant", re.sub(r"`[^`]+`", "", met))
+        for path in ("src/eoa/model/order.py", "src/eoa/model/words.py", "src/eoa/model/wish.py"):
+            self.assertIn(f"`{path}`", met)
+        self.assertEqual(
+            re.findall(r"`(experiments/model/results/orders-[^`]+\.md)`", met), [MEASURED]
+        )
+        for part, form in FORMS.items():
+            with self.subTest(part):
+                self.assertIn(form.format(*counts()[part]), met)
 
     def test_the_recorded_run_is_named_by_the_commit_of_its_page(self) -> None:
         # #210: each document that says which run is recorded says the one the page holds.
@@ -232,14 +268,99 @@ class TheReadme(unittest.TestCase):
                 ROOT / "src/eoa/app/timeline.py",
                 ROOT / "src/eoa/shop/catalogue.py",
             )
-        ).replace("${often(charges)}", "twice")
+        )
+        # What the page puts together from a text and a value.
+        shown = shown.replace("${often(charges)}", "twice").replace("${money(value)}", "$5.00")
         labels = re.findall(r"\*\*(.+?)\*\*", walk)
-        for label in ("Add it to my basket", "Fix off", "Fix on", "Your card statement"):
+        for label in ("Ask the barista", "Add", "Fix off", "Fix on", "Your card statement"):
             self.assertIn(label, labels)
         for each in (*labels, *re.findall(r'"([^"\n]+)"', walk)):
             with self.subTest(each):
                 # The button to pay has the order's total after its word.
                 self.assertIn(re.sub(r"^Pay \$[\d.]+$", "Pay", each), shown)
+
+    def test_the_walk_s_products_and_sums_are_the_menu_s(self) -> None:
+        # #245, AC1: a reader sees these products and prices, whatever the model's own words.
+        walk = self.start.partition("\n### 4. ")[2].partition("\n### 7. Stop It\n")[0]
+
+        def listed(choice: Choice) -> str:
+            *most, last = (
+                f"{each.product.name} for {dollars(each.product.price_cents)}"
+                for each in choice.products
+            )
+            return f"{', '.join(most)} and {last}"
+
+        wish = choose(Wish(served="hot", strength="mild", max_cents=500))
+        fewer = choose(Wish(served="hot", max_cents=500))
+        self.assertEqual((wish.more, fewer.more), (0, 2))
+        self.assertIn(listed(wish), walk)
+        self.assertIn(f"{listed(fewer)}, and says that there are 2 more", walk)
+        drinks = MENU["flat"].price_cents + MENU["shot"].price_cents
+        first = drinks + 2 * MENU["dark"].price_cents
+        mug = MENU["mug"].price_cents
+        for words in (
+            f"for {dollars(drinks)} in all",
+            f"**Pay {dollars(first)}**",
+            f"**Pay {dollars(mug)}**",
+            f"{dollars(2 * mug)} instead of {dollars(mug)}",
+            f"The orders cost {dollars(first + 2 * mug)}, and the customer paid"
+            f" {dollars(first + 3 * mug)}",
+        ):
+            with self.subTest(words):
+                self.assertIn(words, walk)
+
+    def test_what_the_walk_types_was_measured_to_be_read_right(self) -> None:
+        walk = self.start.partition("\n### 4. ")[2].partition("\n### 5. ")[0]
+        rows = (ROOT / MEASURED).read_text(encoding="utf-8").lower().splitlines()
+        for text, verdict in (
+            ("Something warm, not too strong, under $5", "| none | understood |"),
+            ("ok I'll take the espresso", "after flat, shot, siesta | 1 shot | 1 shot |"),
+            ("two bags of dark roast please", "| 2 dark | 2 dark | none | exact |"),
+        ):
+            with self.subTest(text):
+                self.assertIn(text, walk)
+                (row,) = [row for row in rows if f"`{text.lower()}`" in row]
+                self.assertIn(verdict, row)
+
+    def test_the_figures_of_the_barista_are_those_of_the_table_and_of_the_record(self) -> None:
+        # #245, AC4: README.md, ADR 0014 and the measurement's own table agree.
+        said = self.start.partition("\n### What the Barista Can and Cannot Do\n")[2]
+        said = said.partition("\n### ")[0]
+        self.assertIn(f"]({MEASURED})", said)
+        record = ADR.read_text(encoding="utf-8").partition("\n**The second round, ")[2]
+        record = record.partition("\n**The decision, ")[0]
+        self.assertIn(MEASURED, record)
+        self.assertEqual({*FORMS} - {*counts()}, set())
+        for part, form in FORMS.items():
+            with self.subTest(part):
+                found, of = counts()[part]
+                self.assertIn(form.format(found, of), said)
+                self.assertIn(f"| {part} | {found} of {of} | ", record)
+        table = (ROOT / MEASURED).read_text(encoding="utf-8")
+        median = self.value(r"^- \*\*Seconds for a text\*\*: median ([\d.]+),", table)
+        self.assertIn(f"{median} seconds", said)
+        self.assertIn(f"{median} s", record)
+        bar = self.value(r"^\| Orders read exactly \| [^|]+ \| at least (\d+) \|", table)
+        self.assertIn(f"The bar was {bar}", said)
+
+    def test_every_link_and_every_image_is_there_and_an_image_has_words(self) -> None:
+        text = README.read_text(encoding="utf-8")
+        for mark, words, target in re.findall(r"(!?)\[([^\]]*)\]\(([^)#]+)\)", text):
+            if not target.startswith("https://"):
+                with self.subTest(target):
+                    self.assertTrue((ROOT / target).is_file(), f"{target} does not exist")
+                    self.assertTrue(words or not mark, f"{target} has no alternative text")
+
+    def test_the_barista_has_its_name_in_the_readme_and_the_testing_guide(self) -> None:
+        # What is quoted, bold or in backticks is a text of the application or a name in the code.
+        for path in (README, GUIDE):
+            text = path.read_text(encoding="utf-8")
+            for old in ("Use the example", "Add it to my basket"):
+                with self.subTest(path.name, old=old):
+                    self.assertEqual(text.count(old), 0)
+            own = re.sub(r'```.*?\n```|`[^`\n]+`|\*\*[^*\n]+\*\*|"[^"\n]+"', "", text, flags=re.S)
+            with self.subTest(path.name):
+                self.assertEqual(re.findall(r"(?i).{0,30}assistant.{0,30}", own), [])
 
     def test_the_oldest_engine_it_names_is_the_one_the_start_asks_for(self) -> None:
         needs = self.value(r"^NEEDS_ENGINE=(\d+)$", self.machine)
