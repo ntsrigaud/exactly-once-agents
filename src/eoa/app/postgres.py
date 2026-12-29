@@ -1,11 +1,11 @@
 """The application's store on Postgres (ADR 0012, Sections 3 and 5; ADR 0013, Section 4).
 
 The six tables are created when the application starts, with `CREATE TABLE IF NOT EXISTS`, in
-the stack's one database, so a database of the version before gets those it lacks and keeps
-its rows. Every value is a bound parameter, never part of a statement's text,
-so a statement Postgres logs with an error holds no value; and no statement can fail a
-constraint with a user's value in it: registration inserts with `ON CONFLICT (username) DO
-NOTHING` and reads the row count (Section 6).
+the stack's one database, and a column a later version added with `ADD COLUMN IF NOT EXISTS`, so
+a database of the version before gets what it lacks and keeps its rows. Every value is a bound
+parameter, never part of a statement's text, so a statement Postgres logs with an error holds no
+value; and no statement can fail a constraint with a user's value in it: registration inserts
+with `ON CONFLICT (username) DO NOTHING` and reads the row count (Section 6).
 
 psycopg needs libpq, which the native CI runners lack: this module imports it when it opens a
 connection, never when it loads, so the module loads there as every other of `eoa.app` does
@@ -103,6 +103,9 @@ TABLES: tuple[str, ...] = (
     "user_id BIGINT PRIMARY KEY REFERENCES app_users ON DELETE CASCADE, "
     "fix TEXT NOT NULL CHECK (fix IN ('both', 'none')), "
     "next_fault TEXT NOT NULL CHECK (next_fault IN ('none', 'T3', 'T4')))",
+    # ADR 0014, Table 4: the option of a line. Added so that a table of v0.3.0 gets them too.
+    "ALTER TABLE app_order_lines ADD COLUMN IF NOT EXISTS option_id TEXT NULL,"
+    " ADD COLUMN IF NOT EXISTS option_name TEXT NULL",
 )
 
 REGISTER = (
@@ -147,8 +150,8 @@ PROPOSE = (
 # An order is a proposal that has lines (ADR 0013, Section 3).
 ADD_LINE = (
     "INSERT INTO app_order_lines"
-    " (proposal_id, position, product_id, name, price_cents, quantity)"
-    " VALUES (%s, %s, %s, %s, %s, %s)"
+    " (proposal_id, position, product_id, name, price_cents, quantity, option_id, option_name)"
+    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"
 )
 # A row for each line of the user's orders, with the order and its run beside it: one statement,
 # so an order is never read without its lines. The join leaves out a proposal that has none.
@@ -156,7 +159,7 @@ ORDERS = (
     "SELECT p.proposal_id, CASE WHEN p.state = 'proposed' AND p.expires_at <= now()"
     " THEN 'expired' ELSE p.state END, p.created_at, p.expires_at, p.amount_cents, p.recipient,"
     " r.run_id, r.status, r.fix, r.fault, r.restarts, r.started_at, r.ended_at,"
-    " l.product_id, l.name, l.price_cents, l.quantity"
+    " l.product_id, l.name, l.price_cents, l.quantity, l.option_id, l.option_name"
     " FROM app_proposals p JOIN app_order_lines l ON l.proposal_id = p.proposal_id"
     " LEFT JOIN app_runs r ON r.proposal_id = p.proposal_id"
     " WHERE p.user_id = %s"
@@ -381,6 +384,8 @@ class PostgresStore:
                             line.name,
                             line.price_cents,
                             line.quantity,
+                            line.option_id,
+                            line.option_name,
                         ),
                     )
                 # Read back, so that what is shown is what is stored.

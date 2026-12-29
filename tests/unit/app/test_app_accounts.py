@@ -7,6 +7,7 @@ are `tests/integration/test_app_accounts.py`.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
@@ -25,7 +26,7 @@ def test_the_consent_route_gives_the_version_and_the_text(api: Api) -> None:
     assert reply.json() == {"version": consent.VERSION, "text": consent.TEXT}
 
 
-@pytest.mark.parametrize("version", [None, "", "0", "1", "3", 2, True, ["2"]])
+@pytest.mark.parametrize("version", [None, "", "0", "1", "2", "4", 3, True, ["3"]])
 def test_nothing_is_stored_without_consent(api: Api, version: Any) -> None:
     reply = api.register(User("alice"), consent_version=version)
     assert (reply.status_code, reply.json()) == (422, {"error": "consent_required"})
@@ -54,7 +55,7 @@ def test_with_consent_the_account_is_stored_with_the_text_s_version_and_the_time
     assert reply.status_code == 201
     (held,) = api.store.users.values()
     assert held.username == "alice"
-    assert held.consent_version == consent.VERSION == "2"
+    assert held.consent_version == consent.VERSION == "3"
     assert held.consented_at == api.clock.now
 
 
@@ -79,6 +80,23 @@ def test_an_account_of_version_1_logs_in_reads_and_deletes_and_orders_nothing(ap
     # The same name registers again, for the text of today.
     assert api.register(User("alice"), consent_version="1").status_code == 422
     assert api.register(User("alice")).status_code == 201
+
+
+def test_an_account_of_version_2_reads_its_orders_and_stores_nothing_new(api: Api) -> None:
+    """ADR 0014, Section 8: every account of v0.3.0 whose database is kept."""
+    alice = api.older_account("alice", consent.VERSION)
+    order_id = api.ordered(alice)
+    user_id = api.user_id(alice)
+    api.store.users[user_id] = replace(api.store.users[user_id], consent_version="2")
+
+    listed = api.request("GET", "/api/orders", user=alice).json()["orders"]
+    assert [each["order_id"] for each in listed] == [order_id]
+    refused = (422, {"error": "consent_required"})
+    latte = [{"product_id": "siesta", "option_id": "oat", "quantity": 1}]
+    for reply in (api.order(alice), api.order(alice, latte), api.choose(alice, fix="none")):
+        assert (reply.status_code, reply.json()) == refused
+    assert set(api.store.proposals) == set(api.store.order_lines) == {order_id}
+    assert api.store.shop_settings == {}
 
 
 @pytest.mark.parametrize("body", [None, [], "text", 7, {"consent_version": consent.VERSION}])

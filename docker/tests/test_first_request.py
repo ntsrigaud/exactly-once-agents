@@ -25,6 +25,14 @@ import first_request  # noqa: E402
 from eoa.model import order  # noqa: E402
 
 REFUSED = {"refusal": "model_timeout", "reason": "A fixed sentence."}
+# The barista's answer to a wish (ADR 0014, Section 6).
+CHOICE = {
+    "wish": {"strength": "strong"},
+    "marks": [],
+    "products": [{"product_id": "shot", "name": "Lantern Espresso", "reason": "Strong"}],
+    "more": 1,
+    "left_out": None,
+}
 
 
 def basket(lines):
@@ -151,7 +159,7 @@ class FirstRequest(unittest.TestCase):
         self.assertNotEqual(asked, also_asked)
         fixture = json.loads((MODEL / "orders.json").read_text(encoding="utf-8"))
         known = {item["text"]: item["lines"] for item in fixture["orders"]}
-        (table,) = (MODEL / "results").glob("orders-*-20261227T152805Z.md")
+        (table,) = (MODEL / "results").glob("orders-*-20261229T051018Z.md")
         measured = table.read_text(encoding="utf-8").splitlines()
         for text, lines in first_request.ORDERS:
             with self.subTest(text=text):
@@ -162,7 +170,8 @@ class FirstRequest(unittest.TestCase):
     def test_the_applications_rules_take_a_right_reply_without_a_mark(self):
         for text, lines in first_request.ORDERS:
             with self.subTest(text=text):
-                found = {"lines": [{"id": key, "qty": count} for key, count in lines.items()]}
+                named = [(order.NAMES[key], count) for key, count in lines.items()]
+                found = {"lines": [{"product": name, "qty": count} for name, count in named]}
                 call = {"function": {"name": "fill_basket", "arguments": json.dumps(found)}}
                 body = {"choices": [{"message": {"tool_calls": [call]}}]}
                 decided = order.decide(text, body)
@@ -183,6 +192,7 @@ class FirstRequest(unittest.TestCase):
         for wrong, reply, said in (
             (first, REFUSED, "first order: "),
             (second, REFUSED, "second order: "),
+            (first, CHOICE, "first order: "),
             (first, basket({**lines, "dark": 3}), "first order: "),
             (first, basket({**lines, "mug": 1}), "first order: "),
             (second, basket(lines), "second order: "),
@@ -196,6 +206,7 @@ class FirstRequest(unittest.TestCase):
                 (line,) = [each for each in out.splitlines() if "NOT RIGHT" in each]
                 self.assertTrue(line.startswith(said), line)
                 self.assertEqual("refused, model_timeout" in line, reply is REFUSED)
+                self.assertEqual("taken for a wish" in line, reply is CHOICE)
                 self.assertEqual(len(app.texts), 2, "the other order is timed all the same")
                 self.assertEqual(app.deleted, ["/api/account"])
 

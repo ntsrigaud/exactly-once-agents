@@ -18,7 +18,7 @@ There are two documents. The project report describes the experiment: how often 
 
 **How to read the references.** The program and its documents are in one repository. A name such as `src/eoa/app/web.py` is a file in it. An *ADR* (architectural decision record) is a numbered document in `docs/adr/` that holds one decision with its reasons. "ADR 0012, Section 5" is a section of the record 0012. The statements below rest on the ADRs, on the code, or on what was recorded of runs and tests, and each section names its sources. A test, `docker/tests/test_design.py`, checks that what is named here exists.
 
-**What will change.** This document describes version 0.3.0. Sections \ref{sec:path} and \ref{sec:ai}, on the path of an order and on the use of AI, belong to that version alone. The other sections describe parts that do not depend on what the shop sells.
+**What will change.** This document describes version 0.3.0. Sections \ref{sec:path} and \ref{sec:ai}, on the path of an order and on the use of AI, belong to that version alone. The other sections describe parts that depend little on what the shop sells. What they list is of version 0.3.0 too: the columns of the tables, the text of the consent, the one measurement of the assistant, and the decision records.
 
 These words are used throughout:
 
@@ -228,7 +228,7 @@ The page at `GET /operations` shows the same orders as the operator of the shop 
 
 Three steps of the timeline are concluded and not read, because no record says them: that an answer was lost, that a stored result was used, and that an earlier payment was found. The page says of each that it is worked out from the other steps.
 
-Table \ref{tab:failures} is one recorded trial with the real model (`docs/app/recorded-run.md`): one order of \$64.50, made four times on one arm64 computer. The four orders cost \$258.00 together, and \$387.00 was charged.
+Table \ref{tab:failures} is one recorded trial of version 0.3.0 with the real model: one order of \$64.50, made four times on one arm64 computer. The four orders cost \$258.00 together, and \$387.00 was charged. The trial ran the program of commit `44287e6`, and its page is `docs/app/recorded-run.md` as commit `ff01f91` of the repository holds it. The page there now is of the version after it, which repeated the same order with the same charges and sums.
 
 | Failure | Fix | Charges | Receipts | What the agent did after the failure |
 |------------------------------|-----|---------|----------|--------------------------------------|
@@ -377,7 +377,7 @@ The guide asks for consent before any personal information is collected. The fir
 - **It comes first.** The page shows the text above the form, with a box that is not ticked in advance. The registration carries the version of the text that was agreed to. The server checks it before it looks at the name: without the right version it stores and logs nothing.
 - **It is recorded.** The version and the time are stored with the account. Both columns must have a value, so no account can exist without its consent.
 - **It is specific.** The text names each kind of information that is stored, says that the typed text is read by a model on this computer and may stay in its memory, says who can see the data and who cannot, and says when a deletion is refused. It asks users to give only an address they are allowed to use, since the address of a receipt may be another person's.
-- **It has a version.** The present text is version `2`, which was written for the shop because the shop stores more than the application before it (ADR 0013, Section 7). An account that agreed to another version can log in, read its data and delete itself, but it can store no new order and no new setting.
+- **It has a version.** The text of version 0.3.0 is version `2`, which was written for the shop because the shop stores more than the application before it (ADR 0013, Section 7). An account that agreed to another version can log in, read its data and delete itself, but it can store no new order and no new setting.
 
 The text is in the code once, in `src/eoa/app/consent.py`, and a test compares it with the ADR word for word. Anyone can read it without an account, with `GET /api/consent`.
 
@@ -459,7 +459,7 @@ The application runs on one computer for one demonstration. Some protections tha
 
 ## The records
 
-The decisions that would be hard to reverse are recorded in `docs/adr/`. Table \ref{tab:decisions} gives all the records. They also hold the alternatives that were rejected.
+The decisions that would be hard to reverse are recorded in `docs/adr/`. Table \ref{tab:decisions} gives all the records of version 0.3.0. They also hold the alternatives that were rejected.
 
 | Record | Decision | Main reason |
 |----------|------------------------------------|----------------------------------------------|

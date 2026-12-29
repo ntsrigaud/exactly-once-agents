@@ -208,7 +208,7 @@ help:
 	@echo "  matrix           Run a matrix, or a part of it (MATRIX=<name> SHARD=<i>/<n>)"
 	@echo "  cell             Run one cell (CELL=<durability>/<fix>/<fault>)"
 	@echo "  bench            Measure what the fix adds to each call"
-	@echo "  llm-eval-orders  Test the ordering assistant on 40 texts (EOA_LLM_URL)"
+	@echo "  llm-eval-orders  Test the café's barista on 75 texts (EOA_LLM_URL)"
 	@echo ""
 	@echo "Maintenance"
 	@echo "  lock             Resolve uv.lock again from pyproject.toml"
@@ -232,7 +232,7 @@ else
 endif
 
 docker-test:
-	python3 -m unittest discover -s docker/tests -p 'test_*.py'
+	python3 scripts/run_tests.py -s docker/tests --timeout 600
 
 # uv.lock is resolved in the image's lock stage and copied out, so no host needs uv.
 lock:
@@ -687,7 +687,7 @@ llm-image:
 	@$(call NEED_BUILDX,llm-image: the image build needs,$(README_START),3)
 	@python3 docker/image_inputs.py build "$(EOA_TAG)" "$(PULL_TRIES)" "$(PULL_WAIT)" llm
 
-# The 40 texts of the ordering assistant, sent to the model service: the result table under
+# The 75 texts of the café's barista, sent to the model service: the result table under
 # experiments/model/results/ and whether the bar is met; no gate.
 llm-eval-orders:
 	python3 experiments/model/evaluate_orders.py

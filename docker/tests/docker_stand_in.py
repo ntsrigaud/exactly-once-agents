@@ -112,9 +112,20 @@ def main(words):
                 edited.write("# edited\n")
     elif words[0] == "tag":
         images[words[2]] = next(each for each in list(images.values()) if each["id"] == words[1])
-    elif words[:4] == ["image", "inspect", "--format", "{{.Id}} {{json .Config.Labels}}"]:
-        label = images.get(words[4], {}).get("label")
-        print(image_id(images, words[4]), json.dumps({"eoa.inputs": label} if label else None))
+    elif words[:3] == ["image", "inspect", "--format"] and "{{json .Config" in words[3]:
+        identifier = image_id(images, words[4])
+        label = images[words[4]]["label"]
+        # As in Docker 29: the configuration of an image without a label has no key Labels at all,
+        # and a template that names it fails.
+        config = {"User": "10001:10001", **({"Labels": {"eoa.inputs": label}} if label else {})}
+        if ".Config.Labels" in words[3]:
+            if not label:
+                fail(
+                    f"template parsing error: template: :1:{words[3].index('.Labels')}: executing"
+                    ' "" at <.Config.Labels>: map has no entry for key "Labels"'
+                )
+            config = config["Labels"]
+        print(identifier, json.dumps(config))
     elif words[:2] == ["image", "ls"]:
         name, label = re.findall(r"reference=(\S+):\* --filter label=eoa\.inputs=(\S+)", line)[0]
         kept = {key: each for key, each in images.items() if key.startswith(f"{name}:")}

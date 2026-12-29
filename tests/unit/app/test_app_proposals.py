@@ -36,6 +36,13 @@ def test_a_text_of_500_characters_is_taken_whatever_its_characters(api: Api) -> 
     assert api.assistant.texts == [text]
 
 
+def test_what_was_shown_is_at_most_three_products_of_the_menu_each_once() -> None:
+    for shown in ([], ["flat"], ["mint", "flat", "mug"]):
+        assert proposals.valid_shown(shown)
+    for shown in (None, ("flat",), "flat", ["Flat"], ["mug"] * 2, [None], [["mug"]], [*"abcd"]):
+        assert not proposals.valid_shown(shown), shown
+
+
 # --- the typed payment is gone (#211, AC1) --------------------------------------------------------
 
 

@@ -1,11 +1,13 @@
-"""What the shop's page and the operations page do (tickets 5.5, #169, 5.6, #170, 5c.4, #206, and
-5d.2, #208), run in Node.js.
+"""What the shop's page and the operations page do (tickets 5.5, #169, 5.6, #170, 5c.4, #206, 5d.2,
+#208, 6c.3, #243, and 6c.4, #244), run in Node.js.
 
 `page_harness.js` runs `src/eoa/app/static/app.js` and the page's own script on the page's own
 elements, with a stand-in for the document and for the server, and checks one scenario at a time.
-Of the shop: how the basket is filled by hand and by the assistant, that the order shown is the
-server's, that a double click confirms once, that a value holding markup stays text, what each
-outcome shows, and that nothing of another order or another user is left on the page. Of the
+Of the shop: how the menu is narrowed, how the basket is filled by hand, with the milk of a drink,
+by the barista and from an earlier order, and how its last change is undone, how the barista's
+answers are shown, chosen again, waited for and stopped, that the order shown
+is the server's, that a double click confirms once, that a value holding markup stays text, what
+each outcome shows, and that nothing of another order or another user is left on the page. Of the
 operations page: that a choice is shown once the server has it, how orders and charges are
 compared, how an order's steps are shown, and which step of two orders is the first to differ.
 No browser is started: the look of the page is for a person. Without `node` these tests skip;
@@ -33,13 +35,36 @@ SCENARIOS = (
     "products_that_cannot_be_read_are_said_and_the_orders_are_still_shown",
     "a_basket_is_filled_changed_and_emptied_by_hand",
     "the_basket_keeps_within_its_limits_and_says_so",
+    "the_menu_is_narrowed_without_asking_the_server",
+    "a_drink_is_added_with_the_milk_that_was_chosen",
+    "the_same_drink_with_another_milk_is_another_line",
+    "the_last_change_of_the_basket_can_be_undone",
+    "an_earlier_order_is_put_into_the_basket_at_today_s_prices",
+    "a_wish_is_answered_with_products_and_adds_nothing",
+    "the_nearest_products_are_not_shown_as_a_fit",
+    "a_product_of_the_barista_is_added_with_one_press",
+    "a_label_that_is_removed_chooses_again_without_the_model",
+    "a_label_that_could_not_be_removed_comes_back_with_the_reason",
+    "a_follow_up_sends_what_was_shown_last",
+    "a_product_that_was_shown_is_added_with_the_milk_of_its_card",
+    "another_milk_than_that_of_the_card_is_to_be_checked",
+    "the_changed_basket_is_shown_beside_what_was_added_and_can_be_undone",
+    "an_answer_that_comes_after_a_change_by_hand_adds_to_what_is_there_then",
+    "a_word_with_two_meanings_offers_the_other_product",
+    "a_refused_milk_is_kept_when_the_other_product_is_taken",
+    "a_double_click_takes_the_other_product_once",
+    "an_example_starts_the_talk",
+    "a_message_is_sent_with_enter_and_never_blank",
     "the_assistant_fills_the_basket_beside_what_is_there",
     "what_does_not_fit_of_the_assistant_s_lines_is_said",
     "lines_to_check_are_marked_with_the_reason_in_words",
     "a_refusal_shows_its_reason_and_adds_nothing",
     "the_page_stays_usable_while_the_assistant_reads",
+    "a_message_that_is_stopped_changes_nothing_however_late_its_answer_is",
     "without_the_assistant_an_order_is_made_by_hand",
     "confirms_the_order_the_server_stored",
+    "the_milk_of_a_drink_is_shown_wherever_the_order_is",
+    "the_steps_of_an_order_are_shown_as_they_are_recorded",
     "a_refused_order_says_why_and_shows_nothing_to_pay",
     "an_order_that_is_not_answered_is_said_to_have_charged_nothing",
     "an_account_of_an_earlier_consent_text_is_told_what_to_do",
@@ -68,6 +93,7 @@ SCENARIOS = (
     "a_late_confirmation_changes_nothing_for_the_next_user",
     "a_confirmation_takes_only_its_own_order_off_the_screen",
     "nothing_of_a_user_is_left_for_the_next",
+    "a_session_that_ends_while_the_barista_thinks_leaves_nothing_of_the_talk",
     "an_expired_session_takes_everything_of_the_user_off_the_page",
     "a_session_that_changed_in_another_tab_is_read_again_and_keeps_the_basket",
     "a_late_list_is_not_shown_to_the_next_user",
@@ -100,6 +126,7 @@ OPERATIONS = (
     "an_order_charged_more_than_once_is_marked_with_the_amount_taken_too_much",
     "orders_not_ended_or_not_charged_are_said_and_not_called_charged_once",
     "an_opened_order_shows_its_steps_in_the_server_s_words",
+    "the_milk_of_a_drink_is_shown_on_the_operations_page",
     "a_newer_order_is_opened_unless_the_user_chose_another_and_then_it_is_said",
     "an_order_has_the_time_that_the_shop_gives_it",
     "an_order_is_called_paid_only_when_it_was_charged",

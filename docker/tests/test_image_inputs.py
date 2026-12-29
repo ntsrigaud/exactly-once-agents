@@ -14,6 +14,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from test_app_make import AppStub
 from test_makefile import ROOT
@@ -336,8 +337,22 @@ class Builds(Tree):
         # `make image`, `make it` and the others build without the label.
         self.built("image")
         built, result = self.built()
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(built, [*self.BOTH])
         self.assertIn("that image does not say what it was built from", result.stderr)
+
+    def test_an_image_without_a_label_is_read_in_each_form_docker_may_give(self) -> None:
+        for config, label in (
+            ('{"User":"10001:10001"}', ""),
+            ('{"Labels":null}', ""),
+            ('{"Labels":{}}', ""),
+            ('{"Labels":{"other":"x y"}}', ""),
+            ("null", ""),
+            ('{"Labels":{"eoa.inputs":"abc","other":"x y"}}', "abc"),
+        ):
+            said = f"a warning of the client\nsha256:1 {config}\n"
+            with self.subTest(config), mock.patch.object(image_inputs, "docker", return_value=said):
+                self.assertEqual(image_inputs.held("eoa-app:stub"), ("sha256:1", label))
 
     def test_a_file_that_changes_during_the_build_is_built_too(self) -> None:
         edited = str(self.root / "src/eoa/app/__init__.py")

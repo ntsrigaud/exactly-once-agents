@@ -32,7 +32,8 @@ sys.path[:0] = [str(MODEL), str(ROOT / "src")]
 import record_run  # noqa: E402
 import retention  # noqa: E402
 
-from eoa.model import order  # noqa: E402
+from eoa.model import order, wish  # noqa: E402
+from eoa.shop import catalogue  # noqa: E402
 
 MODEL_PATH = "/models/qwen2.5-3b-instruct-q4_k_m.gguf"
 BUILD = "b13709-4d2408eae"
@@ -215,11 +216,13 @@ SHA = "0123456789ab" + "c" * 28
 IMAGES = {"eoa-app": "sha256:" + "a" * 64, "eoa-llm": "sha256:" + "b" * 64}
 AT = "2026-12-26T18:00:00+00:00"
 NO_TIME = "worked out from the other steps"
-# The assistant's reply to the recorded order: three bags and a mug, $64.50.
+# The barista's reply to the recorded order: three bags and a mug, $64.50.
 GOOD = {
     "lines": [
         {
             "product_id": product_id,
+            "option_id": None,
+            "option_name": None,
             "name": name,
             "price_cents": price,
             "quantity": quantity,
@@ -234,6 +237,27 @@ GOOD = {
 }
 TOTAL = 6450
 
+
+def choice(**asked):
+    """The barista's reply to a wish that was understood so: what the shop's own rules choose."""
+    chosen = wish.choose(wish.Wish(**asked))
+    products = [
+        {
+            "product_id": each.product.product_id,
+            "name": each.product.name,
+            "price_cents": each.product.price_cents,
+            "option_id": each.option.option_id if each.option else None,
+            "option_name": each.option.name if each.option else None,
+            "reason": each.reason,
+        }
+        for each in chosen.products
+    ]
+    found = {"wish": chosen.wish.asked, "marks": [], "products": products}
+    return {**found, "more": chosen.more, "left_out": chosen.left_out}
+
+
+WISH = "something warm, not too strong, under $5"
+WARM = {"served": "hot", "strength": "mild", "max_cents": 500}
 
 CASES = (("T4", "none"), ("T4", "both"), ("T3", "none"), ("T3", "both"))
 
@@ -270,12 +294,14 @@ class StandInStack:
     what the real one refuses: a change without the JSON type, the session's cookie or its forgery
     value, a registration without the consent's version, and a deletion too soon after a run.
 
-    `answer` replaces the assistant's reply, `stories` the steps and the charges of a case,
-    `receipts` the number of them, and `refusals` says how often a deletion is refused first."""
+    `answer` replaces the barista's reply to the order and `suggestion` the one to the wish,
+    `stories` the steps and the charges of a case, `receipts` the number of them, and `refusals`
+    says how often a deletion is refused first."""
 
     def __init__(
         self,
         answer=None,
+        suggestion=None,
         stories=None,
         statuses=("started", "run_complete"),
         receipts=1,
@@ -284,6 +310,7 @@ class StandInStack:
     ):
         stack = self
         self.reply, self.statuses, self.receipts = answer, statuses, receipts
+        self.suggestion = suggestion or choice(**WARM)
         self.stories = {**table_8(), **(stories or {})}
         self.refusals, self.notes = refusals, list(notes)
         self.settings = {"fix": "both", "next_fault": "none"}
@@ -334,6 +361,9 @@ class StandInStack:
     def get(self, path, headers):
         if path == "/api/consent":
             return 200, {"version": "7", "text": "the text"}
+        if path == "/api/catalogue":
+            facts = {fact: dict(words) for fact, words in catalogue.FACTS.items()}
+            return 200, {"groups": [], "facts": facts, "products": []}
         if headers.get("Cookie") != "eoa_session=token":
             return 401, {"error": "unauthenticated"}
         if path == "/api/statement":
@@ -421,7 +451,7 @@ class StandInStack:
             self.settings.update(body)
             return 200, self.settings
         if path == "/api/assistant":
-            return 200, self.reply or GOOD
+            return 200, self.suggestion if body == {"text": WISH} else self.reply or GOOD
         if path == "/api/orders":
             order_id = f"o{len(self.orders)}"
             # Not confirmed yet: what the next failure is, is read at the confirmation.
@@ -490,6 +520,59 @@ class TheRecording(unittest.TestCase):
         self.assertEqual((values["orders"], values["charges"]), ("4", "6"))
         self.assertEqual((values["expected"], values["charged"]), ("$258.00", "$387.00"))
 
+    def test_it_records_a_wish_with_what_was_understood_and_shown(self):
+        # #245, AC2: in the words of the menu, with the reasons that the shop gave.
+        with StandInStack() as stack:
+            _, out, _ = self.record(stack)
+        values = record_run.read(out)
+        self.assertEqual(values["wish"], WISH)
+        self.assertEqual(values["wish_understood"], "hot, mild, up to $5.00")
+        self.assertEqual(
+            values["wish_products"].splitlines(),
+            [
+                "| Harbour Flat White with whole milk | $4.60 | Hot, mild, within $5.00 |",
+                "| Siesta Decaf Latte with whole milk | $4.70 | Hot, mild, within $5.00 |",
+                "| Garden Mint Tea | $3.50 | Hot, mild, within $5.00 |",
+            ],
+        )
+        self.assertEqual(values["wish_as_expected"], "yes")
+
+    def test_the_wish_is_one_the_barista_was_measured_to_understand(self):
+        (table,) = (MODEL / "results").glob("orders-*-20261229T051018Z.md")
+        rows = table.read_text(encoding="utf-8").splitlines()
+        (row,) = [line for line in rows if f"| `{record_run.WISH}` |" in line]
+        self.assertIn(": flat, siesta, mint | none | understood |", row)
+        self.assertEqual(record_run.UNDERSTOOD, WARM)
+        shown = [each["product_id"] for each in choice(**WARM)["products"]]
+        self.assertEqual(list(record_run.SHOWN), shown)
+
+    def test_a_wish_that_is_understood_otherwise_is_printed_and_ends_with_status_1(self):
+        for suggestion, said in (
+            (choice(served="hot"), "understood as hot, not as hot, mild, up to $5.00"),
+            (choice(served="iced", max_cents=300), "nothing fits without leaving out served"),
+            ({**choice(**WARM), "marks": ["price"]}, "marked to be checked: price"),
+        ):
+            with self.subTest(said), StandInStack(suggestion=suggestion) as stack:
+                status, out, err = self.record(stack)
+                self.assertEqual(status, 1, err)
+                self.assertIn("NOT AS EXPECTED: wish: no: ", err)
+                self.assertIn(said, record_run.read(out)["wish_as_expected"])
+
+    def test_an_order_taken_for_a_wish_or_a_wish_for_an_order_is_said_and_records_nothing(self):
+        for change, said in (
+            ({"answer": choice(served="hot")}, "the barista took the order for a wish"),
+            ({"suggestion": GOOD}, "the barista took the wish for an order"),
+            (
+                {"suggestion": {"refusal": "declined", "reason": "A fixed sentence."}},
+                "the barista refused the wish, declined: A fixed sentence.",
+            ),
+        ):
+            with self.subTest(said), StandInStack(**change) as stack:
+                status, out, err = self.record(stack)
+                self.assertEqual((status, out, stack.orders), (2, "", {}))
+                self.assertIn(said, err)
+                self.assertTrue(stack.deleted)
+
     def test_the_page_tells_the_story_of_each_order_with_its_times(self):
         with StandInStack() as stack:
             _, out, _ = self.record(stack)
@@ -522,7 +605,7 @@ class TheRecording(unittest.TestCase):
     def test_the_order_it_types_is_one_the_model_was_measured_to_read(self):
         fixture = json.loads((MODEL / "orders.json").read_text(encoding="utf-8"))
         self.assertIn({"text": record_run.REQUEST, "lines": record_run.BASKET}, fixture["orders"])
-        (table,) = (MODEL / "results").glob("orders-*-20261227T152805Z.md")
+        (table,) = (MODEL / "results").glob("orders-*-20261229T051018Z.md")
         rows = table.read_text(encoding="utf-8").splitlines()
         (row,) = [line for line in rows if f"| `{record_run.REQUEST}` |" in line]
         self.assertIn("| none | exact |", row)
@@ -532,8 +615,11 @@ class TheRecording(unittest.TestCase):
             status, _, err = self.record(stack)
         self.assertEqual(status, 0, err)
         sent = [each for each in stack.requests if each[0] != "GET"][2:]
-        lines = [{"product_id": "medium", "quantity": 3}, {"product_id": "travel", "quantity": 1}]
-        expected = []
+        lines = [
+            {"product_id": "medium", "option_id": None, "quantity": 3},
+            {"product_id": "travel", "option_id": None, "quantity": 1},
+        ]
+        expected = [("POST", "/api/assistant", {"text": WISH})]
         for at, (fault, fix) in enumerate(CASES):
             expected += [
                 ("PATCH", "/api/operations/settings", {"fix": fix, "next_fault": fault}),
@@ -586,7 +672,7 @@ class TheRecording(unittest.TestCase):
             with self.subTest(code), StandInStack(answer=answer) as stack:
                 status, out, err = self.record(stack)
                 self.assertEqual((status, out), (2, ""))
-                self.assertIn(f"the assistant refused the order, {code}: A fixed sentence.", err)
+                self.assertIn(f"the barista refused the order, {code}: A fixed sentence.", err)
                 self.assertEqual(stack.orders, {}, "nothing was ordered")
                 self.assertTrue(stack.deleted)
 
@@ -596,7 +682,7 @@ class TheRecording(unittest.TestCase):
             with self.subTest(lines=lines), StandInStack(answer={"lines": lines}) as stack:
                 status, out, err = self.record(stack)
                 self.assertEqual((status, out, stack.orders), (2, "", {}))
-                self.assertIn("the assistant's basket is not what was typed", err)
+                self.assertIn("the barista's basket is not what was typed", err)
                 self.assertTrue(stack.deleted)
 
     def test_a_result_that_is_not_the_expected_one_is_printed_and_ends_with_status_1(self):
@@ -683,7 +769,7 @@ class TheRecordedRun(unittest.TestCase):
         with self.assertRaises(ValueError):
             record_run.read("# Another document\n")
 
-    def test_the_run_of_the_shop_has_the_scripts_form_and_the_expected_charges(self):
+    def test_the_run_of_the_cafe_has_the_scripts_form_and_the_expected_charges(self):
         values = record_run.read(self.text)
         self.assertEqual(record_run.render(values), self.text)
         self.assertEqual(record_run.problems(values), [])

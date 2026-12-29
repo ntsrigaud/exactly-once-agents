@@ -1,0 +1,41 @@
+{
+  "wishes": [
+    {"text": "something warm, not too strong, under $5", "wish": [{"served": "hot", "strength": "mild", "max_cents": 500}, {"served": "hot", "strength": "medium", "max_cents": 500}]},
+    {"text": "an iced drink without caffeine", "wish": [{"served": "iced", "caffeine": "no"}]},
+    {"text": "I'd love something sweet", "wish": [{"sweetness": "sweet"}]},
+    {"text": "a strong coffee", "wish": [{"group": "coffee", "strength": "strong"}]},
+    {"text": "Hi! It's freezing outside, what can you give me to warm up that has no caffeine? I have to sleep tonight.", "wish": [{"served": "hot", "caffeine": "no"}]},
+    {"text": "somthing cold and swet", "wish": [{"served": "iced", "sweetness": "sweet"}]},
+    {"text": "a pastry for under 3 dollars", "wish": [{"group": "bakery", "max_cents": 300}]},
+    {"text": "could you please suggest a tea without milk", "wish": [{"group": "tea", "milk": "no"}]},
+    {"text": "I don't want coffee, just something hot", "wish": [{"served": "hot"}, {"group": "tea", "served": "hot"}]},
+    {"text": "something hot with oat milk", "wish": [{"served": "hot", "milk": "oat"}]},
+    {"text": "not sweet, not strong", "wish": [{"strength": "mild", "sweetness": "no"}, {"strength": "medium", "sweetness": "no"}]},
+    {"text": "iced coffee please", "wish": [{"group": "coffee", "served": "iced"}]},
+    {"text": "no dairy for me please, something cold", "wish": [{"served": "iced", "milk": "no"}, {"served": "iced", "milk": "oat"}]},
+    {"text": "something sweet to eat, at most four dollars", "wish": [{"group": "bakery", "sweetness": "sweet", "max_cents": 400}]},
+    {"text": "a mild coffee without caffeine, nothing over $5", "wish": [{"group": "coffee", "strength": "mild", "caffeine": "no", "max_cents": 500}]},
+    {"text": "I am looking for strong coffee beans", "wish": [{"group": "beans", "strength": "strong"}]},
+    {"text": "a present for a coffee lover, not more than $15", "wish": [{"group": "beans", "max_cents": 1500}, {"max_cents": 1500}]},
+    {"text": "something with caffeine to wake me up, but I can't stand milk", "wish": [{"caffeine": "yes", "milk": "no"}]},
+    {"text": "cold but not sweet", "wish": [{"served": "iced", "sweetness": "no"}]},
+    {"text": "a hot drink with milk, a bit sweet", "wish": [{"served": "hot", "milk": "yes", "sweetness": "little"}]},
+    {"text": "medium strong tea", "wish": [{"group": "tea", "strength": "medium"}]},
+    {"text": "what do you have for less than three fifty?", "wish": [{"max_cents": 350}]},
+    {"text": "Good afternoon, my daughter would like a cold drink with sugar, no caffeine of course, and please nothing above 4.50", "wish": [{"served": "iced", "caffeine": "no", "sweetness": "sweet", "max_cents": 450}]},
+    {"text": "smth ice cold", "wish": [{"served": "iced"}]},
+    {"text": "no milk, no caffeine, hot", "wish": [{"served": "hot", "caffeine": "no", "milk": "no"}]}
+  ],
+  "follow_ups": [
+    {"text": "the first one with oat milk, and the decaf too", "shown": ["flat", "siesta", "matcha"], "lines": [{"product_id": "flat", "option_id": "oat", "quantity": 1}, {"product_id": "siesta", "option_id": "whole", "quantity": 1}]},
+    {"text": "the second one please", "shown": ["shot", "mint"], "lines": [{"product_id": "mint", "option_id": null, "quantity": 1}]},
+    {"text": "two of the cookies", "shown": ["sunrise", "cookie"], "lines": [{"product_id": "cookie", "option_id": null, "quantity": 2}]},
+    {"text": "ok I'll take the espresso", "shown": ["flat", "shot", "siesta"], "lines": [{"product_id": "shot", "option_id": null, "quantity": 1}]},
+    {"text": "both please", "shown": ["brew", "lemon"], "lines": [{"product_id": "brew", "option_id": null, "quantity": 1}, {"product_id": "lemon", "option_id": null, "quantity": 1}]},
+    {"text": "the last one without milk please", "shown": ["siesta", "matcha", "chai"], "lines": [{"product_id": "chai", "option_id": "none", "quantity": 1}]},
+    {"text": "teh matcha one with oat", "shown": ["flat", "siesta", "matcha"], "lines": [{"product_id": "matcha", "option_id": "oat", "quantity": 1}]},
+    {"text": "3 of the first and 1 of the second", "shown": ["shot", "brew"], "lines": [{"product_id": "shot", "option_id": null, "quantity": 3}, {"product_id": "brew", "option_id": null, "quantity": 1}]},
+    {"text": "one bag of the espresso", "shown": ["dark", "espresso"], "lines": [{"product_id": "espresso", "option_id": null, "quantity": 1}]},
+    {"text": "Could I have the flat white with normal milk and two chais with oat milk, thank you", "shown": ["flat", "shot", "chai"], "lines": [{"product_id": "flat", "option_id": "whole", "quantity": 1}, {"product_id": "chai", "option_id": "oat", "quantity": 2}]}
+  ]
+}

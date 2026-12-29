@@ -207,14 +207,17 @@ def docker(*words: str) -> str:
 def held(reference: str) -> tuple[str, str]:
     """The id of a local image and its fingerprint, each empty when there is none."""
     try:
-        said = docker("image", "inspect", "--format", "{{.Id}} {{json .Config.Labels}}", reference)
+        # The whole configuration: that of an image without labels may have no key Labels, and a
+        # template that names it then fails.
+        said = docker("image", "inspect", "--format", "{{.Id}} {{json .Config}}", reference)
     except StopError as stop:
         if "no such image" in str(stop).lower():
             return "", ""
         raise
     # The last line: a warning of the client may stand above the answer.
-    identifier, _, labels = said.strip().rpartition("\n")[2].partition(" ")
-    return identifier, str((json.loads(labels) or {}).get(LABEL, ""))
+    identifier, _, config = said.strip().rpartition("\n")[2].partition(" ")
+    labels = (json.loads(config) or {}).get("Labels") or {}
+    return identifier, str(labels.get(LABEL, ""))
 
 
 def twin(image: Image, wanted: str) -> str:
