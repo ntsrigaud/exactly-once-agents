@@ -691,20 +691,27 @@ def _basket(text: str, lines: tuple[Line, ...], shown: Sequence[str]) -> Basket 
         if max(reading.numbers, default=1) <= 1:
             changed = {line.product_id for line in lines if line.quantity > 1}
             lines = tuple(replace(line, quantity=1) for line in lines)
-    return _marked(text, _with_milk(lines, reading), shown, changed)
+    filled = _with_milk(lines, reading)
+    return _marked(text, filled, shown, changed, {*lines} - {*filled})
 
 
 def _with_milk(lines: tuple[Line, ...], reading: _Reading) -> tuple[Line, ...]:
-    """The lines, each without a milk with the one that the text gives to its product. A milk of
-    the reply stays, and is marked when it is another."""
+    """The lines, each without a milk with the one that the text gives to its product, and with
+    none when the text may deny it. A milk of the reply stays, and is marked when it is another."""
     counts = [line.product_id for line in lines]
     found = []
     for line in lines:
-        milks = {milk for _, named in reading.said.get(line.product_id, ()) for milk in named}
+        said = reading.said.get(line.product_id)
+        milks = {milk for _, named in said or () for milk in named}
+        if said is None:
+            milks = {*reading.milks} & {"none"}
         known = {option.option_id for option in MENU[line.product_id].options}
-        clear = len(milks) == 1 and milks <= known and counts.count(line.product_id) == 1
-        left_out = line.option_id is None and clear
-        found.append(replace(line, option_id=min(milks)) if left_out else line)
+        if line.option_id is None and known and counts.count(line.product_id) == 1:
+            if "none" in milks:
+                line = replace(line, option_id="none")
+            elif len(milks) == 1 and milks <= known:
+                line = replace(line, option_id=min(milks))
+        found.append(line)
     return tuple(found)
 
 
@@ -798,8 +805,12 @@ _OTHER_MILKS: Final = frozenset(
 _MILK_KINDS: Final = (
     _WHOLE_MILKS | _OTHER_MILKS | {"oat", "dairy", "fat", "cream", "free", "s"}  # "cow's milk"
 )
+# Between a product and a milk, these leave open which products the milk is said of.
+_APART: Final = frozenset({",", ";", ".", "!", "?", "/", "\n", "but", "also", "then"})
 # "A flat white and a chai, both with oat milk".
 _ALL: Final = frozenset({"both", "all", "each"})
+# What may follow an "all" that is said of the products shown.
+_AFTER_ALL: Final = _BREAKS | {"", "of", "please", "thanks", "them", "these", "those"}
 # The places of the products shown, as a follow-up names them.
 _PLACES: Final = {"first": 0, "second": 1, "third": 2, "last": -1}
 _SHORT_PLACES: Final = {"1st": 0, "2nd": 1, "3rd": 2}
@@ -944,16 +955,21 @@ def _amount(words: list[str], at: int) -> tuple[int, int] | None:
     return found, end
 
 
+def _together(words: list[str], at: int, shown: Sequence[str]) -> tuple[Sequence[str], int]:
+    """`_several`, but for the words that say something else: "that's all", "all right", "not
+    both", "my last two"."""
+    several, size = _several(words, at, shown)
+    last = words[at - 1] if at else ""
+    then = words[at + size] if at + size < len(words) else ""
+    other = last in ("not", "t", "dont", "my", "our")
+    if words[at] == "all" and size == 1:
+        other = other or last in ("that", "thats", "be") or then not in _AFTER_ALL
+    return ((), 1) if other or len(shown) < 2 else (several, size)
+
+
 def _said(text: str, shown: Sequence[str]) -> list[_Named | _Number | str]:
-    """The products and the numbers `text` names, and its other words, in its order. A text that
-    names no product by its name or its place may still name some of `shown` together."""
-    said = _told(text, shown)
-    if len(shown) > 1 and not any(isinstance(each, _Named) for each in said):
-        return _told(text, shown, together=True)
-    return said
-
-
-def _told(text: str, shown: Sequence[str], together: bool = False) -> list[_Named | _Number | str]:
+    """The products and the numbers `text` names, and its other words, in its order. It names some
+    of `shown` together, also beside one that it names alone: "both, and no milk in the chai"."""
     words = _TOKEN.findall(text.casefold())
     said: list[_Named | _Number | str] = []
     at = 0
@@ -965,8 +981,10 @@ def _told(text: str, shown: Sequence[str], together: bool = False) -> list[_Name
     listed = False  # the last product was not, and an "or" may add another
     while at < len(words):
         word = words[at]
-        several, size = _several(words, at, shown) if together else ((), 1)
-        if several:
+        several, size = _together(words, at, shown)
+        # After two products that it names itself, "both with oat milk" is said of those.
+        before_it_two = len({each.ids for each in said if isinstance(each, _Named)}) > 1
+        if several and not before_it_two:
             for each in several:
                 said += [_Named((each,), False), "and"]
             # What follows is said of every one of them, as "both with oat milk" is.
@@ -1066,7 +1084,7 @@ def _milk(gap: _Gap, at: int) -> str | None:
     if word in ("oat", "oatmilk"):
         return "other" if denied else "oat"
     if word == "dairy":
-        return "other" if denied or then == "free" else "whole"
+        return "none" if denied or then == "free" else "whole"
     if word in _OTHER_MILKS:
         return "other"
     plain = word in _WHOLE_MILKS and then in ("milk", "fat", "cream")
@@ -1079,8 +1097,8 @@ def _milks(gaps: list[_Gap]) -> list[set[str]]:
     """The milks that the text names for each product, by the place of the product.
 
     A milk after "with" or "without", or before a break, belongs to the product before it, and one
-    right before a product to that product: "an oat flat white, a chai with whole milk". After
-    "both" or "all" it belongs to every one.
+    right before a product to that product: "an oat flat white, a chai with whole milk". One "in
+    the chai" is the chai's. After "both" or "all" it belongs to every one.
     """
     found: list[set[str]] = [set() for _ in gaps[1:]]
     for place, gap in enumerate(gaps if found else []):
@@ -1094,7 +1112,9 @@ def _milks(gaps: list[_Gap]) -> list[set[str]]:
             back = after_with or len(before) < len(breaks)
             if not breaks:
                 back = gap[at + 1 :] not in ([], ["milk"])
-            if any(said in _ALL for said in gap[:at]):
+            if place < len(found) and _of_the_next(gap, at):
+                found[place].add(milk)
+            elif any(said in _ALL for said in gap[:at]):
                 for each in found:
                     each.add(milk)
             elif place == len(found) or (place and back):
@@ -1102,6 +1122,67 @@ def _milks(gaps: list[_Gap]) -> list[set[str]]:
             else:
                 found[place].add(milk)
     return found
+
+
+def _of_the_next(gap: _Gap, at: int) -> bool:
+    """Whether the milk at `at` is said to go into the product after `gap`: "no milk in the"."""
+    rest = [said for said in gap[at + 1 :] if said != "milk"]
+    return rest[:1] in (["in"], ["for"], ["on"]) and rest[1:] in ([], ["the"], ["my"], ["that"])
+
+
+def _asks_for_another(gap: _Gap, at: int) -> bool:
+    """Whether the word at `at` asks for a milk that the shop does not have: "with soy milk", but
+    not "no nuts, soy or dairy"."""
+    free = gap[at] != "lactose" or gap[at + 1 : at + 2] == ["free"]
+    before = gap[at - 1] if at else ""
+    asked = isinstance(before, _Number) or before in ("with", "some", "use")
+    return gap[at] in _OTHER_MILKS and free and asked
+
+
+def _without_milk(
+    denial: str, oat: bool, gaps: list[_Gap], ids: list[str], milks: list[set[str]]
+) -> tuple[list[set[str]], frozenset[str]]:
+    """The milks of each product of a text that denies milk, by its place, and the products of
+    which that is not certain. `denial` is how it does so (`eoa.model.words.refusal`), and `oat`
+    whether it asks for oat milk all the same.
+
+    No drink is left with whole milk without a mark. A "no" or "without" beside its milk is said
+    of one product, but one after a comma may be said of all before it. Any other denial is of the
+    customer, so it holds for every product with milk but a drink that got oat milk.
+    """
+    drinks = [at for at, product_id in enumerate(ids) if MENU[product_id].options]
+    denied = [
+        (place, at)
+        for place, gap in enumerate(gaps)
+        for at in range(len(gap))
+        if _milk(gap, at) == "none"
+    ]
+    found = [set(each) for each in milks]
+    if denial == "plain" and denied:
+        reached = set[int]()
+        for place, at in denied:
+            loose = place == 0 or any(said in _APART for said in gaps[place][:at])
+            if loose and not _of_the_next(gaps[place], at):
+                reached |= {each for each in drinks if not place or each < place}
+        reached = {each for each in reached if not milks[each]}
+        for at in reached:
+            found[at] = {"none"}
+    else:
+        # A croissant has milk too, and no choice of it, so it is marked. A mint tea has none.
+        reached = {at for at, each in enumerate(ids) if MENU[each].facts.milk == "yes"}
+        another = any(_asks_for_another(gap, at) for gap in gaps for at in range(len(gap)))
+        for at, milks_here in enumerate(milks):
+            found[at] = {"other"} & milks_here if another else set()
+            if at in reached:
+                found[at] |= {"none", "other"} if denial == "doubt" else {"none"}
+    if oat:
+        found = [
+            {"oat"} if "oat" in each else then
+            for each, then in zip(milks, found)  # noqa: B905
+        ]
+    if len({ids[at] for at in drinks}) > 1 or denial == "doubt":
+        return found, frozenset(ids[at] for at in reached if "none" in found[at])
+    return found, frozenset()
 
 
 def _of_another(gap: _Gap, at: int, between: _Gap) -> bool:
@@ -1189,6 +1270,8 @@ class _Reading:
     others: dict[str, tuple[str, ...]]
     numbers: frozenset[int]
     milks: frozenset[str]
+    unclear: frozenset[str]
+    """The drinks that the text may deny milk, or may not (`_without_milk`)."""
 
 
 def _read(text: str, shown: Sequence[str], given: Sequence[str]) -> _Reading:
@@ -1244,7 +1327,13 @@ def _read(text: str, shown: Sequence[str], given: Sequence[str]) -> _Reading:
     clear = clear and all(len(each) < 2 for each in counts)
 
     ids, others = _settled(named, gaps, shown, given)
-    milks = _milks(gaps)
+    milks, unclear = _milks(gaps), frozenset[str]()
+    every = {_milk(gap, at) for gap in gaps for at in range(len(gap))} - {None}
+    denial = facts.refusal(text)
+    if denial:
+        oat = facts.read(text).get("milk") == {"oat"}
+        milks, unclear = _without_milk(denial, oat, gaps, ids, milks)
+        every = {"oat"} if oat else {"none"}
     products: dict[str, list[tuple[int | None, frozenset[str]]]] = {each: [] for each in ids}
     counted: set[str] = set()
     repeated: set[str] = set()
@@ -1263,12 +1352,8 @@ def _read(text: str, shown: Sequence[str], given: Sequence[str]) -> _Reading:
         denied=frozenset(one for one, each in zip(ids, named) if each.denied),  # noqa: B905
         others=others,
         numbers=frozenset(numbers),
-        milks=frozenset(
-            milk
-            for gap in gaps
-            for milk in (_milk(gap, at) for at in range(len(gap)))
-            if milk is not None
-        ),
+        milks=frozenset(each for each in every if each),
+        unclear=unclear,
     )
 
 
@@ -1324,10 +1409,15 @@ def _right(reading: _Reading, product_id: str, lines: list[tuple[int, str]]) -> 
 
 
 def _marked(
-    text: str, lines: tuple[Line, ...], shown: Sequence[str], changed: Collection[str] = ()
+    text: str,
+    lines: tuple[Line, ...],
+    shown: Sequence[str],
+    changed: Collection[str] = (),
+    filled: Collection[Line] = (),
 ) -> Basket:
     """`lines` with their marks and with the default of each option that was not given. `changed`
-    are the products whose quantity is not the reply's: they are marked for it.
+    are the products whose quantity is not the reply's: they are marked for it. `filled` are the
+    lines whose milk the reply left out.
 
     - `product`: no word of the product is in the text, or the text says that it is not wanted;
     - `quantity`: the quantity is not the one the text gives to the product (`_read`; 1 when it
@@ -1335,8 +1425,9 @@ def _marked(
     - `missing`, on every line: the text names a product that has no line;
     - `which`: the text's word names another product too (`_settled`);
     - `milk`: the milk is not the one the text gives to the product, the default when it gives
-      none.
+      none; or code left it out for a text that may deny it to this product and may not.
     """
+    left_out = {line.product_id for line in filled}
     reading = _read(text, shown, [line.product_id for line in lines])
     missing = bool(reading.wanted - {line.product_id for line in lines})
     options = [catalogue.option_of(MENU[line.product_id], line.option_id) for line in lines]
@@ -1355,7 +1446,7 @@ def _marked(
             "quantity": not quantity or product_id in changed,
             "missing": missing,
             "which": bool(others),
-            "milk": not milk,
+            "milk": not milk or product_id in left_out & reading.unclear,
         }
         found.append(
             BasketLine(
