@@ -34,8 +34,9 @@ from eoa.shop import catalogue  # noqa: E402
 
 CLASSES = frozen.CLASSES
 PLACEHOLDER = "[AUTHOR NAME AND STUDENT NUMBER: TO BE FILLED IN]"
-# The barista's evaluation, and that of the version before it.
+# The barista's evaluation, that of its earlier form, and that of the version before it.
 MEASURED = "experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-"
+EARLIER_FORM = f"{MEASURED}20261229T011352Z.md"
 CAFE = f"{MEASURED}20261229T051018Z.md"
 VERSION_0_3_0 = f"{MEASURED}20261227T152805Z.md"
 
@@ -551,6 +552,19 @@ class ApplicationTest(unittest.TestCase):
         self.assertIn(f"{median} s", self.application)
         self.assertIn("missed by one", self.application)
 
+    def test_the_two_rounds_on_the_same_texts_are_said(self):
+        def texts(path):
+            return re.findall(r"^\| \d+ \| ([^|]+) \| (`[^|]+) \|", text_of(path), re.M)
+
+        self.assertEqual(len(texts(CAFE)), 75)
+        self.assertEqual(texts(EARLIER_FORM), texts(CAFE))
+        (wishes,) = re.findall(r"^\| Wishes understood \| (\d+) of 25 ", text_of(EARLIER_FORM), re.M)
+        self.assertRegex(self.application, r"present form was measured once, with 75 typed texts")
+        self.assertRegex(self.application, rf"earlier form[^#]*only {wishes} of the 25 wishes")
+        limits = self.found["Limits of the Whole"]
+        self.assertRegex(limits, r"present form of the barista was measured once")
+        self.assertRegex(limits, r"same texts[^.]*earlier form")
+
     def test_what_the_version_before_read_better_is_said(self):
         def verdicts(path):
             rows = re.findall(r"^\| \d+ \| order \| `(.+?)` \|.* \| (.+?) \| \S+ \|$", path, re.M)
@@ -560,7 +574,14 @@ class ApplicationTest(unittest.TestCase):
         missed = [text for text, verdict in now.items() if verdict != "exact"]
         self.assertEqual((len(now), len(missed)), (30, 4))
         self.assertEqual([before[text] for text in missed], ["exact"] * 4)
-        self.assertRegex(self.application, r"Version 0\.3\.0[^.]*read all four")
+        gained = [text for text, verdict in before.items() if verdict != "exact"]
+        self.assertEqual((len(before), len(gained)), (30, 3))
+        self.assertEqual([now[text] for text in gained], ["exact"] * 3)
+        self.assertRegex(
+            self.application,
+            r"Version 0\.3\.0[^.]* read 27 of the 30, these four among them\. The café reads the"
+            r" three that version declined",
+        )
 
     def test_the_guide_is_traced_as_in_its_own_document(self):
         # The requirement's own words, and only files that the longer table names for it too.
