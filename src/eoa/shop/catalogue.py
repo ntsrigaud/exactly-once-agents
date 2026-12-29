@@ -9,8 +9,8 @@ Each product has a group and five facts, from which `eoa.model.wish` chooses for
 wish. A drink with milk has the options `MILKS`: a choice costs nothing, and is a part of what a
 line is.
 
-An id is one short word, since the assistant writes it on machines that give 1.3 to 1.7 tokens a
-second. `words` are the words and phrases by which a customer's text names the product, for the
+An id is one short word. The assistant does not write it: its prompt has a plain name for each
+product (`eoa.model.order.NAMES`). `words` are the words and phrases by which a customer's text names the product, for the
 marks of `eoa.model.order`. They are narrow on purpose: a word that could mean something else
 ("cup", "beans", "roast") is left out, because a line whose product the text does not name is
 only marked for the customer to check, and a mark too many costs less than one too few. A few
