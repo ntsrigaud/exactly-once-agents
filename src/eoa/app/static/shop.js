@@ -1,7 +1,7 @@
 "use strict";
 
-// The shop (ADR 0013; ADR 0014, Section 7): the menu, the assistant, the basket, the order and its
-// payment, the user's orders and card statement, and the account: its creation with the consent,
+// The shop (ADR 0013; ADR 0014, Sections 6 and 7): the menu, the barista, who is the assistant of
+// the server's routes, the basket, the order and its payment, the user's orders and card statement, and the account: its creation with the consent,
 // and its deletion. It uses what `app.js`, loaded before it, declares.
 //
 // The page decides nothing about money. The basket and its total are the page's own, for the
@@ -14,9 +14,15 @@ window.name = "eoa-shop";
 
 const LOOKS = 15; // how often the list is read for a payment whose confirmation was not answered
 const LONGEST_MS = 180000; // how long the page waits, in all, for a payment that does not end
-const EXAMPLE = "Two bags of dark roast and a mug, please";
-const READING = "The assistant is reading your text. This takes a few seconds, and up to three minutes on a slow machine. You can go on adding products by hand.";
-const BY_HAND = "You can still add products by hand, with their Add buttons.";
+const CLOCK_MS = 1000; // how often the page writes for how long the barista has been thinking
+const EXAMPLES = [
+  "Something warm, not too strong, under $5",
+  "Two bags of dark roast and a mug, please",
+  "An iced drink without caffeine",
+];
+const THINKING = "The barista is thinking. This takes a few seconds, and up to three minutes on a slow machine. The menu and your basket work all the while. You can send your next message after the answer, or once you have stopped this one.";
+const STOPPED = "You stopped this message, so nothing comes of it. The barista may still be busy with it for a while, so your next answer can take longer.";
+const BY_HAND = "You can still add products by hand, from the menu.";
 
 // Why a line of the assistant is to be checked: the sentences of `MARKS` in
 // `src/eoa/model/order.py`, in its order, and after them those that the barista adds (ADR 0014,
@@ -43,13 +49,15 @@ const ORDER_MESSAGES = {
   busy: "4 payments are being made just now, which is the most at once. Nothing was started. Try again in a few seconds.",
   invalid_lines: "The basket could not be read. Reload the page and fill it again.",
   invalid_recipient: "The address for the receipt cannot be used. Give one email address, such as name@example.org.",
+  invalid_shown: "The menu has changed since this page was opened. Reload the page and ask again.",
   invalid_text: "Type what you would like, in 1 to 500 characters.",
+  invalid_wish: "The menu has changed since this page was opened. Reload the page and ask again.",
   no_lines: "Your basket is empty. Add a product first.",
   not_confirmable: "This order was already paid or is too old. Nothing was started just now. Look at your orders below.",
   order_unanswered: "The shop could not take your order. Nothing was charged. Please try again in a moment.",
-  quantity_out_of_range: "The quantity of each product must be 1 to 10.",
+  quantity_out_of_range: "The quantity of each product must be 1 to 10, and of a drink 1 to 10 with each milk.",
   repeated_product: "The basket names one product twice. Reload the page and fill it again.",
-  too_many_lines: "Your order can hold at most 5 different products. Remove one of them.",
+  too_many_lines: "Your order can hold at most 5 different products, and a drink with another milk is one more. Remove one of them.",
   total_out_of_range: "An order's total must be from 1 cent to $10,000.",
   unknown_option: "A drink in your basket cannot be had with this milk any more. Reload the page to see what can.",
   unknown_product: "A product in your basket is not sold any more. Reload the page to see what is.",
@@ -62,7 +70,7 @@ const shop = {
   mostLines: 5, // the limits of an order: those of the catalogue, once it is read
   mostOfOne: 10,
   products: new Map(), // by its id, each product of the menu with the elements of its card
-  words: {}, // the menu's words for each value of a fact
+  words: {}, // the menu's words for each value of a fact, and the names of its groups
   filters: [], // the boxes and radios that narrow the menu
   choosing: null, // the drink whose milk is asked for
   milks: [], // the radios of that question
@@ -86,6 +94,14 @@ const shop = {
   bought: new Set(), // the ids of the orders whose products were taken out of the basket
   unanswered: [], // the confirmations without an answer: each may have started a payment
   consentVersion: "", // of the text that is shown beside the registration
+};
+
+// The talk with the barista. It is here and on the screen alone: the server keeps none of it, and
+// it goes with the page, the session and the user.
+const talk = {
+  turns: [], // each message of the customer's with what came of it
+  waiting: null, // the turn whose answer is awaited
+  shown: [], // the ids of the products shown last, which a follow-up may name by their place
 };
 
 // How far the page is with a confirmation that has no answer.
@@ -194,7 +210,7 @@ async function readProducts() {
     const { groups, facts, products, max_lines: lines, max_quantity: quantity } = await api("GET", "/api/catalogue");
     shop.mostLines = lines;
     shop.mostOfOne = quantity;
-    shop.words = facts;
+    shop.words = { ...facts, group: Object.fromEntries(groups.map(({ group_id: id, name }) => [id, name])) };
     shop.products = new Map(products.map((product) => [product.product_id, productCard(product)]));
     $("products").replaceChildren(...[...shop.products.values()].map(({ node }) => node));
     showFilters(groups, facts);
@@ -206,12 +222,13 @@ async function readProducts() {
 
 // --- the milk of a drink ------------------------------------------------------------------------
 
-// Ask for the milk before the drink is added. The first is the default, for each drink anew.
-function askMilk(product) {
+// Ask for the milk before the drink is added. The first is the default, for each drink anew;
+// `milk` is another to begin with.
+function askMilk(product, milk = product.options[0].option_id) {
   shop.choosing = product;
   const milks = product.options.map(({ option_id: id, option_name: name }) => pill("radio", "milk", id, name));
   shop.milks = milks.map(({ input }) => input);
-  shop.milks[0].checked = true;
+  shop.milks.forEach((input) => { input.checked = input.value === milk; });
   $("choice-title").textContent = product.name;
   $("choice-about").textContent = `${money(product.price_cents)}, with any of them.`;
   $("choice-options").replaceChildren(...milks.map(({ node }) => node));
@@ -283,6 +300,7 @@ function showBasket() {
     : "Basket: empty";
   $("undo").hidden = !shop.before;
   compareWithOrder();
+  talk.turns.forEach(showChange);
 }
 
 // The lines as they are now. It is kept in `shop.before` once the customer has changed them.
@@ -290,17 +308,26 @@ function asItIs() {
   return shop.basket.map((line) => ({ line, quantity: line.quantity, marks: line.marks }));
 }
 
-function undo() {
-  if (!shop.before) {
-    return;
-  }
+function restore() {
   shop.basket = shop.before.map(({ line, quantity, marks }) => Object.assign(line, { quantity, marks }));
   shop.before = null;
   $("basket-lines").replaceChildren(...shop.basket.map(({ node }) => node));
+}
+
+// Undo the last change. Its button is gone then, so the focus goes to `next`.
+function undo(next) {
+  if (!shop.before) {
+    return;
+  }
+  const turn = talk.turns.find(({ before }) => before === shop.before);
+  restore();
   say("");
   showBasket();
   announce("The last change was undone.");
-  $("basket-link").focus(); // the button is gone
+  if (turn) {
+    takenBack(turn);
+  }
+  next.focus();
 }
 
 // Add to the basket within its limits, and give the quantity that did fit.
@@ -328,7 +355,7 @@ function drop(line) {
 }
 
 function mostOfOne() {
-  return `An order holds at most ${shop.mostOfOne} of each product`;
+  return `An order holds at most ${shop.mostOfOne} of each product, and of a drink ${shop.mostOfOne} with each milk`;
 }
 
 function mostLines() {
@@ -449,19 +476,110 @@ async function orderAgain(order) {
   goTo($("basket-title"));
 }
 
-// --- the assistant --------------------------------------------------------------------------------
+// --- the barista: the talk --------------------------------------------------------------------------------
 
-function answered(kind, text, { cut = "", check = "", missing = "", filled = false } = {}) {
-  $("assistant-status").textContent = "";
-  $("assistant-told").textContent = text;
-  for (const [id, more] of [["assistant-cut", cut], ["assistant-check", check], ["assistant-missing", missing]]) {
-    $(id).textContent = more;
-    $(id).hidden = !more;
-  }
-  $("assistant-next").hidden = !filled;
-  $("assistant-answer").className = `notice ${kind}`;
-  $("assistant-answer").hidden = !text;
+// What a screen reader is told of an answer, once: the talk itself is no live region.
+function tell(text) {
+  write("assistant-said", text);
 }
+
+function showTalk() {
+  $("assistant-talk").replaceChildren(...talk.turns.map(({ node }) => node));
+  $("assistant-talk-region").hidden = !talk.turns.length;
+  $("assistant-examples").hidden = talk.turns.length > 0;
+}
+
+// Bring a turn to the top of the talk, and leave the page where the customer has it.
+function bringUp(turn) {
+  $("assistant-talk-region").scrollTop = turn.node.offsetTop;
+}
+
+// A message of the customer's, with the place for its answer.
+function addTurn(text) {
+  const turn = {
+    text,
+    words: make("p", "words", ""), // the sentence of the answer, and below it all the rest
+    rest: make("div", "rest"),
+    before: null, // the basket's lines before this answer changed them, while that can be undone
+    last: [], // the buttons that are there only so long
+    cards: [], // the products it shows, each with the place where its count in the basket stands
+    now: null, // the basket as it is, in the last answer that has changed it
+  };
+  turn.words.tabIndex = -1; // it takes the focus of a button that is gone
+  turn.answer = make("div", "answer", make("span", "unseen", "The barista: "), turn.words, turn.rest);
+  turn.answer.hidden = true;
+  turn.node = make("li", "turn",
+    make("p", "mine", make("span", "unseen", "You: "), make("span", "", text)),
+    turn.answer);
+  talk.turns.push(turn);
+  showTalk();
+  bringUp(turn);
+  return turn;
+}
+
+function answerWith(turn, words, ...rest) {
+  turn.words.textContent = words;
+  turn.rest.replaceChildren(...rest);
+  turn.answer.hidden = false;
+}
+
+// Nothing came of the message: say why. The menu is there all the same.
+function answerNot(turn, why) {
+  answerWith(turn, why);
+  tell(why);
+  bringUp(turn);
+}
+
+// Give the customer a text back that led to nothing, unless they have begun another.
+function giveBack(text) {
+  if (!$("assistant-text").value) {
+    $("assistant-text").value = text;
+  }
+}
+
+// --- the time the barista takes --------------------------------------------------------------------
+
+function lasted(ms) {
+  const seconds = Math.floor(ms / 1000);
+  return seconds < 60
+    ? `${seconds} ${seconds === 1 ? "second" : "seconds"}`
+    : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+}
+
+// Write for how long this turn has been waited for, until it is not waited for any more.
+async function runClock(turn) {
+  const since = performance.now();
+  while (talk.waiting === turn) {
+    write("assistant-clock", `So far: ${lasted(performance.now() - since)}`);
+    await pause(CLOCK_MS);
+  }
+}
+
+// Wait for the answer to `turn`, or with null for none.
+function waitFor(turn) {
+  talk.waiting = turn;
+  $("assistant-waiting").hidden = !turn;
+  write("assistant-status", turn ? THINKING : "");
+  if (turn) {
+    runClock(turn);
+  }
+}
+
+// The request is not taken back, since the model would not stop for it: its answer is dropped
+// when it comes, and the next message can be sent at once.
+function stopWaiting() {
+  const { waiting: turn } = talk;
+  if (!turn) {
+    return;
+  }
+  waitFor(null);
+  release($("assistant-button"));
+  giveBack(turn.text);
+  answerNot(turn, STOPPED);
+  $("assistant-text").focus(); // the button is gone
+}
+
+// --- an order: what it has changed in the basket -----------------------------------------------------
 
 // The marks of the lines that were added, said once in the answer: the basket may be far below
 // it, and a mark there is not read out. The lines themselves carry the sentences of `MARKS`.
@@ -476,65 +594,312 @@ function toCheck(added) {
   ].filter(Boolean).join(" ");
 }
 
-function addLines(text, lines) {
+function checkNotes(sentences) {
+  return sentences.filter(Boolean).map((each) => make("p", "check-note", each));
+}
+
+function smallButton(words, more, work) {
+  const button = make("button", "plain small", make("span", "", words), unseen(more));
+  button.type = "button";
+  button.addEventListener("click", work);
+  return button;
+}
+
+// Whether this is the second click of a double click. The browser counts them in `detail`.
+function isSecond({ detail }) {
+  return detail > 1;
+}
+
+// Put the lines of an answer into the basket and say so, with the basket as it is now. Nothing
+// is ordered by it. `turn` can be filled again, with a line changed.
+function fill(turn, lines) {
   const { added, cut } = putAll(lines);
   const missing = lines.some(({ marks }) => marks.includes("missing")) ? MARKS.missing : "";
-  const check = toCheck(added);
-  $("basket-status").textContent = "";
+  const words = added.length
+    ? `Added to your basket: ${someOf(added)}.`
+    : "Nothing was added to your basket.";
+  const why = checkNotes([cut, toCheck(added), missing]);
+  $("basket-status").textContent = ""; // it is said here
   sayLeft("");
-  answered(missing || cut || check ? "notice-wait" : "notice-good", added.length
-    ? `From “${text}”, added to your basket: ${someOf(added)}.`
-    : `Nothing was added to your basket from “${text}”.`, { cut, check, missing, filled: added.length > 0 });
+  if (added.length) {
+    for (const each of talk.turns.filter(({ now }) => now)) {
+      each.now.remove();
+      each.now = null;
+    }
+    const others = lines.flatMap((line, at) => (lineFor(line) ? line.others || [] : [])
+      .filter((id) => shop.products.has(id))
+      .map((id) => smallButton(`Take ${shop.products.get(id).name} instead`, `of ${named(line)}`, (event) => {
+        if (!isSecond(event)) { // the button for the way back has taken its place
+          takeOther(turn, lines, at, id);
+        }
+      })));
+    const undone = smallButton("Undo", "what was added by this answer", () => undo(turn.words));
+    const basket = make("a", "", "Go to your basket");
+    basket.href = "#basket-title";
+    turn.before = shop.before;
+    turn.last = [...others, undone];
+    turn.lines = make("ul", "now-lines");
+    turn.now = make("div", "now",
+      make("strong", "", "Your basket now"),
+      turn.lines,
+      make("div", "actions", undone, basket));
+    answerWith(turn, words, ...why, make("div", "others", ...others), turn.now);
+  } else {
+    answerWith(turn, words, ...why);
+  }
+  showChange(turn);
+  tell([words, ...why.map(({ textContent }) => textContent)].join(" "));
 }
 
-// A wish (ADR 0014, Section 6): name the products in one sentence, and put nothing into the basket.
-// The nearest products are not said to be what was asked for.
-function showWish({ wish, marks, products, more, left_out: left }) {
-  const names = listed(products.map((each) => (wish.milk === "oat" ? named(each) : each.name)));
-  let text = "Nothing on the menu fits what you asked for.";
-  if (left) {
-    text = `Nothing on the menu is all of what you asked for. The nearest, leaving out ${LEFT_OUT[left]}: ${names}.`;
+// A word of the text names two products (ADR 0014, Section 6): take the other one. It is one
+// change with the rest of the answer, so its button is there while that change is the last.
+function takeOther(turn, lines, at, id) {
+  const { [at]: line } = lines;
+  const { product_id, name, price_cents, options } = shop.products.get(id);
+  // The milk that the answer gave, which goes along over a product without any. An answer for such
+  // a product does not say whether the text refused milk, so the default is then to be checked.
+  const milk = line.milk || { option_id: line.option_id ?? null, unsure: line.marks.includes("milk") };
+  const same = options.find(({ option_id }) => option_id === milk.option_id);
+  const unsure = options.length > 0 && (!same || milk.unsure);
+  const chosen = {
+    product_id,
+    name,
+    price_cents,
+    ...(same || options[0]),
+    quantity: line.quantity,
+    marks: [...line.marks.filter((mark) => mark !== "which" && mark !== "milk"), ...(unsure ? ["milk"] : [])],
+    milk,
+    others: [line.product_id, ...line.others.filter((each) => each !== id)],
+  };
+  restore();
+  fill(turn, lines.map((each, place) => (place === at ? chosen : each)));
+  turn.words.focus(); // the button is gone
+}
+
+function takenBack(turn) {
+  answerWith(turn, `Taken back, so your basket is as it was before. ${turn.words.textContent.replace("Added to your basket", "It had added")}`);
+  Object.assign(turn, { before: null, last: [], now: null });
+}
+
+// The basket has changed: show in a turn what its products have in it, and the basket itself.
+function showChange({ before, last, cards, now, lines }) {
+  for (const { product_id: id, count } of cards) {
+    const held = shop.basket.reduce((sum, line) => sum + (line.product_id === id ? line.quantity : 0), 0);
+    count.textContent = held ? `${held} in your basket` : "";
+  }
+  for (const button of last) {
+    button.hidden = before !== shop.before; // another change is the last one now
+  }
+  if (now) {
+    const shown = shop.basket.map((line) => [`${line.quantity}\u00a0×\u00a0${line.name}`, line.price_cents * line.quantity]);
+    lines.replaceChildren(...[...shown, ["Total", basketTotal()]].map(([words, cents]) =>
+      make("li", "now-line", make("span", "", words), make("span", "", ` ${money(cents)}`))));
+  }
+}
+
+// --- a wish: its labels, and the products that code has chosen for it --------------------------------
+
+// The words of one part of a wish: the menu's own, but for the highest price.
+function wordsOf(field, value) {
+  if (field === "max_cents") {
+    return `up to ${money(value)}`;
+  }
+  const milk = [...shop.products.values()].flatMap(({ options }) => options).find(({ option_id }) => option_id === value);
+  return shop.words[field][value] || (milk ? milk.option_name : value);
+}
+
+function showLabels({ labels, wish }) {
+  for (const { field, item } of labels) {
+    item.hidden = !(field in wish);
+  }
+}
+
+function wishCard(product) {
+  const add = smallButton("Add", named(product), (event) => {
+    if (!isSecond(event)) { // it is no second cup
+      addByHand(product);
+    }
+  });
+  const { options = [] } = shop.products.get(product.product_id) || {};
+  const milk = options.length
+    ? [smallButton("Other milk", `for ${product.name}`, () => askMilk(shop.products.get(product.product_id), product.option_id))]
+    : [];
+  const count = make("p", "count", "");
+  const node = make("li", "pick",
+    make("div", "art", drawing(product)),
+    make("div", "pick-what",
+      make("strong", "", product.name),
+      make("p", "hint", product.option_name ? `with ${product.option_name}` : ""),
+      make("p", "hint", product.reason),
+      count),
+    make("strong", "price", money(product.price_cents)),
+    make("div", "pick-do", add, ...milk));
+  return { node, count, product_id: product.product_id };
+}
+
+function moreOf({ products, more }) {
+  return more ? `There ${more === 1 ? "is" : "are"} ${more} more like ${products.length === 1 ? "it" : "them"}.` : "";
+}
+
+// Show the products of the last answer to the wish, and say it. The nearest ones are not said to
+// be what was asked for. `trouble` is why a label could not be removed.
+function showProducts(turn, trouble = "") {
+  const none = !Object.keys(turn.wish).length;
+  const { products, left_out: left, marks, ...rest } = none ? { products: [], marks: [] } : turn.kept;
+  let words = "Nothing on the menu fits what you asked for. You can remove a label, or look at the menu.";
+  if (none) {
+    words = "No label is left, so there is nothing to choose by. Write what you would like, or look at the menu.";
+  } else if (left) {
+    words = `Nothing on the menu is all of what you asked for. ${products.length === 1 ? "This is" : "These are"} the nearest, leaving out ${LEFT_OUT[left]}.`;
   } else if (products.length) {
-    text = `On the menu, this is what you asked for: ${names}.`;
+    words = "On the menu, this is what you asked for.";
   }
-  if (more) {
-    text = `${text} There ${more === 1 ? "is" : "are"} ${more} more like ${products.length === 1 ? "it" : "them"}.`;
+  const why = checkNotes([marks.includes("price") ? MARKS.price : "", trouble]);
+  const more = moreOf({ products, ...rest });
+  turn.words.textContent = words;
+  turn.answer.hidden = false;
+  turn.looked.hidden = none;
+  for (const { field, about } of turn.labels) {
+    about.textContent = field === left ? ", left out" : "";
   }
-  const check = marks.includes("price") ? MARKS.price : "";
-  answered(check || left || !products.length ? "notice-wait" : "notice-good", text, { check });
+  turn.cards = products.map(wishCard);
+  turn.notes.replaceChildren(...why);
+  turn.list.replaceChildren(...turn.cards.map(({ node }) => node));
+  turn.more.textContent = more;
+  showChange(turn);
+  talk.shown = products.map(({ product_id }) => product_id);
+  const names = products.length ? `: ${listed(products.map(named))}.` : ".";
+  tell([words.replace(/\.$/, names), more, ...why.map(({ textContent }) => textContent)].filter(Boolean).join(" "));
 }
 
-async function askAssistant() {
-  const text = $("assistant-text").value;
-  answered("", "");
-  $("assistant-status").textContent = READING;
-  let answer;
+// The answer to a wish (ADR 0014, Section 6): each part of it as a label that can be removed, and
+// at most three products to add. Nothing goes into the basket by itself. The labels and what is
+// around them are made once, so that the focus stays on them when the products change.
+function showWish(turn, answer) {
+  turn.kept = answer;
+  turn.wish = answer.wish;
+  if (!turn.labels) {
+    turn.labels = Object.entries(answer.wish).map(([field, value]) => {
+      const about = make("span", "", "");
+      const button = make("button", "label", make("span", "unseen", "Remove "), make("span", "", wordsOf(field, value)), about);
+      button.type = "button";
+      button.addEventListener("click", (event) => {
+        if (!isSecond(event)) { // the next label has moved under the pointer
+          removeLabel(turn, field).catch(explain);
+        }
+      });
+      return { field, button, about, item: make("li", "", button) };
+    });
+    turn.looked = make("div", "looked", make("span", "hint", "I looked for"), make("ul", "labels", ...turn.labels.map(({ item }) => item)));
+    turn.notes = make("div", "notes");
+    turn.list = make("ul", "picks");
+    turn.more = make("p", "hint more", "");
+    turn.rest.replaceChildren(turn.looked, turn.notes, turn.list, turn.more);
+  }
+  showLabels(turn);
+  showProducts(turn);
+}
+
+// Choose again without one part of the wish. The model is not asked, so this takes no time.
+async function removeLabel(turn, field) {
+  const { [field]: gone, ...wish } = turn.wish;
+  const at = turn.labels.findIndex((each) => each.field === field);
+  turn.wish = wish;
+  turn.asked = (turn.asked || 0) + 1;
+  const { asked } = turn;
+  say("");
+  tell("");
+  showLabels(turn);
+  const left = turn.labels.filter((each) => each.field in wish);
+  const next = left.find((each) => turn.labels.indexOf(each) > at) || left.at(-1);
+  if (!next) {
+    showProducts(turn);
+    turn.words.focus();
+    return;
+  }
+  next.button.focus();
   try {
-    answer = await api("POST", "/api/assistant", { text });
+    const answer = await api("POST", "/api/assistant", { wish });
+    if (asked === turn.asked) { // no other label was removed meanwhile
+      showWish(turn, answer);
+    }
   } catch (error) {
     if (!(error instanceof Refused)) {
       throw error;
     }
+    if (asked !== turn.asked) {
+      return;
+    }
+    turn.wish = turn.kept.wish; // none of its labels went
+    showLabels(turn);
     if (endsSession(error)) {
-      answered("", "");
       throw error;
     }
-    answered("notice-wait", `${messageOf(error)} ${BY_HAND}`);
-    return;
+    showProducts(turn, `The label is back, since the products could not be chosen again. ${messageOf(error)}`);
   }
+}
+
+// --- a message to the barista --------------------------------------------------------------------------
+
+function showAnswer(turn, answer) {
   if (answer.refusal) {
-    const failed = answer.refusal.startsWith("model_"); // the assistant's failure, not the text's
-    answered("notice-wait", failed ? `${answer.reason} ${BY_HAND}` : answer.reason);
+    const failed = answer.refusal.startsWith("model_"); // the barista's failure, not the text's
+    giveBack(turn.text);
+    answerNot(turn, failed ? `${answer.reason} ${BY_HAND}` : answer.reason);
+  } else if (answer.wish) {
+    showWish(turn, answer);
+  } else {
+    fill(turn, answer.lines);
+  }
+  bringUp(turn);
+}
+
+// Send a text, with what was shown before it, and show what comes of it. An answer that is not
+// waited for any more, since it was stopped or its session has ended, changes nothing.
+async function askBarista(text) {
+  const { shown } = talk;
+  const turn = addTurn(text);
+  const isAwaited = () => talk.waiting === turn;
+  tell("");
+  waitFor(turn);
+  let answer;
+  try {
+    await readProducts(); // for the words and the drawings of the answer
+    if (!isAwaited()) {
+      return;
+    }
+    answer = await api("POST", "/api/assistant", shown.length ? { text, shown } : { text });
+  } catch (error) {
+    if (!isAwaited()) {
+      return;
+    }
+    waitFor(null);
+    if (!(error instanceof Refused)) {
+      throw error;
+    }
+    giveBack(text);
+    if (endsSession(error)) {
+      talk.turns = talk.turns.filter((each) => each !== turn); // it was not read
+      showTalk();
+      throw error;
+    }
+    answerNot(turn, `${messageOf(error)} ${BY_HAND}`);
     return;
   }
-  if (answer.wish) {
-    showWish(answer);
+  if (isAwaited()) {
+    waitFor(null);
+    showAnswer(turn, answer);
+  }
+}
+
+async function sendMessage() {
+  const text = $("assistant-text").value;
+  if (!text.trim()) {
+    say(MESSAGES.invalid_text);
     return;
   }
-  addLines(text, answer.lines);
-  if ($("assistant-text").value === text) {
-    $("assistant-text").value = "";
-  }
+  $("assistant-text").value = "";
+  await askBarista(text);
 }
 
 // --- the order, before it is paid ------------------------------------------------------------------
@@ -1063,14 +1428,26 @@ onSubmit($("delete-form"), $("delete-button"), async () => {
 
 // --- what each control does, and what `app.js` calls ------------------------------------------------
 
-onSubmit($("assistant-form"), $("assistant-button"), askAssistant);
+onSubmit($("assistant-form"), $("assistant-button"), sendMessage);
 onSubmit($("order-form"), $("order-button"), placeOrder);
 onSubmit($("confirm-form"), $("confirm-button"), confirmOrder);
 
-$("example-text").textContent = EXAMPLE;
-$("example").addEventListener("click", () => {
-  $("assistant-text").value = EXAMPLE;
-  $("assistant-text").focus();
+$("examples").replaceChildren(...EXAMPLES.map((text) => {
+  const example = make("button", "plain small", text);
+  example.type = "button";
+  example.addEventListener("click", () => {
+    during($("assistant-button"), () => askBarista(text));
+    $("assistant-talk-region").focus({ preventScroll: true }); // the examples are gone
+  });
+  return example;
+}));
+$("assistant-stop").addEventListener("click", stopWaiting);
+$("assistant-text").addEventListener("keydown", (event) => {
+  // A key that ends the writing of a character, as of Japanese, sends nothing.
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    $("assistant-form").requestSubmit();
+  }
 });
 
 $("nav-menu").addEventListener("click", () => showPart(""));
@@ -1081,7 +1458,7 @@ $("show-all").addEventListener("click", () => {
 });
 $("choice-form").addEventListener("submit", addWithMilk);
 $("choice-cancel").addEventListener("click", () => $("choice").close());
-$("undo").addEventListener("click", undo);
+$("undo").addEventListener("click", () => undo($("basket-link")));
 
 $("cancel").addEventListener("click", () => {
   hideOrder();
@@ -1119,7 +1496,10 @@ function forgetShop() {
   shop.unanswered = [];
   hideOrder();
   labelResult();
-  answered("", "");
+  waitFor(null);
+  talk.turns = [];
+  talk.shown = [];
+  showTalk();
   sayLeft("");
   for (const id of ["basket-lines", "order-lines", "orders", "statement", "result-steps"]) {
     $(id).replaceChildren();
@@ -1128,7 +1508,7 @@ function forgetShop() {
     $(id).hidden = true;
   }
   for (const id of [
-    "basket-status", "order-total", "order-recipient", "order-expiry", "confirm-button", "outcome-title",
+    "assistant-said", "assistant-clock", "basket-status", "order-total", "order-recipient", "order-expiry", "confirm-button", "outcome-title",
     "outcome-text", "result-details", "statement-total", "statement-double",
   ]) {
     $(id).textContent = "";

@@ -1,5 +1,5 @@
 """The shop's page and the operations page, as the application serves them (tickets 5.5, #169, AC4,
-5c.4, #206, 5d.2, #208, and 6c.3, #243; ADR 0013 and ADR 0014, Section 7).
+5c.4, #206, 5d.2, #208, 6c.3, #243, and 6c.4, #244; ADR 0013 and ADR 0014, Section 7).
 
 These tests read the files: nothing outside the host is named, no value can become markup, and
 every part the criteria name is there, the shop's in words a customer knows. What the pages do
@@ -19,7 +19,7 @@ from app_fakes import Api
 
 from eoa.app import proposals, timeline, web
 from eoa.app.operations import FAULTS, FIXES
-from eoa.model import order
+from eoa.model import order, wish
 from eoa.services import contract
 from eoa.shop import catalogue
 
@@ -183,6 +183,17 @@ def test_the_script_writes_values_as_text_and_never_as_markup(name: str) -> None
         assert forbidden not in script, forbidden
 
 
+@pytest.mark.parametrize("name", SCRIPTS)
+def test_the_script_takes_no_name_of_the_browser_s_window(name: str) -> None:
+    # A function of a classic script becomes the window's own: `scrollTo` here would be called by
+    # `window.scrollTo(0, 0)`. The harness has no such window, so it cannot tell.
+    declared = set(re.findall(r"^(?:async )?function (\w+)", text_of(name), re.M))
+    used = set(re.findall(r"\bwindow\.(\w+)", "".join(text_of(each) for each in SCRIPTS)))
+    built_in = {"scroll", "scrollBy", "focus", "blur", "stop", "open", "close", "find", "print"}
+    assert declared and "scrollTo" in used
+    assert not declared & (used | built_in)
+
+
 def test_every_part_of_the_page_is_there(shop: Page) -> None:
     ids = shop.by_id()
     for part in (
@@ -191,7 +202,9 @@ def test_every_part_of_the_page_is_there(shop: Page) -> None:
         "login-form",
         "products",
         "assistant-form",
-        "example-text",
+        "assistant-examples",
+        "assistant-talk",
+        "assistant-stop",
         "basket-lines",
         "basket-total",
         "recipient",
@@ -227,10 +240,18 @@ def test_every_field_has_a_label_and_the_page_says_its_language(page: Page) -> N
 
 def test_what_changes_is_announced_and_what_appears_can_take_the_focus(shop: Page) -> None:
     by_id = shop.by_id()
-    for name in ("basket-status", "basket-region", "assistant-status", "assistant-region"):
+    for name in ("basket-status", "basket-region", "assistant-status", "assistant-said"):
         assert by_id[name].get("role") == "status", name
         # A region that is hidden when its text changes is not read out.
         assert "hidden" not in by_id[name], name
+    # The barista's clock is a timer, which is not read out at each second, and the talk itself is
+    # no live region: `assistant-said` says each answer once.
+    assert by_id["assistant-clock"].get("role") == "timer"
+    region = by_id["assistant-talk-region"]
+    assert (region.get("role"), region.get("tabindex")) == ("region", "0"), "it can be scrolled"
+    assert region.get("aria-label")
+    part = text_of("index.html").partition('id="assistant-talk-region"')[2].partition("</div>")[0]
+    assert "aria-live" not in part and "status" not in part
     assert by_id["message"].get("role") == "alert"
     for name in ("outcome", "result-steps"):
         assert by_id[name].get("aria-live") == "polite", name
@@ -339,7 +360,7 @@ def test_the_customer_reads_nothing_of_how_the_shop_is_built(shop: Page) -> None
     names = r"\b(?:fix|fault|crash\w*|keys?|agents?|ledger|runs?|proposals?|model)\b"
     built = re.compile(names, re.IGNORECASE)
     # The one other use of such a word: what ADR 0014, Section 7, has the page say of the AI.
-    assert not built.findall(shop.text().replace("An AI that runs on this computer.", ""))
+    assert not built.findall(shop.text().replace("an AI that runs on this computer.", ""))
     assert not {"fix", "fault", "next_fault"} & {attrs.get("name") for _, attrs in shop.elements}
     said = {**sentences("app.js", "MESSAGES"), **sentences("shop.js", "ORDER_MESSAGES")}
     for code, sentence in said.items():
@@ -391,13 +412,56 @@ def test_the_scripts_do_not_copy_the_refusals_the_server_words() -> None:
         assert not [each for each in worded if each in script], name
 
 
-def test_the_example_is_an_order_without_a_mark() -> None:
-    (example,) = re.findall(r'^const EXAMPLE = "(.*)";$', text_of("shop.js"), re.M)
-    arguments = {"lines": [{"product": "dark roast", "qty": 2}, {"product": "mug", "qty": 1}]}
-    call = {"function": {"name": "fill_basket", "arguments": json.dumps(arguments)}}
-    decided = order.decide(example, {"choices": [{"message": {"tool_calls": [call]}}]})
-    assert isinstance(decided, order.Basket)
-    assert not decided.marked
+def test_each_of_the_three_examples_has_an_answer_without_a_mark() -> None:
+    block = text_of("shop.js").partition("\nconst EXAMPLES = [\n")[2].partition("\n];\n")[0]
+    examples = re.findall(r'^  "(.*)",$', block, re.M)
+    calls = (
+        ("find_products", {"wants": ["hot", "mild"]}),
+        (
+            "fill_basket",
+            {"lines": [{"product": "dark roast", "qty": 2}, {"product": "mug", "qty": 1}]},
+        ),
+        ("find_products", {"wants": ["iced", "no caffeine"]}),
+    )
+    # What the labels say of each: the price is the text's own, and the model gives none.
+    understood = [{"served": "hot", "strength": "mild", "max_cents": 500}]
+    understood += [{}, {"served": "iced", "caffeine": "no"}]
+    assert len(examples) == len(calls) == 3
+    for example, (tool, arguments), asked in zip(examples, calls, understood, strict=True):
+        call = {"function": {"name": tool, "arguments": json.dumps(arguments)}}
+        decided = order.decide(example, {"choices": [{"message": {"tool_calls": [call]}}]})
+        if isinstance(decided, order.Choice):
+            assert decided.wish.asked == asked, example
+            assert decided.products and not decided.marks and decided.left_out is None, example
+        else:
+            assert isinstance(decided, order.Basket), example
+            assert not decided.marked, example
+
+
+def test_the_menu_has_words_for_every_value_that_a_label_can_show() -> None:
+    # A label is written from the menu that the page reads: a fact's words, a group's or a milk's.
+    menu = web.catalogue_json()
+    words = {**menu["facts"], "group": {each["group_id"]: each["name"] for each in menu["groups"]}}
+    options = [option for product in menu["products"] for option in product["options"]]
+    milks = {each["option_id"]: each["option_name"] for each in options}
+    for field, values in wish.VALUES.items():
+        for value in values:
+            assert words[field].get(value) or milks.get(value), (field, value)
+
+
+def test_every_field_of_a_wish_that_can_be_left_out_has_words() -> None:
+    assert set(sentences("shop.js", "LEFT_OUT")) == {
+        "sweetness",
+        "strength",
+        "served",
+        "group",
+        "max_cents",
+    }
+
+
+def test_nothing_that_was_typed_to_the_barista_comes_back_with_the_page(shop: Page) -> None:
+    # A browser may fill a field again when a page is loaded again, but for one that says so.
+    assert shop.by_id()["assistant-text"].get("autocomplete") == "off"
 
 
 def contrast(first: str, second: str) -> float:
@@ -479,10 +543,34 @@ def test_the_shop_does_not_say_that_a_drink_is_made(shop: Page) -> None:
     assert not said.search(script.replace("payments are being made", ""))
 
 
-def test_the_page_says_of_the_assistant_what_it_is(shop: Page) -> None:
+def test_the_page_says_of_the_barista_what_it_is(shop: Page) -> None:
     part = text_of("index.html").partition('id="assistant-title"')[2].partition("<form")[0]
-    for words in ("An AI", "runs on this computer", "can make mistakes", "never pays"):
+    for words in ("an AI", "runs on this computer", "can be wrong", "never pays"):
         assert words in part, words
+
+
+def test_the_barista_s_notes_and_the_registration_share_no_look() -> None:
+    # The notes stand on a ground that warns. The box for the consent must not.
+    form = text_of("index.html").partition('id="register-form"')[2].partition("</form>")[0]
+    of_form = {name for names in re.findall(r'class="([^"]+)"', form) for name in names.split()}
+    script = text_of("shop.js")
+    notes = set(re.findall(r'make\("p", "([\w-]+)", (?:each|MARKS\[mark\])\)', script))
+    assert "check" in of_form and len(notes) == 2 and "mark" in notes
+    assert not notes & of_form
+    rules = re.findall(r"^([^@{}\n]+) \{([^}]*)\}", text_of("app.css"), re.M)
+    warning = [names for names, look in rules if "background: var(--wait-ground)" in look]
+    warned = {name for names in warning for name in re.findall(r"\.([\w-]+)", names)}
+    assert notes <= warned
+    assert not warned & of_form
+
+
+def test_a_sign_with_no_words_is_also_there_for_a_browser_that_does_not_know_them() -> None:
+    # A browser that does not know `content: "x" / ""` passes over the whole declaration.
+    css = text_of("app.css")
+    silent = re.findall(r'content: ("[^"]*") / "";', css)
+    assert len(silent) == 2
+    for sign in silent:
+        assert f'content: {sign}; content: {sign} / "";' in css, sign
 
 
 def test_what_moves_stands_still_for_a_reader_who_asks_for_it() -> None:
