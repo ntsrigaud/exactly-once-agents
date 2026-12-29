@@ -71,9 +71,20 @@ def tree_of(github):
 
 
 def run(status="completed", conclusion="success", event="workflow_dispatch",
-        path=".github/workflows/ci.yml"):
+        path=".github/workflows/ci.yml", title=f"Merge check of PR #{PR} at {MERGE}"):
+    """A run of ci.yml; `title` is the name its `run-name` gave it at dispatch."""
     return {"id": RUN, "status": status, "conclusion": conclusion, "event": event,
-            "path": path, "html_url": f"https://github.com/o/r/actions/runs/{RUN}"}
+            "path": path, "display_title": title,
+            "html_url": f"https://github.com/o/r/actions/runs/{RUN}"}
+
+
+GATE_JOB_ID = 77
+
+
+def notice(pr=PR, merge=MERGE, head=HEAD, base=BASE, level="notice"):
+    """The annotation ci.yml's gate job writes for a merge check (#1621)."""
+    return {"annotation_level": level,
+            "message": f"Merge check of PR #{pr}: merge {merge} of head {head} into base {base}."}
 
 
 def configs(by_ref):
@@ -99,7 +110,10 @@ def green(**overrides):
             "commit": [commit_of({MERGE: [BASE, HEAD], OLD_MERGE: [OLD_BASE, HEAD]})],
             "repo": [{"default_branch": "main"}],
             "dispatch": [{"workflow_run_id": RUN, "run_url": "u", "html_url": "h"}],
-            "run": [run()], **overrides}
+            "run": [run()],
+            "jobs": [{"jobs": [{"id": 76, "name": "Prepare"},
+                               {"id": GATE_JOB_ID, "name": "Universal Quality Gate"}]}],
+            "annotations": [[notice()]], **overrides}
 
 
 def kind_of(args):
@@ -111,7 +125,9 @@ def kind_of(args):
                           ("ref", r"/git/ref/heads/"), ("commit", r"/git/commits/"),
                           ("tree", r"/git/trees/"),
                           ("config", r"/contents/\.agents/config\.json$"),
-                          ("run", r"/actions/runs/\d+$"), ("repo", r"^repos/\{owner\}/\{repo\}$")):
+                          ("run", r"/actions/runs/\d+$"), ("jobs", r"/actions/runs/\d+/jobs$"),
+                          ("annotations", r"/check-runs/\d+/annotations$"),
+                          ("repo", r"^repos/\{owner\}/\{repo\}$")):
         if re.search(pattern, path):
             return kind, url
     raise AssertionError(f"fake gh: unexpected call {args}")
@@ -222,16 +238,8 @@ class DispatchTest(VerifyMergeCase):
         code, output, gh, _ = self.verify(green(), "--run", str(RUN), "--merge", MERGE)
         self.assertEqual(code, 0, output)
         self.assertNotIn("dispatch", gh.kinds())
-        self.assertNotIn("files", gh.kinds())
         for part in (str(RUN), HEAD, BASE, "success"):
             self.assertIn(part, output.strip().splitlines()[-1])
-
-    def test_a_resumed_run_of_another_workflow_or_event_is_an_error(self):
-        for other in (run(event="push"), run(path=".github/workflows/pr-checks.yml")):
-            with self.subTest(run=other):
-                code, output, _, _ = self.verify(green(run=[other]), "--run", str(RUN),
-                                                 "--merge", MERGE)
-                self.assertEqual(code, 3, output)
 
     def test_run_and_merge_go_together(self):
         for args in (("--run", str(RUN)), ("--merge", MERGE), ("--run", "x", "--merge", MERGE),
@@ -251,6 +259,45 @@ class DispatchTest(VerifyMergeCase):
         code, output, gh, _ = self.verify(green(pull=[pull(state="closed")]))
         self.assertEqual(code, 3, output)
         self.assertNotIn("dispatch", gh.kinds())
+
+
+class ResumeBindingTest(VerifyMergeCase):
+    """#1677 AC1: --run takes only a workflow_dispatch run of ci.yml that ci.yml's `run-name`
+    named for this PR and the --merge commit; any other refuses at once, naming a fresh check."""
+
+    def assertRefusedAtOnce(self, other):
+        code, output, gh, fake = self.verify(green(run=[other]), "--run", str(RUN),
+                                             "--merge", MERGE)
+        self.assertEqual(code, 1, output)
+        self.assertIn("REFUSED", output)
+        self.assertIn(str(RUN), output)
+        self.assertTrue(output.strip().endswith(f"python3 scripts/verify_merge.py {PR}"), output)
+        self.assertEqual(fake.sleeps, [])
+        self.assertEqual(gh.kinds().count("run"), 1)
+        self.assertNotIn("dispatch", gh.kinds())
+
+    def test_a_run_named_for_another_pr_or_merge_is_refused(self):
+        for title in (f"Merge check of PR #13 at {MERGE}", f"Merge check of PR #{PR} at {OLD_MERGE}",
+                      f"Merge check of PR #{PR} at {MERGE} ", f"Merge check of PR #1{PR} at {MERGE}",
+                      "Quality Gate", "", None):
+            for status in ("completed", "in_progress"):
+                with self.subTest(title=title, status=status):
+                    self.assertRefusedAtOnce(run(status=status, title=title))
+
+    def test_a_run_of_another_workflow_or_event_is_refused(self):
+        for other in (run(event="push"), run(event="pull_request"),
+                      run(path=".github/workflows/pr-checks.yml"),
+                      run(path=".github/workflows/ci.yml.bak")):
+            with self.subTest(run=other):
+                self.assertRefusedAtOnce(other)
+
+    def test_a_run_named_for_this_pr_and_merge_is_waited_on(self):
+        pending = run(status="in_progress", conclusion=None)
+        code, output, gh, fake = self.verify(green(run=[pending, run()]), "--run", str(RUN),
+                                             "--merge", MERGE)
+        self.assertEqual(code, 0, output)
+        self.assertEqual(gh.kinds().count("run"), 2)
+        self.assertEqual(fake.sleeps, [20])
 
 
 class MergeRefTest(VerifyMergeCase):
@@ -359,6 +406,109 @@ class RefusalTest(VerifyMergeCase):
         self.assertEqual(set(load_helper().GATE_KEYS), read)
 
 
+class ResumeRefusalTest(VerifyMergeCase):
+    """#1677 AC2: --run makes every refusal of a fresh check before it waits on the run: the
+    PR or its base differing from the default branch in .github/ or a gate key, a base that
+    cannot be compared, and a conflict."""
+
+    def assertRefused(self, scenario, named, refusal="REFUSED"):
+        pending = run(status="in_progress", conclusion=None)
+        code, output, gh, fake = self.verify({**scenario, "run": [pending, run()]},
+                                             "--run", str(RUN), "--merge", MERGE)
+        self.assertEqual(code, 1, output)
+        self.assertIn(refusal, output)
+        self.assertIn(named, output)
+        self.assertIn(f"python3 scripts/rebase_ticket.py {BRANCH}", output)
+        self.assertEqual(fake.sleeps, [])
+        self.assertEqual(gh.kinds().count("run"), 1)
+        self.assertNotIn("dispatch", gh.kinds())
+
+    def test_a_change_under_github_is_refused(self):
+        for changed in (files("scripts/x.py", ".github/workflows/ci.yml"),
+                        files(previous=(".github/actions/a.yml", "docs/a.yml"))):
+            with self.subTest(changed=changed):
+                self.assertRefused(green(files=[changed]), ".github/")
+
+    def test_a_gate_key_change_is_refused(self):
+        scenario = green(files=[files(".agents/config.json")],
+                         config=[configs({BASE: {"test_command": "make test"},
+                                          MERGE: {"test_command": "make check"}})])
+        self.assertRefused(scenario, "test_command")
+
+    def test_a_base_that_differs_from_the_default_branch_is_refused(self):
+        sprint = RefusalTest.sprint_ahead
+        for scenario, named in ((sprint(self, github=("t1", "t2")), ".github/"),
+                                (sprint(self, gate=({"test_command": "make check"},
+                                                    {"test_command": "make test"})),
+                                 "test_command"),
+                                (sprint(self, tree=[Failure("gh: Server Error (HTTP 500)")]),
+                                 "compare")):
+            with self.subTest(named=named):
+                self.assertRefused(scenario, named)
+
+    def test_a_conflict_is_refused(self):
+        self.assertRefused(green(pull=[pull(mergeable=False, merge=None)]), SPRINT, "CONFLICT")
+
+    def test_a_merge_a_fresh_check_would_take_is_waited_on(self):
+        scenario = RefusalTest.sprint_ahead(self, gate=({"test_command": "t"},
+                                                        {"test_command": "t"}))
+        code, output, gh, _ = self.verify(scenario, "--run", str(RUN), "--merge", MERGE)
+        self.assertEqual(code, 0, output)
+        self.assertIn("files", gh.kinds())
+        self.assertNotIn("dispatch", gh.kinds())
+
+
+class RecordTest(VerifyMergeCase):
+    """#1677 AC3: a passed run counts only when its gate job's one merge check notice, read as
+    gate `current` reads it, records this PR's merge, head and base; else it refuses."""
+
+    RESUME = ("--run", str(RUN), "--merge", MERGE)
+
+    def assertRefused(self, annotations, named):
+        for args in (self.RESUME, ()):
+            with self.subTest(args=args, annotations=annotations):
+                code, output, _, _ = self.verify(green(annotations=[annotations]), *args)
+                self.assertEqual(code, 1, output)
+                self.assertIn("REFUSED", output)
+                self.assertIn(named, output)
+                self.assertTrue(output.strip().endswith(f"python3 scripts/verify_merge.py {PR}"),
+                                output)
+
+    def test_a_record_of_another_merge_is_refused(self):
+        self.assertRefused([notice(merge=OLD_MERGE)], OLD_MERGE)
+
+    def test_a_record_of_another_head_or_base_is_refused(self):
+        self.assertRefused([notice(head=NEW_HEAD)], NEW_HEAD)
+        self.assertRefused([notice(base=OLD_BASE)], OLD_BASE)
+
+    def test_a_run_that_records_no_merge_check_of_the_pr_is_refused(self):
+        for annotations in ([], [notice(pr="13")], [{"annotation_level": "notice",
+                                                      "message": "Coverage 90%"}]):
+            self.assertRefused(annotations, f"PR #{PR}")
+
+    def test_a_record_that_does_not_parse_is_refused(self):
+        for annotations in ([notice(), notice()], [notice(), notice(merge=OLD_MERGE)],
+                            [notice(level="warning")],
+                            [{"annotation_level": "notice",
+                              "message": f"Merge check of PR #{PR}: merge {MERGE}"}]):
+            self.assertRefused(annotations, str(RUN))
+
+    def test_a_passed_run_reads_the_record_of_its_gate_job(self):
+        for args in (self.RESUME, ()):
+            with self.subTest(args=args):
+                code, output, gh, _ = self.verify(green(), *args)
+                self.assertEqual(code, 0, output)
+                read = next(call for kind, call in gh.calls if kind == "annotations")
+                self.assertIn(f"repos/{{owner}}/{{repo}}/check-runs/{GATE_JOB_ID}/annotations"
+                              "?per_page=100", read)
+
+    def test_a_failed_run_still_names_its_conclusion(self):
+        code, output, gh, _ = self.verify(green(run=[run(conclusion="failure")],
+                                                annotations=[[]]), *self.RESUME)
+        self.assertEqual(code, 1, output)
+        self.assertIn("failure", output.strip().splitlines()[-1])
+
+
 class NotAvailableTest(VerifyMergeCase):
     """Until ci.yml with the `pr` input is on the default branch, GitHub refuses the dispatch:
     the script names that and exits 2."""
@@ -391,6 +541,14 @@ class CommandsTest(VerifyMergeCase):
         code, output, _, _ = self.verify(green(pull=[limited]), "--timeout", "30")
         self.assertEqual(code, 4, output)
         self.assertIn("RATE LIMITED: retry after", output)
+
+    def test_a_rate_limit_on_the_run_record_exits_4_and_a_failed_read_3(self):
+        for failure, expected in (("gh: API rate limit exceeded for user ID 1. (HTTP 403)", 4),
+                                  ("gh: Server Error (HTTP 500)", 3)):
+            with self.subTest(expected=expected):
+                code, output, _, _ = self.verify(green(annotations=[Failure(failure)]),
+                                                 "--timeout", "30")
+                self.assertEqual(code, expected, output)
 
     def test_it_runs_as_a_real_process(self):
         result = subprocess.run([sys.executable, str(HELPER), "--help"], capture_output=True,

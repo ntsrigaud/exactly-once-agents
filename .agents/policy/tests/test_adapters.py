@@ -1847,6 +1847,53 @@ class RecordsTest(unittest.TestCase):
                           record["transcript"], record["agent_type"]),
                          ("stop", "stopped", [], "/t/a1.jsonl", "implementer"))
 
+    def usage_transcript(self, rows):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        path = tmp / "agent-a1.jsonl"
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        return str(path)
+
+    def test_a_subagent_stop_records_the_turns_and_tokens_of_its_transcript(self):
+        # Ticket 103.1 AC3 (#965): Claude Code writes one row per content block, each with
+        # its message's id and usage; the stop record counts each message once and skips
+        # the API error row.
+        def row(message_id, tokens, **extra):
+            usage = dict(zip(("input_tokens", "output_tokens", "cache_creation_input_tokens",
+                              "cache_read_input_tokens"), tokens))
+            return dict({"type": "assistant", "message": {
+                "id": message_id, "role": "assistant", "model": "claude-opus-5-5",
+                "usage": usage}}, **extra)
+
+        rows = [row("msg_1", (3, 40, 500, 6000))] * 3 + [row("msg_2", (1, 10, 0, 7000))] * 2
+        rows.append(row("msg_3", (9, 9, 9, 9), isApiErrorMessage=True))
+        stop = {"hook_event_name": "SubagentStop", "agent_id": "a1", "agent_type": "implementer",
+                "agent_transcript_path": self.usage_transcript(rows)}
+        self.assertEqual(self.stop_hook(stop).returncode, 0)
+        [record] = self.records()
+        self.assertEqual((record["turns"], record["input_tokens"], record["output_tokens"],
+                          record["cache_creation_input_tokens"],
+                          record["cache_read_input_tokens"]), (2, 4, 50, 500, 13000))
+
+    def test_a_subagent_stop_without_usage_is_recorded_without_those_fields(self):
+        # Another runtime's transcript holds no usage: the same answer, and no token field.
+        grok = {"hookEventName": "subagent_stop", "hook_event_name": "SubagentStop",
+                "subagentType": "reviewer",
+                "subagentId": "g1", "sessionId": "g1",
+                "transcriptPath": self.usage_transcript([{"role": "assistant",
+                                                          "content": "done"}])}
+        claude = {"hook_event_name": "SubagentStop", "agent_id": "a1",
+                  "agent_type": "implementer", "agent_transcript_path": "/t/missing.jsonl"}
+        for payload in (grok, claude):
+            result = self.stop_hook(payload)
+            self.assertEqual((result.returncode, result.stdout), (0, ""))
+        for record in self.records():
+            self.assertEqual((record["event"], record["outcome"]), ("stop", "stopped"))
+            for name in ("turns", "input_tokens", "output_tokens",
+                         "cache_creation_input_tokens", "cache_read_input_tokens"):
+                self.assertNotIn(name, record)
+        self.assertEqual([record["runtime"] for record in self.records()], ["grok", "claude"])
+
     def test_a_blocked_subagent_stop_names_what_blocked_it(self):
         result = self.stop_hook({"hook_event_name": "SubagentStop", "agent_id": "a1"},
                                 {"test_command": "exit 3"})

@@ -86,11 +86,17 @@ SAMPLE_TESTS = textwrap.dedent('''\
 ''')
 
 
-def config_text(test_command, lint_command):
+# A configuration without the key: `review_test_command` is absent, not null.
+ABSENT = object()
+
+
+def config_text(test_command, lint_command, review=ABSENT):
     # One key per line, with filler between, so the head and the base can each change one
-    # command without a merge conflict.
+    # command without a merge conflict. `review` is the review_test_command value (#1847).
+    review_line = ("" if review is ABSENT
+                   else f'  "review_test_command": {json.dumps(review)},\n')
     return (f'{{\n  "test_command": {json.dumps(test_command)},\n  "a": 1,\n  "b": 2,\n'
-            f'  "c": 3,\n  "lint_command": {json.dumps(lint_command)}\n}}\n')
+            f'  "c": 3,\n{review_line}  "lint_command": {json.dumps(lint_command)}\n}}\n')
 
 
 def load_module():
@@ -249,6 +255,22 @@ class ReviewBaseFixture(unittest.TestCase):
             original["test_command"], lint_command)})
         self.git("push", "origin", SPRINT, cwd=self.other)
 
+    def head_on_review_command(self, review=ABSENT, head_review=ABSENT):
+        """Push a base commit whose config sets review_test_command to `review` (ABSENT: no
+        key), then check out a head on top of it whose own config sets `head_review`, as the
+        Reviewer's checkout; return the head (#1847). The head contains the base, so the merge
+        is clean."""
+        config = json.loads((self.other / ".agents" / "config.json").read_text())
+        self.commit(self.other, {".agents/config.json": config_text(
+            config["test_command"], config["lint_command"], review)})
+        self.git("push", "origin", SPRINT, cwd=self.other)
+        self.git("fetch", "origin")
+        self.git("switch", "-q", "-C", "review-command-head", f"origin/{SPRINT}")
+        head = self.commit(self.repo, {".agents/config.json": config_text(
+            "false", "{{LINT_COMMAND}}", head_review)})
+        self.set_pr(SPRINT, head)
+        return head
+
     def set_pr(self, base, head):
         (self.tmp / "pr.json").write_text(json.dumps({"baseRefName": base, "headRefOid": head}))
 
@@ -331,7 +353,6 @@ class ArgumentTest(unittest.TestCase):
             ["12", "--head", head, "--timeout", "29"], ["12", "--head", head, "--timeout", "571"],
             ["12", "--head", head, "--timeout", "60s"], ["12", "--head", head, "--timeout", "-5"],
             ["12", "--head", head, "--timeout", "60", "--timeout", "60"],
-            ["12", "--head", head, "--help"], ["--help"], ["-h"],
         ]
         for args in cases:
             with self.subTest(args=args):
@@ -339,6 +360,17 @@ class ArgumentTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
                 self.assertFalse(self.called(), "a git or gh call ran")
                 self.assertIn("Error", result.stderr)
+
+    def test_help_prints_the_usage_and_names_head_helpers(self):
+        # AC2 of #1667: --help says how to run a head's new helpers with the base's code.
+        for args in (["--help"], ["-h"], ["12", "--head", self.HEAD, "--help"]):
+            with self.subTest(args=args):
+                result = self.run_helper(*args)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse(self.called(), "a git or gh call ran")
+                self.assertIn("--head-helpers", result.stdout)
+                self.assertIn("MISSING MODULE", result.stdout)
+                self.assertEqual(result.stderr, "")
 
     def test_the_bound_takes_30_to_570_seconds(self):
         for timeout in ("30", "300", "570"):
@@ -350,6 +382,44 @@ class ArgumentTest(unittest.TestCase):
                 self.assertTrue(self.called())
                 (self.tmp / "git.log").unlink(missing_ok=True)
                 (self.tmp / "gh.log").unlink(missing_ok=True)
+
+    def test_against_needs_head_tests_and_a_full_commit_id(self):
+        # #1847 AC4: refused with exit 3 before any git or gh call, so no worktree is added.
+        self.plant_test_files()
+        head, other = self.HEAD, "b" * 40
+        cases = [
+            ["--test", POLICY_FILE, "--against", other],
+            ["--test", OK_TEST, "--against", other],
+            ["--against", other],
+            ["--test", POLICY_FILE, "--head-tests", "--against"],
+            ["--test", POLICY_FILE, "--head-tests", "--against", other[:39]],
+            ["--test", POLICY_FILE, "--head-tests", "--against", other.upper()],
+            ["--test", POLICY_FILE, "--head-tests", "--against", "HEAD~1"],
+            ["--test", POLICY_FILE, "--head-tests", "--against", other, "--against", other],
+        ]
+        for args in cases:
+            with self.subTest(args=args):
+                result = self.run_helper("12", "--head", head, *args)
+                self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+                self.assertFalse(self.called(), "a git or gh call ran")
+                self.assertIn("--against", result.stderr)
+                self.assertIn("usage: review_base.py", result.stderr)
+
+    def test_against_with_head_tests_is_accepted(self):
+        self.plant_test_files()
+        result = self.run_helper("12", "--head", self.HEAD, "--test", POLICY_FILE,
+                                 "--head-tests", "--against", "b" * 40)
+        # Valid input reaches git (here a fake that fails: exit 3 after the call).
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertTrue(self.called())
+
+    def test_help_names_the_review_test_command_its_default_and_against(self):
+        # #1847 DoD: --help names the key, its default, and --against.
+        result = self.run_helper("--help")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for text in ("review_test_command", "{ids}", "python3 -m unittest <ids>", "--against"):
+            with self.subTest(text=text):
+                self.assertIn(text, result.stdout)
 
     def test_ten_tests_and_a_gate_are_accepted(self):
         tests = sum((["--test", f"pkg.mod.T.test_{n}"] for n in range(10)), [])
@@ -397,7 +467,9 @@ class ArgumentTest(unittest.TestCase):
     def test_head_tests_takes_only_test_paths(self):
         self.plant_test_files()
         for args in (["--head-tests"], ["--test", OK_TEST, "--head-tests"],
-                     ["--test", POLICY_FILE, "--head-tests", "--head-tests"]):
+                     ["--test", POLICY_FILE, "--head-tests", "--head-tests"],
+                     ["--test", POLICY_FILE, "--head-helpers"],
+                     ["--test", POLICY_FILE, "--head-tests", "--head-helpers", "--head-helpers"]):
             with self.subTest(args=args):
                 result = self.run_helper("12", "--head", self.HEAD, *args)
                 self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
@@ -408,7 +480,8 @@ class ArgumentTest(unittest.TestCase):
         self.plant_test_files()
         for args in (["--test", POLICY_FILE], ["--test", f"{POLICY_FILE}:SampleTest.test_ok"],
                      ["--test", f"{POLICY_FILE}:SampleTest", "--test", OK_TEST],
-                     ["--test", f"{POLICY_FILE}:SampleTest.test_ok", "--head-tests"]):
+                     ["--test", f"{POLICY_FILE}:SampleTest.test_ok", "--head-tests"],
+                     ["--test", POLICY_FILE, "--head-tests", "--head-helpers"]):
             with self.subTest(args=args):
                 result = self.run_helper("12", "--head", self.HEAD, *args)
                 # Valid input reaches git (here a fake that fails: exit 3 after the call).
@@ -534,6 +607,84 @@ class BaseRunTest(ReviewBaseFixture):
         self.assertIn(BAD_TEST, result.stdout)
         self.assertNotIn("passed", result.stdout.split("tests on base:")[1].splitlines()[0])
         self.assert_cleaned_up()
+
+    def test_without_the_key_the_tests_run_with_python_unittest(self):
+        # #1847 AC1: a base without review_test_command runs `python3 -m unittest <ids>` and
+        # prints what it printed before; the head's key is never read.
+        head = self.head_on_review_command(head_review="false {ids}")
+
+        result = self.run_helper("7", "--head", head, "--test", OK_TEST)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"\ntests on base: passed ({OK_TEST})\n", result.stdout)
+        self.assertNotIn("review_test_command", result.stdout + result.stderr)
+        self.assert_cleaned_up()
+
+    def configured(self, marker, tail=True):
+        """A review_test_command that writes its working directory and each id it receives,
+        one per line, to `marker`; then, with `tail`, runs them with this interpreter."""
+        command = f"printf '%s\\n' \"$PWD\" {{ids}} > {shlex.quote(str(marker))}"
+        if tail:
+            command += f"; {shlex.quote(sys.executable)} -m unittest {{ids}}"
+        return command
+
+    def assert_ran_in_the_base_worktree(self, where):
+        self.assertTrue(Path(where).name == "base"
+                        and Path(where).parent.name.startswith("review-base-"), where)
+        self.assertEqual(Path(where).parent.parent.resolve(), self.tmpdir.resolve())
+
+    def test_the_base_review_test_command_runs_the_ids_in_the_base_worktree(self):
+        # #1847 AC2: the base's template, never the head's, with each id substituted.
+        marker = self.tmp / "ids.txt"
+        head = self.head_on_review_command(review=self.configured(marker),
+                                           head_review="false {ids}")
+
+        result = self.run_helper("7", "--head", head, "--test", OK_TEST)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"\ntests on base: passed ({OK_TEST})\n", result.stdout)
+        self.assertIn("review_test_command", result.stdout)
+        where, *ids = marker.read_text().splitlines()
+        self.assert_ran_in_the_base_worktree(where)
+        self.assertEqual(ids, [OK_TEST])
+        self.assert_cleaned_up()
+
+    def test_a_failing_review_test_command_names_each_id_it_received(self):
+        marker = self.tmp / "ids.txt"
+        head = self.head_on_review_command(review=self.configured(marker))
+
+        result = self.run_helper("7", "--head", head, "--test", OK_TEST, "--test", BAD_TEST)
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"tests on base: FAILED, exit 1 ({OK_TEST} {BAD_TEST})", result.stdout)
+        self.assertIn("AssertionError: 1 != 2", result.stdout)
+        self.assertEqual(marker.read_text().splitlines()[1:], [OK_TEST, BAD_TEST])
+        self.assert_cleaned_up()
+
+    def test_head_tests_pass_each_test_path_as_given(self):
+        marker = self.tmp / "ids.txt"
+        head = self.head_on_review_command(review=self.configured(marker, tail=False))
+        test = "test_sample.py:SampleTest.test_ok"
+
+        result = self.run_helper("7", "--head", head, "--test", test, "--head-tests")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"tests on base: passed ({test})", result.stdout)
+        self.assertEqual(marker.read_text().splitlines()[1:], [test])
+        self.assert_cleaned_up()
+
+    def test_a_review_test_command_that_is_no_template_exits_3(self):
+        # #1847 AC2: not a string, or no `{ids}`: refused before a worktree is added.
+        for value in (5, None, "", "make test", ["{ids}"], "{{REVIEW_TEST_COMMAND}}",
+                      "make test IDS={id}"):
+            with self.subTest(value=value):
+                head = self.head_on_review_command(review=value)
+                result = self.run_helper("7", "--head", head, "--test", OK_TEST)
+                self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+                self.assertIn("review_test_command", result.stderr)
+                self.assertIn("{ids}", result.stderr)
+                self.assertNotIn("tests on base", result.stdout)
+                self.assert_cleaned_up()
 
     def push_helper_tests(self, package=True, helper="VALUE = 1\n", directory="tests"):
         """Push to the base a `tests/` directory (or `directory`) whose test imports a helper
@@ -750,25 +901,213 @@ POLICY_SUITE = textwrap.dedent('''\
 # The test a PR adds with its change to the module: it fails on the base.
 POLICY_NEW_TEST = "\n    def test_new(self):\n        self.assertEqual(mod.value(), 2)\n"
 POLICY_FILE = f"{POLICY_TESTS_DIR}/test_mod.py"
+# A head whose new test imports a helper the same PR adds beside it (#1667), a helper that
+# imports a second new one; the head also changes the helper the base has.
+HELPER_SUITE = POLICY_SUITE.replace(
+    "from helper_mod import LOW  # noqa: E402\n",
+    "from helper_mod import LOW  # noqa: E402\nfrom helper_new import TWO  # noqa: E402\n"
+) + "\n    def test_new(self):\n        self.assertEqual(mod.value(), TWO)\n"
+HELPER_FILES = {f"{POLICY_TESTS_DIR}/helper_new.py":
+                "from helper_deep import BASE\nTWO = BASE + 1\n",
+                f"{POLICY_TESTS_DIR}/helper_deep.py": "BASE = 1\n",
+                # On the base, LOW = 2 would fail test_old: the base keeps its own copy.
+                f"{POLICY_TESTS_DIR}/helper_mod.py": "LOW = 2\n",
+                POLICY_FILE: HELPER_SUITE}
 
 
 class PolicyPathRunTest(ReviewBaseFixture):
     """A test named by its path under a dot directory runs on the base, from the base's copy
     of its file or, with --head-tests, from the head's (#1133)."""
 
-    def push_policy_suite(self):
-        """Push the policy module and its tests to the base, then check out a head that changes
-        the module and adds a test to the file, as the Reviewer's checkout; return the head."""
+    def push_policy_base(self, review=ABSENT):
+        """Push the policy module and its tests to the base, with review_test_command set to
+        `review` (ABSENT: no key), then check out a branch at it."""
+        config = json.loads((self.other / ".agents" / "config.json").read_text())
         self.commit(self.other, {".agents/policy/mod.py": POLICY_MODULE.format(1),
                                  f"{POLICY_TESTS_DIR}/helper_mod.py": "LOW = 1\n",
-                                 POLICY_FILE: POLICY_SUITE})
+                                 POLICY_FILE: POLICY_SUITE,
+                                 ".agents/config.json": config_text(
+                                     config["test_command"], config["lint_command"], review)})
         self.git("push", "origin", SPRINT, cwd=self.other)
         self.git("fetch", "origin")
         self.git("switch", "-q", "-c", "policy-head", f"origin/{SPRINT}")
+
+    def push_policy_suite(self):
+        """Push the policy module and its tests to the base, then check out a head that changes
+        the module and adds a test to the file, as the Reviewer's checkout; return the head."""
+        self.push_policy_base()
         head = self.commit(self.repo, {".agents/policy/mod.py": POLICY_MODULE.format(2),
                                        POLICY_FILE: POLICY_SUITE + POLICY_NEW_TEST})
         self.set_pr(SPRINT, head)
         return head
+
+    def push_fix_round(self):
+        """A fix round (#1759): on the policy base, a rejected head whose module returns 3,
+        then the new head on top of it, whose module returns 2 and whose test file adds the
+        test that checks it; return (rejected, head)."""
+        self.push_policy_base()
+        rejected = self.commit(self.repo, {".agents/policy/mod.py": POLICY_MODULE.format(3)})
+        head = self.commit(self.repo, {".agents/policy/mod.py": POLICY_MODULE.format(2),
+                                       POLICY_FILE: POLICY_SUITE + POLICY_NEW_TEST})
+        self.set_pr(SPRINT, head)
+        return rejected, head
+
+    def test_against_runs_the_head_tests_on_the_named_commit(self):
+        # #1847 AC3: the head's test file runs on the rejected head, not on the base, and each
+        # result line names that commit.
+        rejected, head = self.push_fix_round()
+        test = f"{POLICY_FILE}:ModTest.test_new"
+
+        result = self.run_helper("7", "--head", head, "--test", test, "--head-tests",
+                                 "--against", rejected)
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"tests on {rejected}: FAILED, exit 1 ({test})", result.stdout)
+        self.assertIn("AssertionError: 3 != 2", result.stdout)
+        self.assertNotIn("on base", result.stdout)
+        self.assertIn(rejected, result.stdout.splitlines()[-1])
+        self.assertTrue(result.stdout.splitlines()[-1].startswith("result: "), result.stdout)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assert_cleaned_up()
+
+    def test_against_names_the_commit_on_a_pass_and_with_head_helpers(self):
+        rejected, head = self.push_fix_round()
+        old = f"{POLICY_FILE}:ModTest.test_old"
+
+        result = self.run_helper("7", "--head", head, "--test", old, "--head-tests",
+                                 "--head-helpers", "--against", rejected)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"head helpers on {rejected}: none", result.stdout)
+        self.assertIn(f"tests on {rejected}: passed ({old})", result.stdout)
+        self.assertIn(f"result: clean, and every check passed on {rejected}", result.stdout)
+        self.assertNotIn("on base", result.stdout)
+        self.assert_cleaned_up()
+
+    def test_against_a_commit_that_is_unknown_or_no_ancestor_exits_3(self):
+        # #1847 AC4: refused with the reason before the merge, so no worktree is added.
+        _, head = self.push_fix_round()
+        unknown = "0123456789abcdef0123456789abcdef01234567"
+        for against, reason in ((unknown, "not a commit of this repository"),
+                                (self.conflict_head, "not an ancestor of the head"),
+                                (self.head, "not an ancestor of the head")):
+            with self.subTest(against=against):
+                result = self.run_helper("7", "--head", head, "--test", POLICY_FILE,
+                                         "--head-tests", "--against", against)
+                self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+                self.assertIn(f"--against {against}", result.stderr)
+                self.assertIn(reason, result.stderr)
+                self.assertNotIn("merge:", result.stdout)
+                self.assertNotIn("tests on", result.stdout)
+                self.assert_cleaned_up()
+
+    def push_import_error_head(self, review=ABSENT):
+        """A head whose test file imports a name its change adds to the helper the base has:
+        on the base, the base's helper is kept, so the test module raises ImportError while it
+        loads (#1847 AC5); return the head."""
+        self.push_policy_base(review)
+        head = self.commit(self.repo, {
+            f"{POLICY_TESTS_DIR}/helper_mod.py": "LOW = 1\nHIGH = 2\n",
+            POLICY_FILE: POLICY_SUITE.replace("from helper_mod import LOW",
+                                              "from helper_mod import LOW, HIGH")})
+        self.set_pr(SPRINT, head)
+        return head
+
+    def assert_import_error(self, result, label="base"):
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        lines = [line for line in result.stdout.splitlines()
+                 if line.startswith(f"tests on {label}: ")]
+        self.assertEqual(len(lines), 1, result.stdout)
+        self.assertIn("IMPORT ERROR test_mod", lines[0])
+        self.assertIn("could not import", lines[0])
+        self.assertIn("no assertion ran", lines[0])
+        self.assertIn("cannot import name 'HIGH' from 'helper_mod'", lines[0])
+        self.assertNotIn("FAILED", lines[0])
+        self.assertNotIn("MISSING MODULE", lines[0])
+        self.assert_cleaned_up()
+
+    def test_an_import_error_while_a_test_module_loads_is_no_failure(self):
+        # #1847 AC5: with the default command, as MISSING MODULE says for a missing module.
+        head = self.push_import_error_head()
+
+        result = self.run_helper("7", "--head", head, "--test", POLICY_FILE, "--head-tests")
+
+        self.assert_import_error(result)
+
+    def test_an_import_error_under_a_review_test_command_is_no_failure(self):
+        # #1847 AC5: with a configured command too.
+        command = (f"{shlex.quote(sys.executable)} -m unittest discover -s {POLICY_TESTS_DIR} "
+                   f"-p test_mod.py # {{ids}}")
+        head = self.push_import_error_head(review=command)
+
+        result = self.run_helper("7", "--head", head, "--test", POLICY_FILE, "--head-tests")
+
+        self.assertIn("review_test_command", result.stdout)
+        self.assert_import_error(result)
+
+    def test_an_import_error_raised_by_a_test_is_a_failure(self):
+        # Only a module that cannot load is told apart: a test that raises ImportError ran.
+        self.push_policy_base()
+        head = self.commit(self.repo, {POLICY_FILE: POLICY_SUITE + (
+            "\n    def test_new(self):\n        from helper_mod import HIGH  # noqa: F401\n")})
+        self.set_pr(SPRINT, head)
+
+        result = self.run_helper("7", "--head", head, "--test", POLICY_FILE, "--head-tests")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"tests on base: FAILED, exit 1 ({POLICY_FILE})", result.stdout)
+        self.assertNotIn("IMPORT ERROR", result.stdout)
+        self.assert_cleaned_up()
+
+    def push_helper_suite(self):
+        """push_policy_suite, then a head commit whose test imports helpers it adds (#1667)."""
+        self.push_policy_suite()
+        head = self.commit(self.repo, HELPER_FILES)
+        self.set_pr(SPRINT, head)
+        return head
+
+    def test_a_helper_the_head_adds_is_named_as_missing_on_the_base(self):
+        head = self.push_helper_suite()
+        test = f"{POLICY_FILE}:ModTest.test_new"
+
+        result = self.run_helper("7", "--head", head, "--test", test, "--head-tests")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"tests on base: MISSING MODULE helper_new ({test})", result.stdout)
+        self.assertIn(f"the head adds {POLICY_TESTS_DIR}/helper_new.py", result.stdout)
+        self.assertIn("--head-helpers", result.stdout)
+        self.assertNotIn("tests on base: passed", result.stdout)
+        self.assertNotIn("tests on base: FAILED", result.stdout)
+        self.assert_cleaned_up()
+
+    def test_head_helpers_run_the_new_helpers_with_the_base_code(self):
+        head = self.push_helper_suite()
+
+        result = self.run_helper("7", "--head", head, "--test", POLICY_FILE, "--head-tests",
+                                 "--head-helpers")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"head helpers on base: {POLICY_TESTS_DIR}/helper_new.py "
+                      f"{POLICY_TESTS_DIR}/helper_deep.py", result.stdout)
+        self.assertIn(f"tests on base: FAILED, exit 1 ({POLICY_FILE})", result.stdout)
+        self.assertIn("Ran 2 tests", result.stdout)
+        self.assertIn("AssertionError: 1 != 2", result.stdout)
+        self.assertIn("FAIL: test_new", result.stdout)
+        self.assertNotIn("FAIL: test_old", result.stdout)
+        self.assertNotIn("MISSING MODULE", result.stdout)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assert_cleaned_up()
+
+    def test_head_helpers_copy_nothing_the_base_has(self):
+        head = self.push_policy_suite()
+
+        result = self.run_helper("7", "--head", head, "--test", POLICY_FILE, "--head-tests",
+                                 "--head-helpers")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("head helpers on base: none", result.stdout)
+        self.assertIn("AssertionError: 1 != 2", result.stdout)
+        self.assert_cleaned_up()
 
     def test_a_test_the_head_adds_fails_on_the_base_with_head_tests(self):
         head = self.push_policy_suite()
@@ -852,7 +1191,9 @@ class ReviewerAllowlistTest(unittest.TestCase):
                 f"--head-tests",
                 f"{self.COPY} --test .agents/policy/tests/test_policy.py --timeout 570",
                 f"{self.COPY} --test .agents/policy/tests/test_policy.py:PolicyTest "
-                f"--test tests.test_x.T.test_y --head-tests --gate test_command"):
+                f"--test tests.test_x.T.test_y --head-tests --gate test_command",
+                f"{self.COPY} --test .agents/policy/tests/test_policy.py --head-tests "
+                f"--head-helpers"):
             with self.subTest(line=line):
                 self.assertEqual(self.decide(line), "allow")
 

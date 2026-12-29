@@ -74,11 +74,23 @@ RECORDS = [
 
 class HelperTest(unittest.TestCase):
     def test_the_sprint_comes_from_a_sprint_or_ticket_branch(self):
-        for branch, sprint in [("feat/sprint-34-context", 34), ("feat/ticket-34.3-x", 34),
-                               ("docs/sprint-33-changelog", 33), ("fix/ticket-7.10-y", 7),
+        # A sprint key is text since #1713, so a lettered sprint (`15d`) has one.
+        for branch, sprint in [("feat/sprint-34-context", "34"), ("feat/ticket-34.3-x", "34"),
+                               ("docs/sprint-33-changelog", "33"), ("fix/ticket-7.10-y", "7"),
+                               ("feat/sprint-15d-records", "15d"),
+                               ("perf/ticket-15d.1-speed", "15d"), ("feat/sprint-15d", "15d"),
+                               ("feat/sprint-015-x", "15"), ("feat/sprint-15dd-x", None),
+                               ("feat/sprint-15D-x", None), ("feat/ticket-15d-x", None),
                                ("dev", None), ("worktree-agent-abc", None), (None, None)]:
             with self.subTest(branch=branch):
                 self.assertEqual(agent_records.sprint_of(branch), sprint)
+
+    def test_a_sprint_key_is_text_and_reads_the_integer_of_an_older_record(self):
+        for value, key in [(15, "15"), ("15", "15"), ("15d", "15d"), ("015d", "15d"),
+                           (None, None), ("", None), ("d15", None), ("15D", None),
+                           ("15.1", None), (True, None), (1.5, None), (-3, None)]:
+            with self.subTest(value=value):
+                self.assertEqual(agent_records.sprint_key(value), key)
 
     def test_the_command_word_keeps_the_subcommand_of_known_tools(self):
         for command, word in [("git merge dev", "git merge"), ("git -C /w merge dev", "git merge"),
@@ -96,7 +108,9 @@ class HelperTest(unittest.TestCase):
 
     def test_the_sprint_comes_from_a_worktree_path(self):
         self.assertEqual(agent_records.sprint_of_location("worktree-agent-abc",
-                                                        "/home/proj/skills-ticket-44.3"), 44)
+                                                        "/home/proj/skills-ticket-44.3"), "44")
+        self.assertEqual(agent_records.sprint_of_location(
+            None, "/home/proj/skills-ticket-15d.1"), "15d")
 
 
 class SummaryTest(unittest.TestCase):
@@ -396,7 +410,7 @@ class OpenSessionTest(unittest.TestCase):
         records = [session("start", agent, "implementer", "2026-11-03T10:00:00+00:00",
                            f"worktree-agent-{agent}") for agent in ("a4", "a5", "a6")]
         table = agent_records.sessions_table_sprints(tasks)
-        self.assertEqual(table, {"a4": 62})
+        self.assertEqual(table, {"a4": "62"})
         summary = agent_records.summarise(records, sprint=62, table=table)
         self.assertEqual([e["agent_id"] for e in summary["open_sessions"]], ["a4"])
         self.assertEqual(agent_records.sessions_table_sprints(tasks / "missing"), {})
@@ -586,6 +600,151 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(self.file.read_bytes(), before)
 
 
+def route_record(sprint, branch, tier="default", time="2026-12-20T09:00:00+00:00"):
+    """A route record as scripts/model_route.py writes it (#1140), with its `sprint` key."""
+    return {"record": "route", "v": 1, "time": time, "runtime": None, "agent_type": None,
+            "agent_id": None, "branch": branch, "unit": "implement", "tier": tier,
+            "effort": "high", "risk": "none", "risk_domains": [], "issue": None, "pr": None,
+            "head": None, "sprint": sprint, "extra_review": False, "reason": "test"}
+
+
+class LetteredSprintTest(unittest.TestCase):
+    """#1713 (ticket 103.1 AC1, AC2): a lettered sprint (`15d`) has its own report, apart
+    from sprint 15, and a sprint no record matches says so."""
+
+    LETTERED = [
+        session("start", "a1", "implementer", "2026-12-20T10:00:00+00:00",
+                "feat/sprint-15d-records"),
+        decision("deny", "git merge dev", "No local merges.", "2026-12-20T10:05:00+00:00",
+                 "perf/ticket-15d.1-speed", "implementer", "a1"),
+        session("stop", "a1", "implementer", "2026-12-20T10:30:00+00:00",
+                "perf/ticket-15d.1-speed"),
+        # A detached checkout: only the worktree path names the ticket.
+        session("start", "w1", "reviewer", "2026-12-20T11:00:00+00:00", None),
+        session("stop", "w1", "reviewer", "2026-12-20T11:10:00+00:00", None,
+                worktree="/home/proj/skills-ticket-15d.1"),
+        # Only the Lead's Sessions table of docs/tasks/sprint-15d.md names this one.
+        session("start", "t1", "integrator", "2026-12-20T12:00:00+00:00", "worktree-agent-t1"),
+        session("stop", "t1", "integrator", "2026-12-20T12:20:00+00:00", "worktree-agent-t1"),
+        route_record("15d", "feat/sprint-15d-records"),
+        route_record(None, "perf/ticket-15d.2-y", tier="fast"),
+        {"record": "deny_redo", "v": 1, "agent_id": "a1", "agent_type": "implementer",
+         "time": "2026-12-20T10:29:00+00:00", "branch": "perf/ticket-15d.1-speed",
+         "runtime": "claude", "route": "file", "command": "x", "reason": "r", "tool": "Write",
+         "transcript": None, "path": "a.json"},
+    ]
+    PLAIN = [
+        session("start", "b1", "implementer", "2026-12-10T10:00:00+00:00",
+                "feat/sprint-15-base"),
+        decision("deny", "docker compose down", "Destructive.", "2026-12-10T10:05:00+00:00",
+                 "feat/ticket-15.1-z", "implementer", "b1"),
+        session("stop", "b1", "implementer", "2026-12-10T10:30:00+00:00", "feat/ticket-15.1-z"),
+        session("start", "b2", "reviewer", "2026-12-10T11:00:00+00:00", "worktree-agent-b2"),
+        session("stop", "b2", "reviewer", "2026-12-10T11:10:00+00:00", "worktree-agent-b2"),
+        # A route record written before this ticket holds an integer sprint.
+        route_record(15, "feat/sprint-15-base", tier="balanced"),
+    ]
+
+    def setUp(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        self.file, self.tasks = tmp / "records.jsonl", tmp / "tasks"
+        self.tasks.mkdir()
+        table = "# Sprint\n\n## Sessions\n| Agent id | Role |\n|---|---|\n| `{}` | x |\n"
+        (self.tasks / "sprint-15d.md").write_text(table.format("t1"), encoding="utf-8")
+        (self.tasks / "sprint-15.md").write_text(table.format("b2"), encoding="utf-8")
+        self.file.write_text("".join(json.dumps(r) + "\n" for r in self.LETTERED + self.PLAIN),
+                             encoding="utf-8")
+
+    def run_records(self, *args):
+        return run_script(SCRIPT, ["--file", str(self.file), "--tasks", str(self.tasks), *args])
+
+    def report(self, sprint):
+        result = self.run_records("--sprint", sprint, "--format", "json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_every_record_of_the_fixture_loads(self):
+        records, skipped = agent_records.load(self.file)
+        self.assertEqual((len(records), skipped), (len(self.LETTERED + self.PLAIN), 0))
+
+    def test_the_sessions_table_of_a_lettered_task_file_is_read(self):
+        self.assertEqual(agent_records.sessions_table_sprints(self.tasks),
+                         {"b2": "15", "t1": "15d"})
+
+    def test_a_lettered_sprint_lists_its_sessions_decisions_and_routes(self):
+        report = self.report("15d")
+        self.assertEqual(report["filter"]["sprint"], "15d")
+        self.assertEqual([row["id"] for row in report["session_models"]], ["a1", "w1", "t1"])
+        self.assertEqual({role: entry["sessions"] for role, entry in report["sessions"].items()},
+                         {"implementer": 1, "integrator": 1, "reviewer": 1})
+        self.assertEqual(report["decisions"], {"deny": 1})
+        self.assertEqual(report["denials_by_command"], {"git merge": 1})
+        self.assertEqual(report["deny_redos"], {"implementer": 1})
+        self.assertEqual({(row["tier"], row["routes"]) for row in report["route_escapes"]},
+                         {("default", 1), ("fast", 1)})
+
+    def test_the_plain_sprint_lists_none_of_the_lettered_records(self):
+        report = self.report("15")
+        self.assertEqual([row["id"] for row in report["session_models"]], ["b1", "b2"])
+        self.assertEqual(report["denials_by_command"], {"docker compose": 1})
+        self.assertEqual(report["deny_redos"], {})
+        self.assertEqual([(row["tier"], row["routes"]) for row in report["route_escapes"]],
+                         [("balanced", 1)])
+
+    def test_the_text_of_a_lettered_sprint_names_it(self):
+        result = self.run_records("--sprint", "15d")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stdout.startswith("Sprint 15d ("), result.stdout[:80])
+        self.assertIn("  implementer: 1 session(s)", result.stdout)
+        self.assertNotIn("No record matched", result.stdout)
+
+    def test_a_route_record_keeps_a_text_or_integer_sprint_and_no_other(self):
+        good = route_record("15d", "feat/sprint-15d-records")
+        for value, kept in [("15d", True), ("15", True), (15, True), (None, True),
+                            ("15dd", False), ("x", False), (1.5, False), (True, False),
+                            (["15d"], False)]:
+            with self.subTest(sprint=value):
+                self.assertEqual(agent_records.well_formed(dict(good, sprint=value)), kept)
+
+    def test_a_sprint_that_is_no_sprint_key_is_a_usage_error(self):
+        for value in ("15dd", "d15", "15.1", "", "15D"):
+            with self.subTest(sprint=value):
+                self.assertEqual(self.run_records("--sprint", value).returncode, 2)
+
+    def test_a_sprint_no_record_matches_says_so_in_text_json_and_csv(self):
+        result = self.run_records("--sprint", "99")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("No record matched Sprint 99: every empty list below means no record, "
+                      "not no sessions, denies or routes.", result.stdout.splitlines())
+        report = self.report("99")
+        self.assertEqual((report["no_record_matched"], report["records_matched"]), (True, 0))
+        self.assertEqual((report["decisions"], report["sessions"]), ({}, {}))
+        result = self.run_records("--sprint", "99", "--format", "csv")
+        self.assertIn(["no_record_matched", "Sprint 99", "1"],
+                      list(csv.reader(io.StringIO(result.stdout))))
+
+    def test_a_sprint_with_records_and_no_filter_do_not_say_so(self):
+        report = self.report("15d")
+        self.assertIs(report["no_record_matched"], False)
+        self.assertEqual(report["records_matched"], len(self.LETTERED))
+        result = self.run_records("--format", "json")
+        report = json.loads(result.stdout)
+        self.assertIs(report["no_record_matched"], False)
+        self.assertEqual(report["records_matched"], len(self.LETTERED + self.PLAIN))
+        for args in ((), ("--sprint", "15d")):
+            for form in ("text", "csv"):
+                with self.subTest(args=args, form=form):
+                    result = self.run_records(*args, "--format", form)
+                    self.assertNotIn("No record matched", result.stdout)
+                    self.assertNotIn("no_record_matched", result.stdout)
+
+    def test_a_date_no_record_matches_says_so_too(self):
+        result = self.run_records("--since", "2030-01-01")
+        self.assertIn("No record matched since 2030-01-01: every empty list below means no "
+                      "record, not no sessions, denies or routes.", result.stdout.splitlines())
+
+
 def deny_redo(agent_id, agent_type, time, branch, route="file"):
     record = {"record": "deny_redo", "v": 1, "agent_id": agent_id, "agent_type": agent_type,
               "time": time, "branch": branch, "runtime": "claude", "route": route,
@@ -630,6 +789,43 @@ class DenyRedoSummaryTest(unittest.TestCase):
                                      "--format", "csv"])
         rows = list(csv.reader(io.StringIO(result.stdout)))
         self.assertIn(["deny_redos", "reviewer", "1"], rows)
+
+
+def stated_form(agent_id, agent_type, time, branch):
+    """A stated_form record as the stop hook writes it (#1656)."""
+    return {"record": "stated_form", "v": 1, "agent_id": agent_id, "agent_type": agent_type,
+            "time": time, "branch": branch, "runtime": "claude",
+            "command": "gh pr edit 1 --body-file a.md", "reason": "r", "tool": "Bash",
+            "run": "gh pr edit 1 --body-file /w/a.md", "transcript": "/t/a.jsonl"}
+
+
+class StatedFormSummaryTest(DenyRedoSummaryTest):
+    """#1656: `--sprint` counts each stated_form record of the sprint per role, apart from the
+    deny redos, and the record joins no session."""
+
+    FORMS = [stated_form("i1", "implementer", "2026-11-01T10:19:40+00:00", None),
+             stated_form("r9", "reviewer", "2026-10-01T09:09:10+00:00", "feat/ticket-33.2-b")]
+
+    def setUp(self):
+        self.REDOS = DenyRedoSummaryTest.REDOS + self.FORMS
+        super().setUp()
+
+    def test_the_sprint_summary_counts_them_apart_per_role(self):
+        result = run_script(SCRIPT, ["--file", str(self.file), "--sprint", "34",
+                                     "--format", "json"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        summary = json.loads(result.stdout)
+        self.assertEqual(summary["stated_forms"], {"implementer": 1})
+        self.assertEqual(summary["deny_redos"], {"implementer": 2})
+
+    def test_the_text_and_csv_summaries_show_their_count(self):
+        result = run_script(SCRIPT, ["--file", str(self.file), "--sprint", "34"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Stated-form runs per role:\n  implementer: 1\n", result.stdout)
+        result = run_script(SCRIPT, ["--file", str(self.file), "--sprint", "33",
+                                     "--format", "csv"])
+        rows = list(csv.reader(io.StringIO(result.stdout)))
+        self.assertIn(["stated_forms", "reviewer", "1"], rows)
 
 
 def route(unit, tier, risk, time, issue=None, pr=None, head=None, sprint=74,
@@ -984,7 +1180,9 @@ BASE_CSV = [
     ["top_denied_commands", "=cmd|' /C calc'!A0", 1]]
 MODELS_HEADING = "\nModels per session and launch"
 ADDED_SECTIONS = ("session_models", "model_mismatch", "model_differs_by_time",
-                  "model_not_recorded", "unidentified_sessions")
+                  "model_not_recorded", "unidentified_sessions", "tokens_session",
+                  "tokens_role", "tokens_ticket", "tokens_total", "tokens_main_session",
+                  "section_reads", "section_unread", "section_skill_files")
 SOFT_MARK = " -- differs from the tier matched by time"
 SOFT_COUNT = ("Roles whose model differs from the tier matched by time (a best guess, never "
               "a mismatch): ")
@@ -1609,6 +1807,700 @@ class ModelReportScriptTest(unittest.TestCase):
         self.run_records("--config", str(self.config), "--launches", str(self.launches))
         self.assertEqual((self.file.read_bytes(), self.launches.read_bytes(),
                           self.config.read_bytes()), before)
+
+
+USAGE_NAMES = ("turns", "input_tokens", "output_tokens", "cache_creation_input_tokens",
+               "cache_read_input_tokens")
+TOKENS_HEADING = "\nTokens and turns per session"
+MAIN_SESSION_NOTE = ("The main session's tokens are not recorded (it writes no stop record), "
+                     "so no total here holds the Lead's.")
+
+
+def used(turns, input_tokens, output_tokens, cache_creation, cache_read):
+    """The token fields a stop record holds since #965."""
+    return dict(zip(USAGE_NAMES, (turns, input_tokens, output_tokens, cache_creation,
+                                  cache_read)))
+
+
+def worked(agent, role, branch, time, usage=None, **extra):
+    """A session's start and one stop on `branch` at `time` (HH:MM), with `usage` fields."""
+    return [session("start", agent, role, f"2026-12-21T{time}:00+00:00", branch,
+                    **{k: v for k, v in extra.items() if k == "runtime"}),
+            session("stop", agent, role, f"2026-12-21T{time}:30+00:00", branch,
+                    **(usage or {}), **extra)]
+
+
+class TokenReportTest(unittest.TestCase):
+    """Ticket 103.1 AC4 and AC5 (#965): the turns and token sums of the stop records per
+    session, role, ticket and selection, and what the report cannot count."""
+
+    FIRST, SECOND, THIRD = used(10, 100, 1000, 10000, 100000), used(4, 40, 400, 4000, 40000), \
+        used(2, 20, 200, 2000, 20000)
+    RECORDS = [
+        *worked("i1", "implementer", "feat/ticket-103.1-tokens", "10:00", FIRST),
+        *worked("i2", "implementer", "feat/ticket-103.2-other", "10:10", SECOND),
+        # A detached checkout: the worktree path names the ticket.
+        *worked("r1", "reviewer", None, "10:20", THIRD,
+                worktree="/home/proj/skills-ticket-103.1"),
+        # On the sprint branch: no ticket.
+        *worked("g1", "integrator", "feat/sprint-103-measure", "10:30", used(1, 1, 1, 1, 1)),
+        # A stop that holds no token field: the transcript was not read.
+        *worked("i3", "implementer", "feat/ticket-103.2-other", "10:40"),
+        # A runtime whose transcript holds no usage.
+        *worked("k1", "reviewer", "feat/ticket-103.2-other", "10:50", runtime="grok"),
+        # Another sprint.
+        *worked("x1", "implementer", "feat/ticket-102.1-old", "11:00", used(7, 7, 7, 7, 7)),
+    ]
+
+    def summary(self, records=None, **filters):
+        filters.setdefault("sprint", "103")
+        return agent_records.summarise(self.RECORDS if records is None else records,
+                                       **filters)["tokens"]
+
+    def counts(self, group):
+        return {name: group[name] for name in USAGE_NAMES}
+
+    def test_each_session_shows_its_turns_and_token_sums(self):
+        rows = {row["agent_id"]: row for row in self.summary()["sessions"]}
+        self.assertEqual(sorted(rows), ["g1", "i1", "i2", "i3", "k1", "r1"])
+        self.assertEqual(self.counts(rows["i1"]), self.FIRST)
+        self.assertEqual((rows["i1"]["role"], rows["i1"]["runtime"], rows["i1"]["ticket"],
+                          rows["i1"]["recorded"], rows["i1"]["why"]),
+                         ("implementer", "claude", "103.1", True, None))
+        self.assertEqual((rows["r1"]["ticket"], rows["g1"]["ticket"]), ("103.1", "no ticket"))
+
+    def test_a_session_is_counted_once_from_its_last_stop_that_holds_the_fields(self):
+        # A blocked stop, a later stop with larger sums, then a stop that read nothing: the
+        # sums are the session's up to each stop, so the last that holds them is its total.
+        records = [session("start", "i1", "implementer", "2026-12-21T10:00:00+00:00",
+                           "feat/ticket-103.1-tokens"),
+                   session("stop", "i1", "implementer", "2026-12-21T10:10:00+00:00",
+                           "feat/ticket-103.1-tokens", outcome="blocked",
+                           blocked_by=["gate"], **self.THIRD),
+                   session("stop", "i1", "implementer", "2026-12-21T10:20:00+00:00",
+                           "feat/ticket-103.1-tokens", **self.FIRST),
+                   session("stop", "i1", "implementer", "2026-12-21T10:30:00+00:00",
+                           "feat/ticket-103.1-tokens")]
+        tokens = self.summary(records)
+        self.assertEqual(self.counts(tokens["sessions"][0]), self.FIRST)
+        self.assertEqual(self.counts(tokens["total"]), self.FIRST)
+        self.assertEqual((tokens["total"]["sessions"], tokens["total"]["partial"]), (1, False))
+
+    def test_the_roles_sum_their_sessions(self):
+        roles = self.summary()["by_role"]
+        self.assertEqual(sorted(roles), ["implementer", "integrator", "reviewer"])
+        self.assertEqual(self.counts(roles["implementer"]), used(14, 140, 1400, 14000, 140000))
+        self.assertEqual(self.counts(roles["reviewer"]), self.THIRD)
+        self.assertEqual(self.counts(roles["integrator"]), used(1, 1, 1, 1, 1))
+
+    def test_the_tickets_sum_their_sessions_and_the_rest_is_no_ticket(self):
+        tickets = self.summary()["by_ticket"]
+        self.assertEqual(list(tickets), ["103.1", "103.2", "no ticket"])
+        self.assertEqual(self.counts(tickets["103.1"]), used(12, 120, 1200, 12000, 120000))
+        self.assertEqual(self.counts(tickets["103.2"]), self.SECOND)
+        self.assertEqual(self.counts(tickets["no ticket"]), used(1, 1, 1, 1, 1))
+        self.assertEqual((tickets["103.1"]["sessions"], tickets["103.2"]["sessions"]), (2, 3))
+
+    def test_the_total_is_the_whole_selection(self):
+        self.assertEqual(self.counts(self.summary()["total"]),
+                         used(17, 161, 1601, 16001, 160001))
+        self.assertEqual(self.counts(self.summary(sprint=None)["total"]),
+                         used(24, 168, 1608, 16008, 160008))
+        self.assertEqual(self.counts(self.summary(sprint="102")["total"]), used(7, 7, 7, 7, 7))
+        since = self.summary(sprint=None, since="2026-12-22")
+        self.assertEqual((since["sessions"], since["total"]["sessions"]), ([], 0))
+
+    def test_sessions_without_the_fields_are_counted_as_not_recorded(self):
+        tokens = self.summary()
+        implementer, reviewer = tokens["by_role"]["implementer"], tokens["by_role"]["reviewer"]
+        self.assertEqual((implementer["sessions"], implementer["recorded"],
+                          implementer["not_recorded"], implementer["no_usage_runtime"],
+                          implementer["partial"]), (3, 2, 1, 0, True))
+        self.assertEqual((reviewer["sessions"], reviewer["recorded"], reviewer["not_recorded"],
+                          reviewer["no_usage_runtime"], reviewer["partial"]),
+                         (2, 1, 1, 1, True))
+        integrator = tokens["by_role"]["integrator"]
+        self.assertEqual((integrator["not_recorded"], integrator["partial"]), (0, False))
+        self.assertEqual((tokens["total"]["sessions"], tokens["total"]["not_recorded"],
+                          tokens["total"]["no_usage_runtime"], tokens["total"]["partial"]),
+                         (6, 2, 1, True))
+        self.assertTrue(tokens["by_ticket"]["103.2"]["partial"])
+        self.assertFalse(tokens["by_ticket"]["103.1"]["partial"])
+
+    def test_a_runtime_that_writes_no_usage_is_named_and_not_called_unread(self):
+        rows = {row["agent_id"]: row for row in self.summary()["sessions"]}
+        self.assertEqual((rows["k1"]["recorded"], rows["k1"]["why"], rows["k1"]["runtime"]),
+                         (False, "runtime writes no usage", "grok"))
+        self.assertEqual((rows["i3"]["recorded"], rows["i3"]["why"]),
+                         (False, "tokens not recorded"))
+        self.assertEqual(self.counts(rows["k1"]), dict.fromkeys(USAGE_NAMES))
+
+    def test_a_stop_with_a_part_of_the_fields_or_a_negative_one_is_not_recorded(self):
+        for name, fields in (("a part", {"turns": 3, "input_tokens": 5}),
+                             ("negative", dict(self.FIRST, output_tokens=-1))):
+            with self.subTest(fields=name):
+                tokens = self.summary(worked("i1", "implementer", "feat/ticket-103.1-t",
+                                             "10:00", fields))
+                self.assertEqual((tokens["sessions"][0]["recorded"],
+                                  tokens["total"]["not_recorded"]), (False, 1))
+
+    def test_the_summary_says_the_main_session_is_not_recorded(self):
+        tokens = self.summary()
+        self.assertEqual(tokens["main_session"], "not recorded")
+        self.assertEqual(tokens["cap_bytes"],
+                         agent_records.session_records.TRANSCRIPT_USAGE_BYTES)
+
+    def test_a_token_field_of_the_wrong_type_makes_the_record_malformed(self):
+        [_, stop] = worked("i1", "implementer", "feat/ticket-103.1-t", "10:00", self.FIRST)
+        self.assertTrue(agent_records.well_formed(stop))
+        for name in USAGE_NAMES:
+            for bad in ("12", 1.5, True, [1]):
+                with self.subTest(name=name, value=bad):
+                    self.assertFalse(agent_records.well_formed(dict(stop, **{name: bad})))
+
+    def test_the_ticket_comes_from_a_branch_or_a_worktree_path(self):
+        for branch, worktree, ticket in [
+                ("feat/ticket-103.1-tokens", None, "103.1"),
+                ("perf/ticket-15d.2-speed", None, "15d.2"),
+                ("feat/ticket-7.10", None, "7.10"),
+                (None, "/home/proj/skills-ticket-44.3", "44.3"),
+                ("worktree-agent-abc", "/w/.claude/worktrees/ticket-15d.1", "15d.1"),
+                ("feat/sprint-103-measure", None, None), ("feat/ticket-103-x", None, None),
+                (None, None, None)]:
+            with self.subTest(branch=branch, worktree=worktree):
+                self.assertEqual(agent_records.ticket_of(branch, worktree), ticket)
+
+
+class TokenReportScriptTest(unittest.TestCase):
+    """Ticket 103.1 AC4 and AC5: the token report in text, JSON and CSV."""
+
+    def setUp(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        self.file = tmp / "records.jsonl"
+        self.file.write_text("".join(json.dumps(r) + "\n" for r in TokenReportTest.RECORDS),
+                             encoding="utf-8")
+
+    def run_records(self, *args):
+        result = run_script(SCRIPT, ["--file", str(self.file), *args])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_the_text_shows_sessions_roles_tickets_and_the_total(self):
+        section = self.run_records("--sprint", "103").split(TOKENS_HEADING)[1]
+        for line in (
+                "  i1 (implementer, claude, ticket 103.1): 10 turn(s); input 100, output 1000, "
+                "cache creation 10000, cache read 100000",
+                "  r1 (reviewer, claude, ticket 103.1): 2 turn(s); input 20, output 200, "
+                "cache creation 2000, cache read 20000",
+                "  g1 (integrator, claude, no ticket): 1 turn(s); input 1, output 1, "
+                "cache creation 1, cache read 1",
+                "  i3 (implementer, claude, ticket 103.2): tokens not recorded",
+                "  k1 (reviewer, grok, ticket 103.2): this runtime writes no usage",
+                "Tokens and turns per role:",
+                "  implementer: 14 turn(s); input 140, output 1400, cache creation 14000, "
+                "cache read 140000; over 2 of 3 session(s); tokens not recorded: 1 -- partial",
+                "  integrator: 1 turn(s); input 1, output 1, cache creation 1, cache read 1; "
+                "over 1 of 1 session(s); tokens not recorded: 0",
+                "  reviewer: 2 turn(s); input 20, output 200, cache creation 2000, "
+                "cache read 20000; over 1 of 2 session(s); tokens not recorded: 1 (1 on a "
+                "runtime that writes no usage) -- partial",
+                "Tokens and turns per ticket:",
+                "  103.1: 12 turn(s); input 120, output 1200, cache creation 12000, "
+                "cache read 120000; over 2 of 2 session(s); tokens not recorded: 0",
+                "  103.2: 4 turn(s); input 40, output 400, cache creation 4000, "
+                "cache read 40000; over 1 of 3 session(s); tokens not recorded: 2 (1 on a "
+                "runtime that writes no usage) -- partial",
+                "  no ticket: 1 turn(s); input 1, output 1, cache creation 1, cache read 1; "
+                "over 1 of 1 session(s); tokens not recorded: 0",
+                "Tokens and turns in total: 17 turn(s); input 161, output 1601, "
+                "cache creation 16001, cache read 160001; over 4 of 6 session(s); tokens not "
+                "recorded: 2 (1 on a runtime that writes no usage) -- partial",
+                MAIN_SESSION_NOTE):
+            with self.subTest(line=line):
+                self.assertIn(line, section.splitlines())
+        self.assertNotIn("x1", section)
+
+    def test_the_text_says_what_tokens_not_recorded_means(self):
+        text = self.run_records("--sprint", "103")
+        self.assertIn("`tokens not recorded`: the session's transcript was missing, "
+                      "unreadable or over 64 MiB at its stop, its stop was written before "
+                      "the fields existed, or it has no stop.", text.splitlines())
+
+    def test_since_a_date_shows_the_tokens_too(self):
+        section = self.run_records("--since", "2026-12-21").split(TOKENS_HEADING)[1]
+        self.assertIn("  x1 (implementer, claude, ticket 102.1): 7 turn(s); input 7, output 7, "
+                      "cache creation 7, cache read 7", section.splitlines())
+        self.assertIn("Tokens and turns in total: 24 turn(s);", section)
+
+    def test_a_selection_without_sessions_says_none_and_keeps_the_note(self):
+        section = self.run_records("--sprint", "99").split(TOKENS_HEADING)[1]
+        self.assertIn("  none", section.splitlines())
+        self.assertIn(MAIN_SESSION_NOTE, section.splitlines())
+        self.assertNotIn("-- partial", section)
+
+    def test_json_carries_the_same_numbers(self):
+        tokens = json.loads(self.run_records("--sprint", "103", "--format", "json"))["tokens"]
+        self.assertEqual(tokens, json.loads(json.dumps(
+            agent_records.summarise(TokenReportTest.RECORDS, sprint="103")["tokens"])))
+        self.assertEqual((tokens["total"]["turns"], tokens["total"]["cache_read_input_tokens"],
+                          tokens["total"]["partial"], tokens["main_session"]),
+                         (17, 160001, True, "not recorded"))
+
+    def test_csv_carries_each_session_role_ticket_and_the_total(self):
+        rows = list(csv.reader(io.StringIO(self.run_records("--sprint", "103", "--format",
+                                                            "csv"))))
+        for row in (["tokens_session", "i1 turns", "10"],
+                    ["tokens_session", "i1 cache_read_input_tokens", "100000"],
+                    ["tokens_session", "i1 ticket", "103.1"],
+                    ["tokens_session", "i3 not_recorded", "tokens not recorded"],
+                    ["tokens_session", "k1 not_recorded", "runtime writes no usage"],
+                    ["tokens_role", "implementer output_tokens", "1400"],
+                    ["tokens_role", "implementer sessions", "3"],
+                    ["tokens_role", "implementer not_recorded", "1"],
+                    ["tokens_role", "reviewer no_usage_runtime", "1"],
+                    ["tokens_role", "reviewer partial", "1"],
+                    ["tokens_role", "integrator partial", "0"],
+                    ["tokens_ticket", "103.1 input_tokens", "120"],
+                    ["tokens_ticket", "no ticket turns", "1"],
+                    ["tokens_total", "turns", "17"],
+                    ["tokens_total", "cache_creation_input_tokens", "16001"],
+                    ["tokens_total", "partial", "1"],
+                    ["tokens_main_session", "main", "not recorded"]):
+            with self.subTest(row=row):
+                self.assertIn(row, rows)
+        self.assertNotIn(["tokens_session", "i3 turns", ""], rows)
+
+    def test_records_written_before_the_fields_report_every_session_as_not_recorded(self):
+        tokens = agent_records.summarise(RECORDS)["tokens"]
+        self.assertEqual((tokens["total"]["sessions"], tokens["total"]["recorded"],
+                          tokens["total"]["partial"]), (3, 0, True))
+        self.assertEqual({row["why"] for row in tokens["sessions"]}, {"tokens not recorded"})
+
+
+def detached(agent, role, time, work_branch=None, source="tip", usage=None, branch=None):
+    """A detached session's start and stop at `time` (HH:MM) in a worktree that names no
+    ticket; the stop names `work_branch` (#1879), or holds neither field when it is None."""
+    worktree = f"/r/.claude/worktrees/agent-{agent}"
+    work = {} if work_branch is None else {"work_branch": work_branch,
+                                           "work_branch_from": source}
+    return [session("start", agent, role, f"2026-12-26T{time}:00+00:00", branch,
+                    worktree=worktree),
+            session("stop", agent, role, f"2026-12-26T{time}:30+00:00", branch,
+                    worktree=worktree, **(usage or {}), **work)]
+
+
+class WorkBranchReportTest(unittest.TestCase):
+    """#1879 AC4: a session whose records name no sprint belongs to the sprint its stop's
+    `work_branch` names, before the Sessions table, a lead_stop or a decision; its tokens sum
+    under the ticket; its decisions, deny redos and section reads count in that sprint; the
+    last stop that names a branch decides; a sprint or changelog branch gives no ticket."""
+
+    A, B = used(10, 100, 1000, 10000, 100000), used(1, 2, 3, 4, 5)
+    RECORDS = [
+        *detached("w1", "implementer", "10:00", "feat/ticket-104b.1-key", usage=A),
+        decision("deny", "git merge dev", "No local merges.", "2026-12-26T10:05:00+00:00",
+                 None, "implementer", "w1"),
+        deny_redo("w1", "implementer", "2026-12-26T10:06:00+00:00", None),
+        {"record": "section_read", "v": 1, "time": "2026-12-26T10:07:00+00:00",
+         "runtime": "claude", "agent_type": "implementer", "agent_id": "w1", "branch": None,
+         "skill": "agent-delivery", "section": 2, "file": "references/2-roles.md",
+         "how": "read", "tree": ".agents", "session": "s1"},
+        # A lead_stop written from another sprint's branch does not move it.
+        lead_stop("w1", "2026-12-26T10:40:00+00:00", "feat/sprint-99-z", "implementer"),
+        # Three stops: the last that names a branch decides, a later null one does not.
+        *detached("w2", "reviewer", "11:00", "feat/ticket-104b.1-key", "checkout"),
+        session("stop", "w2", "reviewer", "2026-12-26T11:40:00+00:00", None,
+                work_branch="fix/ticket-104b.2c-split", work_branch_from="checkout", **B),
+        session("stop", "w2", "reviewer", "2026-12-26T11:50:00+00:00", None,
+                work_branch=None, work_branch_from=None),
+        # On the sprint branch and on the changelog branch: the sprint, no ticket.
+        *detached("w3", "integrator", "12:00", "feat/sprint-104b-session-ticket-key"),
+        *detached("w4", "integrator", "12:10", "docs/sprint-104b-changelog", "branch"),
+        # Records written before #1879 and a stop that names no work branch: as before.
+        *detached("w5", "implementer", "12:20"),
+        *detached("w6", "implementer", "12:30", None),
+        # A name of no work branch shape, as a hand edit could leave: ignored.
+        *detached("w7", "implementer", "12:40", "dev"),
+    ]
+
+    def summary(self, sprint="104b", table=None):
+        return agent_records.summarise(self.RECORDS, sprint=sprint, table=table)
+
+    def test_the_work_branch_names_the_session_sprint_and_ticket(self):
+        tokens = self.summary()["tokens"]
+        rows = {row["agent_id"]: row["ticket"] for row in tokens["sessions"]}
+        self.assertEqual(rows, {"w1": "104b.1", "w2": "104b.2", "w3": "no ticket",
+                                "w4": "no ticket"})
+        self.assertEqual({name: tokens["by_ticket"][name]["turns"]
+                          for name in tokens["by_ticket"]},
+                         {"104b.1": 10, "104b.2": 1, "no ticket": 0})
+        self.assertEqual(self.summary(sprint="104")["tokens"]["sessions"], [])
+
+    def test_the_work_branch_comes_before_the_sessions_table_and_a_lead_stop(self):
+        summary = self.summary(table={"w1": "99", "w5": "104b"})
+        self.assertIn("w1", {row["agent_id"] for row in summary["tokens"]["sessions"]})
+        self.assertEqual([row["agent_id"] for row in summary["lead_stops"]], ["w1"])
+        # A session that names no work branch still takes the table's sprint.
+        self.assertIn("w5", {row["agent_id"] for row in summary["tokens"]["sessions"]})
+        self.assertEqual(self.summary(sprint="99")["tokens"]["sessions"], [])
+
+    def test_its_decisions_deny_redos_and_section_reads_count_in_that_sprint(self):
+        summary = self.summary()
+        self.assertEqual((summary["decisions"], summary["denials_by_role"],
+                          summary["deny_redos"]),
+                         ({"deny": 1}, {"implementer": 1}, {"implementer": 1}))
+        self.assertEqual([row["file"] for row in
+                          summary["section_reads"]["by_role"]["implementer"]],
+                         ["agent-delivery/references/2-roles.md"])
+
+    def test_records_without_a_work_branch_read_as_before(self):
+        summary = self.summary(sprint=None)
+        rows = {row["agent_id"]: row["ticket"] for row in summary["tokens"]["sessions"]}
+        self.assertEqual((rows["w5"], rows["w6"], rows["w7"]),
+                         ("no ticket", "no ticket", "no ticket"))
+        for agent in ("w5", "w6", "w7"):
+            with self.subTest(agent=agent):
+                self.assertNotIn(agent, {row["agent_id"] for row in
+                                         self.summary()["tokens"]["sessions"]})
+
+    def test_a_work_branch_that_is_not_text_makes_the_record_malformed(self):
+        stop = self.RECORDS[1]
+        self.assertTrue(agent_records.well_formed(stop))
+        for name in ("work_branch", "work_branch_from"):
+            for bad in (7, ["feat/ticket-104b.1-key"], True):
+                with self.subTest(name=name, value=bad):
+                    self.assertFalse(agent_records.well_formed(dict(stop, **{name: bad})))
+
+
+class WorkBranchReportScriptTest(unittest.TestCase):
+    """#1879 AC4: the sessions a work branch attributes in text, JSON and CSV."""
+
+    def setUp(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        self.file = tmp / "records.jsonl"
+        self.file.write_text("".join(json.dumps(r) + "\n"
+                                     for r in WorkBranchReportTest.RECORDS), encoding="utf-8")
+
+    def run_records(self, *args):
+        result = run_script(SCRIPT, ["--file", str(self.file), "--sprint", "104b", *args])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_the_text_sums_the_tokens_under_the_ticket(self):
+        section = self.run_records().split(TOKENS_HEADING)[1].splitlines()
+        self.assertIn("  w1 (implementer, claude, ticket 104b.1): 10 turn(s); input 100, "
+                      "output 1000, cache creation 10000, cache read 100000", section)
+        self.assertIn("  104b.1: 10 turn(s); input 100, output 1000, cache creation 10000, "
+                      "cache read 100000; over 1 of 1 session(s); tokens not recorded: 0",
+                      section)
+
+    def test_json_and_csv_carry_the_same_tickets(self):
+        tokens = json.loads(self.run_records("--format", "json"))["tokens"]
+        self.assertEqual(list(tokens["by_ticket"]), ["104b.1", "104b.2", "no ticket"])
+        rows = list(csv.reader(io.StringIO(self.run_records("--format", "csv"))))
+        for row in (["tokens_session", "w1 ticket", "104b.1"],
+                    ["tokens_session", "w2 ticket", "104b.2"],
+                    ["tokens_ticket", "104b.1 turns", "10"]):
+            with self.subTest(row=row):
+                self.assertIn(row, rows)
+
+
+class UntypedSessionRoleTest(unittest.TestCase):
+    """#1879 AC5: a session recorded with an agent id and no agent type takes the role a
+    lead_stop names for it, else `unknown`, never `main`; a record with neither an agent id
+    nor an agent type is still the main session."""
+
+    def summary(self):
+        records = [
+            *worked("u1", None, "feat/ticket-104b.1-key", "10:00"),
+            *worked("u2", None, "feat/ticket-104b.1-key", "10:10"),
+            lead_stop("u2", "2026-12-21T10:20:00+00:00", "feat/sprint-104b-key", "reviewer"),
+            decision("deny", "git merge dev", "No local merges.", "2026-12-21T10:05:00+00:00",
+                     "feat/ticket-104b.1-key", None, "u1"),
+            decision("deny", "git merge dev", "No local merges.", "2026-12-21T10:15:00+00:00",
+                     "feat/ticket-104b.1-key", None, "u2"),
+            decision("deny", "git merge dev", "No local merges.", "2026-12-21T10:16:00+00:00",
+                     "feat/sprint-104b-key"),
+            section_read("agile-workflow", 3, "read", "2026-12-21T10:17:00+00:00",
+                         branch="feat/sprint-104b-key", agent_id="u2"),
+            section_read("agile-workflow", 3, "read", "2026-12-21T10:18:00+00:00",
+                         branch="feat/sprint-104b-key", session="lead"),
+        ]
+        return agent_records.summarise(records, sprint="104b")
+
+    def test_an_untyped_session_takes_the_lead_stop_role_else_unknown(self):
+        summary = self.summary()
+        self.assertEqual(sorted(summary["sessions"]), ["reviewer", "unknown"])
+        self.assertEqual({row["agent_id"]: row["role"] for row in summary["tokens"]["sessions"]},
+                         {"u1": "unknown", "u2": "reviewer"})
+        self.assertEqual([row["role"] for row in summary["lead_stops"]], ["reviewer"])
+
+    def test_its_denials_and_reads_take_that_role_and_the_main_session_stays_main(self):
+        summary = self.summary()
+        self.assertEqual(summary["denials_by_role"], {"unknown": 1, "reviewer": 1, "main": 1})
+        self.assertEqual(sorted(summary["section_reads"]["by_role"]), ["main", "reviewer"])
+
+
+READS_HEADING = "\nSkill files read per role"
+UNREAD_HEADING = "Skill files no record in the selection names"
+
+
+def section_read(skill, section, how, time, branch=None, agent_id=None, agent_type=None,
+                 session="s1", tree=".agents", file=None):
+    if file is None:
+        file = "SKILL.md" if section is None else f"references/{section}-part.md"
+    return {"record": "section_read", "v": 1, "time": time, "runtime": "claude",
+            "agent_type": agent_type, "agent_id": agent_id, "branch": branch, "skill": skill,
+            "section": section, "file": file, "how": how, "tree": tree, "session": session}
+
+
+class SectionReadReportTest(unittest.TestCase):
+    """#1829 AC4: the skill files read per role, with the sessions and the reads of each, and
+    the skill files of the tree that no record of the selection names."""
+
+    LEAD = "feat/sprint-103-x"
+    RECORDS = [
+        # The main session, twice: two Leads on the sprint branch.
+        section_read("agent-delivery", None, "skill", "2026-12-25T09:00:00+00:00", LEAD,
+                     tree=None),
+        section_read("agent-delivery", 2, "read", "2026-12-25T09:01:00+00:00", LEAD),
+        section_read("agent-delivery", 2, "read", "2026-12-25T09:02:00+00:00", LEAD,
+                     tree=".claude"),
+        section_read("agent-delivery", 2, "read", "2026-12-25T09:03:00+00:00", LEAD,
+                     session="s2"),
+        # An implementer on a detached checkout: its reads name no branch.
+        session("start", "i1", "implementer", "2026-12-25T10:00:00+00:00",
+                "feat/ticket-103.2-y"),
+        section_read("tdd-discipline", None, "read", "2026-12-25T10:01:00+00:00", None, "i1",
+                     "implementer"),
+        section_read("tdd-discipline", None, "read", "2026-12-25T10:02:00+00:00", None, "i1",
+                     "implementer"),
+        section_read("git-orchestration", 1, "command", "2026-12-25T10:03:00+00:00", None, "i1",
+                     "implementer"),
+        session("stop", "i1", "implementer", "2026-12-25T10:30:00+00:00", "feat/ticket-103.2-y"),
+        session("start", "i2", "implementer", "2026-12-25T11:00:00+00:00",
+                "feat/ticket-103.4-z"),
+        section_read("tdd-discipline", None, "command", "2026-12-25T11:01:00+00:00", None, "i2",
+                     "implementer"),
+        # Another sprint's reviewer, and a subagent no session record places in a sprint.
+        session("start", "r1", "reviewer", "2026-12-20T10:00:00+00:00", "feat/ticket-102.1-w"),
+        section_read("quality-assessment", None, "read", "2026-12-20T10:01:00+00:00", None,
+                     "r1", "reviewer"),
+        section_read("git-orchestration", None, "read", "2026-12-25T12:00:00+00:00", None, "v1",
+                     "verifier"),
+    ]
+    TREE = [("agent-delivery", None, "agent-delivery/SKILL.md"),
+            ("agent-delivery", 1, "agent-delivery/references/1-preflight.md"),
+            ("agent-delivery", 2, "agent-delivery/references/2-roles.md"),
+            ("git-orchestration", None, "git-orchestration/SKILL.md"),
+            ("git-orchestration", 1, "git-orchestration/references/1-atomic.md"),
+            ("quality-assessment", None, "quality-assessment/SKILL.md"),
+            ("tdd-discipline", None, "tdd-discipline/SKILL.md")]
+
+    def reads(self, records=None, **selection):
+        return agent_records.summarise(self.RECORDS if records is None else records,
+                                       skill_files=self.TREE, **selection)["section_reads"]
+
+    def rows(self, role, **selection):
+        return [(row["file"], row["sessions"], row["reads"], row["by_how"])
+                for row in self.reads(**selection)["by_role"][role]]
+
+    def test_the_main_session_is_a_role_of_its_own_with_sessions_and_reads(self):
+        self.assertEqual(self.rows("main", sprint="103"), [
+            ("agent-delivery/SKILL.md", 1, 1, {"skill": 1}),
+            ("agent-delivery/references/2-roles.md", 2, 3, {"read": 3})])
+
+    def test_a_subagents_reads_count_in_its_sessions_sprint(self):
+        self.assertEqual(self.rows("implementer", sprint="103"), [
+            ("git-orchestration/references/1-atomic.md", 1, 1, {"command": 1}),
+            ("tdd-discipline/SKILL.md", 2, 3, {"command": 1, "read": 2})])
+        self.assertEqual(sorted(self.reads(sprint="103")["by_role"]), ["implementer", "main"])
+
+    def test_repeated_reads_do_not_inflate_the_sessions(self):
+        records = [section_read("tdd-discipline", None, "read", f"2026-12-25T10:{n:02d}:00+00:00",
+                                self.LEAD) for n in range(30)]
+        self.assertEqual([(row["sessions"], row["reads"])
+                          for row in self.reads(records)["by_role"]["main"]], [(1, 30)])
+
+    def test_the_skill_files_no_record_names_are_listed(self):
+        reads = self.reads(sprint="103")
+        self.assertEqual(reads["unread"], ["agent-delivery/references/1-preflight.md",
+                                           "git-orchestration/SKILL.md",
+                                           "quality-assessment/SKILL.md"])
+        self.assertEqual(reads["skill_files"], 7)
+
+    def test_since_a_date_selects_the_reads_and_what_stays_unread(self):
+        reads = self.reads(since="2026-12-25")
+        self.assertEqual(sorted(reads["by_role"]), ["implementer", "main", "verifier"])
+        self.assertEqual(reads["unread"], ["agent-delivery/references/1-preflight.md",
+                                           "quality-assessment/SKILL.md"])
+        self.assertEqual(self.reads()["unread"], ["agent-delivery/references/1-preflight.md"])
+
+    def test_another_sprint_holds_only_its_own_reads(self):
+        reads = self.reads(sprint="102")
+        self.assertEqual({role: [row["file"] for row in rows]
+                          for role, rows in reads["by_role"].items()},
+                         {"reviewer": ["quality-assessment/SKILL.md"]})
+        self.assertEqual(len(reads["unread"]), 6)
+
+    def test_without_a_tree_the_unread_files_are_unknown(self):
+        reads = agent_records.summarise(self.RECORDS)["section_reads"]
+        self.assertIsNone(reads["unread"])
+        self.assertIsNone(reads["skill_files"])
+        self.assertEqual([row["file"] for row in reads["by_role"]["verifier"]],
+                         ["git-orchestration/SKILL.md"])
+
+    def test_a_read_of_a_file_the_tree_lacks_is_shown_by_its_recorded_name(self):
+        records = [section_read("gone", 7, "read", "2026-12-25T10:00:00+00:00", self.LEAD),
+                   section_read("gone", None, "read", "2026-12-25T10:00:00+00:00", self.LEAD,
+                                file=None)]
+        records[1]["file"] = None
+        self.assertEqual([row["file"] for row in self.reads(records)["by_role"]["main"]],
+                         ["gone/SKILL.md", "gone/references/7-part.md"])
+
+    def test_the_reads_join_no_session_and_count_as_matched_records(self):
+        summary = agent_records.summarise(self.RECORDS, sprint="103", skill_files=self.TREE)
+        self.assertEqual(summary["sessions"]["implementer"]["sessions"], 2)
+        self.assertEqual(sorted(summary["sessions"]), ["implementer"])
+        self.assertEqual(sorted(entry["agent_id"] for entry in summary["open_sessions"]), ["i2"])
+        self.assertEqual(summary["records_matched"], 3 + 8)
+        only = agent_records.summarise(self.RECORDS[:4], sprint="103")
+        self.assertEqual((only["records_matched"], only["no_record_matched"]), (4, False))
+        self.assertEqual(only["sessions"], {})
+
+    def test_a_malformed_section_read_is_skipped(self):
+        good = section_read("tdd-discipline", None, "read", "2026-12-25T10:00:00+00:00")
+        self.assertTrue(agent_records.well_formed(good))
+        for change in ({"skill": None}, {"skill": ""}, {"skill": 3}, {"section": "2"},
+                       {"section": True}, {"how": 1}, {"file": []}, {"session": {}},
+                       {"tree": 0}):
+            with self.subTest(change=change):
+                self.assertFalse(agent_records.well_formed(dict(good, **change)))
+
+    def test_the_skill_tree_lists_skill_files_and_numbered_sections_only(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        for name in ("b-skill/SKILL.md", "b-skill/references/10-last.md",
+                     "b-skill/references/2-first.md", "b-skill/references/notes.md",
+                     "b-skill/README.md", "a-skill/SKILL.md", "a-skill/references/1-x/deep.md",
+                     "no-skill/references/1-x.md", "loose.md"):
+            (tmp / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp / name).write_text("text\n")
+        self.assertEqual(agent_records.skill_tree(tmp), [
+            ("a-skill", None, "a-skill/SKILL.md"), ("b-skill", None, "b-skill/SKILL.md"),
+            ("b-skill", 2, "b-skill/references/2-first.md"),
+            ("b-skill", 10, "b-skill/references/10-last.md"),
+            ("no-skill", 1, "no-skill/references/1-x.md")])
+        self.assertIsNone(agent_records.skill_tree(tmp / "missing"))
+        self.assertIsNone(agent_records.skill_tree(None))
+
+
+class SectionReadScriptTest(unittest.TestCase):
+    """#1829 AC4: the section reads in text, JSON and CSV, for a sprint or since a date."""
+
+    def setUp(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        self.file = tmp / "records.jsonl"
+        self.file.write_text("".join(json.dumps(r) + "\n" for r in SectionReadReportTest.RECORDS),
+                             encoding="utf-8")
+        self.skills = tmp / "skills"
+        for _, _, label in SectionReadReportTest.TREE:
+            (self.skills / label).parent.mkdir(parents=True, exist_ok=True)
+            (self.skills / label).write_text("text\n")
+
+    def run_records(self, *args, skills=True):
+        tree = ["--skills", str(self.skills)] if skills else []
+        result = run_script(SCRIPT, ["--file", str(self.file), *tree, *args])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_the_text_shows_each_role_and_the_unread_files(self):
+        text = self.run_records("--sprint", "103")
+        section = text.split(READS_HEADING)[1].splitlines()
+        self.assertEqual(section[1:], [
+            "  implementer:",
+            "    git-orchestration/references/1-atomic.md: 1 session(s), 1 read(s) (command 1)",
+            "    tdd-discipline/SKILL.md: 2 session(s), 3 read(s) (command 1, read 2)",
+            "  main:",
+            "    agent-delivery/SKILL.md: 1 session(s), 1 read(s) (skill 1)",
+            "    agent-delivery/references/2-roles.md: 2 session(s), 3 read(s) (read 3)",
+            f"{UNREAD_HEADING} (3 of 7 in {self.skills}):",
+            "  agent-delivery/references/1-preflight.md",
+            "  git-orchestration/SKILL.md",
+            "  quality-assessment/SKILL.md"])
+        self.assertIn("a `command` read is a path a shell command named", section[0])
+        self.assertLess(text.index("Tokens and turns in total"), text.index(READS_HEADING))
+
+    def test_since_a_date_shows_the_reads_too(self):
+        section = self.run_records("--since", "2026-12-25").split(READS_HEADING)[1]
+        self.assertIn("  verifier:", section.splitlines())
+        self.assertIn(f"{UNREAD_HEADING} (2 of 7 in {self.skills}):", section.splitlines())
+
+    def test_a_selection_without_reads_says_none_and_lists_every_file(self):
+        section = self.run_records("--sprint", "99").split(READS_HEADING)[1].splitlines()
+        self.assertEqual(section[1], "  none")
+        self.assertEqual(section[2], f"{UNREAD_HEADING} (7 of 7 in {self.skills}):")
+        self.assertEqual(len(section), 3 + 7)
+
+    def test_every_file_read_says_none_unread(self):
+        (self.skills / "agent-delivery" / "references" / "1-preflight.md").unlink()
+        section = self.run_records().split(READS_HEADING)[1].splitlines()
+        self.assertEqual(section[-2:], [f"{UNREAD_HEADING} (0 of 6 in {self.skills}):",
+                                        "  none"])
+
+    def test_a_tree_that_is_no_directory_is_said_not_listed(self):
+        result = run_script(SCRIPT, ["--file", str(self.file), "--skills",
+                                     str(self.skills / "missing")])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[-1],
+                         f"{UNREAD_HEADING}: not listed, no skill tree at "
+                         f"{self.skills / 'missing'}")
+
+    def test_the_default_tree_is_the_scripts_own_checkout(self):
+        reads = json.loads(self.run_records("--sprint", "99", "--format", "json",
+                                            skills=False))["section_reads"]
+        self.assertEqual(reads["tree"], str(REPO_ROOT / ".agents" / "skills"))
+        self.assertIn("agent-delivery/references/12-hook-notices-and-records.md",
+                      reads["unread"])
+        self.assertEqual(reads["skill_files"], len(reads["unread"]))
+
+    def test_json_carries_the_same_numbers(self):
+        reads = json.loads(self.run_records("--sprint", "103", "--format",
+                                            "json"))["section_reads"]
+        wanted = agent_records.summarise(SectionReadReportTest.RECORDS, sprint="103",
+                                         skill_files=SectionReadReportTest.TREE)["section_reads"]
+        self.assertEqual(reads, dict(json.loads(json.dumps(wanted)), tree=str(self.skills)))
+        self.assertEqual(reads["by_role"]["main"][1],
+                         {"skill": "agent-delivery", "section": 2,
+                          "file": "agent-delivery/references/2-roles.md", "sessions": 2,
+                          "reads": 3, "by_how": {"read": 3}})
+
+    def test_csv_carries_each_role_file_and_the_unread_files(self):
+        rows = list(csv.reader(io.StringIO(self.run_records("--sprint", "103", "--format",
+                                                            "csv"))))
+        for row in (["section_reads", "main agent-delivery/references/2-roles.md sessions", "2"],
+                    ["section_reads", "main agent-delivery/references/2-roles.md reads", "3"],
+                    ["section_reads", "main agent-delivery/references/2-roles.md read", "3"],
+                    ["section_reads", "main agent-delivery/SKILL.md skill", "1"],
+                    ["section_reads", "implementer tdd-discipline/SKILL.md sessions", "2"],
+                    ["section_reads", "implementer tdd-discipline/SKILL.md command", "1"],
+                    ["section_unread", "git-orchestration/SKILL.md", "1"],
+                    ["section_skill_files", "listed", "7"],
+                    ["section_skill_files", "unread", "3"]):
+            with self.subTest(row=row):
+                self.assertIn(row, rows)
+        self.assertEqual(len([row for row in rows if row[0] == "section_unread"]), 3)
+
+    def test_csv_without_a_tree_has_no_unread_rows(self):
+        result = run_script(SCRIPT, ["--file", str(self.file), "--format", "csv", "--skills",
+                                     str(self.skills / "missing")])
+        rows = list(csv.reader(io.StringIO(result.stdout)))
+        self.assertEqual([row for row in rows if row[0] in ("section_unread",
+                                                            "section_skill_files")], [])
+        self.assertIn(["section_reads", "verifier git-orchestration/SKILL.md reads", "1"], rows)
 
 
 class StableOutputTest(unittest.TestCase):

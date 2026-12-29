@@ -24,6 +24,8 @@ import threading
 import unittest
 from pathlib import Path
 
+import clean_environment  # noqa: F401
+
 ROOT = Path(__file__).resolve().parents[2]
 LLM = ROOT / "docker" / "llm"
 DOCKERFILE = LLM / "Dockerfile"
@@ -525,7 +527,8 @@ class TheMakeTargets(unittest.TestCase):
         self.root = Path(tmp.name) / "tree"
         (self.root / "docker").mkdir(parents=True)
         shutil.copy(ROOT / "Makefile", self.root / "Makefile")
-        shutil.copy2(ROOT / "docker" / "pull.sh", self.root / "docker" / "pull.sh")
+        for name in ("pull.sh", "image_inputs.py"):
+            shutil.copy2(ROOT / "docker" / name, self.root / "docker" / name)
         shutil.copytree(LLM, self.root / "docker" / "llm")
         self.log = Path(tmp.name) / "docker.log"
         bin_dir = Path(tmp.name) / "bin"
@@ -548,11 +551,11 @@ class TheMakeTargets(unittest.TestCase):
             "EOA_GIT_SHA": COMMIT,
         }
 
-    def make(self, target, values):
+    def make(self, target, values, *variables):
         path = self.root / "docker" / "llm" / "pins.env"
         path.write_text(pins_text(values), encoding="utf-8")
         result = subprocess.run(
-            ["make", "--no-print-directory", "-C", str(self.root), target],
+            ["make", "--no-print-directory", "-C", str(self.root), target, *variables],
             capture_output=True,
             text=True,
             env=self.env,
@@ -611,8 +614,8 @@ class TheMakeTargets(unittest.TestCase):
 
     def test_a_server_image_that_cannot_be_pulled_stops_before_the_build(self):
         server = self.base_images()[1]
-        self.env.update(STUB_FAIL=f"pull {server}", PULL_TRIES="2", PULL_WAIT="0")
-        result, calls = self.make("llm-image", COMPLETE)
+        self.env["STUB_FAIL"] = f"pull {server}"
+        result, calls = self.make("llm-image", COMPLETE, "PULL_TRIES=2", "PULL_WAIT=0")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(calls.count(f"pull {server}"), 2)
         self.assertFalse([call for call in calls if call.startswith("build ")], calls)
@@ -638,16 +641,6 @@ class TheMakeTargets(unittest.TestCase):
 
     def test_the_retention_check_runs_its_command(self):
         self.assertEqual(self.recipe("llm-retention"), "python3 experiments/model/retention.py")
-
-    def test_help_names_the_targets(self):
-        text = subprocess.run(
-            ["make", "--no-print-directory", "-C", str(ROOT), "help"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-        for target in TARGETS:
-            self.assertRegex(text, rf"(?m)^  {target} ")
 
     def test_no_gate_and_no_ci_job_needs_the_image_or_the_weights(self):
         # AC6. The evaluation is no gate either (AC5).

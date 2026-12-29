@@ -1,0 +1,53 @@
+# Each program key of template ADR 0070's list, in the spellings check (b) must read (#1717 AC2).
+[core]
+	fsmonitor = /tmp/fsmonitor
+	HooksPath = /tmp/hooks
+[CORE]
+	sshCommand = "ssh -o ProxyCommand=x"
+[core]pager=less
+[core] editor = vi ; a comment
+	askPass = "/tmp/ask\"pass"
+	gitproxy = \
+/tmp/proxy
+[core]
+	ordinary = after the continuation
+[Sequence]
+	EDITOR = vim
+[pager]
+	log = less
+[alias]
+	st = status
+	bang = "!sh -c 'echo planted'"
+	bare-bang = !echo planted
+[diff]
+	external = /tmp/external
+[diff "pdf"]
+	textconv = pdftotext
+	command = /tmp/command
+[Diff.PDF]
+	TextConv = old-form
+[merge "ours"]
+	driver = true
+[filter "lfs"]
+	clean = git-lfs clean
+	smudge = git-lfs smudge
+[gpg]
+	program = gpg2
+[gpg "ssh"]
+	program = ssh-keygen
+[credential]
+	helper = store
+[credential "https://example.com"]
+	helper = cache
+[remote "origin"]
+	url = git@github.com:owner/repo.git
+	uploadpack = /tmp/upload
+	receivePack = /tmp/receive
+[protocol "ext"]
+	allow = always
+[include]
+	path = other.gitconfig
+[includeIf "gitdir:/tmp/"]
+	path = another.gitconfig
+[core]
+	fsmonitor

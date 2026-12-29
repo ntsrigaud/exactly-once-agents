@@ -10,7 +10,7 @@ Template decisions: owned by the template and refreshed by `scripts/install.sh -
 | 0004 | [Runtime Adapter Layering](./0004-runtime-adapter-layering.md)                                         | Accepted (agent parameter added by 0013; amended by 0058, 0059, 0061) | 2026-09-25 |
 | 0005 | [Opt-in Delivery Controls and an Honest Coverage Gate](./0005-opt-in-delivery-controls.md)             | Accepted (`agent_ticket_merge` superseded by 0008; size count amended by 0024) | 2026-09-28 |
 | 0006 | [Optional Project Board Sync Component](./0006-optional-project-board-sync.md)                         | Accepted (event model superseded by 0010) | 2026-09-28 |
-| 0007 | [Verified Agent Merges](./0007-verified-agent-merges.md)                                               | Accepted (routes superseded by 0008; review gate amended by 0014; behind cap amended by 0022; size gate amended by 0024) | 2026-09-28 |
+| 0007 | [Verified Agent Merges](./0007-verified-agent-merges.md)                                               | Accepted (routes superseded by 0008; review gate amended by 0014; behind cap amended by 0022; size gate amended by 0024; merge integrity gate amended by 0070) | 2026-09-28 |
 | 0008 | [Delivery Modes (Supervised, Delegated, Prototype)](./0008-delivery-modes.md)                          | Accepted (amended by 0022, 0025, 0040, 0046, 0051) | 2026-09-29 |
 | 0009 | [Project-Owned Extensions](./0009-project-owned-extensions.md)                                         | Accepted (light job runners amended by 0012; `ci_runs_on` retired by 0044) | 2026-09-30 |
 | 0010 | [Project Board Sync as a Reconciler](./0010-board-reconciler.md)                                       | Accepted (amended by 0017, 0018, 0019, 0031, 0033, 0043, 0060) | 2026-10-05 |
@@ -66,14 +66,19 @@ Template decisions: owned by the template and refreshed by `scripts/install.sh -
 | 0060 | [The Board Sync Adopts Orphan PRs Behind a Switch and Names Each Ticket's PR](./0060-board-sync-adopts-orphan-prs.md) | Accepted (amends 0010) | 2026-11-09 |
 | 0061 | [Cursor Parity Builds on the Payloads Cursor Really Sends](./0061-cursor-parity-from-live-payloads.md) | Accepted (amends 0004, 0014, 0059; amended by 0063, 0071) | 2026-11-19 |
 | 0062 | [The Merge Helper Logs `queued` and `unknown` Outcomes](./0062-merge-helper-queued-and-unknown-outcomes.md) | Accepted (amends 0014) | 2026-11-19 |
-| 0063 | [Reviewer Verdicts Come Only From Recorded Reviewer Roles](./0063-recorded-reviewer-roles.md) | Accepted (amends 0014, 0059, 0061) | 2026-11-19 |
+| 0063 | [Reviewer Verdicts Come Only From Recorded Reviewer Roles](./0063-recorded-reviewer-roles.md) | Accepted (amends 0014, 0059, 0061; amended by 0070) | 2026-11-19 |
 | 0064 | [Tickets Declare Structured Ownership, and Same-Wave Overlap Is Checked](./0064-structured-ticket-ownership-and-wave-overlap.md) | Accepted | 2026-11-22 |
 | 0065 | [Antigravity Reviewer Parity Through Launch-Bound Roles](./0065-antigravity-launch-bound-reviewer-route.md) | Accepted (amends 0063) | 2026-11-22 |
 | 0066 | [An Implementer May Answer a Finding With a Disproof](./0066-implementer-disproof-answers.md) | Accepted | 2026-11-22 |
 | 0067 | [Implementers Push Each Green Slice Within a 200-Turn Budget](./0067-implementer-turn-budget.md) | Proposed | 2026-11-27 |
-| 0068 | [File-Tool Writes Are Judged by the Command Policy](./0068-file-tool-policy.md) | Accepted | 2026-11-28 |
+| 0068 | [File-Tool Writes Are Judged by the Command Policy](./0068-file-tool-policy.md) | Accepted (amended by 0070) | 2026-11-28 |
 | 0069 | [Roles That Push Hold No Web Tools](./0069-write-role-tool-separation.md) | Accepted | 2026-11-28 |
-| 0070 | [Role and Git-Directory Limits Rest on Sandboxes and State Checks, Not Shell Parsing](./0070-enforcement-without-shell-parsing.md) | Proposed | 2026-12-10 |
+| 0070 | [Role and Git-Directory Limits Rest on Sandboxes and State Checks, Not Shell Parsing](./0070-enforcement-without-shell-parsing.md) | Accepted (amends 0007, 0063, 0068; amended by 0074, 0075, 0076) | 2026-12-10 |
 | 0071 | [Grok Build Is the One Interface; Cursor Support Is Removed](./0071-grok-build-one-interface.md) | Accepted (amends 0059, 0061) | 2026-12-14 |
 | 0072 | [The Janitor's Batch Delete Is the Main Session's](./0072-janitor-batch-delete-is-the-main-sessions.md) | Accepted (amends 0046; amended by 0073) | 2026-12-16 |
 | 0073 | [Under `remote_cleanup: ci` the Sprint PR Merge Confirms Its Branch Deletes](./0073-sprint-merge-confirms-its-branch-deletes.md) | Accepted (amends 0046, 0072) | 2026-12-19 |
+| 0074 | [The Lead Runs `git fsck` After Its Pull, Before Any Merge Helper](./0074-fsck-after-the-lead-pull.md) | Accepted (amends 0070) | 2026-12-23 |
+| 0075 | [An Orphaned Timestamp Cache of the Checker's Own Tag Passes Check (c)](./0075-orphaned-caches-pass-check-c.md) | Accepted (amends 0070) | 2026-12-23 |
+| 0076 | [The Template Ships the Claude Code Sandbox Block Switched Off](./0076-claude-code-sandbox-ships-off.md) | Accepted (amends 0070) | 2026-12-24 |
+| 0077 | [A Stated-Form Deny on a Compound Line Splits the Line](./0077-stated-form-deny-splits-a-compound-line.md) | Accepted | 2026-12-24 |
+| 0078 | [Reviews and Skill Behaviour Are Measured by Opt-In Evals Built From Real Escapes](./0078-eval-methodology.md) | Accepted | 2026-12-27 |

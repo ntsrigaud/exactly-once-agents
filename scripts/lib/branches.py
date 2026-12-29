@@ -11,7 +11,7 @@ A sprint inserted between two others takes a letter: sprint 2b, tickets 2b.1, 2b
 - `feat/sprint-<N>-<slug>`: a sprint branch, where `<N>` is a number with an optional letter.
 - `<type>/ticket-<N>.<M>-<slug>`: a ticket of sprint `<N>`, `<type>` its Conventional type.
 - `<type>/<slug>`: a ticket of a patch sprint, a sprint issue without a `**Sprint branch**:`
-  line, whose ticket PRs go into `dev` (`agile-workflow` Section 3, Patch sprints). Its name alone
+  line, whose ticket PRs go into `dev` (`agile-workflow` Section 7, Patch sprints). Its name alone
   does not make it one: the `**Ticket branch**:` line of an open ticket under a patch sprint
   must name it, which a script that reads issues checks (`scripts/rebase_ticket.py`).
 - `proto/<name>`: a prototype integration branch (`prototype` delivery mode).

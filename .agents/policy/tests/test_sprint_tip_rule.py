@@ -1,4 +1,5 @@
-"""Tests that `agent-delivery` Section 7 states the sprint-tip rules (#142).
+"""Tests that `agent-delivery` Section 11 states the sprint-tip rules (#142), split from
+Section 7 (#1673), and that Section 7 keeps the sync before each dispatch.
 
 CI runs the gate on every push to a sprint branch, so a tip that two separately green tickets
 broke shows red. The skill says what happens then: the tip is fixed or reverted before the next
@@ -39,11 +40,11 @@ def step(number, item):
 
 
 class SprintTipRuleTest(unittest.TestCase):
-    def test_section_7_states_the_red_tip_rule(self):
-        self.assertRegex(section(7), RED_TIP)
+    def test_section_11_states_the_red_tip_rule(self):
+        self.assertRegex(section(11), RED_TIP)
 
     def test_a_revert_may_merge_while_the_tip_is_red(self):
-        self.assertRegex(section(7), REVERT_EXCEPTION)
+        self.assertRegex(section(11), REVERT_EXCEPTION)
 
     def test_the_lead_syncs_the_sprint_branch_before_each_dispatch(self):
         self.assertRegex(step(7, 1), SYNC_BEFORE_DISPATCH)

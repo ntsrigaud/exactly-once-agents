@@ -2,6 +2,7 @@
 
 **Date**: 2026-11-19
 **Status**: Accepted — Amends [0014](./0014-verdict-provenance.md), [0059](./0059-cursor-and-grok-build-runtime-adapters.md), [0061](./0061-cursor-parity-from-live-payloads.md)
+**Amended by**: [0070](./0070-enforcement-without-shell-parsing.md)
 **Amended**: 2026-11-27 (issues #929, #930, #943): the launcher (`start` and `supervise`) refuses a start from any checkout other than the main checkout, the shapes the policy cannot judge from one command and their mitigations, and file-edit tools as the supported way for a role to write text naming the launcher (the amendment below).
 
 ## Context

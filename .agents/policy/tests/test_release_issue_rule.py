@@ -1,6 +1,6 @@
 """Tests that the release-issue and milestone rules are stated where the skills keep them.
 
-The release issue rule has one home, `agile-workflow` Section 3, and `git-orchestration` Section 6
+The release issue rule has one home, `agile-workflow` Section 7 (split from Section 3, #1737), and `git-orchestration` Section 6
 points to it (#586).
 
 A milestone may hold several sprints, and a sprint does not imply a version bump: the release
@@ -103,9 +103,9 @@ class ReleaseIssueRuleTest(unittest.TestCase):
                 self.assertIn(needle, body)
 
     def test_the_release_lifecycle_points_to_the_rule(self):
-        # #586: the release issue rule has one home, agile-workflow Section 3.
+        # #586: the release issue rule has one home, agile-workflow Section 7 (#1737).
         body = text("git-orchestration")
-        for needle in (SEVERAL_SPRINTS, NO_BUMP, "`agile-workflow` Section 3, Release issue"):
+        for needle in (SEVERAL_SPRINTS, NO_BUMP, "`agile-workflow` Section 7, Release issue"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, body)
         for needle in (NO_AUTO_CLOSE, AFTER_MERGE):

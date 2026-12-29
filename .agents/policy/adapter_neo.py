@@ -24,6 +24,10 @@ raising, or not parsing) and an answer that cannot be written (a closed pipe, #6
 decision whose action is not allow, ask, or deny (#651). Only Neo's
 shell tool, `run_command`, is judged; other tools get no opinion. The adapter never answers
 "allow": granting permission stays with Neo.
+Before each shell command the adapter runs integrity checks (a) and (b) through
+hook_io.integrity_denial (template ADR 0070, decision 3; #1718) and denies the command while
+the shared git directory holds a non-sample hook or a program key, naming the file and key; a
+check that raises or cannot be imported exits 2 (fail closed).
 Each deny or ask is also appended to the agent records (session_records.py, #584) after the
 answer is written; that write is best effort and never changes the decision. It goes to the
 main checkout of the payload's workspace (`cwd`), never of the command's own `cwd`, which the
@@ -33,7 +37,9 @@ Gaps under Neo (README.md, Shared Policy, Native Enforcement):
 - The payload names no agent, so every call is judged as the main session's: `read_only_agents`
   is not enforced, and no agent can post a REVIEW-VERDICT line through this hook, inline or in
   a `--body-file` the hook reads (only files inside the workspace; others are not judged
-  readable).
+  readable). The adapter still passes the Claude adapter's `is_script` predicate
+  (template ADR 0021, #1205), as every other adapter does, but no `review_commands` entry is
+  judged by it while no call names a read-only agent.
 - Neo's `stop` hook only observes, so the stop gate and the process guard (gate_on_stop.py)
   do not run.
 - Project hooks run only after `neo trust`; `required = true` makes Neo deny every tool call
@@ -60,6 +66,19 @@ try:  # The records are best effort: a missing or broken module must not fail th
     import session_records  # noqa: E402
 except BaseException:  # noqa: BLE001 - even a SystemExit must not stop the judging
     session_records = None
+
+# The integrity check before each command (template ADR 0070, decision 3; #1718) has one home,
+# hook_io.integrity_denial. Without it a shell call is denied (fail closed).
+HOOK_IO_ERROR = None
+try:
+    import hook_io  # noqa: E402
+except BaseException as exc:  # noqa: BLE001 - any import failure must fail closed
+    hook_io, HOOK_IO_ERROR = None, exc
+
+try:  # `is_script` has one home (template ADR 0021, #1205); without it no entry names a script.
+    from adapter_claude import script_predicate  # noqa: E402
+except BaseException:  # noqa: BLE001 - the policy then judges as with no predicate
+    script_predicate = None
 
 # Neo's shell tool (`command`, optional `cwd`).
 SHELL_TOOLS = {"run_command"}
@@ -112,10 +131,13 @@ def main():
             base = str(Path(workspace, relative)) if workspace and relative else workspace
             # Neo denies a hook past its timeout; answer before it with the policy's reason.
             config = policy.load_config()
-            decision = policy.evaluate_in_time(command, config,
-                                               is_directory=directory_predicate(base),
-                                               read_file=file_reader(workspace, base),
-                                               cwd=base)
+            if hook_io is None:
+                raise RuntimeError(f"hook_io could not be imported: {HOOK_IO_ERROR!r}")
+            denial = hook_io.integrity_denial()  # every caller, before the policy
+            decision = policy.Decision("deny", denial) if denial else policy.evaluate_in_time(
+                command, config, is_directory=directory_predicate(base),
+                read_file=file_reader(workspace, base),
+                is_script=script_predicate and script_predicate(base), cwd=base)
             if decision.action not in ("allow", "ask", "deny"):  # a broken policy (#651)
                 raise RuntimeError(f"the policy returned an unknown action: "
                                    f"{decision.action!r}")

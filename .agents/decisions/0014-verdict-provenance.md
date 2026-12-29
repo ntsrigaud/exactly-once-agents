@@ -1,7 +1,7 @@
 # 0014: Only Reviewer Agents Post Review Verdicts
 
 **Date**: 2026-10-17
-**Status**: Accepted (amends 0007: the review gate); amended 2026-10-17, approvals across identical rebases; amended 2026-10-17, posts whose text the policy cannot read; amended 2026-12-11, record rules judge writes, not mentions
+**Status**: Accepted (amends 0007: the review gate); amended 2026-10-17, approvals across identical rebases; amended 2026-10-17, posts whose text the policy cannot read; amended 2026-12-11, record rules judge writes, not mentions; amended 2026-12-24, records from CI are bound and written first
 **Amended by**: [0025](./0025-installer-and-pr-checks-are-protected.md), [0061](./0061-cursor-parity-from-live-payloads.md), [0062](./0062-merge-helper-queued-and-unknown-outcomes.md), [0063](./0063-recorded-reviewer-roles.md)
 
 ## Context
@@ -94,6 +94,14 @@ The command hook already knows who runs each command. Claude Code adds `agent_ty
 2. **When the policy cannot tell, the forms stay denied** with the rule's reason, as before: every other program (`tee`, `cp`, `mv`, `install`, `dd of=`, `sed -i`, `truncate`, `rm`, `touch`, an interpreter one-liner, `sh -c`, `eval`), an output redirection whose target is an expansion, a glob, or text the policy cannot lex, a word whose quotes the parser cannot align with its operators, a line that names the record and holds an unquoted process substitution (`<(`, `>(`), a reader run by path (`./cat`), by a wrapper or a runner (`sudo`, `xargs`, `find -exec`), after assignments, or by an expansion, and every command of a line that defines a function or an alias, sources a file, sets `PATH`, `BASH_ENV`, or `ENV`, or runs `enable` or `hash`.
 3. **Unchanged.** A read-only agent's allowlist (template ADR 0016) judges its read of a record as it judges the same read of any other file, and `.claude/settings.json` still denies file edits under `.git/agents/`. The rules judge one command line, so an alias or a function defined outside it (in a shell profile) that makes a reader's name write a file is out of their reach. Like the rest of this ADR, the rules are tamper-evidence against mistakes, not a security boundary.
 
+## Amendment: records from CI are bound and written first
+
+**Date**: 2026-12-24 (issue #1675)
+
+**Context.** This ADR trusts a review verdict only from a record that the actor cannot forge: the policy hook writes it from what the harness says about the caller. Since template ADR 0022's amendment of 2026-12-22, gate `current` also trusts a record written by CI, the merge check notice of a dispatched `ci.yml` run. The review of PR #1674 found that a run's own checked-out code could forge that record for another PR: nothing tied the run to its `pr` input, and that code ran before the step that writes the notice.
+
+**Decision.** A merge gate trusts a record from CI only on the same terms as a verdict record: written where the code under test cannot reach. The record must be bound to its trigger's inputs, through a run identity GitHub sets before any job runs, and written before any checked-out code runs in its job, with no workflow- or job-level `env` or `defaults` and no shell, directory, non-input variable, or file in the record step. Template ADR 0022, amendment of 2026-12-24, states the rule in full and names the test that enforces it, `record_order_problems` in `.agents/policy/tests/test_ci_workflow.py`.
+
 ## References
 
 - Issue #111; template ADRs 0007, 0008, 0013.
@@ -101,3 +109,4 @@ The command hook already knows who runs each command. Claude Code adds `agent_ty
 - Amendment: issue #122; `scripts/lib/patch_identity.py`, `scripts/agent_merge.py` (`carries_same_patch`, `log_decision`), `.agents/policy/tests/test_patch_identity.py`.
 - Amendment: issue #150, PR #152; `.agents/policy/policy.py` (`_posts`, `_Post`, `_word_shapes`, `_graphql_names`, `_graphql_read`, `_graphql_text_argument`, `_heredoc_bodies`), `.agents/policy/adapter_claude.py` (`file_reader`), and their tests.
 - Amendment: issue #1281; `.agents/policy/policy.py` (`_record_mention`, `_record_reader`, `_record_renamed`) and `RecordRuleWritesTest` in `.agents/policy/tests/test_policy.py`.
+- Amendment: issue #1675, PR #1674; [template ADR 0022](./0022-behind-cap-counts-merged-prs.md), amendment of 2026-12-24; `RecordOrderTest` and `WorkflowRecordsTest` in `.agents/policy/tests/test_ci_workflow.py`.

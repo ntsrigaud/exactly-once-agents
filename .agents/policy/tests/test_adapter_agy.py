@@ -170,6 +170,156 @@ class AgyAdapterBindingTest(unittest.TestCase):
         self.assertIn("agent_launch.py", answer.get("reason", ""))
 
 
+class AgyReviewScriptTest(unittest.TestCase):
+    """#1600 AC1, #1205: the adapter passes the policy the `is_script` predicate the Claude
+    adapter builds (adapter_claude.script_predicate, template ADR 0021), so a bound Reviewer
+    runs a `review_commands` entry naming a repository script as under Claude Code; without
+    that predicate the entry is judged as before (denied)."""
+
+    SCRIPTS = ("python3 scripts/rule_repeats.py",
+               "python3 scripts/pr_checks.py --local feat/sprint-1-x")
+    LAUNCH_ID = "cd" * 8
+
+    def setUp(self):
+        config = dict(policy.load_config())
+        config.update(read_only_agents=["reviewer"],
+                      review_commands=["python3 scripts/rule_repeats.py",
+                                       "python3 scripts/pr_checks.py --local *"])
+        self.config = config
+        import role_binding
+        for patch in (mock.patch.object(policy, "load_config", return_value=config),
+                      mock.patch.object(role_binding, "_pid_alive", return_value=True),
+                      mock.patch.object(role_binding, "ancestors",
+                                        return_value={os.getpid(), 42})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def checkout(self):
+        """A checkout with both scripts and a launch record binding a Reviewer."""
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        subprocess.run(["git", "init", "-q", str(tmp)], check=True)
+        (tmp / "scripts").mkdir()
+        for name in ("rule_repeats.py", "pr_checks.py"):
+            (tmp / "scripts" / name).write_text("print('ok')\n", encoding="utf-8")
+        record = {"id": self.LAUNCH_ID, "role": "reviewer", "pr": 3, "base": "dev",
+                  "head_at_start": "abc1234", "worktree": str(tmp), "launcher_pid": 42,
+                  "time": "2026-12-24T00:00:00Z"}
+        path = tmp / ".git" / policy.LAUNCH_RECORD
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+        return tmp
+
+    def judged(self, command, checkout):
+        """The adapter's answer and the `is_script` it passed the policy."""
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("AGENT_ROLE", "AGENT_LAUNCH_ID", "AGENTS_HOOK_ROOT")}
+        env.update(AGENT_ROLE="reviewer", AGENT_LAUNCH_ID=self.LAUNCH_ID,
+                   AGENTS_HOOK_ROOT=str(REPO_ROOT))
+        with mock.patch.object(policy, "evaluate_in_time",
+                               wraps=policy.evaluate_in_time) as evaluate:
+            result = run_adapter(agy_payload(command, workspace=checkout, cwd=checkout),
+                                 env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout), evaluate.call_args.kwargs
+
+    def test_a_bound_reviewer_runs_a_review_commands_script(self):
+        checkout = self.checkout()
+        for command in self.SCRIPTS:
+            with self.subTest(command=command):
+                answer, kwargs = self.judged(command, checkout)
+                self.assertEqual(kwargs.get("agent"), "reviewer")
+                self.assertEqual(answer["decision"], "ask", answer)
+
+    def test_the_adapter_passes_the_claude_adapters_is_script(self):
+        import adapter_claude
+        checkout = self.checkout()
+        _, kwargs = self.judged(self.SCRIPTS[0], checkout)
+        is_script = kwargs.get("is_script")
+        self.assertIsNotNone(is_script)
+        self.assertTrue(is_script("scripts/rule_repeats.py"))
+        (checkout / "scripts" / "linked.py").symlink_to(checkout / "scripts" / "pr_checks.py")
+        self.assertFalse(is_script("scripts/linked.py"))
+        claude = adapter_claude.script_predicate(str(checkout))
+        for path in ("scripts/rule_repeats.py", "scripts/linked.py", "scripts/missing.py"):
+            self.assertEqual(is_script(path), claude(path), path)
+
+    def test_without_the_script_predicate_a_review_script_is_denied_as_before(self):
+        checkout = self.checkout()
+        with mock.patch.dict(sys.modules, {"adapter_claude": None}):
+            answer, kwargs = self.judged(self.SCRIPTS[0], checkout)
+        self.assertIsNone(kwargs.get("is_script"))
+        self.assertEqual(answer["decision"], "deny", answer)
+        self.assertEqual(answer["decision"], {
+            "allow": "ask", "ask": "force_ask", "deny": "deny"}[policy.evaluate(
+                self.SCRIPTS[0], self.config, agent="reviewer").action])
+
+
+class AgyBodyFileTest(unittest.TestCase):
+    """#1600 AC2: a `--body-file` is read against the command's own working directory, so a
+    session in a sibling worktree of the workspace (`../skills-integrate-91`) posts its draft,
+    while a file outside the workspace and outside that checkout is still not read."""
+
+    BODY = "## Context & Motivation\n- **Goal / Problem**: a plain body.\n"
+
+    def setUp(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        self.workspace = tmp / "skills"
+        self.sibling = tmp / "skills-integrate-91"
+        self.outside = tmp / "outside"
+        subprocess.run(["git", "init", "-q", str(self.workspace)], check=True)
+        drafts = self.sibling / "docs" / "drafts" / "prs"
+        drafts.mkdir(parents=True)
+        self.outside.mkdir()
+        # A linked worktree holds a one-line `gitdir:` file, not a directory.
+        (self.sibling / ".git").write_text(
+            f"gitdir: {self.workspace / '.git' / 'worktrees' / 'integrate'}\n", encoding="utf-8")
+        (drafts / "pr_sprint.md").write_text(self.BODY, encoding="utf-8")
+        (self.outside / "body.md").write_text(self.BODY, encoding="utf-8")
+        (self.sibling / "link.md").symlink_to(self.outside / "body.md")
+
+    def answer(self, path, cwd):
+        result = run_adapter(agy_payload(f"gh pr comment 3 --body-file {path}",
+                                         workspace=self.workspace, cwd=cwd))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_a_sibling_worktree_reads_its_draft_from_its_own_directory(self):
+        cases = ((self.sibling, "docs/drafts/prs/pr_sprint.md"),
+                 (self.sibling / "docs", "drafts/prs/pr_sprint.md"),
+                 (self.sibling, str(self.sibling / "docs" / "drafts" / "prs" / "pr_sprint.md")))
+        for cwd, path in cases:
+            with self.subTest(cwd=str(cwd), path=path):
+                answer = self.answer(path, cwd)
+                self.assertEqual(answer["decision"], "ask", answer)
+
+    def test_a_verdict_in_the_sibling_draft_is_still_judged(self):
+        verdict = self.sibling / "docs" / "drafts" / "prs" / "verdict.md"
+        verdict.write_text("REVIEW-VERDICT: APPROVE\nREVIEWED-HEAD: abc1234def56\n")
+        answer = self.answer("docs/drafts/prs/verdict.md", self.sibling)
+        self.assertEqual(answer["decision"], "deny")
+        self.assertIn("REVIEW-VERDICT", answer["reason"])
+        self.assertNotIn("cannot be read", answer["reason"])
+
+    def test_a_file_outside_the_workspace_and_the_checkout_is_not_read(self):
+        for cwd, path in ((self.sibling, "../outside/body.md"), (self.sibling, "link.md"),
+                          (self.outside, "body.md")):
+            with self.subTest(cwd=str(cwd), path=path):
+                answer = self.answer(path, cwd)
+                self.assertEqual(answer["decision"], "deny", answer)
+                self.assertIn("cannot be read", answer["reason"])
+
+    def test_a_symlink_loop_is_a_file_that_cannot_be_read(self):
+        # Before Python 3.13, Path.resolve() raises RuntimeError on a loop: the reader
+        # answers None, so the policy says "cannot be read", not a hook error.
+        (self.sibling / "loop-a.md").symlink_to(self.sibling / "loop-b.md")
+        (self.sibling / "loop-b.md").symlink_to(self.sibling / "loop-a.md")
+        answer = self.answer("loop-a.md", self.sibling)
+        self.assertEqual(answer["decision"], "deny", answer)
+        self.assertIn("cannot be read", answer["reason"])
+
+
 def file_payload(tool, args, workspace):
     """A `PreToolUse` call of a file tool, in the envelope of the one captured payload
     (fixtures/agy/payloads.json, `preToolUse_run_command_main`): `toolCall.name`,

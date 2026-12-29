@@ -1,0 +1,34 @@
+# Only ordinary keys, in the spellings check (b) must read like git (#1717 AC2).
+# No tab inside an unquoted value: older git reads it as a space, newer git keeps it.
+; A comment of the other kind.
+[core]
+	repositoryformatversion = 0
+	filemode = true
+	bare = false
+	logallrefupdates
+[CORE]
+	IgnoreCase = false ; a trailing comment
+[remote "origin"]
+	url = "git@github.com:owner/repo.git" # quoted, then a comment
+	fetch = +refs/heads/*:refs/remotes/origin/*
+[branch "Feature/Mixed-Case"]
+	remote = origin
+	merge = refs/heads/feature/x
+[branch "main"] remote = origin
+[branch "with \"quote\" and \\ backslash"]
+	merge = refs/heads/odd
+[Branch.Old-Form]
+	remote = origin
+[user]
+	name = "A \"quoted\" name with \\ and \t tab"
+	email = spaced   value   trailing
+[http "https://github.com/"]
+	extraheader = AUTHORIZATION: basic eHh4
+[alias]
+	co = checkout
+	lg = "log --oneline ; not a comment # nor this"
+	continued = log \
+    --graph
+	shell-looking = "status !not first"
+[url "git@github.com:"]
+	insteadOf = https://github.com/

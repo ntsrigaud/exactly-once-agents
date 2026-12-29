@@ -144,6 +144,7 @@ PINNED = {
         "the AI-attribution patterns (the generated mirror)",
     ".grok/rules/grok-adapter.md": "Grok Build's Cursor compatibility (compat.cursor.rules)",
     "tests/test_rule_repeats.py": "a leftover Cursor rule that the check must not read",
+    "tests/evals/reviewer/": "case patches quote real diffs",
 }
 
 

@@ -114,9 +114,12 @@ IDENTITY = {"GH_CONFIG_DIR": "/home/agent/.config/gh-agent", "GIT_AUTHOR_NAME": 
             "GIT_COMMITTER_EMAIL": "agent@example.invalid"}
 # The launcher's stop message names the worktree the janitor removes, quoted from
 # scripts/agent_launch.py: "Once you are done, `python3 scripts/agents_clean.py --apply`
-# removes its worktree {worktree}." It must never be printed for a worktree that is not the
-# launch's own.
+# removes its worktree {worktree}; with the Claude Code sandbox on, ask the maintainer to run it
+# outside Claude Code." It must never be printed for a worktree that is not the launch's own.
 STOP_REMOVAL_CLAIM = "`python3 scripts/agents_clean.py --apply` removes its worktree"
+# Who runs that cleanup under the sandbox (agent-delivery Section 9, One cleanup path; #1721).
+STOP_REMOVAL_SANDBOX = ("; with the Claude Code sandbox on, ask the maintainer to run it "
+                        "outside Claude Code.")
 BASE_DEFINITION = textwrap.dedent("""\
     ---
     name: reviewer
@@ -362,6 +365,85 @@ class LauncherUnitTest(unittest.TestCase):
         self.assertIn("/wt/x", prompt)
         self.assertIn("#7", prompt)
         self.assertLess(prompt.index("BASE-REVIEWER-BODY"), prompt.index("Review PR 7."))
+
+    def start_waiting(self, reads, poll, monotonic=None, log_text=""):
+        """`start` up to its wait loop, in process (#1775): the steps before the loop are stubbed,
+        `read_json` returns `reads` in order, the supervisor's `poll()` returns `poll`, and the
+        launcher's clock returns `monotonic` when given. The events are ordered by the stubs, so
+        no test sleeps. Returns (exit code or the LaunchError raised, the printed output)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            main = Path(tmp)
+            common = main / ".git"
+            common.mkdir()
+            brief = main / "brief.md"
+            brief.write_text("Review PR 7.\n", encoding="utf-8")
+
+            def fake_run(command, cwd, timeout=None, env=None):
+                if command[:3] == ["gh", "pr", "view"]:
+                    return json.dumps({"baseRefName": "feat/sprint-1-x", "headRefOid": HEAD})
+                if command[:2] == ["git", "show"]:
+                    return BASE_DEFINITION
+                return ""
+
+            def fake_popen(*args, **kwargs):
+                kwargs["stdout"].write(log_text)
+                kwargs["stdout"].flush()
+                supervisor = mock.Mock()
+                supervisor.poll.return_value = poll
+                return supervisor
+
+            fake_subprocess = mock.Mock(Popen=mock.Mock(side_effect=fake_popen))
+            fake_time = mock.Mock(sleep=mock.Mock())
+            if monotonic is not None:
+                fake_time.monotonic.side_effect = monotonic
+            else:
+                fake_time.monotonic.return_value = 0.0
+            args = self.launcher.parser().parse_args(
+                ["start", "--role", "reviewer", "--pr", "7", "--brief-file", str(brief)])
+            output = io.StringIO()
+            with mock.patch.multiple(
+                    self.launcher, refuse_unless_launchable=mock.DEFAULT,
+                    launch_checkout=mock.Mock(return_value=(common, main)),
+                    launch_identity=mock.DEFAULT, refuse_without_a_routed_model=mock.DEFAULT,
+                    run=fake_run, read_json=mock.Mock(side_effect=reads),
+                    subprocess=fake_subprocess, time=fake_time), \
+                    contextlib.redirect_stdout(output):
+                try:
+                    result = self.launcher.command_start(args, {})
+                except self.launcher.LaunchError as error:
+                    result = error
+            return result, output.getvalue()
+
+    def test_start_reads_the_status_again_when_the_supervisor_exits_after_its_read(self):
+        # #1842 AC1: the supervisor writes its final status and exits between the loop's read of
+        # status.json and supervisor.poll(); start reads the status once more and reports it.
+        result, output = self.start_waiting(reads=[None, {"state": "done", "exit_code": 0}], poll=0)
+        self.assertEqual(result, 0, msg=str(result))
+        self.assertIn("LAUNCHED: ", output)
+        self.assertIn("reviewer for PR #7 (base feat/sprint-1-x)", output)
+
+    def test_start_reports_a_supervisor_that_ended_before_the_role_with_its_log(self):
+        # #1842 AC2: after the second read, a status that is still absent or holds neither a
+        # role_pid nor a final state is a supervisor that ended before the role started.
+        for second in (None, {"state": "starting"}, {"state": "running", "role_pid": None}):
+            with self.subTest(second=second):
+                result, output = self.start_waiting(reads=[None, second], poll=1,
+                                                    log_text="supervisor: no worktree\n")
+                self.assertIsInstance(result, self.launcher.LaunchError)
+                self.assertRegex(str(result), r"^the supervisor of [0-9a-f]{16} ended before the "
+                                              r"role started: supervisor: no worktree$")
+                self.assertNotIn("LAUNCHED:", output)
+
+    def test_start_times_out_when_the_supervisor_neither_exits_nor_starts_the_role(self):
+        # #1842 AC3: the clock passes START_TIMEOUT while the supervisor runs and no status is
+        # written; the launcher's clock is stubbed, so the test does not wait.
+        timeout = self.launcher.START_TIMEOUT
+        result, output = self.start_waiting(reads=[None, None], poll=None,
+                                            monotonic=[0.0, 0.0, timeout / 2, timeout + 1.0])
+        self.assertIsInstance(result, self.launcher.LaunchError)
+        self.assertRegex(str(result), rf"^the supervisor of ([0-9a-f]{{16}}) did not start the "
+                                      rf"role within {timeout} s; end it with `stop \1`$")
+        self.assertNotIn("LAUNCHED:", output)
 
     def test_agy_print_timeout_in_output_fails_even_at_exit_zero(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1173,7 +1255,7 @@ class LauncherProcessTest(LauncherHarness):
         # The launch's own worktree is named in the stop message: this ties the claim the
         # forged-worktree test rules out to the text the launcher prints today.
         own = Path(os.path.realpath(self.main)) / ".agents" / "worktrees" / launch_id
-        self.assertIn(f"{STOP_REMOVAL_CLAIM} {own}.", stopped.stdout)
+        self.assertIn(f"{STOP_REMOVAL_CLAIM} {own}{STOP_REMOVAL_SANDBOX}", stopped.stdout)
         self.assertFalse(alive(role))
         self.assertFalse(alive(launcher))
         final = self.status_file(launch_id)
@@ -1932,7 +2014,7 @@ class IdentityDocumentationTest(unittest.TestCase):
                 entry = section[section.index(runtime):].split("\n", 1)[0]
                 self.assertNotIn("#1188", entry)
                 self.assertIn("gh api user --jq .login", entry)
-                self.assertIn("nothing else enforces it (`agent-delivery` Section 10", entry)
+                self.assertIn("nothing else enforces it (`agent-delivery` Section 13", entry)
         launched = section[section.index("**Launched roles**"):].split("\n", 1)[0]
         self.assertIn("sets neither `GH_CONFIG_DIR` nor `GH_TOKEN` to a value", launched)
         # A file with only GITHUB_TOKEN is still read by gh, so the step must not claim that gh
@@ -2000,7 +2082,7 @@ class IdentityCheckEverywhereTest(unittest.TestCase):
                     self.assertIn(term, entry)
 
     def test_the_rules_table_names_the_enforcer_of_the_agent_identity(self):
-        row = self.line(self.DELIVERY / "10-rules-and-their-enforcers.md",
+        row = self.line(self.DELIVERY / "13-session-rules-and-their-enforcers.md",
                         "| Agent writes use the agent identity")
         cells = [cell.strip() for cell in row.strip("|").split(" | ")]
         self.assertEqual(len(cells), 3, row)
