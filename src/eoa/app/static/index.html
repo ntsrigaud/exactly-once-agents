@@ -209,6 +209,11 @@
               <div><dt>Receipt goes to</dt><dd class="address" id="order-recipient"></dd></div>
               <div><dt>Can be paid until</dt><dd id="order-expiry"></dd></div>
             </dl>
+            <!-- Beside the button that pays: what is known by now of a payment before this order. -->
+            <div class="notice notice-wait" id="order-earlier" hidden>
+              <p id="order-earlier-text" role="status"></p>
+              <button type="button" class="plain small" id="order-earlier-orders">See my orders</button>
+            </div>
             <form id="confirm-form">
               <button type="submit" class="wide" id="confirm-button">Pay</button>
               <p class="hint demo">Demo shop: no real card is charged.</p>
