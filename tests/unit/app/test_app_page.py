@@ -183,6 +183,17 @@ def test_the_script_writes_values_as_text_and_never_as_markup(name: str) -> None
         assert forbidden not in script, forbidden
 
 
+@pytest.mark.parametrize("name", SCRIPTS)
+def test_the_script_takes_no_name_of_the_browser_s_window(name: str) -> None:
+    # A function of a classic script becomes the window's own: `scrollTo` here would be called by
+    # `window.scrollTo(0, 0)`. The harness has no such window, so it cannot tell.
+    declared = set(re.findall(r"^(?:async )?function (\w+)", text_of(name), re.M))
+    used = set(re.findall(r"\bwindow\.(\w+)", "".join(text_of(each) for each in SCRIPTS)))
+    built_in = {"scroll", "scrollBy", "focus", "blur", "stop", "open", "close", "find", "print"}
+    assert declared and "scrollTo" in used
+    assert not declared & (used | built_in)
+
+
 def test_every_part_of_the_page_is_there(shop: Page) -> None:
     ids = shop.by_id()
     for part in (
