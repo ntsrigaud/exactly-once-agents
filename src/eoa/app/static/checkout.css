@@ -1,0 +1,49 @@
+/* The basket's lines, the order, the steps of its result and the tables of the shop's page.
+   `app.css` has what the operations page shows too: the list of orders, the outcome and the facts of
+   an order. It also has the bar with the basket's total, and the look of a mark. */
+
+.line { display: grid; grid-template-columns: 1fr auto; gap: 0.4rem 0.75rem; align-items: center; padding: 0.9rem 0; border-bottom: 1px solid var(--line); }
+.line-name { min-width: 0; overflow-wrap: anywhere; }
+.line-name strong, .line-name .hint { display: block; margin: 0; }
+.line-total { font-weight: 600; text-align: right; grid-area: 1 / 2; }
+.line-quantity { display: flex; gap: 0.5rem; align-items: center; margin: 0; font-weight: 400; }
+.line-quantity select { width: auto; padding: 0.3rem 0.5rem; }
+.marks { grid-column: 1 / -1; }
+.marks:empty { display: none; }
+.mark { margin: 0.25rem 0 0; }
+.total { display: flex; justify-content: space-between; align-items: baseline; margin: 1rem 0; font-size: 1.2rem; }
+.total strong { font-size: 1.5rem; }
+
+#orders-hint { margin-top: 1rem; }
+.address { overflow-wrap: anywhere; }
+#result-details { overflow-wrap: anywhere; }
+
+/* The steps of an order in the shop, numbered, beside each other where there is room. */
+.way { display: flex; flex-wrap: wrap; gap: 0.75rem 2rem; margin: 1.1rem 0; padding: 0; list-style: none; counter-reset: way; }
+.way:empty { margin: 0; }
+.way li { display: grid; grid-template-columns: auto 1fr; column-gap: 0.7rem; align-items: center; counter-increment: way; }
+.way li::before {
+  content: counter(way);
+  grid-row: 1 / 3;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  background: var(--action);
+  color: var(--on-action);
+  font-weight: 700;
+  line-height: 2rem;
+  text-align: center;
+}
+.way li.bad::before { background: var(--bad); color: var(--on-bad); }
+.way li.bad strong { color: var(--bad); }
+.way .hint { margin: 0; line-height: 1.3; }
+
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 1rem; }
+th, td { padding: 0.6rem 0.75rem 0.6rem 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--quiet); font-size: 0.95rem; font-weight: 600; }
+th:last-child, td:last-child { padding-right: 0; text-align: right; }
+td:first-child, .statement td:last-child { white-space: nowrap; }
+#order-lines td:first-child { white-space: normal; }
+tr.bad td { color: var(--bad); font-weight: 600; }
+tfoot th, tfoot td { border-bottom: 0; color: var(--ink); font-size: 1.05rem; font-weight: 700; }

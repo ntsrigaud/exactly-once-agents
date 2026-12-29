@@ -1,0 +1,59 @@
+/* The menu of the shop's page: what narrows it, its cards, and the question for the milk. `app.css`,
+   loaded before it, has the colours, the buttons and where the menu stands on the page. */
+
+.menu { margin-bottom: 1.5rem; }
+.menu h2 { font-size: clamp(1.6rem, 1.2rem + 1.6vw, 2.25rem); line-height: 1.1; letter-spacing: -0.025em; }
+
+/* A choice of the menu or of a milk: a radio or a box under a label that is pressed. What is ticked
+   has a mark too, so it does not rest on the colour. */
+.filters fieldset { margin: 0 0 0.6rem; padding: 0; border: 0; }
+.pills { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  margin: 0;
+  padding: 0.3rem 1rem;
+  border: 1px solid var(--edge);
+  border-radius: 1.4rem;
+  background: var(--card);
+  color: var(--action);
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+.pill:hover { background: var(--tint); }
+.pill input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.pill span::first-letter { text-transform: uppercase; }
+.pill span { display: inline-block; }
+.pill:has(input:checked) { border-color: var(--action); background: var(--action); color: var(--on-action); }
+.pill:has(input:checked)::before { content: "\2713"; margin-right: 0.4rem; }
+.pill:has(input:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+/* --- the menu's cards --- */
+
+.products { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr)); gap: 1rem; margin: 0; padding: 0; list-style: none; }
+.product { display: flex; flex-direction: column; overflow: hidden; background: var(--card); border: 1px solid var(--line); border-radius: 1.1rem; }
+.art { display: flex; align-items: center; justify-content: center; padding: 1rem 0 0.75rem; background: var(--tint); }
+.art svg { display: block; width: 6.5rem; height: 6.5rem; }
+.product-what { flex: 1; display: flex; flex-direction: column; min-width: 0; padding: 0.9rem 1rem 1rem; }
+.product h3 { margin: 0; font: 700 1.1rem/1.25 var(--display); }
+.product .hint { margin: 0.25rem 0; }
+.product .hint::first-letter, .told::first-letter { text-transform: uppercase; }
+.told { margin: 0 0 0.5rem; font-size: 0.9rem; font-weight: 600; color: var(--action); }
+.product-foot { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-top: auto; }
+.product-foot button { margin: 0; }
+.price { font-size: 1.1rem; }
+/* On a phone a card is low, with the drawing at its side, so the menu is not a long way to go. */
+@media (max-width: 36rem) {
+  .products { gap: 0.75rem; }
+  .product { flex-direction: row; }
+  .art { flex: none; width: 6rem; padding: 0; }
+  .art svg { width: 5rem; height: 5rem; }
+  .product-what { padding: 0.75rem 0.9rem; }
+}
+
+dialog.card { width: min(27rem, 100vw - 2rem); max-height: calc(100vh - 2rem); margin: auto; overflow: auto; color: inherit; }
+dialog::backdrop { background: rgb(22 36 29 / 0.55); }
+dialog fieldset { padding: 0; border: 0; }
+dialog legend { padding: 0 0 0.6rem; }

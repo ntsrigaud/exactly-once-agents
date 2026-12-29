@@ -30,6 +30,11 @@ PAGES = {
     "operations.html": ("operations.js",),
 }
 SCRIPTS = ("app.js", *(name for own in PAGES.values() for name in own))
+# The style sheets of each page, in the order that the look rests on.
+STYLES = {
+    "index.html": ("app.css", "menu.css", "barista.css", "checkout.css"),
+    "operations.html": ("app.css",),
+}
 FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/operations": ("operations.html", "text/html; charset=utf-8"),
@@ -40,6 +45,9 @@ FILES = {
     "/shop.js": ("shop.js", "text/javascript; charset=utf-8"),
     "/operations.js": ("operations.js", "text/javascript; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
+    "/menu.css": ("menu.css", "text/css; charset=utf-8"),
+    "/barista.css": ("barista.css", "text/css; charset=utf-8"),
+    "/checkout.css": ("checkout.css", "text/css; charset=utf-8"),
 }
 # No element takes the focus before those the page begins with.
 OWN = ("None", "0", "-1")
@@ -52,6 +60,11 @@ def text_of(name: str) -> str:
 def scripts_of(page: str) -> str:
     """The scripts of a page's own, one after the other."""
     return "\n".join(text_of(name) for name in PAGES[page])
+
+
+def styles_of(page: str) -> str:
+    """The style sheets of a page, one after the other."""
+    return "\n".join(text_of(name) for name in STYLES[page])
 
 
 def sentences(name: str, block: str) -> dict[str, str]:
@@ -137,7 +150,7 @@ def test_no_other_file_of_the_directory_or_above_it_is_served(api: Api) -> None:
 
 
 def test_the_page_names_nothing_outside_the_host(page: Page) -> None:
-    for name in (page.name, *SCRIPTS, "app.css"):
+    for name in (page.name, *SCRIPTS, *STYLES["index.html"]):
         text = text_of(name)
         assert not re.search(r"(?:https?:)?//[A-Za-z0-9]", text), name
         assert "@import" not in text and "url(" not in text, name
@@ -147,7 +160,7 @@ def test_the_page_names_nothing_outside_the_host(page: Page) -> None:
         if tag in ("script", "link", "img", "iframe")
     ]
     # In this order: the page's own scripts use what `app.js` declares, and `defer` keeps the order.
-    assert loaded == ["/app.css", "/app.js", *(f"/{name}" for name in PAGES[page.name])]
+    assert loaded == [f"/{name}" for name in (*STYLES[page.name], "app.js", *PAGES[page.name])]
     links = [str(attrs.get("href")) for tag, attrs in page.elements if tag == "a"]
     assert all(each.startswith("#") or each.partition("#")[0] in FILES for each in links), links
 
@@ -578,7 +591,7 @@ def test_the_barista_s_notes_and_the_registration_share_no_look() -> None:
     notes = set(re.findall(r'make\("p", "([\w-]+)", (?:each|MARKS\[mark\])\)', script))
     assert "check" in of_form and len(notes) == 2 and "mark" in notes
     assert not notes & of_form
-    rules = re.findall(r"^([^@{}\n]+) \{([^}]*)\}", text_of("app.css"), re.M)
+    rules = re.findall(r"^([^@{}\n]+) \{([^}]*)\}", styles_of("index.html"), re.M)
     warning = [names for names, look in rules if "background: var(--wait-ground)" in look]
     warned = {name for names in warning for name in re.findall(r"\.([\w-]+)", names)}
     assert notes <= warned
@@ -587,7 +600,7 @@ def test_the_barista_s_notes_and_the_registration_share_no_look() -> None:
 
 def test_a_sign_with_no_words_is_also_there_for_a_browser_that_does_not_know_them() -> None:
     # A browser that does not know `content: "x" / ""` passes over the whole declaration.
-    css = text_of("app.css")
+    css = styles_of("index.html")
     silent = re.findall(r'content: ("[^"]*") / "";', css)
     assert len(silent) == 2
     for sign in silent:
@@ -602,7 +615,7 @@ def test_what_moves_stands_still_for_a_reader_who_asks_for_it() -> None:
 
 
 def test_the_focus_is_visible_everywhere() -> None:
-    css = text_of("app.css")
+    css = styles_of("index.html")
     colours = dict(re.findall(r"--([a-z-]+): (#[0-9a-f]{6});", css))
     assert ":focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }" in css
     assert not re.search(r"outline: (?:none|0)", css)
@@ -614,7 +627,7 @@ def test_the_focus_is_visible_everywhere() -> None:
 
 
 def test_the_text_colours_are_readable_on_their_grounds() -> None:
-    colours = dict(re.findall(r"--([a-z-]+): (#[0-9a-f]{6});", text_of("app.css")))
+    colours = dict(re.findall(r"--([a-z-]+): (#[0-9a-f]{6});", styles_of("index.html")))
     for text, ground in (
         ("ink", "paper"),
         ("ink", "card"),
