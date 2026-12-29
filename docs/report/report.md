@@ -20,7 +20,7 @@ This project does three things:
 - **It removes the duplicates.** The agent writes down what it is going to do before it does it, and the service recognises a payment it has already made. Under the failures that were run, no run with this fix held a duplicate. Section \ref{sec:evaluation} says what it costs.
 - **It shows both in an application.** A small online café has accounts and an assistant based on a language model, and an agent makes its payments. One order can be made to fail and be charged twice, or, with the fix, once.
 
-The report first presents the experiment and the fix. Section \ref{sec:application} is about the application and the requirements of the course. The last sections compare the work with that of others and say what it does not show. The design documentation, a second document, describes the parts and the data of the application in detail.
+Section \ref{sec:application} is about the application and the requirements of the course. The design documentation, a second document, describes the application's parts and data in detail.
 
 # Background {#sec:background}
 
@@ -38,7 +38,7 @@ A program that calls a service over a network can lose the request, the reply, o
 
 An operation is *idempotent* when doing it twice has the effect of doing it once. At-least-once is harmless for it, as long as no other operation comes between the repeats. For a payment it is not.
 
-*Exactly-once* means that the effect happens once whatever fails. Neither side of the network can give it alone: the caller must go on until it knows the outcome, and the server must recognise a call it has already performed. Then the request may arrive many times and the effect happens once. This is an instance of the end-to-end argument, which has the suppression of duplicate messages among its examples: only the application at the end points can make the function complete [@saltzer1984endtoend].
+*Exactly-once* means that the effect happens once whatever fails. Neither side of the network can give it alone: the caller must go on until it knows the outcome, and the server must recognise a call it has already performed. Then the request may arrive many times and the effect happens once. This is an instance of the end-to-end argument, which has the suppression of duplicate messages among its examples: the function can be complete only with the help of the application at the end points [@saltzer1984endtoend].
 
 The usual tool is an *idempotency key*. The caller gives each logical request a name, sends the same name with every retry, and the server keeps the reply under that name. Payment interfaces work this way [@stripe-idempotent], and an Internet-Draft describes an HTTP header for it [@ietf-idempotency-key-09].
 
@@ -276,9 +276,9 @@ All 72 cells have the same counts on both classes. The crash points are built fo
 
 ## A café whose agent pays
 
-The application is an online café with 20 invented products: drinks, pastries, coffee beans and gear. A customer registers, fills a basket, checks the order and confirms it. An agent then charges the card and sends the receipt. No real card, email or product is involved: the two tool services only write rows in their ledgers. We chose a shop because everybody understands what it means to be charged twice for one order (ADR 0013).
+The application is an online café with 20 invented products: drinks, pastries, coffee beans and gear. A customer registers, fills a basket, checks the order and confirms it. An agent then charges the card and sends the receipt. No real card, email or product is involved: the two tool services only write rows in their ledgers. We chose a shop because everybody understands what a double charge is (ADR 0013).
 
-The application is six services in containers of their own. Four are those of the experiment: the agent host, the payment service, the email service and Postgres. The web application and the service of the language model are added. The agent, the ledgers and the fix are not changed, and every run uses the mode `sync`. The web application must not double a payment itself: a confirmed order starts at most one run, and a run is sent to the agent host at most once, even when the answer is lost (ADR 0012).
+The application is six services in containers of their own. Four are those of the experiment: the agent host, the payment service, the email service and Postgres. The web application and the service of the language model are added. The ledgers and the fix are not changed. The agent was changed in one point: a run can now be given its amount and address, which were fixed in the experiment. Every run uses the mode `sync`. The web application must not double a payment itself: a confirmed order starts at most one run, and a run is sent to the agent host at most once, even when the answer is lost (ADR 0012).
 
 For the demonstration, a user can switch the fix off and let the next order fail, by a crash of the agent just after the payment (T4) or by a lost reply (T3). The application then lists the steps of the order from the records of the services and the agent.
 
@@ -302,13 +302,13 @@ The model turns the text into exactly one call: the products and quantities of a
 - It chooses the products that fit from the facts of the menu, writes the reason for each, and sets every price. The model is given no price, and its own words are never shown.
 - It marks a line of the basket that may not be what was typed.
 
-The customer then checks the order and confirms it, and nothing is charged before that.
+Nothing is charged before the customer has checked the order and confirmed it.
 
 No language model is asked inside a run. The barista reads the text before the run, and the run gets the amount and the address of the confirmed order. Inside the run the scripted model of Section \ref{sec:harness} repeats this decision. In the experiment it is a control: the decision never varies, so a difference comes from the fault (ADR 0006). In the application it has another reason. A crashed run can execute `plan` again, and a live model that is asked twice may decide on another amount. Without the fix that would be a second, different payment, and with it a refused call.
 
 ## How well the barista reads
 
-It was measured once, with 75 typed texts, in one run on a MacBook (arm64). We wrote the texts and set the bar before the measurement.
+Its present form was measured once, with 75 typed texts, in one run on a MacBook (arm64). An earlier form had been measured on the same texts the same day and understood only 1 of the 25 wishes. We then changed what the model is asked and gave more of the reading to code (ADR 0014, Section 9). We wrote the texts and set the bar before both measurements.
 
 | Texts | Right | Bar |
 |--------------------------------------------|----------|-----|
@@ -319,7 +319,7 @@ It was measured once, with 75 typed texts, in one run on a MacBook (arm64). We w
 
 : The measurement of the barista. \label{tab:barista}
 
-The bar for plain orders was missed by one. We did not change the bar, and accepted the barista all the same (ADR 0014, Section 9). Of the four missed orders, two were declined, and two gave another product with a mark that asks the customer to check. Version 0.3.0 of the application, with half the menu and an assistant that read orders only, had read all four correctly. The café understands more kinds of text, and lost these orders.
+The bar for plain orders was missed by one. We did not change the bar, and accepted the barista all the same. Of the four missed orders, two were declined, and two gave another product with a mark that asks the customer to check. Version 0.3.0, with half the menu and for orders only, had read 27 of the 30, these four among them. The café reads the three that version declined, and lost these four.
 
 What does the model add? For the wishes themselves, nothing that we could count: the words of the text, read by code alone gave 24 of the 25, and the model's keywords alone 14. The model tells what kind of text it is. Words alone would find a wish in the question "is the coffee fair trade?". It also says which products are ordered and how many, and which of the products shown are meant.
 
@@ -338,7 +338,7 @@ We recorded one order four times on the MacBook, with the real model (`docs/app/
 
 : One order with each failure, without the fix and with it. \label{tab:recorded}
 
-In the first row the card was charged at 09:44:57.926 and the agent crashed. A new worker started, did not know of the payment, and charged the card again at 09:44:59.396. In the second row the new worker found the stored result and did not pay again. In the third the same worker repeated the call. In the fourth it asked the payment service first and found the payment. The four orders cost \$258.00, and \$387.00 was charged. The last row proves least: with the fix on, the records are the same whether or not the reply was really lost. These are demonstrations. The rates are in Section \ref{sec:evaluation}.
+In the first row the card was charged at 09:44:57.926 and the agent crashed. A new worker started, did not know of the payment, and charged the card again at 09:44:59.396. In the second row the new worker found the stored result and did not pay again. In the third the same worker repeated the call. In the fourth it asked the payment service first and found the payment. The four orders cost \$258.00, and \$387.00 was charged. The last row proves least: with the fix on, the records are the same whether or not the reply was really lost. These are demonstrations; Section \ref{sec:evaluation} has the rates.
 
 ## What the course asks for
 
@@ -396,21 +396,19 @@ The contribution of this project is not the key, which is old. It is the measure
 
 # Limits of the Whole
 
-Section \ref{sec:threats} is about the experiment. These limits are about the whole project.
+Besides those of Section \ref{sec:threats}:
 
 - **The fix is no guarantee.** A late commit was not measured, and a service that restarts in the middle of a run can still charge twice, in the application too. The fix prevents the second charge and does not promise the first: when the last attempt fails, the order may not have been paid.
 - **No payment of the café was made on an x86_64 machine.** There, on the ThinkPad X270, the café started and the barista read two orders. All its payments were made on one MacBook. The experiment did run on both architectures.
-- **The barista was measured once**, with 75 texts of our own on one machine. This gives no rate for other texts. It read 26 of the 30 plain orders, below the bar, and it can misread any text. What stands between a misreading and a charge is the customer's check. The barista gives no advice on allergies.
+- **The present form of the barista was measured once**, with 75 texts of our own on one machine, the same texts on which an earlier form had failed. This gives no rate for other texts. It read 26 of the 30 plain orders, below the bar, and it can misread any text. What stands between a misreading and a charge is the customer's check. The barista gives no advice on allergies.
 - **It is a demonstration, not a shop.** All data is in memory and goes with the containers. The protections that Section \ref{sec:application} names as missing would be needed first. No automatic test starts the six containers together: that is done by hand.
 
 # Conclusion
-
-We asked at which points an agent runtime repeats a tool call, how to prevent it, and at what cost.
 
 LangGraph repeated the charge in every run in which the worker was killed between the effect and its record. No durability mode prevents this, because at that moment there is nothing to save yet. A common retry policy did the same after a lost reply. The fix gives each logical step a key, writes the intention down first, and lets the service perform a key once. With either half, no run held a duplicate. With both, the median call took 5.026 ms longer on the workstation and 28.450 ms longer on the laptops, above our bound of 10 ms.
 
 The café shows what the numbers mean for one person: the same order, with the same crash, costs \$129.00 without the fix and \$64.50 with it. It also taught us to give a small language model a small task, and to leave prices, checks and the decision to pay to code and to the customer.
 
-The next steps are to measure the late commit, to close the gap of a service that restarts, to try a second runtime, and to put a live model inside the run. What we would tell somebody who builds such an agent is short: saving the state of a program does not save its effects. The caller and the service must agree on a name for each action.
+The next steps are to measure the late commit, to close the gap of a service that restarts, to try a second runtime, and to put a live model inside the run. Saving the state of a program does not save its effects. The caller and the service must agree on a name for each action.
 
 # References {.unnumbered}
