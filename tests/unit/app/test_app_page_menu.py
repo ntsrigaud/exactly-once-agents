@@ -44,6 +44,32 @@ def test_the_menu_can_be_narrowed_and_says_how_much_of_it_is_shown(shop: Page) -
         assert not [each for each in words.values() if each and f'"{each}"' in script]
 
 
+def test_ac4_the_parts_and_the_facts_that_narrow_the_menu_stand_in_one_row(shop: Page) -> None:
+    html = text_of("index.html")
+    row = html.partition('<div class="filters">')[2].partition('id="products-count"')[0]
+    assert row.index('id="filter-groups"') < row.index('id="filter-facts"')
+    rule = text_of("menu.css").partition("\n.filters {")[2].partition("}")[0]
+    assert "display: flex" in rule and "wrap" not in rule
+    pills = text_of("menu.css").partition("\n.pills {")[2].partition("}")[0]
+    assert "wrap" not in pills
+
+
+def test_ac4_a_milk_is_chosen_on_the_card_by_a_field_with_a_name() -> None:
+    script = text_of("menu.js")
+    card = script.partition("\nfunction productCard(")[2].partition("\n}\n")[0]
+    assert "askMilk" not in card, "no dialog"
+    assert '"Choose"' not in script
+    # The label holds the field, so its words are the field's name.
+    assert 'make("label", "milk", make("span", "unseen", `Milk of ${name}`), select)' in script
+
+
+def test_ac4_a_card_has_the_drawing_the_name_one_line_and_the_price() -> None:
+    card = text_of("menu.js").partition("\nfunction productCard(")[2].partition("\n}\n")[0]
+    for part in ('"art", drawing(product)', 'make("h3", "", name)', "money(price_cents)"):
+        assert part in card, part
+    assert card.count('make("p", "hint"') == 1, "one line"
+
+
 def test_the_choice_of_a_milk_is_a_dialog_with_a_name(shop: Page) -> None:
     by_id = shop.by_id()
     assert ("dialog", by_id["choice"]) in shop.elements
