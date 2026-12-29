@@ -3,7 +3,9 @@
 Each ticket issue carries exactly one `**Owns**:` line in its `## Plan note` section
 (`agile-workflow` Section 2, Ticket ownership states the format): a comma-separated list of
 backticked repository-relative paths, each a file, a directory with a trailing `/`, or a glob
-in the `pr_size_exclude` dialect, with an optional scope in parentheses after a path:
+in the `pr_size_exclude` dialect, with an optional scope in parentheses after a path. The
+scope is read whole: its parentheses nest and a code span in it may hold `(` or `)`, while an
+unclosed parenthesis or backtick is an error that names the item (#1633):
 
     ## Plan note
     - **Owns**: `scripts/tool.py`, `docs/guide/`, `tests/test_*.py`, `scripts/shared.py` (parser)
@@ -45,13 +47,16 @@ from .fences import strict_lines
 
 SECTION = "Plan note"
 OWNS_LINE = re.compile(r"^\s*-?\s*\*\*Owns\*\*:(.*)$")
-OWN_ITEM = re.compile(r"`([^`]+)`(?:\s*\(([^)]+)\))?")
+# The backticked path an item opens with; `_read_item` reads the scope after it (#1633).
+OWN_ITEM = re.compile(r"`([^`]*)`")
 VALUES_LINE = re.compile(r"^\s*-?\s*\*\*Values\*\*:(.*)$")
 TRACE_LINE = re.compile(r"^\s*-?\s*\*\*Trace\*\*:(.*)$")
 BACKTICKED = re.compile(r"`([^`]+)`")
-# The paths a `**Trace**:` line names, then a separator, then the reason.
-TRACE_VALUE = re.compile(r"^\s*((?:`[^`]+`(?:\s*\([^)]*\))?[\s,]*(?:and\s+)?)+?)\s*"
-                         r"(?::|-|—|–)\s*(.*)$")
+# Between the paths a `**Trace**:` line names, then the separator before its reason.
+TRACE_JOINER = re.compile(r"[\s,]*(?:and\s+)?")
+TRACE_SEPARATOR = re.compile(r"\s*(?::|-|—|–)\s*(.*)$")
+# An unbackticked path left outside the items of an `**Owns**:` line.
+BARE_PATH = re.compile(r"(?:^|[\s,;])(?:[\w.-]+/)+[\w.-]+")
 # Generated mirrors must not appear on the line; edit sources instead (template ADR 0064).
 GENERATED_MIRRORS = (".claude/skills/", ".grok/agents/")
 
@@ -105,26 +110,87 @@ def items_overlap(left, right):
     return False
 
 
+def _scope_end(text, start, path):
+    """The index after the scope whose `(` is at `start`: parentheses nest and a code span
+    is read whole, so a `(` or `)` inside one does not count (#1633). Raises ValueError."""
+    depth = 0
+    index = start
+    while index < len(text):
+        char = text[index]
+        if char == "`":
+            close = text.find("`", index + 1)
+            if close < 0:
+                raise ValueError(f"the scope of `{path}` has a backtick left open")
+            index = close + 1
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+        index += 1
+    raise ValueError(f"the scope of `{path}` has an unclosed parenthesis")
+
+
+def _read_item(text, start):
+    """`(path, scope, raw, end)` for the item whose backtick is at `start`, its scope read
+    whole; raises ValueError naming the item and the problem."""
+    match = OWN_ITEM.match(text, start)
+    if not match:
+        raise ValueError(f"the backtick before `{text[start + 1:].strip()}` is left open")
+    path, end, scope = match.group(1), match.end(), None
+    after = end + len(text[end:]) - len(text[end:].lstrip())
+    if text[after:after + 1] == "(":
+        scope_end = _scope_end(text, after, path)
+        scope = text[after + 1:scope_end - 1].strip() or None
+        end = scope_end
+    return path, scope, text[start:end], end
+
+
+def _scan_items(text):
+    """`(items, leftover)` of an `**Owns**:` value: each `(path, scope, raw)` and the text
+    between them. Raises ValueError for a `)` the leftover never opened."""
+    items, leftover, depth, index = [], [], 0, 0
+    while True:
+        tick = text.find("`", index)
+        segment = text[index:] if tick < 0 else text[index:tick]
+        for char in segment:
+            if char == "(":
+                depth += 1
+            elif char == ")" and depth:
+                depth -= 1
+            elif char == ")":
+                after = f"after `{items[-1][0]}`" if items else "before the first path"
+                raise ValueError(f"a `)` {after} closes no parenthesis")
+        leftover.append(segment)
+        if tick < 0:
+            return items, " ".join(leftover)
+        path, scope, raw, index = _read_item(text, tick)
+        items.append((path, scope, raw))
+
+
 def parse_own_items(text):
     """The ownership items of one `**Owns**:` line value, or an error string."""
+    try:
+        scanned, leftover = _scan_items(text)
+    except ValueError as error:
+        return None, str(error)
     items = []
-    for match in OWN_ITEM.finditer(text):
+    for raw_path, scope, raw in scanned:
         try:
-            path = normalize_own_path(match.group(1))
+            path = normalize_own_path(raw_path)
         except ValueError:
-            return None, f"`{match.group(1)}` is not a repository-relative path"
+            return None, f"`{raw_path}` is not a repository-relative path"
         if not path or path in (".", ".."):
-            return None, f"`{match.group(1)}` is not a repository-relative path"
+            return None, f"`{raw_path}` is not a repository-relative path"
         if is_generated_mirror(path):
             return None, (f"`{path}` is a generated mirror ({', '.join(GENERATED_MIRRORS)}): "
                           "edit the source under `.agents/skills/` or `.claude/agents/` instead")
-        items.append({"path": path, "scope": match.group(2).strip() if match.group(2) else None,
-                      "raw": match.group(0)})
+        items.append({"path": path, "scope": scope, "raw": raw})
     if not items:
         return None, "the line lists no backticked paths"
-    leftover = OWN_ITEM.sub("", text)
-    if re.search(r"`[^`]+`", leftover) or re.search(
-            r"(?:^|[\s,;])(?:[\w.-]+/)+[\w.-]+", leftover):
+    if BARE_PATH.search(leftover):
         return None, "every owned path must be backticked"
     return items, None
 
@@ -168,15 +234,33 @@ def plan_values(body):
     return values
 
 
+def _trace_parts(text):
+    """`(paths, reason)` of a `**Trace**:` value that names its paths, each with an optional
+    scope read as on the Owns line, before a separator; None for any other value."""
+    index = len(text) - len(text.lstrip())
+    paths = []
+    while text[index:index + 1] == "`":
+        try:
+            path, _, _, index = _read_item(text, index)
+        except ValueError:
+            return None
+        paths.append(path)
+        index = TRACE_JOINER.match(text, index).end()
+    separator = TRACE_SEPARATOR.match(text, index)
+    if not paths or not separator:
+        return None
+    return paths, separator.group(1).strip()
+
+
 def trace_dispositions(body):
     """`{"path", "reason"}` for each path the `**Trace**:` lines of `## Plan note` name; the
     reason is None when its line gives none (see the module docstring)."""
     found = []
     for match in _plan_note_matches(body, TRACE_LINE) or ():
         text = match.group(1)
-        parts = TRACE_VALUE.match(text)
-        paths, reason = (parts.group(1), parts.group(2).strip()) if parts else (text, "")
-        for path in BACKTICKED.findall(paths):
+        parts = _trace_parts(text)
+        paths, reason = parts if parts else (BACKTICKED.findall(text), "")
+        for path in paths:
             try:
                 path = normalize_own_path(path)
             except ValueError:

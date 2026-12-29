@@ -730,7 +730,8 @@ SHIPPED_SCAN_PATHS = ("components", ".agents/skills", ".agents/config.json", "AG
 class ReducedInstallStepTest(unittest.TestCase):
     """#804: step 8 of the installer lifecycle (#745) deletes every unlisted runtime's project
     file, checks an update writes none back, and checks the shipped tests skip each unlisted
-    runtime by name. Cursor is no runtime since Sprint 79d (#1390)."""
+    runtime by name. Cursor is no runtime since Sprint 79d (#1390). Since #1765 it also removes
+    the generated .grok/agents/, writes a project README.md, and runs the whole shipped suite."""
 
     UNLISTED = (".neo/config.toml", ".grok/hooks/policy.json")
 
@@ -770,6 +771,30 @@ class ReducedInstallStepTest(unittest.TestCase):
         self.assertEqual(self.line("for runtime in "), "for runtime in neo grok; do")
         self.assertIn("skipped '$runtime is not listed in .agents/config.json → runtimes'",
                       self.part)
+
+    def test_it_removes_the_generated_grok_agents_before_the_update(self):
+        # #1765 AC5: the sync script writes .grok/agents/ only for a listed grok.
+        removal = self.part.index(self.line('rm -r "$TEST_TARGET/.grok/agents"'))
+        self.assertLess(removal, self.part.index("./scripts/install.sh --update"))
+        self.assertIn(".grok/agents", self.line("for f in ").replace(";", " ").split())
+
+    def test_it_writes_a_project_readme_without_a_runtime_table(self):
+        # #1765 AC5, #1711: an installed project keeps a README.md of its own.
+        readme = self.line("printf ")
+        self.assertTrue(readme.endswith('> "$TEST_TARGET/README.md"'), readme)
+        self.assertNotIn("| Grok Build |", readme)
+
+    def test_it_runs_the_whole_shipped_suite_and_names_the_failed_modules(self):
+        # #1765 AC5: every module, after the removal and the README, failing the step.
+        run = self.line('(cd "$TEST_TARGET" && python3 scripts/run_tests.py')
+        self.assertTrue(run.startswith(
+            '(cd "$TEST_TARGET" && python3 scripts/run_tests.py -s .agents/policy/tests) || {'),
+            run)
+        self.assertIn("the failed modules above", run)
+        self.assertTrue(run.endswith("exit 1; }"), run)
+        for before in (self.line('rm -r "$TEST_TARGET/.grok/agents"'), self.line("printf ")):
+            with self.subTest(before=before):
+                self.assertLess(self.part.index(before), self.part.index(run))
 
 
 @unittest.skipUnless(TEMPLATE_CI.exists(), "project has no template-ci.yml")
@@ -828,10 +853,34 @@ def job_step(job_text, name):
     return re.split(r"^      - name:", step, maxsplit=1, flags=re.MULTILINE)[0]
 
 
+# A step item of `steps:`: a dash at 6 spaces, followed by a space, a tab, or the line's end.
+STEP_ITEM = re.compile(r"^(?=      -(?:\s|$))", re.MULTILINE)
+
+
+def steps_body(job_text):
+    """The body of a job's `steps:`, up to the first line at 4 spaces or less, or None."""
+    match = re.search(r"^    steps:\n", job_text, re.MULTILINE)
+    if match is None:
+        return None
+    body = job_text[match.end():]
+    end = re.search(r"^ {0,4}[^\s#]", body, re.MULTILINE)
+    return body if end is None else body[:end.start()]
+
+
 def job_steps(job_text):
-    """Each step of a job as (name, text), in order."""
-    parts = re.split(r"^      - name: (.*)\n", job_text, flags=re.MULTILINE)
-    return list(zip(parts[1::2], parts[2::2]))
+    """Each step of a job as (name, text), in order: one per `-` item of its `steps:`,
+    whatever the item's first key and a bare `-` too (#1675). The text holds every key of
+    the step at 8 spaces, its `name:` line too; a step without a name is named by its first
+    line. Lines before the first item are not read here (record_order_problems refuses them)."""
+    body = steps_body(job_text)
+    if body is None:
+        return []
+    steps = []
+    for item in STEP_ITEM.split(body)[1:]:
+        text = " " * 8 + item[8:]
+        name = re.search(r"^        name: (.*)$", text, re.MULTILINE)
+        steps.append((name.group(1) if name else text.splitlines()[0].strip(), text))
+    return steps
 
 
 @unittest.skipUnless(TEMPLATE_CI.exists(), "project has no template-ci.yml")
@@ -1051,8 +1100,10 @@ EOF
             run = subprocess.run(["bash", "-e", "-c", script], cwd=str(root),
                                  env=dict(os.environ, TMPDIR=str(target_parent)),
                                  capture_output=True, text=True, check=False)
-            self.assertEqual(list(target_parent.iterdir()), [],
-                             "temporary install directory was not removed on exit")
+            # A failing run leaves the runner's failure log there by design (#1856).
+            left = [path for path in target_parent.iterdir()
+                    if not (path.name.startswith("run_tests-") and path.suffix == ".log")]
+            self.assertEqual(left, [], "temporary install directory was not removed on exit")
             return run
 
     def test_the_installed_policy_suite_removes_target_on_failure_without_swallowing_error(self):
@@ -2196,6 +2247,33 @@ class PolicySuiteSkipTest(unittest.TestCase):
         self.assertRan(self.run_gate(["README.md"], {}, template=True))
         self.assertRan(self.run_gate(["src/app.py"], {}, template=True))
 
+    SKIP_NOTICE = "::notice::Agent policy tests skipped:"
+
+    def test_a_skip_by_either_rule_writes_one_notice_annotation_naming_the_rule(self):
+        # #1866 AC1: besides its log line and summary row, a skip writes one notice the API
+        # serves on the job's check run (scripts/tip_status.py reads it), holding the rule.
+        for config, marks in (({"policy_skip_paths": ["src/*"]}, ("policy_skip_paths", "#987")),
+                              ({}, ("governance", "#1619"))):
+            with self.subTest(config=config):
+                gate = self.run_gate(["src/app.py"], config)
+                self.assertFalse(gate["policy"], gate["output"])
+                notices = [line for line in gate["output"].splitlines()
+                           if line.startswith(self.SKIP_NOTICE)]
+                self.assertEqual(len(notices), 1, gate["output"])
+                for mark in marks:
+                    self.assertIn(mark, notices[0])
+                self.assertIn("Agent policy tests skipped:", gate["output"].replace(
+                    notices[0], "", 1), "the log line stays")
+
+    def test_a_run_of_the_suite_writes_no_skip_notice(self):
+        # #1866 AC1: a run, by either rule's terms, writes no notice with that opening.
+        for changed, config in ((["README.md"], {"policy_skip_paths": ["src/*"]}),
+                                (["scripts/x.py"], {})):
+            with self.subTest(changed=changed, config=config):
+                gate = self.run_gate(changed, config)
+                self.assertTrue(gate["policy"], gate["output"])
+                self.assertNotIn(self.SKIP_NOTICE, gate["output"])
+
 
 STARTER_MAKEFILE = ROOT / "components" / "starter-makefile" / "Makefile"
 
@@ -2725,6 +2803,392 @@ MERGE_RUN_NAME = ("run-name: \"${{ inputs.pr && format('Merge check of PR #{0} a
                   "inputs.pr, inputs.merge_sha) || '' }}\"")
 MERGE_GROUP = ("  group: ${{ github.workflow }}-${{ github.event.pull_request.number || "
                "(inputs.pr && format('merge-{0}', inputs.pr)) || github.ref }}")
+# A third-party action pinned by commit: it runs its own code, never a file of the checkout.
+PINNED_ACTION = re.compile(r"[\w.-]+/[\w.-]+(?:/[\w./-]+)?@[0-9a-f]{40}")
+
+
+def block_keys(text, indent):
+    """{key: text} of the mapping keys at `indent` spaces in `text`: the rest of the key's line
+    and every deeper line below it, up to the next line at that depth. A comment line at that
+    depth or shallower belongs to no key."""
+    blocks, key = {}, None
+    for line in text.splitlines():
+        stripped = line.lstrip(" ")
+        depth = len(line) - len(stripped)
+        if stripped.startswith("#") and depth <= indent:
+            continue
+        if stripped and depth <= indent:
+            match = re.match(r"([A-Za-z_][\w-]*):(.*)$", stripped) if depth == indent else None
+            key = match.group(1) if match else None
+            if key:
+                blocks[key] = match.group(2).strip() + "\n"
+            continue
+        if key is not None:
+            blocks[key] += line + "\n"
+    return blocks
+
+
+def off_layout(text, indent):
+    """The first line of `text` that block_keys would read as part of no key at `indent`: a
+    line shallower than `indent`, a line at `indent` that is no plain `key:`, or a deeper line
+    before any key. None when every non-blank, non-comment line belongs to a key there."""
+    key = False
+    for line in text.splitlines():
+        stripped = line.lstrip(" ")
+        depth = len(line) - len(stripped)
+        if not stripped or (stripped.startswith("#") and depth <= indent):
+            continue
+        if depth == indent:
+            key = re.match(r"[A-Za-z_][\w-]*:(?:\s|$)", stripped) is not None
+        if depth < indent or not key:
+            return line.strip()
+    return None
+
+
+def step_layout_problem(step):
+    """Why the step text of job_steps is not in the canonical layout record_order_problems
+    reads (#1675), or None: its keys at exactly 8 spaces (`      - key: ...` for the item
+    line), every other line inside a key's block, and a `with:` a block of keys at exactly
+    10 spaces. Flow style (`- {...}`, `with: {...}`) and any other layout are refused."""
+    line = off_layout(step, 8)
+    if line is not None:
+        return f"line {line!r} is not a key at 8 spaces or inside one"
+    keys = block_keys(step, 8)
+    if "with" in keys:
+        value, _, children = keys["with"].partition("\n")
+        if value:
+            return f"`with: {value}` is not a block"
+        line = off_layout(children, 10)
+        if line is not None:
+            return f"`with:` line {line!r} is not a key at 10 spaces or inside one"
+    return None
+
+
+# A value a record step may take as a variable: an input of the trigger, set at dispatch.
+INPUT_VALUE = re.compile(r"\$\{\{ inputs\.[A-Za-z_][\w-]* \}\}")
+# The command words a record step's script may run (#1675): exactly those the record step of
+# ci.yml runs today, shell builtins and `git rev-parse`, which reads the repository and runs no
+# file of the checkout. Any other command word fails, so the rule is an allowlist.
+RECORD_COMMANDS = frozenset({"echo", "exit", "[", "git rev-parse"})
+# Shell operators record_command_words reads, longest first.
+SHELL_OPERATORS = (";;", "&&", "||", ">>", ";", "&", "|", "(", ")", ">", "<", "\n")
+# The parameter expansions shell_tokens reads: `$name` and `${name}`, nothing else (#1675).
+# Any other form after `$` (`${x@P}`, `${s:x}`, `$[x]`, `$'...'`, `$1`) fails closed: some
+# evaluate a value again, which can run a command substitution the reader saw as data.
+PLAIN_EXPANSION = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})")
+# The one file a record script may write, by redirection (#1675): the step summary.
+RECORD_REDIRECT = '"$GITHUB_STEP_SUMMARY"'
+
+
+# The operators a record script's `[` may take (#1675): those of `[ -n X ]`, `[ -z X ]`,
+# `[ X = Y ]`, `[ X != Y ]`, and `!` before any of them or `[ X ]`. Any other word beginning
+# with `-` fails: `-v NAME[SUB]` evaluates SUB as an array subscript, which can run a command.
+BRACKET_OPERATORS = frozenset({"-n", "-z", "=", "!=", "!"})
+# An operand of `[`: a plain word without quotes, expansions, or glob characters, or one
+# double-quoted word, whose expansions shell_tokens has read. An unquoted expansion is refused,
+# since word splitting could turn its value into operators.
+BRACKET_OPERAND = re.compile(r'[A-Za-z0-9_./:@%+,]+|"(?:[^"\\]|\\.)*"')
+
+
+class UnreadableScript(ValueError):
+    """A record script in a form record_command_words does not read: the check fails closed."""
+
+
+def bracket_arguments(arguments):
+    """Raise UnreadableScript unless the word tokens `arguments` after a `[` command word are
+    one of the forms BRACKET_OPERATORS names, each operand a BRACKET_OPERAND, and end in `]`.
+    Each operator is read in a fixed place, so no operand's value can act as one (#1675)."""
+    raws = [raw for _, _, raw, _ in arguments]
+    if not raws or raws[-1] != "]":
+        raise UnreadableScript("a `[` without a closing `]` as its last word")
+    for _, value, _, _ in arguments[:-1]:
+        if value.startswith("-") and value not in BRACKET_OPERATORS:
+            raise UnreadableScript(f"the `[` operator `{value}`, not one of -n, -z, =, != "
+                                   f"and !")
+    form = raws[1:-1] if raws[:1] == ["!"] else raws[:-1]
+    if len(form) == 2 and form[0] in ("-n", "-z"):
+        operands = form[1:]
+    elif len(form) == 3 and form[1] in ("=", "!="):
+        operands = form[::2]
+    elif len(form) == 1:
+        operands = form
+    else:
+        raise UnreadableScript(f"the `[` arguments `{' '.join(raws[:-1])}`, not `X`, `-n X`, "
+                               f"`-z X`, `X = Y` or `X != Y`, after an optional `!`")
+    for operand in operands:
+        if operand in BRACKET_OPERATORS or not BRACKET_OPERAND.fullmatch(operand):
+            raise UnreadableScript(f"the `[` operand `{operand}`, not a plain word or a "
+                                   f"double-quoted one")
+
+
+def shell_tokens(script, start=0, nested=False):
+    """(tokens, end) of the shell `script` from `start`: each token ("op", text) or ("word",
+    value, raw, subs), where value is the word without its quotes and subs the scripts of its
+    command substitutions. In a substitution (`nested`), it stops after the closing `)`.
+    Raises UnreadableScript on a backtick, `$((`, a `$` outside single quotes not followed by
+    `(`, a name, or `{name}` (PLAIN_EXPANSION), a here-document, a process substitution, or an
+    unclosed quote or substitution."""
+    tokens, i, depth, word = [], start, 0, None
+
+    def expansion(at):
+        match = PLAIN_EXPANSION.match(script, at)
+        if match is None:
+            raise UnreadableScript(f"the expansion `{script[at:at + 3]}...`, not `$(`, "
+                                   f"`$name` or `${{name}}`")
+        return match.end()
+
+    def end_word():
+        nonlocal word
+        if word is not None:
+            tokens.append(("word", word[0], word[1], word[2]))
+            word = None
+
+    def substitution(at):
+        if script.startswith("$((", at):
+            raise UnreadableScript("an arithmetic expansion `$((`")
+        end = shell_tokens(script, at + 2, nested=True)[1]
+        return script[at + 2:end - 1], end
+
+    while i < len(script):
+        char = script[i]
+        if char in " \t":
+            end_word()
+            i += 1
+            continue
+        if char == "#" and word is None:
+            i = len(script) if script.find("\n", i) < 0 else script.find("\n", i)
+            continue
+        if char == "`":
+            raise UnreadableScript("a backtick substitution")
+        op = next((op for op in SHELL_OPERATORS if script.startswith(op, i)), None)
+        if op is not None:
+            if script.startswith(("<<", "<(", ">("), i):
+                raise UnreadableScript(f"`{script[i:i + 2]}`, a here-document or process "
+                                       f"substitution")
+            end_word()
+            if nested and op == ")" and depth == 0:
+                return tokens, i + 1
+            depth += {"(": 1, ")": -1}.get(op, 0)
+            tokens.append(("op", op))
+            i += len(op)
+            continue
+        word = word if word is not None else ["", "", []]
+        if char == "\\":
+            if i + 1 >= len(script):
+                raise UnreadableScript("a trailing backslash")
+            word[0] += script[i + 1]
+            word[1] += script[i:i + 2]
+            i += 2
+        elif char == "'":
+            close = script.find("'", i + 1)
+            if close < 0:
+                raise UnreadableScript("an unclosed single quote")
+            word[0] += script[i + 1:close]
+            word[1] += script[i:close + 1]
+            i = close + 1
+        elif char == '"':
+            j = i + 1
+            while True:
+                if j >= len(script):
+                    raise UnreadableScript("an unclosed double quote")
+                if script[j] == '"':
+                    break
+                if script[j] == "`":
+                    raise UnreadableScript("a backtick substitution")
+                if script.startswith("$(", j):
+                    sub, end = substitution(j)
+                    word[2].append(sub)
+                    word[0] += script[j:end]
+                    j = end
+                    continue
+                if script[j] == "$":
+                    end = expansion(j)
+                    word[0] += script[j:end]
+                    j = end
+                    continue
+                step = 2 if script[j] == "\\" else 1
+                word[0] += script[j:j + step]
+                j += step
+            word[1] += script[i:j + 1]
+            i = j + 1
+        elif script.startswith("$(", i):
+            sub, end = substitution(i)
+            word[2].append(sub)
+            word[0] += script[i:end]
+            word[1] += script[i:end]
+            i = end
+        elif char == "$":
+            end = expansion(i)
+            word[0] += script[i:end]
+            word[1] += script[i:end]
+            i = end
+        else:
+            word[0] += char
+            word[1] += char
+            i += 1
+    if nested:
+        raise UnreadableScript("an unclosed `$(`")
+    end_word()
+    return tokens, i
+
+
+def record_command_words(script):
+    """The command words the shell `script` runs, those in its command substitutions too, with
+    `git` named with its subcommand (`git rev-parse`). It reads only the forms a record step
+    needs: commands joined by newlines, `;`, `&&` and `||`; `if ... then ... fi`; `case ... in
+    <pattern>) ... ;; esac`; `!`; a `{ ... }` group; `>` and `>>` to RECORD_REDIRECT only; a
+    `[` whose arguments bracket_arguments allows; and an assignment to a lowercase name, alone.
+    Raises UnreadableScript on any other form, such as
+    a pipe, a subshell, a function, `<`, a redirection to another file, or an assignment before
+    a command, so the check fails closed."""
+    tokens = shell_tokens(script)[0]
+    words, stack, command, i = set(), [], True, 0
+
+    def word_at(index):
+        if index < len(tokens) and tokens[index][0] == "word":
+            for sub in tokens[index][3]:
+                words.update(record_command_words(sub))
+            return tokens[index]
+        return None
+
+    while i < len(tokens):
+        token = tokens[i]
+        if stack and stack[-1] == "pattern":
+            if token == ("op", "\n"):
+                i += 1
+            elif token[0] == "word" and token[2] == "esac":
+                stack.pop()
+                command, i = False, i + 1
+            else:
+                while word_at(i) is not None and tokens[i + 1:i + 2] == [("op", "|")]:
+                    i += 2
+                if word_at(i) is None or tokens[i + 1:i + 2] != [("op", ")")]:
+                    raise UnreadableScript("a case pattern it cannot read")
+                stack[-1] = "body"
+                command, i = True, i + 2
+            continue
+        if token[0] == "op":
+            if token[1] in ("\n", ";", "&&", "||"):
+                command = True
+            elif token[1] == ";;" and stack and stack[-1] == "body":
+                stack[-1], command = "pattern", True
+            elif token[1] in (">", ">>") and (word_at(i + 1) or ("",) * 3)[2] == RECORD_REDIRECT:
+                i += 1
+            else:
+                raise UnreadableScript(f"the operator {token[1]!r} there")
+            i += 1
+            continue
+        _, value, raw, _ = word_at(i)
+        top = stack[-1] if stack else None
+        if not command:
+            pass
+        elif raw in ("!", "if", "{"):
+            stack += [] if raw == "!" else [raw]
+        elif (raw, top) in (("then", "if"), ("fi", "then"), ("}", "{")):
+            stack.pop()
+            stack += ["then"] if raw == "then" else []
+            command = raw == "then"
+        elif raw == "case":
+            if word_at(i + 1) is None or (word_at(i + 2) or ("",) * 3)[2] != "in":
+                raise UnreadableScript("a `case` without `<word> in`")
+            stack.append("pattern")
+            i += 2
+        elif raw in ("then", "fi", "}", "esac", "in"):
+            raise UnreadableScript(f"`{raw}` out of place")
+        elif re.match(r"[A-Za-z_]\w*=", raw):
+            name = raw.partition("=")[0]
+            if not re.fullmatch(r"[a-z][a-z0-9_]*", name):
+                raise UnreadableScript(f"an assignment to {name}, not a lowercase name")
+            if word_at(i + 1) is not None:
+                raise UnreadableScript(f"an assignment to {name} before a command")
+        elif value == "[":
+            words.add(value)
+            end = i + 1
+            while word_at(end) is not None:
+                end += 1
+            bracket_arguments(tokens[i + 1:end])
+            command, i = False, end
+            continue
+        else:
+            subcommand = word_at(i + 1) if value == "git" else None
+            words.add(f"git {subcommand[1]}" if subcommand else value)
+            command = False
+        i += 1
+    if stack:
+        raise UnreadableScript(f"an unclosed `{stack[-1]}`")
+    return words
+
+
+def record_order_problems(text, job_id, record):
+    """What lets checked-out code run before or in step `record` of job `job_id` of the workflow
+    `text`; empty when nothing does (#1244, #1675). A workflow- or job-level `env` or `defaults`
+    reaches every step, the record's included (`BASH_ENV`, `PATH`, a shell that runs a file), so
+    neither may be set at all; a step before the record runs no script and only third-party
+    actions pinned by commit, none given a `script` input to run; and the record step sets no
+    shell or directory, takes only the trigger's inputs as variables, and runs a literal-block
+    script of only the command words of RECORD_COMMANDS. Each part fails closed: a line of
+    `steps:` before its first item, a step up to and including the record not in the canonical
+    layout (step_layout_problem), a second step with the record's name, and a script that
+    record_command_words cannot read are refused."""
+    job = workflow_jobs(text).get(job_id)
+    if job is None:
+        return [f"no job {job_id}"]
+    steps = job_steps(job)
+    names = [name for name, _ in steps]
+    if record not in names:
+        return [f"job {job_id} has no step {record!r}"]
+    problems = []
+    if names.count(record) != 1:
+        problems.append(f"job {job_id} has {names.count(record)} steps named {record!r}")
+    preamble = STEP_ITEM.split(steps_body(job))[0]
+    for line in preamble.splitlines():
+        if line.strip() and not line.strip().startswith("#"):
+            problems.append(f"job {job_id} has line {line.strip()!r} in `steps:` before its "
+                            f"first step, which this check cannot read")
+    for key in ("env", "defaults"):
+        if key in block_keys(text[:text.index("\njobs:\n") + 1], 0):
+            problems.append(f"the workflow sets `{key}`, which reaches {record!r}")
+        if key in block_keys(job, 4):
+            problems.append(f"job {job_id} sets `{key}`, which reaches {record!r}")
+    for name, step in steps[:names.index(record) + 1]:
+        layout = step_layout_problem(step)
+        if layout is not None:
+            problems.append(f"step {name!r} is not in the canonical layout this check reads, "
+                            f"at or before {record!r}: {layout}")
+    for name, step in steps[:names.index(record)]:
+        keys = block_keys(step, 8)
+        if "run" in keys:
+            problems.append(f"step {name!r} runs a script before {record!r}")
+        action = keys.get("uses", "").split(" #")[0].strip()
+        if "uses" in keys and not PINNED_ACTION.fullmatch(action):
+            problems.append(f"step {name!r} uses {action!r}, not a third-party action pinned "
+                            f"by commit, before {record!r}")
+        if "script" in block_keys(keys.get("with", ""), 10):
+            problems.append(f"step {name!r} gives its action a script to run before {record!r}")
+    keys = block_keys(steps[names.index(record)][1], 8)
+    for key in ("shell", "working-directory", "uses"):
+        if key in keys:
+            problems.append(f"step {record!r} sets `{key}`")
+    for line in keys.get("env", "").splitlines():
+        variable = re.fullmatch(r"\s*([A-Za-z_]\w*):\s*(.*?)\s*", line)
+        if variable and not INPUT_VALUE.fullmatch(variable.group(2)):
+            problems.append(f"step {record!r} sets {variable.group(1)} to "
+                            f"{variable.group(2)!r}, not an input of the trigger")
+    if "${{" in keys.get("run", ""):
+        problems.append(f"step {record!r} interpolates an expression into its script")
+    value, _, script = keys.get("run", "").partition("\n")
+    unreadable = f"step {record!r} has a script this check cannot read"
+    if "run" in keys and value not in ("|", "|-"):
+        problems.append(f"{unreadable}: `run: {value}` is not a literal block")
+        return problems
+    try:
+        words = record_command_words(script)
+    except UnreadableScript as error:
+        problems.append(f"{unreadable}: {error}")
+        return problems
+    for word in sorted(words - RECORD_COMMANDS):
+        problems.append(f"step {record!r} runs {word!r}, not a command word of RECORD_COMMANDS")
+    return problems
 
 
 @unittest.skipUnless(WORKFLOW.exists(), "project has no .github/workflows/ci.yml")
@@ -2762,14 +3226,9 @@ class MergeCheckDispatchTest(unittest.TestCase):
         # Checked-out code can write $GITHUB_PATH or $GITHUB_ENV, and so the shell or the
         # variables of every later step (#1244): only the checkout and pinned third-party
         # actions, none of which runs the checkout's files, come before the record.
-        steps = job_steps(self.gate())
-        names = [name for name, _ in steps]
-        self.assertIn(MERGE_STEP, names)
-        for name, text in steps[:names.index(MERGE_STEP)]:
-            with self.subTest(step=name):
-                self.assertNotRegex(text, r"(?m)^        run:")
-                self.assertRegex(text, r"(?m)^        uses: [\w.-]+/[\w.-]+@[0-9a-f]{40}\b")
-        self.assertEqual(names[0], "Checkout Code")
+        self.assertEqual(record_order_problems(WORKFLOW.read_text(), "quality-gate", MERGE_STEP),
+                         [])
+        self.assertEqual(job_steps(self.gate())[0][0], "Checkout Code")
         step = job_step(self.gate(), MERGE_STEP)
         self.assertIn("if: github.event_name == 'workflow_dispatch' && inputs.pr != ''", step)
         # The inputs reach the script as data, never interpolated into it.
@@ -2890,6 +3349,646 @@ class MergeCheckDispatchTest(unittest.TestCase):
                                        base="none", ref="refs/heads/main")
                 self.assertTrue(gate["policy"], gate["output"])
                 self.assertIn("AGENT_POLICY_TESTS_RAN=1\n", gate["env"])
+
+
+RECORD_FIXTURE = textwrap.dedent("""\
+    name: Fixture
+    on: workflow_dispatch
+    jobs:
+      gate:
+        runs-on: ubuntu-latest
+        steps:
+          - name: Checkout Code
+            uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          - name: Record
+            env:
+              PR: ${{ inputs.pr }}
+            run: |
+              echo "::notice::Merge check of PR #$PR."
+          - name: Tests
+            run: bash scripts/test.sh
+    """)
+
+
+class RecordOrderTest(unittest.TestCase):
+    """#1675, AC2: record_order_problems fails a fixture workflow on each way checked-out code
+    can run before, or in, the step that writes a record a merge gate trusts: a step before it
+    that runs a script or an unpinned or local action, and a workflow- or job-level `env` or
+    `defaults` (the shell, `BASH_ENV`), or the record step's own shell, directory, variables, or
+    script. WorkflowRecordsTest holds the real workflows to the same function."""
+
+    def problems(self, before, insert):
+        self.assertIn(before, RECORD_FIXTURE)
+        return record_order_problems(RECORD_FIXTURE.replace(before, insert + before, 1), "gate",
+                                     "Record")
+
+    def test_the_fixture_runs_checked_out_code_only_after_the_record(self):
+        self.assertEqual(record_order_problems(RECORD_FIXTURE, "gate", "Record"), [])
+
+    def test_a_step_before_the_record_that_runs_a_script_or_an_unpinned_action_fails(self):
+        for step in ("      - name: Tools\n        run: bash scripts/ci_tools.sh\n",
+                     "      - name: Tools\n        shell: bash\n        run: true\n",
+                     "      - name: Setup\n        uses: ./.github/actions/project-setup\n",
+                     "      - name: Python\n        uses: actions/setup-python@v6\n",
+                     "      - name: Image\n        uses: docker://alpine:3\n",
+                     # A step whose first key is not `name:` is a step of its own (#1675).
+                     "      - run: bash scripts/ci_tools.sh\n",
+                     "      - uses: ./.github/actions/x\n        name: Setup\n",
+                     # A pinned action given code to run runs it, files of the checkout too.
+                     "      - name: Script\n"
+                     "        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd\n"
+                     "        with:\n          script: require('./scripts/x.js')\n"):
+            with self.subTest(step=step):
+                self.assertNotEqual(self.problems("      - name: Record\n", step), [])
+
+    def test_a_pinned_action_with_other_inputs_passes(self):
+        step = ("      - name: Python\n"
+                "        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065\n"
+                "        with:\n          python-version: '3.12'\n")
+        self.assertEqual(self.problems("      - name: Record\n", step), [])
+
+    def test_a_step_at_or_before_the_record_in_another_layout_fails_closed(self):
+        # Valid YAML the line reader cannot read in the canonical layout is refused, never
+        # read as no key at all, so no layout gets a script or action past the check (#1675).
+        pinned = "        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd\n"
+        cases = {"      -   run: bash scripts/ci_tools.sh\n": "run: bash scripts/ci_tools.sh",
+                 "      - {uses: ./x}\n": "{uses: ./x}",
+                 "      - name: Tools\n        \"run\": bash scripts/ci_tools.sh\n": "Tools",
+                 ("      - name: Script\n" + pinned
+                  + "        with:\n            script: require('./scripts/x.js')\n"): "Script",
+                 ("      - name: Script\n" + pinned
+                  + "        with: {script: \"require('./scripts/x.js')\"}\n"): "Script"}
+        for step, name in cases.items():
+            with self.subTest(step=step):
+                problems = self.problems("      - name: Record\n", step)
+                self.assertTrue(any(f"step {name!r}" in problem and "canonical layout" in problem
+                                    for problem in problems), problems)
+        # The record step itself is held to the layout too.
+        problems = self.problems("        env:\n", "        \"shell\": bash\n")
+        self.assertTrue(any("step 'Record'" in problem and "canonical layout" in problem
+                            for problem in problems), problems)
+
+    def test_a_bare_dash_step_or_a_line_before_the_first_step_fails_closed(self):
+        # A bare `-` with its keys on the next lines is a step of its own, and any line of
+        # `steps:` before the first item that is neither blank nor a comment is refused, so no
+        # step is dropped unread (#1675).
+        for before in ("      - name: Checkout Code\n", "      - name: Record\n"):
+            with self.subTest(before=before):
+                problems = self.problems(before, "      -\n        run: bash scripts/x.sh\n")
+                self.assertTrue(any("canonical layout" in problem for problem in problems),
+                                problems)
+        problems = self.problems("      - name: Checkout Code\n", "        run: bash scripts/x.sh\n")
+        self.assertTrue(any("before its first step" in problem for problem in problems), problems)
+        self.assertEqual(self.problems("      - name: Checkout Code\n", "\n      # A comment.\n"),
+                         [])
+
+    def test_every_step_item_is_a_step_of_its_own_whatever_its_first_key(self):
+        # job_steps splits on each `- ` item of `steps:`, so no step is read as part of the
+        # one above it, here or in WorkflowRecordsTest (#1675).
+        job = workflow_jobs(RECORD_FIXTURE.replace(
+            "      - name: Record\n",
+            "      - run: echo one\n      - uses: ./x\n        name: Local\n      - name: Record\n",
+            1))["gate"]
+        steps = job_steps(job)
+        self.assertEqual([name for name, _ in steps],
+                         ["Checkout Code", "run: echo one", "Local", "Record", "Tests"])
+        self.assertEqual(steps[1][1], "        run: echo one\n")
+        self.assertEqual(block_keys(steps[2][1], 8)["uses"], "./x\n")
+
+    def test_a_workflow_env_or_defaults_fails(self):
+        for block in ("env:\n  BASH_ENV: scripts/env.sh\n",
+                      "env:\n  PATH: ./bin:/usr/bin\n",
+                      "defaults:\n  run:\n    shell: bash scripts/shell.sh {0}\n",
+                      "defaults:\n  run:\n    working-directory: scripts\n"):
+            with self.subTest(block=block):
+                problems = self.problems("jobs:\n", block)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(f"the workflow sets `{block.split(':')[0]}`", problems[0])
+
+    def test_a_job_env_or_defaults_fails(self):
+        for block in ("    env:\n      BASH_ENV: scripts/env.sh\n",
+                      "    defaults:\n      run:\n        shell: bash scripts/shell.sh {0}\n",
+                      "    defaults:\n      run:\n        working-directory: scripts\n"):
+            with self.subTest(block=block):
+                problems = self.problems("    steps:\n", block)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(f"job gate sets `{block.split(':')[0].strip()}`", problems[0])
+
+    def test_the_record_steps_own_shell_directory_variables_or_script_fail(self):
+        cases = (("        env:\n", "        shell: bash scripts/shell.sh {0}\n"),
+                 ("        env:\n", "        working-directory: scripts\n"),
+                 ("        run: |\n          echo", "          BASH_ENV: scripts/env.sh\n"),
+                 ("        run: |\n          echo", "          PR: ${{ github.head_ref }}\n"),
+                 ("          echo \"::notice", "          bash scripts/record.sh\n"),
+                 ("          echo \"::notice", "          . ./record.sh\n"),
+                 ("          echo \"::notice", "          python3 record.py\n"),
+                 ("          echo \"::notice", "          echo ${{ inputs.pr }}\n"))
+        for before, insert in cases:
+            with self.subTest(insert=insert):
+                self.assertNotEqual(self.problems(before, insert), [])
+
+    def test_a_duplicate_record_step_name_fails(self):
+        # GitHub allows two steps with one name: the first is the one checked, and the job
+        # fails closed on the duplicate (#1675).
+        for insert in ("      - name: Record\n        run: bash scripts/x.sh\n",
+                       "      - name: Record\n        run: echo one\n"):
+            with self.subTest(insert=insert):
+                problems = self.problems("      - name: Record\n", insert)
+                self.assertIn("job gate has 2 steps named 'Record'", problems)
+        problems = self.problems("      - name: Tests\n", "      - name: Record\n        run: echo two\n")
+        self.assertIn("job gate has 2 steps named 'Record'", problems)
+
+    def test_the_record_script_runs_only_allowlisted_command_words(self):
+        # An allowlist, not a denylist of shells (#1675): any other command word fails, named.
+        cases = {"          node record.js\n": "node", "          make record\n": "make",
+                 "          perl x.pl\n": "perl", "          npm test\n": "npm",
+                 "          bash scripts/record.sh\n": "bash", "          . ./record.sh\n": ".",
+                 "          git status\n": "git status",
+                 "          echo \"$(node x.js)\"\n": "node",
+                 "          x=$(./record)\n": "./record",
+                 "          \"node\" x.js\n": "node",
+                 "          if true; then echo; fi\n": "true",
+                 "          $RUN x\n": "$RUN"}
+        for insert, word in cases.items():
+            with self.subTest(insert=insert):
+                problems = self.problems("          echo \"::notice", insert)
+                self.assertIn(f"step 'Record' runs {word!r}, not a command word of "
+                              f"RECORD_COMMANDS", problems)
+
+    def test_a_record_script_this_check_cannot_read_fails_closed(self):
+        for insert in ("          echo `node x.js`\n", "          cat <<EOF\n",
+                       "          PATH=./bin git rev-parse HEAD\n", "          PATH=./bin\n",
+                       "          f() { node x.js; }\n", "          echo 'open\n",
+                       "          echo $((1 + 1))\n", "          echo <(node x)\n",
+                       "          if [ -n \"$PR\" ]; then\n"):
+            with self.subTest(insert=insert):
+                problems = self.problems("          echo \"::notice", insert)
+                self.assertTrue(any(problem.startswith("step 'Record' has a script this check "
+                                                       "cannot read") or "RECORD_COMMANDS" in problem
+                                    for problem in problems), problems)
+        # Only a literal block is read as the script.
+        for scalar in (">", "echo one"):
+            with self.subTest(scalar=scalar):
+                text = RECORD_FIXTURE.replace("run: |\n", f"run: {scalar}\n", 1)
+                self.assertIn("step 'Record' has a script this check cannot read: `run: "
+                              f"{scalar}` is not a literal block",
+                              record_order_problems(text, "gate", "Record"))
+
+    def assert_unreadable(self, insert):
+        problems = self.problems("          echo \"::notice", insert)
+        self.assertTrue(any(problem.startswith("step 'Record' has a script this check cannot "
+                                               "read: ") for problem in problems), problems)
+
+    def test_an_expansion_other_than_a_plain_name_or_a_substitution_fails_closed(self):
+        # A value the reader takes as data can run a command through an expansion that
+        # evaluates it again: `${x@P}` as a prompt string, `${s:x}` and `$[x]` as arithmetic
+        # with an array subscript. So `$` is read only before `(`, a name, or `{name}` (#1675).
+        for insert in ("          x='$(bash scripts/x.sh)'\n          echo \"${x@P}\"\n",
+                       "          x='a[$(bash scripts/x.sh)]'\n          echo \"${s:x}\"\n",
+                       "          x='a[$(bash scripts/x.sh)]'\n          echo $[x]\n",
+                       "          echo \"${x/a/b}\"\n", "          echo ${!x}\n",
+                       "          echo ${a[i]}\n", "          echo \"${x}y${z\"\n",
+                       "          echo $'\\x41'\n", "          echo $\"x\"\n",
+                       "          echo $1\n", "          echo \"$@\"\n", "          echo $$\n",
+                       "          echo \"cost $ 5\"\n", "          echo \"$((1))\"\n",
+                       "          echo \"$(echo ${x@P})\"\n"):
+            with self.subTest(insert=insert):
+                self.assert_unreadable(insert)
+        # A plain name, `{name}`, a substitution, and `$` in single quotes or escaped are read.
+        self.assertEqual(self.problems("          echo \"::notice", "          echo \"$x ${x_1}"
+                                       " $(git rev-parse HEAD)\" '${x@P}' \\$1 \"\\$[x]\"\n"),
+                         [])
+
+    def test_a_redirection_other_than_to_the_step_summary_fails_closed(self):
+        # The record script writes only "$GITHUB_STEP_SUMMARY": a write to `.git/config` could
+        # give git a command to run, as `core.fsmonitor` does, before `git rev-parse` (#1675).
+        for insert in ("          echo '[core]' >> .git/config\n", "          echo x > x\n",
+                       "          echo x < x\n", "          echo x >> \"$GITHUB_ENV\"\n",
+                       "          echo x > $GITHUB_STEP_SUMMARY\n",
+                       "          echo x >> \"$GITHUB_STEP_SUMMARY\"x\n",
+                       "          { echo x; } > \"$GITHUB_PATH\"\n"):
+            with self.subTest(insert=insert):
+                self.assert_unreadable(insert)
+        for insert in ("          echo x >> \"$GITHUB_STEP_SUMMARY\"\n",
+                       "          { echo x; } > \"$GITHUB_STEP_SUMMARY\"\n"):
+            with self.subTest(insert=insert):
+                self.assertEqual(self.problems("          echo \"::notice", insert), [])
+
+    def test_the_arguments_of_a_test_bracket_are_an_allowlist(self):
+        # `[ -v 'NAME[SUB]' ]` evaluates SUB as an array subscript, which runs a command
+        # substitution the reader saw as data (#1675). So `[` takes only the operators -n, -z,
+        # =, != and !, in fixed places, operands that are plain or double-quoted words, and
+        # `]` as its last word; any other word beginning with `-` fails, named.
+        cases = {"          [ -v 'HOME[$(bash scripts/x.sh)]' ]\n": "`-v`",
+                 "          x='a[$(bash scripts/x.sh)]'\n          [ -v 'HOME[x]' ]\n": "`-v`",
+                 "          [ -f x ]\n": "`-f`", "          [ \"$a\" -eq 1 ]\n": "`-eq`",
+                 "          [ -n x -a -z y ]\n": "`-a`", "          [ x -o y ]\n": "`-o`",
+                 "          [ \"-v\" HOME ]\n": "`-v`",
+                 "          [ -n x\n": "without a closing `]`",
+                 "          [ x ] y\n": "without a closing `]`",
+                 "          x=-v\n          [ \"$x\" HOME ]\n": "`\"$x\" HOME`",
+                 "          [ x = ]\n": "`x =`", "          [ -n $x ]\n": "`$x`",
+                 "          [ -n 'x' ]\n": "`'x'`", "          [ -n x* ]\n": "`x*`"}
+        for insert, name in cases.items():
+            with self.subTest(insert=insert):
+                problems = self.problems("          echo \"::notice", insert)
+                self.assertTrue(any(problem.startswith("step 'Record' has a script this check "
+                                                       "cannot read: ") and name in problem
+                                    for problem in problems), problems)
+        # The forms the record step of ci.yml uses, and the rest of the allowlist, pass.
+        for insert in ("          if [ -n \"$PR\" ] && [ \"$PR\" != \"$x\" ]; then\n"
+                       "            exit 1\n          fi\n",
+                       "          [ -z \"$PR\" ] || [ \"$PR\" = 1 ]\n",
+                       "          ! [ -n \"$(git rev-parse HEAD)\" ]\n",
+                       "          [ ! -z \"$PR\" ] && [ ! \"$PR\" = x ] && [ \"$PR\" ]\n"):
+            with self.subTest(insert=insert):
+                self.assertEqual(self.problems("          echo \"::notice", insert), [])
+
+    @unittest.skipUnless(WORKFLOW.exists(), "project has no .github/workflows/ci.yml")
+    def test_the_allowlist_is_the_command_words_the_real_record_step_uses(self):
+        steps = job_steps(workflow_jobs(WORKFLOW.read_text())["quality-gate"])
+        step = steps[[name for name, _ in steps].index(MERGE_STEP)][1]
+        script = block_keys(step, 8)["run"].partition("\n")[2]
+        self.assertEqual(record_command_words(script), RECORD_COMMANDS)
+
+    def test_a_missing_job_or_record_step_fails(self):
+        self.assertEqual(record_order_problems(RECORD_FIXTURE, "other", "Record"), ["no job other"])
+        self.assertEqual(record_order_problems(RECORD_FIXTURE, "gate", "Other"),
+                         ["job gate has no step 'Other'"])
+
+
+# Each job whose output a merge gate reads, by workflow file and job id, and the step that writes
+# the record the gate trusts: gate `current` of scripts/agent_merge.py reads only the merge
+# check notice of ci.yml's Universal Quality Gate (merge_record), and a run's name, which
+# GitHub sets at dispatch. A gate that reads another job's annotations, summary, artifact, or
+# check name as a record adds the job here (template ADR 0022, 2026-12-24 amendment).
+TRUSTED_RECORDS = {("ci.yml", "quality-gate"): MERGE_STEP}
+MERGE_CHECK_PREFIX = "Merge check of PR #"  # scripts/agent_merge.py MERGE_CHECK_PREFIX
+
+
+@unittest.skipUnless(WORKFLOW.exists(), "project has no .github/workflows/ci.yml")
+class WorkflowRecordsTest(unittest.TestCase):
+    """#1675, AC2: in every job whose output a merge gate reads, no checked-out code runs before
+    or in the step that writes the trusted record, and no other step writes that record."""
+
+    def test_no_checked_out_code_runs_before_or_in_a_trusted_record(self):
+        for (workflow, job), record in TRUSTED_RECORDS.items():
+            with self.subTest(workflow=workflow, job=job):
+                self.assertEqual(record_order_problems((WORKFLOWS / workflow).read_text(), job,
+                                                       record), [])
+
+    def test_the_prefix_is_the_merge_helpers(self):
+        helper = WORKFLOWS.parents[1] / "scripts" / "agent_merge.py"
+        if not helper.exists():
+            self.skipTest("project has no scripts/agent_merge.py")
+        self.assertIn(f'\nMERGE_CHECK_PREFIX = "{MERGE_CHECK_PREFIX}"\n', helper.read_text())
+
+    def test_only_a_trusted_record_step_writes_a_merge_check(self):
+        # Outside the jobs, only the run name may carry it; GitHub sets it at dispatch.
+        for path in sorted(WORKFLOWS.glob("*.y*ml")):
+            text = path.read_text()
+            head, _, _ = text.partition("\njobs:\n")
+            for line in head.splitlines():
+                if MERGE_CHECK_PREFIX in line:
+                    with self.subTest(workflow=path.name, line=line):
+                        self.assertTrue(line.startswith("run-name: "), line)
+            for job_id, job in (workflow_jobs(text).items() if "\njobs:\n" in text else ()):
+                for name, step in job_steps(job):
+                    if MERGE_CHECK_PREFIX in step:
+                        with self.subTest(workflow=path.name, job=job_id, step=name):
+                            self.assertEqual(TRUSTED_RECORDS.get((path.name, job_id)), name)
+
+    def test_template_adrs_0014_and_0022_state_the_rule(self):
+        # #1675, AC3: the amendments state the rule this class enforces.
+        decisions = WORKFLOWS.parents[1] / ".agents" / "decisions"
+        adr_0022 = (decisions / "0022-behind-cap-counts-merged-prs.md").read_text()
+        self.assertIn("**Amended**: 2026-12-24 (issue #1675): a merge gate trusts only records "
+                      "bound to their trigger's inputs and written before any checked-out code "
+                      "runs", adr_0022)
+        self.assertIn("`TRUSTED_RECORDS` in `.agents/policy/tests/test_ci_workflow.py`", adr_0022)
+        adr_0014 = (decisions / "0014-verdict-provenance.md").read_text()
+        self.assertIn("\n## Amendment: records from CI are bound and written first\n", adr_0014)
+        self.assertIn("0022, amendment of 2026-12-24, states the rule", adr_0014)
+
+
+# A block scalar header: `|` or `>`, its chomping and indentation indicators, a comment.
+BLOCK_HEADER = re.compile(r"[|>][-+0-9]*(?:\s+#.*)?")
+# The first `: ` (or a `:` ending the line) of a plain key, and the first ` #` of a comment.
+KEY_COLON = re.compile(r":(?:[ \t]|$)")
+COMMENT = re.compile(r"[ \t]#")
+
+
+def closing_quote(text, start):
+    """The index of the quote closing the scalar that opens at `start`, or None when it ends on
+    a later line: `\\` escapes in double quotes, a doubled quote in single quotes."""
+    quote, i = text[start], start + 1
+    while i < len(text):
+        if quote == '"' and text[i] == "\\":
+            i += 2
+            continue
+        if text[i] == quote:
+            if quote == "'" and text[i + 1:i + 2] == "'":
+                i += 2
+                continue
+            return i
+        i += 1
+    return None
+
+
+def open_quote(text):
+    """The quote a shell-like word in the plain scalar `text` leaves open, or None: a `"` opens
+    one outside a quote, a `'` only at the start of a word, so `Don't` and `"it's"` open none."""
+    quote = None
+    for i, char in enumerate(text):
+        if quote is not None:
+            if char == quote:
+                quote = None
+        elif char == '"' or (char == "'" and (i == 0 or not text[i - 1].isalnum())):
+            quote = char
+    return quote
+
+
+def cut_by_comment(value):
+    """Why the ` #` comment after the plain scalar `value` cuts what its author meant, or None:
+    the text before it leaves an expression, a quote, or a parenthesis open."""
+    match = COMMENT.search(value)
+    if match is None:
+        return None
+    kept = value[:match.start()]
+    if kept.count("${{") > kept.count("}}"):
+        return "a ` #` comment cuts the plain scalar inside `${{ }}`: quote the value"
+    if open_quote(kept) is not None or kept.count("(") != kept.count(")"):
+        return "a ` #` comment cuts the plain scalar inside a quote or parenthesis: quote the value"
+    return None
+
+
+def yaml_scalar_problems(text):
+    """(line, problem) for each line of the YAML `text` that GitHub would refuse or misread, with
+    the standard library only (#1676): a tab in indentation, a plain scalar that holds `: ` or
+    ends with `:`, and one a ` #` comment cuts inside an expression, a quote, or a parenthesis.
+    Not a YAML parser: block scalar bodies, quoted and flow values, and comments are skipped,
+    as plain scalars they are not. A ` #` outside `${{ }}`, a quote, or a parenthesis passes,
+    as pinned version comments need: `name: Fix issue #12` passes though YAML reads only
+    `Fix issue`, so a comment that silently shortens such a value is not caught."""
+    problems = []
+    block = None  # the indentation a block scalar's body must exceed
+    quoted = None  # the quote of a quoted scalar still open from an earlier line
+    for number, line in enumerate(text.splitlines(), start=1):
+        stripped = line.lstrip(" \t")
+        leading = line[:len(line) - len(stripped)]
+        if quoted is not None:
+            end = closing_quote(quoted + stripped, 0)
+            if end is not None:
+                quoted = None
+            continue
+        if block is not None:
+            if not stripped or (len(line) - len(line.lstrip(" ")) > block):
+                continue
+            block = None
+        if not stripped or stripped.startswith("#") or stripped in ("---", "..."):
+            continue
+        if "\t" in leading:
+            problems.append((number, "a tab in indentation: indent with spaces"))
+            continue
+        rest, column = stripped, len(leading)
+        dash = column  # the column of the last `- `, which an unkeyed block body must exceed
+        while rest == "-" or rest.startswith(("- ", "-\t")):
+            item = rest[1:].lstrip(" \t")
+            dash = column
+            column += len(rest) - len(item)
+            rest = item
+        value, keyed = rest, False
+        if rest[:1] in ("'", '"'):
+            end = closing_quote(rest, 0)
+            if end is None:
+                quoted = rest[0]
+                continue
+            if KEY_COLON.match(rest, end + 1):
+                value, keyed = rest[end + 2:].strip(), True
+            else:
+                continue
+        else:
+            colon, comment = KEY_COLON.search(rest), COMMENT.search(rest)
+            if colon and (comment is None or colon.start() < comment.start()):
+                value, keyed = rest[colon.end():].strip(), True
+        if not value or value.startswith("#") or value[0] in "[{&*!":
+            continue
+        if value[0] in ("'", '"'):
+            if closing_quote(value, 0) is None:
+                quoted = value[0]
+            continue
+        if BLOCK_HEADER.fullmatch(value):
+            block = column if keyed else dash
+            continue
+        cut = cut_by_comment(value)
+        if cut is not None:
+            problems.append((number, cut))
+            continue
+        plain = value[:m.start()] if (m := COMMENT.search(value)) else value
+        if keyed and KEY_COLON.search(plain.rstrip()):
+            problems.append((number, "a plain scalar holds `: ` or ends with `:`: quote the value"))
+    return problems
+
+
+def yaml_file_problems(path, root):
+    """`<path relative to root>:<line>: <problem>` for each problem of the YAML file `path`."""
+    return [f"{path.relative_to(root)}:{number}: {problem}"
+            for number, problem in yaml_scalar_problems(path.read_text())]
+
+
+# Each sample as (name, text, what its author meant): None when YAML must refuse the text, else
+# the document the author meant, which YAML does not read from it (#1676).
+BROKEN_SCALARS = (
+    ("a comment cuts an expression", "run-name: ${{ format('PR #{0}', inputs.pr) }}\n",
+     {"run-name": "${{ format('PR #{0}', inputs.pr) }}"}),
+    ("a comment cuts a quoted word", "name: echo 'a #b'\n", {"name": "echo 'a #b'"}),
+    ("a colon in a plain value", "name: Gate 1: hygiene\n", None),
+    ("a colon in a step's plain value", "steps:\n  - name: Gate 1: hygiene\n", None),
+    ("a colon in an expression", "if: ${{ a == 'x: y' }}\n", None),
+    ("a colon ending a plain value", "run: echo a:\n", None),
+    ("a tab in indentation", "jobs:\n\tbuild: x\n", None),
+    ("a tab after spaces", "jobs:\n  \tbuild: x\n", None),
+    ("a tab before a block line", "run: |\n  a\n\tb\n", None),
+    ("a colon after a block item", "- |\n  a\n- x: y: z\n", None),
+)
+# Each sample as (name, text, the document YAML reads from it): the check passes it.
+SOUND_SCALARS = (
+    ("a quoted expression", "run-name: \"${{ format('PR #{0}', inputs.pr) }}\"\n",
+     {"run-name": "${{ format('PR #{0}', inputs.pr) }}"}),
+    ("a comment after a plain value", "uses: a/b@c # v7.0.1\n", {"uses": "a/b@c"}),
+    ("a comment after a closed expression", "if: ${{ a }} # b: c\n", {"if": "${{ a }}"}),
+    ("a colon without a space", "run: echo http://x\n", {"run": "echo http://x"}),
+    ("a hash without a space", "name: PR#1\n", {"name": "PR#1"}),
+    ("a quoted colon", "name: 'Gate 1: hygiene'\n", {"name": "Gate 1: hygiene"}),
+    ("a flow sequence", "branches: [main, 'feat/sprint-*']\n",
+     {"branches": ["main", "feat/sprint-*"]}),
+    ("a comment line", "# a: b: c #\nx: 1\n", {"x": 1}),
+    ("a literal block", "run: |\n  echo a: b # c\n  x\tb\nenv: {}\n",
+     {"run": "echo a: b # c\nx\tb\n", "env": {}}),
+    ("a folded block in a step", "steps:\n  - if: >-\n      a: b\n    run: c\n",
+     {"steps": [{"if": "a: b", "run": "c"}]}),
+    ("a double-quoted value over two lines", "msg: \"a\n  b: c\"\n", {"msg": "a b: c"}),
+    ("a sequence of plain words", "- a b\n- c # d\n", ["a b", "c"]),
+    ("a plain value over two lines", "if: a ||\n  b\n", {"if": "a || b"}),
+    ("a literal block as a nested item", "args:\n  - |\n    echo a: b: c\n",
+     {"args": ["echo a: b: c\n"]}),
+    ("a literal block as a top item", "- |\n  x: y: z\n", ["x: y: z\n"]),
+    ("a folded block as an item", "steps:\n  - >-\n    a: b: c\n  - d\n",
+     {"steps": ["a: b: c", "d"]}),
+    ("a block under a key of an item", "- key: |\n    a: b: c\n  other: d\n",
+     [{"key": "a: b: c\n", "other": "d"}]),
+    ("an apostrophe in a plain word", "- name: Don't fail # note\n", [{"name": "Don't fail"}]),
+    ("an apostrophe in a double-quoted word", "run: echo \"it's\" # note\n",
+     {"run": "echo \"it's\""}),
+)
+
+
+def yaml_files():
+    """Every workflow and every YAML file under components/, at any depth."""
+    files = sorted(WORKFLOWS.glob("*.yml")) + sorted(WORKFLOWS.glob("*.yaml"))
+    return files + sorted(path for pattern in ("components/**/*.yml", "components/**/*.yaml")
+                          for path in ROOT.glob(pattern))
+
+
+class WorkflowScalarTest(unittest.TestCase):
+    """#1676, AC1: with the standard library only, a plain scalar that a ` #` cuts or that holds
+    `: `, and a tab in indentation, fail naming the file and line; every current file passes."""
+
+    def test_each_broken_sample_fails_and_each_sound_one_passes(self):
+        for name, text, _ in BROKEN_SCALARS:
+            with self.subTest(sample=name):
+                self.assertNotEqual(yaml_scalar_problems(text), [])
+        for name, text, _ in SOUND_SCALARS:
+            with self.subTest(sample=name):
+                self.assertEqual(yaml_scalar_problems(text), [])
+
+    def test_a_problem_names_its_line(self):
+        problems = yaml_scalar_problems("on: push\nname: Gate 1: hygiene\n")
+        self.assertEqual([line for line, _ in problems], [2])
+
+    def test_a_file_problem_names_the_file_and_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "w.yml"
+            path.write_text("on: push\nrun-name: ${{ format('PR #{0}', inputs.pr) }}\n")
+            problems = yaml_file_problems(path, Path(tmp))
+        self.assertEqual(len(problems), 1)
+        self.assertTrue(problems[0].startswith("w.yml:2: "), problems[0])
+
+    def test_every_workflow_and_component_file_passes(self):
+        files = yaml_files()
+        if not files:
+            self.skipTest("project has no workflows or component YAML files")
+        for path in files:
+            with self.subTest(file=str(path.relative_to(ROOT))):
+                self.assertEqual(yaml_file_problems(path, ROOT), [])
+
+
+@unittest.skipIf(importlib.util.find_spec("yaml") is None,
+                 "PyYAML is not installed: the YAML round trip of #1676 did not run")
+class WorkflowYamlRoundTripTest(unittest.TestCase):
+    """#1676, AC2: with PyYAML, every file the standard-library check reads also loads, and the
+    check agrees with PyYAML on every sample; without it, the skip names its reason."""
+
+    def test_every_workflow_and_component_file_loads(self):
+        import yaml
+        files = yaml_files()
+        if not files:
+            self.skipTest("project has no workflows or component YAML files")
+        for path in files:
+            with self.subTest(file=str(path.relative_to(ROOT))):
+                self.assertIsNotNone(yaml.safe_load(path.read_text()))
+
+    def test_the_check_agrees_with_pyyaml_on_every_sample(self):
+        import yaml
+        for name, text, meant in BROKEN_SCALARS:
+            with self.subTest(sample=name):
+                self.assertNotEqual(yaml_scalar_problems(text), [])
+                if meant is None:
+                    with self.assertRaises(yaml.YAMLError):
+                        yaml.safe_load(text)
+                else:
+                    self.assertNotEqual(yaml.safe_load(text), meant)
+        for name, text, read in SOUND_SCALARS:
+            with self.subTest(sample=name):
+                self.assertEqual(yaml_scalar_problems(text), [])
+                self.assertEqual(yaml.safe_load(text), read)
+
+
+PYYAML_STEP = "Install PyYAML for the Policy Tests"
+POLICY_STEPS = (("ci.yml", "quality-gate", "Gate 1b — Agent Policy & Skill Mirror"),
+                ("template-ci.yml", "static", "Installed Policy Suite"))
+
+
+@unittest.skipUnless(WORKFLOW.exists(), "project has no .github/workflows/ci.yml")
+@unittest.skipIf(shutil.which("bash") is None, "bash is required to run the CI step")
+class PyYamlInstallStepTest(unittest.TestCase):
+    """#1676, AC3: each CI job that runs the policy suite installs PyYAML first, after ci.yml's
+    trusted record, or fails naming it, so the YAML round trip never skips there."""
+
+    def test_the_step_runs_before_each_policy_suite_and_after_the_record(self):
+        for workflow, job, suite in POLICY_STEPS:
+            if not (WORKFLOWS / workflow).exists():
+                continue
+            with self.subTest(workflow=workflow):
+                names = step_names(workflow_jobs((WORKFLOWS / workflow).read_text())[job])
+                self.assertIn(PYYAML_STEP, names)
+                self.assertLess(names.index(PYYAML_STEP), names.index(suite))
+                self.assertEqual(step_script(PYYAML_STEP, WORKFLOWS / workflow),
+                                 step_script(PYYAML_STEP))
+        names = step_names(workflow_jobs(WORKFLOW.read_text())["quality-gate"])
+        self.assertLess(names.index(MERGE_STEP), names.index(PYYAML_STEP))
+
+    def run_step(self, has_yaml, installs, environment="github-hosted"):
+        """(exit code, output, the commands the step ran) for the step's script, with fake
+        python3, sudo, and apt-get: python3 imports yaml when the marker file exists, and pip
+        or apt-get create it when `installs`."""
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir, marker, log = Path(tmp) / "bin", Path(tmp) / "yaml", Path(tmp) / "log"
+            bin_dir.mkdir()
+            if has_yaml:
+                marker.touch()
+            create = f"touch '{marker}'" if installs else ":"
+            fakes = {
+                "python3": (f'if [ "$1" = -c ]; then [ -e \'{marker}\' ]; exit; fi',
+                            f'if [ "$1 $2 $3" = "-m pip install" ]; then {create}; fi'),
+                "sudo": ('if [ "$1" = -n ]; then shift; fi', 'exec env "$@"'),
+                "apt-get": (f'if [ "$1" = install ]; then {create}; fi',),
+            }
+            for name, lines in fakes.items():
+                logged = f'echo "{name} $*" >> \'{log}\''
+                (bin_dir / name).write_text("\n".join(("#!/bin/bash", logged) + lines) + "\n")
+                (bin_dir / name).chmod(0o755)
+            env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                       RUNNER_ENVIRONMENT=environment)
+            result = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c",
+                                     step_script(PYYAML_STEP)], env=env, capture_output=True,
+                                    text=True, check=False)
+            ran = log.read_text().splitlines() if log.exists() else []
+        return result.returncode, result.stdout + result.stderr, ran
+
+    def test_an_installed_pyyaml_is_kept(self):
+        code, output, ran = self.run_step(has_yaml=True, installs=False)
+        self.assertEqual(code, 0, output)
+        self.assertFalse([line for line in ran if "pip" in line or "apt-get" in line], ran)
+
+    def test_a_hosted_runner_installs_it_with_pip(self):
+        code, output, ran = self.run_step(has_yaml=False, installs=True)
+        self.assertEqual(code, 0, output)
+        self.assertTrue(any(line.startswith("python3 -m pip install") for line in ran), ran)
+
+    def test_a_self_hosted_runner_installs_it_from_the_archive(self):
+        code, output, ran = self.run_step(has_yaml=False, installs=True, environment="self-hosted")
+        self.assertEqual(code, 0, output)
+        self.assertTrue(any(line.startswith("apt-get install") and "python3-yaml" in line
+                            for line in ran), ran)
+
+    def test_the_step_fails_naming_pyyaml_when_it_is_still_missing(self):
+        for environment in ("github-hosted", "self-hosted"):
+            with self.subTest(environment=environment):
+                code, output, _ = self.run_step(has_yaml=False, installs=False,
+                                                environment=environment)
+                self.assertNotEqual(code, 0)
+                self.assertIn("PyYAML", output)
 
 
 if __name__ == "__main__":

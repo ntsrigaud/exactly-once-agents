@@ -303,6 +303,10 @@ _GLOBAL_VALUE_OPTIONS = {
 # `-DHtcp://x`), or after `=` (`-H=tcp://x`, `-D=true`); see _docker_option_words.
 _DOCKER_SHORT_FLAGS = frozenset("Dvh")
 _DOCKER_SHORT_VALUES = frozenset("Hcl")
+# docker's global long options that take no value, beside the value options above. A long
+# option in neither may take the next word as its value (`--orchestrator swarm`, a hidden
+# option of older releases), so _evaluate denies it (_docker_unknown_option, #1702).
+_DOCKER_LONG_FLAGS = frozenset({"--debug", "--tls", "--tlsverify", "--version", "--help", "--"})
 # docker's level of _GATED_SUBCOMMANDS, which _gated_unread_word knows by identity.
 _DOCKER_GLOBAL_VALUES = frozenset(_GLOBAL_VALUE_OPTIONS["docker"])
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -330,6 +334,14 @@ class Decision:
 # #1321).
 STATED_FORM_NOTE = ("Stated form: run the command once in the form this message names; a "
                     "second deny stops the unit (agent-delivery Section 2).")
+
+
+# What a stated-form deny of one command of a compound line lets run (#1656, template ADR
+# 0077): the hidden gh body reason puts it before STATED_FORM_NOTE when the line holds other
+# commands; gate_on_stop.py's deny-redo check excuses exactly these runs.
+_COMPOUND_FORM = ("This line holds other commands: run that gh command once in that form and "
+                  "each other command of the line once as a line of its own, in its exact "
+                  "words; the policy judges each line again (template ADR 0077).")
 
 
 def names_form(reason):
@@ -497,12 +509,12 @@ class _Command:
 # Rules match a normalized command segment: quotes removed, env assignments, shell keywords,
 # wrappers (sudo, env, ...) and the program's global options (`git -C x`) stripped, program
 # path reduced to its basename.
-# The release tag message (#400, #456, git-orchestration Section 6), named in the tag asks: the
+# The release tag message (#400, #456, git-orchestration Section 10), named in the tag asks: the
 # text of MILESTONE_TITLE_PATTERN in scripts/release_tag.py, the one standard (template ADR 0041).
 _RELEASE_TAG_MESSAGE = (" A release tag message is the milestone title verbatim,"
                         " `M<nn> — <Description> (v<version>)`, or, for a hotfix,"
                         " `Hotfix vX.Y.Z — <summary>` (three or four version parts)"
-                        " (git-orchestration: Post-Merge Release Publishing).")
+                        " (git-orchestration Section 10, Post-Merge Release Publishing).")
 
 # Where a push destination starts and ends, for the tag, dev/main, and bot-branch rules
 # (#411): after a space or a refspec's colon, and before a space or the end. Before the rules
@@ -540,6 +552,9 @@ _RUN_OPTION = (r"(?:--(?:cap-add|cap-drop|entrypoint|env|env-from-file|label|nam
                rf"|remove-orphans|rm|service-ports|tty|use-aliases)(?:={_RUN_PLAIN}+)?"
                rf"|-[dTitqP]+|-[dTitqP]*[elpuvw](?:\s+{_RUN_VALUE}|{_RUN_PLAIN}+))")
 _RUN_WITHOUT_DEPS = rf"run(?!(?:\s+{_RUN_OPTION})*\s+--no-deps(?:\s|$))"
+# The compose-lifecycle verbs, which the rule's pattern and _compose_lifecycle share (#1819).
+_COMPOSE_LIFECYCLE_VERBS = (r"(down|stop|restart|build|kill|rm|up|create|start|pause|unpause"
+                            r"|scale|watch|" + _RUN_WITHOUT_DEPS + r")")
 
 SHARED_RULES = (
     # Global options (`-f x.yml`, `-p name`, `--profile gpu`, `--file=x.yml`) may precede the subcommand,
@@ -549,7 +564,12 @@ SHARED_RULES = (
     # recreates the service) and `run` without its own `--no-deps` option (it starts the stopped
     # services the one it runs depends on; a `--no-deps` after the service name is the command's
     # argument). `run --no-deps` and the read verbs stay allowed.
-    Rule("deny", r"^(docker-compose|docker compose)(\s+-\S+(\s+[^-\s]\S*)?)*\s+(down|stop|restart|build|kill|rm|up|create|start|pause|unpause|scale|watch|" + _RUN_WITHOUT_DEPS + r")(\s|$)",
+    # The pattern reads an option value as one run without a leading dash or a space; the
+    # rule also matches on the words as the shell splits them (_compose_lifecycle_matches),
+    # where any value is read, `-` (a file on standard input) and a quoted value with a space
+    # included (#1796, #1803). A value the shell builds at run time denies the command for
+    # every caller, without asking the project's exempt() (_compose_unread_option, #1819).
+    Rule("deny", r"^(docker-compose|docker compose)(\s+-\S+(\s+[^-\s]\S*)?)*\s+" + _COMPOSE_LIFECYCLE_VERBS + r"(\s|$)",
          "Destructive docker compose operations must be run manually by the user (AGENTS.md: Shared Infrastructure).",
          "compose-lifecycle"),
     # `docker container <verb>` is `docker <verb>`; a start, pause, or restart policy change
@@ -712,26 +732,67 @@ def _record_renamed(command, commands):
         for c in commands)
 
 
+# The words a printer of `_record_printed` is typed in: a whole single-quoted word, a whole
+# double-quoted word the shell expands nothing in, a bare word, or an output redirection to
+# a literal path, each followed by a blank or the end of the command.
+_RECORD_PRINTER_WORD = re.compile(
+    r"\s*(?:'([^']*)'|\"([^\"$`\\!]*)\"|([\w@%+=:,./-]+)"
+    r"|[12]?>>?[ \t]*(?:'[^']*'|[\w@%+=:,./~-]+))(?=\s|$)")
+_RECORD_PRINTERS = frozenset({"echo", "printf"})
+# A path under the git directory, where a printer of `_record_printed` writes nothing.
+_RECORD_GIT_DIR = re.compile(r"(?:^|/)\.git(?:/|$)", re.IGNORECASE)
+
+
+def _record_printed(rule, c, command, commands, targets):
+    """Whether `c`, an `echo` or `printf` that names the record of the record rule `rule`,
+    only prints that name (#1861 AC3; template ADR 0070, Classes added with ticket 104.3).
+
+    The record is named in whole quoted words alone (`_RECORD_PRINTER_WORD`): a bare word
+    that names it keeps the deny, as does any word the shell expands. Every command of the
+    line is a bare text program (`_launch_text_only`, never a git or gh subcommand) on a
+    text line (`_launch_text_line`), so no shell, interpreter, runner, or `tee` reads what
+    the printer prints, and every output redirection of the line (`targets`) is a path
+    outside the git directory. `_record_mention` adds its own conditions."""
+    words = list(c.words)
+    if not (words and words[0] in _RECORD_PRINTERS and all(
+            other.words and not other.prefix and _launch_text_only(other.words)
+            and other.words[0] not in _LAUNCH_TEXT_SUBCOMMANDS for other in commands)):
+        return False
+    i, raw = 0, c.raw
+    while raw[i:].strip(" \t\n"):
+        match = _RECORD_PRINTER_WORD.match(raw, i)
+        if not match:
+            return False
+        if match.group(3) is not None and re.search(rule.pattern, match.group(3)):
+            return False
+        i = match.end()
+    return (not any(_RECORD_GIT_DIR.search(target) for target, _ in targets)
+            and _launch_text_line(command, _launch_coprocs(commands)))
+
+
 def _record_mention(rule, c, command, commands):
     """Whether `c`, a command of the line `command` that the record rule `rule` matches, only
-    names the record (#1281): it reads a file or quotes text (_record_reader), no wrapper,
-    assignment, or runner comes before it, the line renames no reader (_record_renamed), and
-    no output redirection of the line, a compound command's included, lands in the record or
-    goes where the policy cannot read (an expansion, a glob, text it cannot lex). Anything
-    else may write the record, and the rule denies it as before (fail closed)."""
+    names the record (#1281): it reads a file or quotes text (_record_reader) or prints its
+    quoted name (_record_printed, #1861), no wrapper, assignment, or runner comes before it,
+    the line renames no reader (_record_renamed), and no output redirection of the line, a
+    compound command's included, lands in the record or goes where the policy cannot read
+    (an expansion, a glob, text it cannot lex). Anything else may write the record, and the
+    rule denies it as before (fail closed)."""
     words = list(c.words)
     # A requoted command is one a runner or a string runs, and its text holds no redirection
     # _launch_line_texts reads; the program word as typed must be the bare name (`./cat`
     # and `/tmp/cat` reach the rules as `cat`).
     if (c.prefix or c.hidden or c.runtime or c.unread or c.fed != _NOT_FED or c.requoted
-            or not _record_reader(words) or _record_renamed(command, commands)):
+            or _record_renamed(command, commands)):
         return False
     typed = _lex(c.raw)
     if not typed or typed[0][0] != words[0] or typed[0][1]:
         return False
     targets, _ = _launch_redirects(_launch_line_texts(command, commands))
-    return not any(unread or not target or _RECORD_GLOB.search(target)
-                   or re.search(rule.pattern, target) for target, unread in targets)
+    if any(unread or not target or _RECORD_GLOB.search(target)
+           or re.search(rule.pattern, target) for target, unread in targets):
+        return False
+    return _record_reader(words) or _record_printed(rule, c, command, commands, targets)
 
 
 # An unquoted process substitution (`<(`, `>(`) in a word's shape.
@@ -840,6 +901,164 @@ def _make_target_matches(rule, c):
     return (rule is _MAKE_RULE and c.words[:1] in (["make"], ["gmake"]) and any(
         re.search(rule.pattern, f"make {shlex.quote(target)}")
         for target in _make_targets(c.words)))
+
+
+_COMPOSE_RULE = next(rule for rule in SHARED_RULES if rule.id == "compose-lifecycle")
+_COMPOSE_LIFECYCLE = re.compile(_COMPOSE_LIFECYCLE_VERBS + r"(\s|$)")
+
+
+def _compose_reading(words):
+    """`(options, rest)` for the words of a docker compose command, global options kept:
+    `options` its global options before the subcommand, docker's own first, each as the
+    tuple of its words (`("-p", "a b")`, `("-pproj",)`), read as pflag reads them, and `rest`
+    the words from the subcommand on. None when `words` run no docker compose, or hold an
+    option the tables do not know, which _docker_unknown_option denies (#1819)."""
+    if not words or words[0] not in ("docker", "docker-compose"):
+        return None
+    words = list(words)
+    reads = ((_compose_option_words,) if words[0] == "docker-compose"
+             else (_docker_option_words, _compose_option_words))
+    options, i, n = [], 1, len(words)
+    for level, read in enumerate(reads):
+        if level:
+            if i >= n or words[i] != "compose":
+                return None
+            i += 1
+        while i < n and words[i].startswith("-") and words[i] != "-":
+            step = read(words[i])
+            if step is None:
+                return None
+            options.append(tuple(words[i:i + step]))
+            i += step
+    return options, words[i:]
+
+
+def _compose_lifecycle(words):
+    """The global options of the docker compose command `words` when its subcommand is a
+    compose-lifecycle verb, read from the words as the shell splits them, so a value of `-` or
+    a quoted value with a space does not hide it (#1796, #1803); None otherwise."""
+    reading = _compose_reading(words)
+    if reading is None or not reading[1]:
+        return None
+    options, rest = reading
+    return options if _COMPOSE_LIFECYCLE.match(shlex.join(rest)) else None
+
+
+def _compose_lifecycle_matches(rule, c):
+    """True when `rule`, the compose-lifecycle rule, matches the command `c` by its words
+    (_compose_lifecycle, #1819), wherever its pattern over the segment does not."""
+    return rule is _COMPOSE_RULE and _compose_lifecycle(c.words) is not None
+
+
+_COMPOSE_UNREAD_OPTION_REASON = (
+    "The policy cannot read the global option {} before the docker compose lifecycle verb: the "
+    "shell builds its value at run time (a variable, a substitution, a process substitution, "
+    "a `~`, a glob, or a brace), so the policy cannot tell which project the command "
+    "stops, starts, or removes, and no project exemption applies; write the value out, and run "
+    "the lifecycle command yourself if it is needed (AGENTS.md: Shared Infrastructure, #1819).")
+
+
+def _compose_unread_option(commands):
+    """The first global option of a docker compose lifecycle command among `commands`
+    (marked: a substitution keeps a `$`) whose words hold an expansion the shell makes at
+    run time, or None (#1819): the command is denied to every caller, and the project's
+    exempt() is not asked about a name the policy did not read."""
+    for c in commands:
+        for option in _compose_lifecycle(c.words) or ():
+            if any("$" in word or "`" in word for word in option):
+                return option[0]
+    return None
+
+
+def _compose_substituted_option(command, commands):
+    """The first global option of a docker compose command among `commands` whose value is
+    a process substitution, or None (review of PR #1821). _split cuts a `<(...)` or `>(...)`
+    out of its word (see _record_substitution_write), so the option takes the cut `<` or `>`
+    as its value and the subcommand lands in a command of its own: whatever it is, the
+    policy did not read it, nor the file the option names. The line is read with every
+    backslash-newline removed, as bash joins the lines before it reads a word."""
+    joined = command.replace("\\\n", "")
+    if "<(" not in joined and ">(" not in joined:
+        return None
+    for c in commands:
+        reading = _compose_reading(c.words)
+        for option in reading[0] if reading else ():
+            if option[-1].endswith(("<", ">")):
+                return option[0]
+    return None
+
+
+# An unquoted tilde or glob character in a word's shape (_word_shapes), which the shell
+# expands without a `$` or a backtick (review of PR #1821).
+_COMPOSE_EXPANDED_VALUE = re.compile(r"[~*?\[]")
+
+
+def _compose_typed_words(c):
+    """`(word, braced, shape)` for each of the words of the docker compose command `c`, read
+    from `c.raw` as _git_typed_shapes reads it. `braced` is True for a word a brace expansion
+    made: it expands, holds no unquoted `$` or backtick, and the raw text has a `{`. When the
+    typing is unknown, each word stands as it reads, its characters unquoted (fail closed)."""
+    words = list(c.words)
+    lexed = None if c.requoted else _lex(c.raw)
+    offset = len(lexed) - len(words) if lexed else -1
+    if offset < 0 or any(lexed[offset + i][0] != words[i] for i in range(1, len(words))):
+        return [(word, False, word) for word in words]
+    brace = "{" in c.raw
+    return [(word, brace and expands and "$" not in shape and "`" not in shape, shape)
+            for word, (_, expands, shape, _) in zip(words, lexed[offset:])]
+
+
+def _compose_expanded_option(commands):
+    """The first global option of a docker compose lifecycle command among `commands`
+    whose value the shell expands without a `$` or a backtick, or None (review of PR #1821):
+    an unquoted tilde, glob character, or brace expansion. exempt() would see the text as
+    typed, not the name the shell makes. A brace expansion adds words, which may move the
+    verb (`-p {a,b} down` runs `-p a b down`): each run of braced words is read as the one
+    word it was typed as, so the verb after it is found."""
+    for c in commands:
+        if not c.words or c.words[0] not in ("docker", "docker-compose"):
+            continue
+        kept = []
+        for word, braced, shape in _compose_typed_words(c):
+            if not (braced and kept and kept[-1][1]):
+                kept.append((word, braced, getattr(shape, "aligned", shape)))
+        pos = 1
+        for option in _compose_lifecycle([word for word, _, _ in kept]) or ():
+            while kept[pos][0] != option[0]:
+                pos += 1
+            if any(braced or _COMPOSE_EXPANDED_VALUE.search(shape)
+                   for _, braced, shape in kept[pos:pos + len(option)]):
+                return option[0]
+            pos += len(option)
+    return None
+
+
+_COMPOSE_EXPANDED_VERB_REASON = (
+    "The policy cannot read the docker compose subcommand {}: the shell expands its unquoted "
+    "`~` or glob character at run time, so it may become a lifecycle verb that stops, starts, "
+    "or removes a service, and no project exemption applies; write the subcommand out, and "
+    "run the lifecycle command yourself if it is needed (AGENTS.md: Shared Infrastructure, "
+    "#1822).")
+
+
+def _compose_expanded_verb(commands):
+    """The subcommand word, as typed, of the first docker compose command among `commands`
+    whose subcommand holds an unquoted tilde or glob character, or None (#1822): the shell
+    may turn it into a lifecycle verb from a file name, so the command is denied to every
+    caller and the project's exempt() is not asked. The subcommand is read from the words
+    the shell runs, a brace's words included; a word whose typing is unknown counts as
+    unquoted (_compose_typed_words, fail closed)."""
+    for c in commands:
+        if not c.words or c.words[0] not in ("docker", "docker-compose"):
+            continue
+        typed = _compose_typed_words(c)
+        reading = _compose_reading([word for word, _, _ in typed])
+        if reading is None or not reading[1]:
+            continue
+        word, _, shape = typed[len(typed) - len(reading[1])]
+        if _COMPOSE_EXPANDED_VALUE.search(getattr(shape, "aligned", shape)):
+            return word
+    return None
 
 
 # The only rules a project may exempt commands from (template ADR 0009): operations on its own
@@ -1013,7 +1232,7 @@ JANITOR_DELETE_REASON = (
     "which deletes nothing (AGENTS.md: Human-in-the-Loop Gates).")
 
 
-def _janitor_remote_delete(c):
+def _janitor_remote_delete(c, data=False):
     """Whether the command `c` may run scripts/agents_clean.py with `--delete` (#1317): the
     script (_JANITOR_SCRIPT, or its module, _JANITOR_MODULE) as the program or as python's
     script, module, or code, then a later word argparse reads as `--delete` (_JANITOR_DELETE).
@@ -1024,8 +1243,157 @@ def _janitor_remote_delete(c):
     fails closed; so does a script word it cannot read (a glob, an expansion, a placeholder)
     given `--delete`, `uv run`, `python -m runpy`, the script on stdin, python code that
     names it, and a copy of it under another name. A word that only names the script, as a
-    search's pattern, is no run of it."""
-    return _runs_gated_script(c, _JANITOR_GATE)
+    search's pattern, is no run of it. With `data`, the text of the python program `c`
+    runs is data (`_janitor_data_programs`, #1861), and only its other words are read."""
+    return _runs_gated_script(c, _JANITOR_GATE, data)
+
+
+_JANITOR_NAME = re.compile(r"agents_clean", re.IGNORECASE)
+
+
+def _janitor_named(command):
+    """Whether the line `command` holds the janitor script's name, as typed or once its
+    quotes are gone (`_gate_text`), glued to other text or not (`r"agents_clean`): the
+    cheap test before the line is read for the data and the floor of #1861."""
+    return bool(_JANITOR_NAME.search(command) or _JANITOR_NAME.search(_gate_text(command)))
+
+
+# A word of the line's text (`_gate_text`) that argparse reads as the janitor's `--delete`.
+_JANITOR_DELETE_WORD = re.compile(r"(?<![\w-])--d(?:e(?:l(?:e(?:te?)?)?)?)?(?![\w-])")
+
+
+def _janitor_text_delete(command, commands):
+    """Whether the line `command` may run text that names the janitor script with its
+    delete option (#1890, #1861 AC7; template ADR 0070, the one class its amendment turns
+    from allow to deny), as a floor over the whole line, the reading `_launch_line_start`
+    gives the launcher: the line, as typed or once its quotes and backslashes are gone
+    (`_gate_text`), names the script or its module and holds a word argparse reads as
+    `--delete` (`_JANITOR_DELETE_WORD`), anywhere in it: in a word, a quoted argument, a
+    heredoc body, or a here-string.
+
+    Such a line is denied unless it is one of two shapes, on which the policy lists every
+    program and reads what each writes:
+
+    - a text line (`_launch_text_line`): bare text programs, `mkdir`, `tee`, an inert sed,
+      a bare python on a quoted heredoc whose program is inert, and the bystanders of
+      `_launch_bystander`. Each sed of it also has every option before its first operand
+      (`_launch_sed_options_first`), since the text line's test reads no script that
+      stands after it (`sed -n 1p f -e '1e ...'`). And a line that holds a python or a
+      `git commit` writes only documents (`_launch_text_line_writes_code`): the python
+      imports from the current directory and the commit runs hooks, so module text
+      written to `shlex.py` beside an `import shlex` would run;
+    - a line of inert programs (`_launch_inert_line`): text programs, an inert awk, and a
+      `python3 -c` program that passes `_launch_inert_python` and writes only documents
+      (`_launch_python_data_writes`), since it may import what it wrote itself.
+
+    Neither shape is a proof that the line runs no text: the inert test rests on the
+    standard library and on the files already there, so a module an earlier line wrote,
+    or one that shadows a standard module in the current directory, is imported unread.
+
+    Every other line is denied, whatever its other program is: a shell, an interpreter,
+    an editor, a module runner, a runner or a wrapper, a script, a git or gh subcommand
+    that carries no message, a sed or awk that is not inert, a program the policy does
+    not list. That includes a line that runs the janitor script without the option beside
+    a word that spells it (`... --remote | grep -v -- --delete`). The floor reads the name
+    and the option as typed: text the shell or a program computes (a name joined from
+    parts, a variable, a `printf` escape, an ANSI-C quoted escape, a glob in the script's
+    name inside text a shell reads) is not read, as on the base. A subagent's line only:
+    the main session keeps its decision."""
+    text = _gate_text(command)
+    if not ((_JANITOR_GATE.code.search(text) or _JANITOR_GATE.code.search(command))
+            and (_JANITOR_DELETE_WORD.search(text) or _JANITOR_DELETE_WORD.search(command))):
+        return False
+    commands = _launch_coprocs(commands)
+    if _launch_text_line(command, commands):
+        return _launch_text_line_writes_code(command, commands) or not all(
+            _launch_sed_options_first(list(c.words), _launch_sed_scripts(c.words))
+            for c in commands if c.words and c.words[0] == "sed")
+    return _launch_inert_line(command, _launch_inert_python) is None
+
+
+def _gated_script_opened(code, gate):
+    """Whether the python program `code` names the script of `gate` in a literal it opens
+    (#1861): an argument of a call of `_LAUNCH_INERT_PATH_CALLS` (`open`, `Path`, a
+    one-argument `replace`, a `copy` with an argument), which is every path an inert
+    program can open. A program the policy cannot parse counts."""
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return True
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = node.func.id if isinstance(node.func, ast.Name) else getattr(
+            node.func, "attr", None)
+        arguments = list(node.args) + [keyword.value for keyword in node.keywords]
+        if (name not in _LAUNCH_INERT_PATH_CALLS or name == "copy" and not arguments
+                or name == "replace" and len(node.args) >= 2):
+            continue
+        for argument in arguments:
+            value = getattr(argument, "value", None)
+            if isinstance(value, bytes):
+                value = value.decode("latin-1")
+            if isinstance(value, str) and gate.code.search(value):
+                return True
+    return False
+
+
+def _janitor_data_programs(command, commands):
+    """The texts of the python commands of the line `command` whose program is data to the
+    remote-delete rule, though it names the janitor script (#1861, template ADR 0070,
+    Classes added with ticket 104.3). No command of the line can run that text:
+
+    - on a line of inert programs (`_launch_inert_line`), a `python3 -c` program that
+      passes `_launch_inert_python`, and that writes no file (`_launch_python_read_only`)
+      when it opens the script (`_gated_script_opened`): it then prints the script, as
+      `cat` may, and its output reaches no file. One that opens the script and writes a
+      file is a copy under another name (`_copies_gated_script`), and is no data. Nor is
+      any program of a line on which one writes a file and a word outside the programs
+      names the script: the writer may write what that command feeds it
+      (`cat <script> | python3 -c '...write(sys.stdin.read())'`, review of PR #1894);
+    - on a text line (`_launch_text_line`), the program of a bare `python3 -` read from
+      one quoted heredoc (`_launch_inert_programs`) that opens no path naming the script,
+      since a text line may write that program's output to a file.
+
+    The words after such a program stay read (`_runs_gated_script`). Two heredoc commands
+    typed alike are told apart by their bodies: every command of the line with such a text
+    reads one body, which passes both tests, or none of them is data. A heredoc program
+    that writes a file is the only python of its line, as on a line of inert programs:
+    the current directory is first on `sys.path`, so another could import what it wrote.
+
+    So could the program itself, and a python could import what a text program of its
+    line wrote (second review of PR #1894). On both shapes a program is data only while
+    the line writes nothing a python may import or run: a program writes documents alone
+    (`_launch_python_data_writes`, which `_launch_inert_line` applies), and a text line
+    with a python writes documents alone (`_launch_text_line_writes_code`)."""
+    gate = _JANITOR_GATE
+    if _launch_text_line(command, commands):
+        if _launch_text_line_writes_code(command, commands):
+            return frozenset()
+        heredocs = {}
+        segments = _split(command, False, heredocs, {})[0]
+        programs = _launch_inert_programs(segments, heredocs)
+        bodies = [heredocs[index][0] if len(heredocs.get(index) or ()) == 1 else None
+                  for index, segment in enumerate(segments) if segment in programs]
+        if not all(isinstance(body, str) and _launch_inert_python(body)
+                   and not _gated_script_opened(body, gate) for body in bodies):
+            return frozenset()
+        pythons = [c for c in commands
+                   if c.words and _LAUNCH_PYTHON.fullmatch(os.path.basename(c.words[0]))]
+        if len(pythons) > 1 and not all(map(_launch_python_read_only, bodies)):
+            return frozenset()
+        return frozenset(c.raw for c in pythons if c.raw in programs
+                         and _LAUNCH_INERT_PYTHONS.fullmatch(c.words[0]))
+    line = _launch_inert_line(command, lambda code: _launch_inert_python(code) and (
+        _launch_python_read_only(code) or not _gated_script_opened(code, gate)))
+    pythons = [(c, words[data]) for c, words, data in line or ()
+               if data is not None and _LAUNCH_PYTHON.fullmatch(words[0])]
+    rest = "\n".join(" ".join(word for i, word in enumerate(words) if i != data)
+                     for _, words, data in line or ())
+    if _JANITOR_NAME.search(rest) and not all(
+            _launch_python_read_only(code) for _, code in pythons):
+        return frozenset()
+    return frozenset(c.raw for c, _ in pythons)
 
 
 def load_project_policy(path=PROJECT_POLICY_FILE):
@@ -1319,7 +1687,7 @@ def _records_stop(c):
     return _runs_gated_script(c, _RECORD_STOP_GATE)
 
 
-def _runs_gated_script(c, gate):
+def _runs_gated_script(c, gate, data=False):
     """True when the command `c` runs the script of `gate` (_GatedScript), directly, as a
     python script, or as a `-m` module, with its gated option or a prefix of it that argparse
     accepts (#1035). A word the policy cannot read after the script may be that option, as on
@@ -1331,7 +1699,12 @@ def _runs_gated_script(c, gate):
     of the module, python code or stdin that names it (`gate.code`) or reads the script,
     a script the policy cannot read (find's `{}`, an expansion, a glob) given the gated
     option, and a copy or link of the script under another name (_copies_gated_script).
-    Redirections are no words of the command (_launch_argv)."""
+    Redirections are no words of the command (_launch_argv).
+
+    With `data`, the caller has read the python program of `c` as text no command of the
+    line can run (`_janitor_data_programs`, #1861): naming the script in it is no run, and
+    every other route, the gated option among the words after it included, counts as
+    before."""
     words, _, redirections = _launch_argv(c.words)
     if not words:
         return False
@@ -1351,13 +1724,14 @@ def _runs_gated_script(c, gate):
         if found is None:
             return False
         operand, mode, target = found
+        after = operand + 1
         if mode == "module" and target == "runpy" and operand + 1 < len(words):
             operand, target = operand + 1, words[operand + 1]  # `python -m runpy <module>`
         if mode in ("code", "stdin"):
             code = [target] if mode == "code" else []
             code += [text for text in c.heredocs or () if isinstance(text, str)]
             code += _herestring_snippets(list(c.words))
-            if any(gate.code.search(text) for text in code):
+            if not data and any(gate.code.search(text) for text in code):
                 return True
             if not (mode == "stdin" and any(
                     re.fullmatch(r"0?<", operator)
@@ -1365,8 +1739,22 @@ def _runs_gated_script(c, gate):
                     for operator, source in redirections)):
                 return _gated_option_after(words, operand, gate)
         elif not (gate.module if mode == "module" else gate.script).fullmatch(target):
-            return (_gated_script_unread(target, placeholders)
-                    and _gated_option_after(words, operand, gate))
+            if (_gated_script_unread(target, placeholders)
+                    and _gated_option_after(words, operand, gate)):
+                return True
+            # A module that runs a script or a module it is handed (`-m trace`, `-m
+            # cProfile`, `-m pdb`, `-m timeit`, `-m coverage run`): the policy lists no
+            # such module, so any module handed the script, its module, or a word it
+            # cannot read, with the gated option after it, is the run of it (#1892).
+            handed = [k for k in range(after, len(words)) if mode == "module" and (
+                gate.script.fullmatch(words[k]) or gate.module.fullmatch(words[k])
+                or _gated_script_unread(words[k], placeholders))]
+            if not handed:
+                return False
+            if not (gate.script.fullmatch(words[handed[0]])
+                    or gate.module.fullmatch(words[handed[0]])):
+                return any(_gated_option_after(words, k, gate) for k in handed)
+            operand = handed[0]
     elif _gated_script_unread(words[0], placeholders):
         return _gated_option_after(words, 0, gate)
     else:
@@ -1580,8 +1968,11 @@ def evaluate(command, config=None, extra_rules=(), is_directory=None, project=_D
             # the line is judged again without it, and any other deny or ask drops the note,
             # so the note never hides another objection (#1229).
             if _readings(*judge, posts=False).action != "allow":
-                return Decision("deny", decision.reason.rstrip()[:-len(STATED_FORM_NOTE)]
-                                .rstrip())
+                # Without a form, no other command of the line may run either (#1656).
+                reason = decision.reason.rstrip()[:-len(STATED_FORM_NOTE)].rstrip()
+                if reason.endswith(_COMPOUND_FORM):
+                    reason = reason[:-len(_COMPOUND_FORM)].rstrip()
+                return Decision("deny", reason)
         return decision
     finally:
         _lexed.words, _lexed.quotings, _lexed.reading = previous
@@ -1696,13 +2087,16 @@ def _evaluate(command, config, extra_rules, is_directory, project, agent, read_f
         action = "deny" if agent is not None else "ask"
         decision = _stricter(decision, Decision(action, _GROK_START_REASON
                                                 if agent is None else _AGENT_GROK_START_REASON))
-    launch_start = _launch_start_kind(command, commands) if agent is not None else None
+    launch_unread = {}
+    launch_start = (_launch_start_kind(command, commands, launch_unread)
+                    if agent is not None else None)
     # The unread python write names a stated form, so the second judgement leaves it out
     # as it does the hidden gh body (#1321); every other kind is judged both times.
     if launch_start and (posts or launch_start != "python"):
-        decision = _stricter(decision, Decision("deny", _launch_start_reason(launch_start)))
+        decision = _stricter(decision, Decision("deny", _launch_start_reason(
+            launch_start, launch_unread.get("code"))))
 
-    outside = refused = wait_bounds = None
+    outside = refused = wait_bounds = integration = plain = None
     if agent is not None and agent in config.get("read_only_agents", ["reviewer"]):
         denied = next(filter(None, (_read_only_denial(c, read_file) for c in commands)), None)
         if not denied and any(c.words[0] in _ENVIRONMENT_TRIGGERS for c in commands):
@@ -1717,15 +2111,19 @@ def _evaluate(command, config, extra_rules, is_directory, project, agent, read_f
             # A whole-line form behind the bare `time` keyword is judged as the form (#1240).
             timed = _TIMED_LINE.match(command)
             line = command[timed.end():] if timed else command
-            if not (_configured_gate(line, config)
-                    or _review_command(line, config, is_script)
-                    or _check_wait(line) or _release_notes(line)
-                    or _review_script(line, config, is_script)):
+            if not _whole_line(line, config, is_script):
                 wait_bounds = _check_wait_bounds(line)
-                # Judged last, so a rule's reason comes first.
-                outside = _allowlist_denial(command)
+                # Judged last, so a rule's reason comes first. The second judgement of a
+                # line that is one post takes the expansion in its text option as the
+                # hidden body's own objection, which names the form, not another (#1800).
+                outside = _allowlist_denial(
+                    command, None if posts else _sole_post(command, read_file))
                 # A denied line that an entry naming a writing script matches names that entry.
                 refused = outside and _writing_script_entry(line, config)
+                # The integration gate, denied, is told its opt-in (#1770).
+                integration = outside and _integration_gate(line, config)
+                # A denied line whose first command passes alone names that plain line (#1635).
+                plain = outside and _plain_line_note(line, config, is_script)
 
     for c in commands:
         if c.words[0] != "gh":
@@ -1750,15 +2148,28 @@ def _evaluate(command, config, extra_rules, is_directory, project, agent, read_f
     if any(c.words[0] == "gh" for c in commands):
         texts, hidden = _posts(command, read_file)
         if hidden and posts:
-            # A line with two such gh commands names no one form to run (#1229).
-            note = f" {STATED_FORM_NOTE}" if _hidden_posts(command, read_file) == 1 else ""
-            decision = _stricter(decision, Decision("deny", (
+            # A line with two such gh commands names no one form to run (#1229), nor does a
+            # line that also holds the unread python write, whose form is the file tools: its
+            # reason then names both objections, without the note (#1345).
+            unread = launch_start == "python"
+            note = (f" {STATED_FORM_NOTE}"
+                    if not unread and _hidden_posts(command, read_file) == 1 else "")
+            # What else on the line may run (#1656): nothing, when its only other commands
+            # are the substitutions inside the text this gh command posts (#1800).
+            if note and len(commands) > 1 and _sole_post(command, read_file) is None:
+                note = f" {_COMPOUND_FORM}{note}"
+            reason = (
                 f"The policy cannot read the text this gh command posts ({hidden}); post with "
                 f"gh pr comment, gh pr review, gh issue comment, or gh pr create or edit, and "
                 f"write the body to a file passed as --body-file <literal absolute path>: "
                 f"write the file in one command, then run gh in the next, with the literal "
-                f"absolute path and no shell variable in any field (template ADR 0014).{note}")))
-        texts = [_verdict_lines(text) for text in texts]
+                f"absolute path and no shell variable in any field (template ADR 0014).{note}")
+            if unread and decision.reason == _AGENT_PYTHON_UNREAD_WRITE_REASON:
+                objection = _AGENT_PYTHON_UNREAD_WRITE_REASON[:-len(STATED_FORM_NOTE)].rstrip()
+                decision = Decision("deny", f"{objection} {reason}")
+            else:
+                decision = _stricter(decision, Decision("deny", reason))
+        posted, texts = texts, [_verdict_lines(text) for text in texts]
         bot_rules = _bot_branch_rules(config)
         if bot_rules and "contents" in command and "input" in command:
             # A JSON `--input` names its branch where the bot-branch rule cannot see it (#440).
@@ -1777,6 +2188,16 @@ def _evaluate(command, config, extra_rules, is_directory, project, agent, read_f
             decision = _stricter(decision, Decision("deny", (
                 f"Only a reviewer agent ({', '.join(reviewers) or 'none configured'}) posts a "
                 f"REVIEW-VERDICT line; start one to review the PR (template ADR 0014).")))
+        # A reviewer's verdict is judged by its criterion table when it is posted (#1850):
+        # its one corrected post is the stated form, named only on a line of one command,
+        # whose post gate_on_stop.py can tell (command_key); a reading without the denies that
+        # name a form (`posts` False, evaluate) leaves that one out.
+        problems = ([found for text in posted for found in verdict_table_problems(text)]
+                    if agent in reviewers else [])
+        if problems and (posts or len(commands) != 1):
+            note = f" {STATED_FORM_NOTE}" if len(commands) == 1 else ""
+            decision = _stricter(decision, Decision("deny", _VERDICT_TABLE_REASON.format(
+                "; ".join(problems)) + note))
 
     # _requoted quotes every brace, so a requoted command cannot expand past the limits: it
     # is not lexed for this, and a chain of runners is lexed once (#372, #375).
@@ -1786,10 +2207,38 @@ def _evaluate(command, config, extra_rules, is_directory, project, agent, read_f
             "too deep), so it cannot see what runs; write the words out (template ADR 0014).")))
     # A docker short-option group the policy cannot read may hide the subcommand: every
     # caller is denied, before the rules so the reason names the group (#1686).
-    group = _docker_unknown_option(commands)
-    if group is not None:
+    unknown = _docker_unknown_option(commands)
+    if unknown is not None:
         decision = _stricter(decision, Decision("deny", _DOCKER_UNKNOWN_OPTION_REASON.format(
-            group)))
+            *unknown)))
+    # So does a global option before a compose lifecycle verb whose value the shell builds
+    # at run time, read on the marked parse, where a substitution keeps a `$` (#1819). With
+    # either, the policy did not read the project name, so exempt() is not asked about the
+    # compose-lifecycle rule on this line. The line is parsed again only when it holds such
+    # a command, read with a substitution as empty, so no other line pays for it.
+    unread_option = (_compose_unread_option(_line_commands(command, mark=True))
+                     if ("$" in command or "`" in command) and any(
+                         _compose_lifecycle(c.words) is not None for c in commands)
+                     else None)
+    # A process substitution as a value, or a value the shell expands without a `$` or a
+    # backtick (a `~`, a glob, a brace), is not read either (review of PR #1821); each is
+    # looked for only on a line that holds its characters.
+    if unread_option is None and ("(" in command and ("<" in command or ">" in command)):
+        unread_option = _compose_substituted_option(command, commands)
+    if unread_option is None and any(mark in command for mark in "~*?[{"):
+        unread_option = _compose_expanded_option(commands)
+    if unread_option is not None:
+        decision = _stricter(decision, Decision("deny", _COMPOSE_UNREAD_OPTION_REASON.format(
+            unread_option)))
+    # A subcommand word the shell expands without a `$` (a `~`, a glob) may be a lifecycle
+    # verb the policy did not read: every caller is denied, and exempt() is not asked (#1822).
+    unread_verb = (_compose_expanded_verb(commands)
+                   if any(mark in command for mark in "~*?[") else None)
+    if unread_verb is not None:
+        decision = _stricter(decision, Decision("deny", _COMPOSE_EXPANDED_VERB_REASON.format(
+            unread_verb)))
+    compose_unread = (unknown is not None or unread_option is not None
+                      or unread_verb is not None)
 
     # Each segment is written out once for all the rules, and not kept: a chain's segments
     # share their words, not their text (#375). The matches are then judged rule by rule,
@@ -1806,8 +2255,8 @@ def _evaluate(command, config, extra_rules, is_directory, project, agent, read_f
     for c in judged:
         seg = c.segment
         for found, rule in zip(matched, rules):
-            if ((re.search(rule.pattern, seg) or _make_target_matches(rule, c))
-                    and _assigns(rule, c)):
+            if ((re.search(rule.pattern, seg) or _make_target_matches(rule, c)
+                 or _compose_lifecycle_matches(rule, c)) and _assigns(rule, c)):
                 found.append(c)
     if ("$(" in command or "`" in command) and any(
             rule.assignments is not None or rule.globals is not None for rule in rules):
@@ -1823,6 +2272,7 @@ def _evaluate(command, config, extra_rules, is_directory, project, agent, read_f
     for found, rule in zip(matched, rules):
         for c in found:
             if (rule.id in EXEMPTABLE and exempt is not None
+                    and not (rule is _COMPOSE_RULE and compose_unread)
                     and _exempts(exempt, declared, rule.id, c, config)):
                 continue
             if rule in _TAG_LIST_RULES and _git_tag_list(c.words):
@@ -1837,13 +2287,22 @@ def _evaluate(command, config, extra_rules, is_directory, project, agent, read_f
     # A line the cheap checks clear is not read again for each of its commands (#1475).
     merges = _may_hide_merge(command)
     janitor = not _gate_unnamed(command, _JANITOR_GATE)
+    # For a subagent, the text of an inert python program that names the janitor script is
+    # data on a line that can run none of it (#1861); the main session is asked as before.
+    janitor_data = (_janitor_data_programs(command, _launch_coprocs(commands))
+                    if janitor and agent is not None and _janitor_named(command)
+                    else frozenset())
     for c in judged:  # after the rules, so a rule's reason comes first (#410)
         decision = _stricter(decision, _push_decision(c.words, config))
         if merges and _hidden_merge(c):
             decision = _stricter(decision, Decision("deny", _LOCAL_MERGE_RULE.reason))
-        if janitor and _janitor_remote_delete(c):
+        if janitor and _janitor_remote_delete(
+                c, bool(janitor_data) and not c.requoted and c.raw in janitor_data):
             decision = _stricter(decision, Decision("ask" if agent is None else "deny",
                                                     JANITOR_DELETE_REASON))
+    # Text that names the remote delete, on a subagent's line that may run it (#1890).
+    if janitor and agent is not None and _janitor_text_delete(command, commands):
+        decision = _stricter(decision, Decision("deny", JANITOR_DELETE_REASON))
     # An option before git's subcommand that the policy does not know makes the command
     # unreadable: the main session is asked here, and a subagent denied below (#990).
     unknown = _git_unknown_option(commands)
@@ -1860,7 +2319,8 @@ def _evaluate(command, config, extra_rules, is_directory, project, agent, read_f
     git_dir_write = (_launch_git_dir_writes(command, marked, coder) if agent is not None
                      else None)
     if git_dir_write:
-        reason = _git_dir_write_reason(git_dir_write, command, coder.get("program"))
+        reason = _git_dir_write_reason(git_dir_write, command, coder.get("program"),
+                                       coder.get("unread"))
         # A code deny that names a stated form is left out of the second judgement, as the
         # unread python write is, unless that write is on the line too: then the line has
         # two objections and the note drops (#1629).
@@ -1913,6 +2373,13 @@ def _evaluate(command, config, extra_rules, is_directory, project, agent, read_f
             f"to {_CHECK_WAIT_MAX_TIMEOUT} seconds and --interval of at least "
             f"{_CHECK_WAIT_MIN_INTERVAL} seconds, the bounds the script enforces; run it with "
             f"values inside them, or without the options for the defaults (#328).")))
+    elif integration:
+        decision = _stricter(decision, Decision("deny", (
+            f"The {agent} agent does not run the integration gate by default: "
+            f"{_INTEGRATION_GATE_KEY} is not one of its gate keys ({', '.join(_GATE_KEYS)}). "
+            f"Cite the gate from CI, or leave it to the maintainer; a project whose "
+            f"{agent} runs it lists the same line in review_commands in .agents/config.json "
+            f"(#1770, template ADR 0016).")))
     elif outside:
         hint = _REVIEW_COMMANDS_HINT if outside.endswith(" is not an allowed command") else ""
         decision = _stricter(decision, Decision("deny", (
@@ -1920,7 +2387,7 @@ def _evaluate(command, config, extra_rules, is_directory, project, agent, read_f
             f"joined by &&, ||, ;, or |, each with a literal command word and literal "
             f"arguments ({outside}){hint}; do not re-run this line or a part of it in another "
             f"form: read with Read, Grep, or Glob instead, or report the deny "
-            f"(template ADR 0016).")))
+            f"(template ADR 0016).{plain or ''}")))
     # Last, so a rule that already judges the line keeps its reason: a subagent's git
     # subcommand must be a literal word (#942).
     if agent is not None and (unknown is not None or _git_expanded_subcommand(marked)):
@@ -3517,13 +3984,35 @@ def _docker_option_words(word):
     its value is the next word (`-H`, `--host`, `-DH`), 1 for a flag, a long option with `=`, or
     a short group whose value is attached (`-Htcp://x`, `-DHtcp://x`, `-H=x`, `-D=true`). None
     for a short group holding a letter that is none of docker's global short options
-    (_DOCKER_SHORT_FLAGS, _DOCKER_SHORT_VALUES): the policy cannot tell where its value ends."""
+    (_DOCKER_SHORT_FLAGS, _DOCKER_SHORT_VALUES), and for a long option that is none of docker's
+    global long options (_DOCKER_LONG_FLAGS, #1702): the policy cannot tell where its value
+    ends."""
+    return _pflag_option_words(word, _DOCKER_GLOBAL_VALUES, _DOCKER_LONG_FLAGS,
+                               _DOCKER_SHORT_FLAGS, _DOCKER_SHORT_VALUES)
+
+
+def _compose_option_words(word):
+    """_docker_option_words for docker compose's own options before its subcommand
+    (_COMPOSE_VALUES, _COMPOSE_LONG_FLAGS, _COMPOSE_SHORT_FLAGS, _COMPOSE_SHORT_VALUES,
+    #1702): `-vf x.yml` takes 2 words, `-vfx.yml` and `--file=x.yml` 1, `-vX` None."""
+    return _pflag_option_words(word, _COMPOSE_VALUES, _COMPOSE_LONG_FLAGS,
+                               _COMPOSE_SHORT_FLAGS, _COMPOSE_SHORT_VALUES)
+
+
+def _pflag_option_words(word, values, long_flags, short_flags, short_values):
+    """How many words the option `word` takes as pflag reads it, from the program's tables:
+    `values` holds its options that take a value, `long_flags` its long options that take
+    none, and `short_flags` and `short_values` its short letters. None for an option in none
+    of them (a long option by its name before `=`, a short group by each letter)."""
     if word.startswith("--"):
-        return 2 if word in _GLOBAL_VALUE_OPTIONS["docker"] else 1
+        name, equals, _ = word.partition("=")
+        if name in values:
+            return 1 if equals else 2
+        return 1 if name in long_flags else None
     for k, letter in enumerate(word[1:], start=1):
-        if letter in _DOCKER_SHORT_VALUES:
+        if letter in short_values:
             return 1 if k + 1 < len(word) else 2
-        if letter not in _DOCKER_SHORT_FLAGS:
+        if letter not in short_flags:
             return None
         if word[k + 1:k + 2] == "=":
             return 1
@@ -3531,25 +4020,34 @@ def _docker_option_words(word):
 
 
 _DOCKER_UNKNOWN_OPTION_REASON = (
-    "The policy cannot read the docker global option group {} before the subcommand: it holds "
-    "a letter that is none of docker's global short options (-D, -v, -h, -H, -c, -l), so the "
-    "policy cannot tell where its value ends and which word is the subcommand; write docker's "
-    "options out (#1686).")
+    "The policy cannot read the {} option {} before the subcommand: it is none of the "
+    "program's options the policy knows (docker: -D, -v, -h, -H, -c, -l, --config, --tls...; "
+    "compose: -f, -p, -v, -h, --env-file, --profile...), or a short group holding a letter "
+    "that is none, so it may take the next word as its value and the policy cannot tell which "
+    "word is the subcommand; write the known options out (#1686, #1702).")
 
 
 def _docker_unknown_option(commands):
-    """The first short-option group before the subcommand of a docker command among
-    `commands` that _docker_option_words cannot read, or None (#1686)."""
+    """The program and the first option before the subcommand of a docker or docker compose
+    command among `commands` that _docker_option_words or _compose_option_words cannot read,
+    as a pair, or None (#1686, #1702). `docker compose`'s own options are read after
+    docker's."""
     for c in commands:
         words = c.words
-        if not words or words[0] != "docker":
+        if not words or words[0] not in ("docker", "docker-compose"):
             continue
+        program, read = words[0], (_docker_option_words if words[0] == "docker"
+                                   else _compose_option_words)
         i, n = 1, len(words)
-        while i < n and words[i].startswith("-") and words[i] != "-":
-            step = _docker_option_words(words[i])
-            if step is None:
-                return words[i]
-            i += step
+        while i < n:
+            while i < n and words[i].startswith("-") and words[i] != "-":
+                step = read(words[i])
+                if step is None:
+                    return program, words[i]
+                i += step
+            if program != "docker" or i >= n or words[i] != "compose":
+                break
+            program, read, i = "docker compose", _compose_option_words, i + 1
     return None
 
 
@@ -5583,6 +6081,17 @@ def _grok_start(words):
 
 _AGENT_LAUNCH_START_REASON = ("A launched role cannot start another role through "
                               "scripts/agent_launch.py (template ADR 0063).")
+# A launch-start deny on a line none of whose commands was read as a start also says what
+# the rule could not read (#1861, #1654): code an interpreter or a shell runs
+# (`_launch_code_reads`), a startup file, or a python heredoc's unread write. An agent took
+# the bare reason for a false positive on a line that runs no launcher.
+_AGENT_LAUNCH_UNREAD = (" No command of this line was read as a start: the rule could not "
+                        "read {}, which may run the launcher.")
+_LAUNCH_UNREAD_CODE = "the code `{}` runs"
+_LAUNCH_UNREAD_PROGRAM = "a program word the shell computes"
+_LAUNCH_UNREAD_STARTUP = "a startup file that a shell or python reads on this line"
+_LAUNCH_UNREAD_HEREDOC = ("a python heredoc that hides the launcher's path or writes to a "
+                          "path it computes")
 # A subagent line that may write into the git directory (`_launch_git_dir_writes`) is denied
 # with the kind of write the policy saw, not the launch-start reason: such a line need not
 # name the launcher, and an agent took that reason for a false positive (#1286).
@@ -5603,6 +6112,25 @@ _AGENT_GIT_DIR_WRITE_REASON = (
 # script file run by its path is no form: the policy does not read it, so it would hide a
 # real write. Other code names no form, and says why.
 _GIT_DIR_CODE_WORD = " (the word `{}`{})"
+# A deny of kind "destination" names, the same way, the word the policy could not read
+# (#1860, #1773): the destination, or the `cd` target that makes a relative destination a
+# path in the git directory. A word that spells the git directory was read: no word is named.
+_GIT_DIR_UNREAD_DESTINATION = ", a destination the policy cannot read"
+_GIT_DIR_UNREAD_CD = ", a `cd` target the policy cannot read"
+# A sed script denied for a value the policy cannot read names the sed the rule allows
+# with such a value (`_launch_sed_sandboxed`, #1907). It is no stated form: the deny stays
+# a full stop, and the reason says what a later line may be.
+_GIT_DIR_UNREAD_SED = (
+    ", a `sed` script that holds a value the policy cannot read, which may be a `w`, `r` "
+    "or `e` command. Run the sandboxed `sed` on a line of its own: a bare `sed --sandbox` "
+    "with such a value passes as the only command of its line, after plain `name=value;` "
+    "assignments at most, each to a lowercase name or to one capital letter, with no pipe, list, group, background command or input "
+    "redirection, at most one output redirection `>` or `>>` to a literal file, "
+    "`--sandbox` as the first word after `sed`, the value inside a script typed as one "
+    "double-quoted word, with nothing glued to the quotes, that starts with literal text "
+    "or follows `-e`, every other word literal, no `*`, `?`, `[`, `{`, `~` or backslash "
+    "outside quotes, and no other option but `-n`, `-E`, `-r`, `-s`, `-u`, `-z`, `-i` "
+    "and `-e`")
 _GIT_DIR_CODE_FORM = (
     " The form to use instead: the same inline python rewritten so that it writes no file and "
     "imports only {modules}, with every path a literal and the git directory named only in "
@@ -5643,15 +6171,21 @@ _AGENT_PYTHON_UNREAD_WRITE_REASON = (
     f"template ADR 0068). {STATED_FORM_NOTE}")
 
 
-def _git_dir_write_reason(kind, command=None, program=None):
+def _git_dir_write_reason(kind, command=None, program=None, unread=None):
     """The deny reason for a git-directory write of `kind`, from `_launch_git_dir_writes`. For
     kind "code" on the line `command`, it names the word that made the line name the git
     directory, and the stated form or why none exists (#1629): only inline python
     (`program`, the name `_launch_git_dir_writes` sets for it) that spells the word out
-    names the form."""
+    names the form. For kind "destination", it names the word the policy could not read
+    and what it is (`unread`, the pair `_launch_git_dir_writes` sets, #1860), a
+    substitution shown as `$(...)` and the word cut at 80 characters."""
     if kind in _GIT_PROGRAM_WRITE_KINDS:
         return _AGENT_GIT_PROGRAM_WRITE_REASON.format(_GIT_PROGRAM_WRITE_KINDS[kind])
     what = _GIT_DIR_WRITE_KINDS[kind]
+    if kind == "destination" and unread:
+        word = unread[0].replace(_SUBSTITUTED, "$(...)")[:80]
+        return _AGENT_GIT_DIR_WRITE_REASON.format(
+            what + _GIT_DIR_CODE_WORD.format(word, unread[1]))
     found = _launch_git_dir_code_word(command) if kind == "code" and command else None
     if found is None:
         return _AGENT_GIT_DIR_WRITE_REASON.format(what)
@@ -5666,11 +6200,14 @@ def _git_dir_write_reason(kind, command=None, program=None):
             + after)
 
 
-def _launch_start_reason(kind):
+def _launch_start_reason(kind, unread=None):
     """The deny reason for a line `_launch_start_kind` reads as `kind` (#1321): the
-    launch-start reason for a start or a copy of the launcher, else what the line writes."""
+    launch-start reason for a start or a copy of the launcher, else what the line writes.
+    A start denied for code the rule could not read names that code (`unread`, what
+    `_launch_start_kind` reports, #1861)."""
     if kind == "start":
-        return _AGENT_LAUNCH_START_REASON
+        return _AGENT_LAUNCH_START_REASON + (
+            _AGENT_LAUNCH_UNREAD.format(unread) if unread else "")
     if kind == "python":
         return _AGENT_PYTHON_UNREAD_WRITE_REASON
     return _git_dir_write_reason(kind)
@@ -6037,6 +6574,17 @@ def _launch_config_file(word):
     return any(_LAUNCH_CONFIG_FILE.search(form) for form in _launch_path_forms(word))
 
 
+def _launch_file_compiles(words):
+    """Whether a command is `file` with `-C` or `--compile` (#1892): it then writes a
+    compiled magic file, `<name>.mgc`, for the magic file `-m` names, and is no program
+    that only reads. The option is `-C` in any cluster of short options, or `--compile`
+    or a prefix getopt accepts for it; a word that only may be one (the value `-m` takes
+    glued to it) counts too."""
+    return bool(words) and words[0] == "file" and any(
+        _launch_long_option(word, "--compile") is not None if word.startswith("--")
+        else word.startswith("-") and "C" in word for word in list(words)[1:])
+
+
 def _launch_text_only(words):
     """Whether the command's words are only read or printed, never run (#905).
 
@@ -6050,6 +6598,8 @@ def _launch_text_only(words):
     if name == "printf":
         return len(words) > 1 and not (words[1].startswith("-")
                                        or _LAUNCH_UNREAD_WORD.search(words[1]))
+    if _launch_file_compiles(words):
+        return False
     if name in ("sort", "uniq"):
         return _launch_filter(words)
     if name in _LAUNCH_TEXT_PROGRAMS:
@@ -6509,7 +7059,15 @@ def _launch_written_names(targets, commands):
 
 
 def _launch_code_reads(command, commands, written=()):
-    """Whether an interpreter on the line `command` that names the launcher reads code, not
+    """Whether an interpreter on the line `command` that names the launcher reads code
+    (`_launch_code_reader` says which command, for the reason)."""
+    return _launch_code_reader(command, commands, written) is not None
+
+
+def _launch_code_reader(command, commands, written=()):
+    """What reads code on the line `command`, which names the launcher, as a deny reason
+    names it (`_LAUNCH_UNREAD_CODE` with the program, `_LAUNCH_UNREAD_PROGRAM`), or None
+    (#1861 AC5). An interpreter on the line that names the launcher reads code, not
     a script file: code given as a string, fed on standard input, or in a language whose
     one-liners run programs, may run the launcher with a subcommand it builds (#942). A
     program word the shell computes may be any of them.
@@ -6528,29 +7086,30 @@ def _launch_code_reads(command, commands, written=()):
         words = c.words
         name = os.path.basename(words[0]) if words else ""
         if not name or (name not in ("[", "[[") and _LAUNCH_UNREAD_WORD.search(name)):
-            return True
+            return _LAUNCH_UNREAD_PROGRAM
+        reader = _LAUNCH_UNREAD_CODE.format(name[:80])
         if name in ("eval", "source", "coproc"):
-            return True
+            return reader
         if _launch_written_program(c, written):
-            return True
+            return reader
         script = _launch_script_run(words, dirs)
         if script is not None:
             if not _launch_names(words[script]) and (
                     _launch_unread_script(words, script, written)
                     or any(_launch_names(w) or _LAUNCH_NAME.search(w)
                            for w in list(words)[script + 1:])):
-                return True
+                return reader
             continue
         if _launch_inert_interpreter(c, typed):
             continue
         if (_LAUNCH_PYTHON.fullmatch(name)
                 and _launch_python_mode(words, dirs) in ("code", "stdin")):
-            return True
+            return reader
         if name in _SHELLS:
-            return True
+            return reader
         if name in _LAUNCH_CODE_PROGRAMS:
-            return True
-    return False
+            return reader
+    return None
 
 
 # What an awk program may not hold to stay inert (#1161): a call that runs a command
@@ -6891,6 +7450,8 @@ def _launch_reader(c):
         return False  # `sort -o`, `uniq in out` (#1203)
     if words[0] == "find":
         return _launch_find_reader(c)
+    if _launch_file_compiles(words):
+        return False  # `file -C` writes a compiled magic file (#1892)
     return words[0] in _LAUNCH_READERS or _launch_text_only(words)
 
 
@@ -7088,12 +7649,52 @@ _LAUNCH_SED_INERT_FLAGS = re.compile(r"[gpiImM0-9]*")
 _LAUNCH_SED_INERT_END = re.compile(r"[ \t]*(?:[;\n]|\Z)")
 
 
+def _launch_sed_brackets_read(text, delimiter):
+    """Whether GNU and BSD sed end the regular expression `text` at the same delimiter
+    (#1892, review of PR #1891). `text` is the expression as GNU sed reads it: up to the
+    first `delimiter` no backslash escapes, a bracket expression or not. BSD sed reads a
+    delimiter inside a bracket expression as text, so in `s,[,],;s,w f,,` it reads one `s`
+    command with a `w` flag where GNU sed reads two `s` commands. The two agree when each
+    bracket expression of `text`, read as POSIX does (an optional `^`, a `]` first as
+    text, the classes `[:x:]`, `[.x.]` and `[=x=]`, a backslash as text), closes inside
+    `text` and holds no `delimiter`."""
+    k = 0
+    while k < len(text):
+        if text[k] == "\\":
+            k += 2
+            continue
+        if text[k] != "[":
+            k += 1
+            continue
+        j = k + 1
+        if text[j:j + 1] == "^":
+            j += 1
+        if text[j:j + 1] == "]":
+            j += 1
+        while text[j:j + 1] != "]":
+            if j >= len(text):
+                return False
+            if text[j] == "[" and text[j + 1:j + 2] in (".", ":", "="):
+                end = text.find(text[j + 1] + "]", j + 2)
+                if end < 0:
+                    return False
+                j = end + 2
+            else:
+                j += 1
+        if delimiter in text[k:j + 1]:
+            return False
+        k = j + 1
+    return True
+
+
 def _launch_sed_inert(script):
     """Whether a sed script runs, reads, and writes nothing, so its text names no path
     (review of PR #1101): one or more `s` commands with flags from `gpiImM` and digits, `d`,
     or `p`, each after an optional plain address and separated by `;` or a newline. Any
     other command (`e`, `r`, `R`, `w`, `W`, `a`, a block) or flag (`e`, `w`) keeps it out;
-    an escaped newline in an `s` command does too."""
+    an escaped newline in an `s` command does too, and so does a bracket expression that
+    GNU and BSD sed end at different places (`_launch_sed_brackets_read`, #1892): the
+    script is read here as GNU sed reads it, and BSD sed may read a `w` in it."""
     k = 0
     while True:
         head = _LAUNCH_SED_INERT_HEAD.match(script, k)
@@ -7101,12 +7702,18 @@ def _launch_sed_inert(script):
             return False
         k = head.end()
         delimiter = head.group("delimiter")
+        # The address or range before the command, whose delimiter is `/`.
+        if not _launch_sed_brackets_read(head.group(0)[:-2 if delimiter else -1], "/"):
+            return False
         if delimiter:
             part = re.compile(r"(?:\\.|[^\\\n%s])*%s" % (re.escape(delimiter),
                                                        re.escape(delimiter)))
-            for _ in range(2):
+            for index in range(2):
                 match = part.match(script, k)
                 if not match:
+                    return False
+                if index == 0 and not _launch_sed_brackets_read(match.group(0)[:-1],
+                                                                delimiter):
                     return False
                 k = match.end()
             k = _LAUNCH_SED_INERT_FLAGS.match(script, k).end()
@@ -7360,6 +7967,8 @@ _LAUNCH_REDIRECT_GLUED = re.compile(r"\d*(?:<|>|&>)")
 _LAUNCH_VARIABLE = re.compile(
     r"\$__policy_substitution__|\$(?:\{([^}]*)\}|([A-Za-z_]\w*)|[0-9@*#?$!-])|`")
 _LAUNCH_ASSIGNMENT = re.compile(r"([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=(.*)", re.DOTALL)
+# An assignment that appends to the variable's value (`D+=t`).
+_LAUNCH_APPEND = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+=")
 _LAUNCH_DECLARATIONS = frozenset({"export", "declare", "typeset", "local", "readonly"})
 # Programs that write the files their operands name, those that link or bind their sources,
 # and those that write into a directory an option names, or into the current one (#942).
@@ -7746,9 +8355,20 @@ _EXPANDED_SUBCOMMAND_REASON = (
 # rules gate on their subcommand, read level by level (#1027): each level is the options
 # that take the next word as their value and, for each subcommand that takes one of its
 # own, the level after it. Make's subcommand is its first target.
-_COMPOSE_LEVEL = (frozenset({
+# docker compose's own options before its subcommand (`docker compose --help`, compose v2
+# cmd/compose/compose.go; docker-compose v1's `-H`, `-c`, `--log-level` and TLS options),
+# read as pflag reads them, clusters and attached values included (_compose_option_words,
+# #1702). An option in none of these denies the command (_docker_unknown_option).
+_COMPOSE_VALUES = frozenset({
     "-f", "--file", "-p", "--project-name", "--profile", "--env-file", "--project-directory",
-    "--ansi", "--parallel", "--progress"}), {})
+    "--ansi", "--parallel", "--progress", "--workdir", "-H", "--host", "-c", "--context",
+    "--log-level", "--tlscacert", "--tlscert", "--tlskey"})
+_COMPOSE_LONG_FLAGS = frozenset({
+    "--verbose", "--no-ansi", "--compatibility", "--dry-run", "--all-resources", "--version",
+    "--help", "--tls", "--tlsverify", "--skip-hostname-check", "--"})
+_COMPOSE_SHORT_FLAGS = frozenset("vh")
+_COMPOSE_SHORT_VALUES = frozenset("fpHc")
+_COMPOSE_LEVEL = (_COMPOSE_VALUES, {})
 _GATED_SUBCOMMANDS = {
     "docker": (_DOCKER_GLOBAL_VALUES, {
         "compose": _COMPOSE_LEVEL, **{group: (frozenset(), {}) for group in (
@@ -7807,6 +8427,9 @@ def _gated_unread_word(c, level):
             elif values is _DOCKER_GLOBAL_VALUES:
                 # docker's own options, clusters and attached values included (#1686).
                 takes_value = _docker_option_words(word) == 2
+            elif values is _COMPOSE_VALUES:
+                # docker compose's own options, clusters and attached values included (#1702).
+                takes_value = _compose_option_words(word) == 2
             else:
                 takes_value = word in values
             if takes_value and operands.has(k + 1):
@@ -7849,6 +8472,11 @@ def _launch_git_dir_destinations(words):
         return _launch_git_writes(_LaunchOperands(words)), []
     if name in _LAUNCH_FILTER_WRITERS:
         return _launch_filter_outputs(words), []
+    if _launch_file_compiles(words):
+        # `file -C` writes `<name>.mgc` for each magic file, beside it or in the current
+        # directory (#1892).
+        magic, _ = _launch_option_values(_launch_operands(words), ("-m",), ("--magic-file",))
+        return magic + ["."], []
     if name not in _LAUNCH_DESTINATION_PROGRAMS:
         return [], []
     operands = _launch_operands(words)
@@ -7964,7 +8592,7 @@ class _LaunchLine:
     def __init__(self, command, commands, segments, substitutions):
         self._command, self._commands = command, commands
         self.opaque = any(not _launch_place(c) for sub in substitutions for c in _commands(sub))
-        self.values, self.read = {}, set()
+        self.values, self.read, self.appended = {}, set(), set()
         for segment in segments:
             words = [w[0] for w in (_lex(segment) or [])]
             k = 0
@@ -7978,12 +8606,12 @@ class _LaunchLine:
                 match = _LAUNCH_ASSIGNMENT.fullmatch(word)
                 if not match:
                     break
-                self._assign(match.group(1), match.group(2))
+                self._assign(match.group(1), match.group(2), word)
         for c in commands:
             for word in c.prefix:
                 match = _LAUNCH_ASSIGNMENT.fullmatch(word)
                 if match:
-                    self._assign(match.group(1), match.group(2))
+                    self._assign(match.group(1), match.group(2), word)
             name = c.words[0] if c.words else ""
             if name not in _LAUNCH_LINE_PROGRAMS:
                 continue
@@ -8001,7 +8629,7 @@ class _LaunchLine:
                 for word in words[1:]:
                     match = _LAUNCH_ASSIGNMENT.fullmatch(word)
                     if match:
-                        self._assign(match.group(1), match.group(2))
+                        self._assign(match.group(1), match.group(2), word)
 
     @functools.cached_property
     def _text(self):
@@ -8015,14 +8643,25 @@ class _LaunchLine:
     def dotglob(self):
         return "dotglob" in self._text or "GLOBIGNORE" in self._text
 
-    def _assign(self, name, value):
+    def _assign(self, name, value, word=""):
+        """Record the value the line assigns to `name` in the assignment `word`. An
+        append (`D+=t`) joins its value to the one before, which the policy does not do:
+        the name keeps each value as a spelling, as on the base, for the rules that judge
+        a word by its spellings (the main checkout, the protected destinations), and
+        `expand` also answers it with the kind of a name read at run time (#1892; review
+        of PR #1903)."""
         self.values.setdefault(name, []).append(value)
+        if _LAUNCH_APPEND.match(word):
+            self.appended.add(name)
 
     def expand(self, word, depth=0):
         """The literal spellings of `word` once the variables the line assigns literally are
         replaced, and the worst source of what stays unread: None (nothing), "env" (a variable
-        the line does not assign), "sub" (a substitution), or "read" (a name the line reads at
-        run time, or a transformed or computed variable the line assigns)."""
+        the line does not assign), "sub" (a substitution), "nested" (such a variable inside
+        the one value the line assigns to a variable, `D=$PWD/sub`, #1860), or "read" (a name
+        the line reads at run time, a name it appends to with `+=`, whose values stay
+        spellings, a transformed or computed variable the line assigns, or
+        such a variable inside a value of a variable the line assigns more than once)."""
         kinds, spellings = [], [""]
         pos = 0
         for match in _LAUNCH_VARIABLE.finditer(word):
@@ -8040,10 +8679,15 @@ class _LaunchLine:
                 kinds.append("read")
             elif name in self.values and depth < 3:
                 found = []
+                once = len(self.values[name]) == 1
+                if name in self.appended:
+                    kinds.append("read")
                 for value in self.values[name]:
                     sub_spellings, kind = self.expand(value, depth + 1)
+                    if kind in ("env", "nested"):
+                        kind = "nested" if once else "read"
                     if kind:
-                        kinds.append("read" if kind == "env" else kind)
+                        kinds.append(kind)
                     found += sub_spellings
                 spellings = [s + f for s in spellings for f in found][:64]
                 continue
@@ -8053,20 +8697,509 @@ class _LaunchLine:
                 kinds.append("env")
             spellings = [s + "$" for s in spellings]
         spellings = [s + word[pos:] for s in spellings]
-        worst = max(kinds, key=("env", "sub", "read").index) if kinds else None
+        worst = max(kinds, key=("env", "sub", "nested", "read").index) if kinds else None
         return spellings, worst
 
-    def git_path(self, word):
+    def _spell_git(self, spellings):
+        return any(_launch_git_component(p, self.dotglob)
+                   for spelling in spellings for p in spelling.split("/"))
+
+    def _glued_git(self, spellings):
+        """Whether a component of a spelling holds an unread expansion (the `$` that
+        `expand` leaves) glued to text, and may be `.git` once the expansion has a value:
+        the component matches `.git` with each `$` read as any text (#1892). A component
+        that is an expansion alone, or expansions around a lone `.` (`$NAME.$EXT`), is
+        read as before: the policy cannot tell what it names, and the line's other words
+        decide."""
+        for spelling in spellings:
+            for part in spelling.split("/"):
+                text = part.replace("$", "")
+                if "$" in part and text not in ("", ".") and _launch_glob(
+                        part.replace("$", "*")).fullmatch(".git"):
+                    return True
+        return False
+
+    def spells_git(self, word):
+        """Whether a spelling of `word` has a `.git` component: the policy read the word as
+        a path in the git directory, whatever else of it stays unread (#1860)."""
+        return self._spell_git(self.expand(word)[0])
+
+    def git_path(self, word, cd=False):
         """Whether a written path or a cd target may be in the git directory: a spelling with
         a `.git` component (`_launch_git_component`), a name read at run time, a substitution
-        that may print any text, or any expansion on a line that names the git directory."""
+        that may print any text, or any expansion on a line that names the git directory.
+
+        An environment variable inside the one value the line assigns to a variable (kind
+        "nested") counts as a name read at run time, but for the target of a `cd` or `pushd`
+        (`cd`) on a line with no substitution that may print any text (#1773, #1860): that
+        target is judged as the path written out, and is the git directory when the line
+        names the git directory, or when a spelling of it does or has a `.git` component,
+        as typed or once its unread variables are taken as empty (`D=$X.gi; cd ${D}t`).
+
+        A component in which an unread variable is glued to text may spell the git
+        directory with the variable's value (`$X.git`, `.gi$T`, `${X}t`), and is a path in
+        it (`_glued_git`, #1892)."""
         spellings, kind = self.expand(word)
-        for spelling in spellings:
-            if any(_launch_git_component(p, self.dotglob) for p in spelling.split("/")):
-                return True
-        if kind == "read" or kind == "sub" and self.opaque:
+        if self._spell_git(spellings):
+            return True
+        if kind is not None and self._glued_git(spellings):
+            return True
+        if kind == "nested" and cd and not self.opaque:
+            return self.mention or any(
+                _LAUNCH_GIT_DIR_MENTION.search(form)
+                or any(_launch_git_component(p, self.dotglob) for p in form.split("/"))
+                for spelling in spellings for form in (spelling, spelling.replace("$", "")))
+        if kind in ("read", "nested") or kind == "sub" and self.opaque:
             return True
         return kind is not None and self.mention
+
+
+def _launch_sed_prints(c):
+    """Whether the command `c` is a `sed` that writes no file, so its operands are files it
+    reads and none is a destination (#1860, template ADR 0070, Classes added with ticket
+    104.2): the bare program as typed, with no prefix and run by no runner (`xargs sed` may
+    add `-i`), which the command test accepts (`_launch_inert_sed`: scripts of `s`, `d` and
+    `p` only, no script file, no word that holds an expansion or a glob), which has no
+    `-i` or `--in-place` among its words, and in which no word from the first operand on
+    starts with `-` (`_launch_sed_options_first`: the command test takes a later
+    `--expression=SCRIPT` for an option and does not read its script).
+    `_launch_git_dir_destinations` reads the `w` of a file operand (`.git/worktrees`) as a
+    `w` command; every other sed keeps that reading."""
+    if c.words[0] != "sed" or c.prefix or c.requoted or _shell_words(c.raw)[:1] != ["sed"]:
+        return False
+    words = list(c.words)
+    return (_launch_inert_sed(words) and not _launch_sed_in_place(words)
+            and _launch_sed_options_first(words, _launch_sed_scripts(words)))
+
+
+def _launch_sed_options_first(words, scripts):
+    """Whether no word of the sed `words` starts with `-` from its first operand on, so sed
+    runs the scripts `_launch_sed_scripts` found (`scripts`) and no other (#1860, review of
+    PR #1891): GNU sed reads an option wherever it stands, and in `sed -n 1p f -e 'w g'`
+    and `sed 1p --expression='w g' f` the script is the later option, `1p` a file. The
+    first operand is the first word that is no option and no value of an `-e` or
+    `--expression`, or the word after a `--`; each of `scripts` stands at or before it.
+    This reads no option: a later `-s`, `--`, or `-` keeps the sed out too, and what an
+    option before the operand may be is the caller's test (`_launch_inert_sed`)."""
+    k = 1
+    while k < len(words) and words[k].startswith("-") and words[k] != "-":
+        if words[k] == "--":
+            k += 1
+            break
+        k += 2 if words[k] in ("-e", "--expression") else 1
+    return (all(i <= k for i in scripts)
+            and not any(word.startswith("-") for word in words[k:]))
+
+
+# The long options of GNU sed and what each takes (#1892): a script, a script file, a
+# value in the next word, or nothing the policy needs (`--in-place` takes its suffix after
+# `=` only). getopt accepts any prefix of a name, so `--expr=S` is a script and `--fil=F` a
+# script file. The short options that take nothing, GNU's and BSD's.
+_LAUNCH_SED_LONG_OPTIONS = {
+    "expression": "script", "file": "file", "line-length": "value", "in-place": None,
+    "quiet": None, "silent": None, "regexp-extended": None, "separate": None,
+    "unbuffered": None, "null-data": None, "zero-terminated": None, "debug": None,
+    "posix": None, "sandbox": None, "follow-symlinks": None, "binary": None, "help": None,
+    "version": None}
+_LAUNCH_SED_FLAGS = frozenset("nEruszab")
+# The git directory named in a sed script that is not inert: the name with any text glued
+# before it, since the file name of a `w` command may follow the `w` at once (`w.git/x`).
+# A longer name that only starts alike (`.gitignore`, `.github`) is another file.
+_LAUNCH_SED_GIT_NAME = re.compile(r"\.git(?![\w-])", re.IGNORECASE)
+_LAUNCH_SED_PROGRAMS = frozenset({"sed", "gsed"})
+# The programs that write an operand a runner hands them (the second pass of
+# `_launch_git_dir_writes`): those the rule reads for a destination, a sed, and the
+# filters that write the file an operand names (`uniq IN OUT`, `sort -o OUT`, the prefix
+# of `split` and `csplit`; review of PR #1903).
+_LAUNCH_FED_WRITERS = (_LAUNCH_DESTINATION_PROGRAMS | _LAUNCH_SED_PROGRAMS
+                       | _LAUNCH_FILTER_WRITERS)
+# One word of a simple command as typed: quoted parts, escaped characters, and bare text.
+_LAUNCH_TYPED_WORD = re.compile(r"""(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\])+""",
+                                re.DOTALL)
+
+
+def _launch_sed_reading(words, permute, suffix):
+    """The scripts a sed runs, as (text, index of its word) pairs, read as one sed reads
+    its words (#1892), or None when a script comes from a file or the policy cannot tell
+    what an option takes: `-f`, `--file` or an abbreviation of it, a script file glued to a
+    cluster (`-nf F`), `-l`, an option the policy does not know, and an option that misses
+    its value.
+
+    A script is the value of each `-e` (the next word, or the rest of its cluster: `-eS`,
+    `-neS`), of each `--expression` or an abbreviation of it (`--expr=S`, `--e S`), or,
+    with none of them, the first operand. With `permute`, an option is read wherever it
+    stands, as GNU sed reads it (`sed 1p f -e S` runs `S`, and `1p` is a file); without,
+    the options end at the first operand, as BSD sed and a POSIX getopt read them. With
+    `suffix`, a `-i` or `-I` that ends its word takes the next word for its backup
+    suffix, as BSD sed does, so the script is the word after it."""
+    scripts, operands, given, options, k = [], [], False, True, 1
+    while k < len(words):
+        word = words[k]
+        k += 1
+        if not options or not word.startswith("-") or word == "-":
+            operands.append((word, k - 1))
+            options = options and permute
+            continue
+        if word == "--":
+            options = False
+            continue
+        if word.startswith("--"):
+            name, equals, value = word[2:].partition("=")
+            kinds = {kind for option, kind in _LAUNCH_SED_LONG_OPTIONS.items()
+                     if option.startswith(name)}
+            if not kinds or "file" in kinds:
+                return None
+            if "script" in kinds:
+                given = True
+                if equals:
+                    scripts.append((value, k - 1))
+                elif k < len(words):
+                    scripts.append((words[k], k))
+                    k += 1
+                else:
+                    return None
+            elif not equals and ("value" in kinds
+                                 or suffix and "in-place".startswith(name)):
+                k += 1
+            continue
+        for i, flag in enumerate(word[1:], 2):
+            if flag == "e":
+                given = True
+                if word[i:]:
+                    scripts.append((word[i:], k - 1))
+                elif k < len(words):
+                    scripts.append((words[k], k))
+                    k += 1
+                else:
+                    return None
+                break
+            if flag in "iI":
+                # GNU sed takes the rest of the word for the suffix; BSD sed, when the
+                # word ends here, the next word.
+                k += 1 if suffix and not word[i:] else 0
+                break
+            if flag not in _LAUNCH_SED_FLAGS:
+                return None
+    return scripts if given else scripts + operands[:1]
+
+
+def _launch_sed_names_git(script):
+    """Whether the text of a sed script that is not inert names the git directory, as
+    typed or once its quotes and backslashes are gone (an `e` command hands its text to a
+    shell): `_LAUNCH_GIT_DIR_CODE`, or the name glued to other text
+    (`_LAUNCH_SED_GIT_NAME`). The file name of a `w` is taken as typed, so a glob in the
+    script is no name: `.*` in a script that is not inert stays a regular expression."""
+    return any(_LAUNCH_GIT_DIR_CODE.search(form) or _LAUNCH_SED_GIT_NAME.search(form)
+               for form in (script, re.sub(r"['\"\\]", "", script)))
+
+
+def _launch_sed_glued_git(spelling):
+    """Whether the spelling of a sed script, in which `expand` left a `$` for each
+    expansion it cannot read, holds a file name that may be the git directory once the
+    expansions have values (review of PR #1903; the sed twin of `_LaunchLine._glued_git`):
+    `w .gi$T/config`, `s/a/b/w ${X}git/x`, `r .g${Y:-i}t/x`. A file command may stand
+    anywhere in a script that is not inert and its name may follow it at once
+    (`w.gi$T/x`), so each run of text between blanks, slashes and semicolons is tried
+    from each of its characters: a tail of it that holds an expansion beside text other
+    than a lone `.`, and that is `.git` with each expansion read as any text."""
+    for form in (spelling, re.sub(r"['\"\\]", "", spelling)):
+        for part in re.split(r"[\s/;]+", form):
+            for start in range(len(part)):
+                tail = part[start:]
+                if "$" not in tail:
+                    break
+                if tail.replace("$", "") not in ("", ".") and _launch_glob(
+                        tail.replace("$", "*")).fullmatch(".git"):
+                    return True
+    return False
+
+
+def _launch_typed_literals(c):
+    """For each word of the command `c`, whether the shell expands nothing in it as typed
+    (#1892): the word is made of single-quoted parts and of bare text that holds no `$`,
+    backtick, backslash or double quote, so a `$` in it is text (`sed -n '$p'`). A word
+    the policy cannot place in the typed command counts as one the shell may expand."""
+    words = list(c.words)
+    typed = [] if c.requoted else _LAUNCH_TYPED_WORD.findall(c.raw)
+    typed = typed[len(typed) - len(words):] if len(typed) >= len(words) else []
+    return [bool(typed) and typed[i].replace("'", "") == word
+            and not re.search(r"[$`\\\"]", re.sub(r"'[^']*'", "", typed[i]))
+            for i, word in enumerate(words)]
+
+
+# What stands outside quotes in a command as typed, once these are removed: a quoted part
+# or an escaped character.
+_LAUNCH_QUOTED_PART = re.compile(r"""'[^']*'|"(?:[^"\\]|\\.)*"|\\.""", re.DOTALL)
+# An expansion that may be more than one word inside double quotes: the positional
+# parameters, an array, or the names an indirect expansion lists.
+_LAUNCH_MANY_WORDS = re.compile(r"\$\{?@|\[@\]|\$\{!")
+# An assignment, anywhere on a line, to a variable that says where the shell finds its
+# programs or what it runs first: `_record_renamed` reads one only among a command's words.
+_LAUNCH_PATH_SET = re.compile(r"(?<![\w$])(?:PATH|BASH_ENV|ENV)\+?=")
+
+
+# A `&` that puts a command in the background: not `&&`, `|&`, `>&`, `<&` or `&>`.
+_LAUNCH_BACKGROUND = re.compile(r"(?<![&|<>])&(?![&>])")
+# A segment that only assigns one variable, with its quoted parts removed: no blank, so
+# no command follows the assignment, and no operator. The name is lowercase or one capital
+# letter, so it is none a program or the shell reads from the environment (`LD_PRELOAD`,
+# `LC_ALL`, `IFS`, `TMPDIR`, `PATH`): assigned, such a variable that is exported already
+# changes what the next command loads or how the shell reads the line.
+_LAUNCH_ASSIGNMENT_ONLY = re.compile(
+    r"(?:[a-z][a-z0-9_]*|[A-Z])\+?=[^\s;&|()<>`]*", re.ASCII)
+# What ends such an assignment before the next command of the line.
+_LAUNCH_ASSIGNMENT_END = re.compile(r"[ \t]*[;\n][ \t\n]*")
+# In a command with its quoted parts removed, what makes it more than words and output
+# redirections: an operator, a group, an input redirection, a second line.
+_LAUNCH_NOT_ALONE = re.compile(r"[<&|;(){}\n]")
+# A word the shell leaves as typed, but for the expansions inside its double quotes: one
+# double-quoted string from its first character to its last (after `--expression=` at
+# most), or literal text, bare or in single quotes, with no glob character, brace, tilde,
+# backslash, `!`, `^` or `#`. Then a command typed in such words, separated by blanks, a
+# `>` or `>>` before a word at most: no pathname, brace or tilde expansion rewrites it.
+_LAUNCH_SANDBOX_WORD = (
+    r"""(?:(?:--expression=)?"(?:[^"\\]|\\.)*"|(?:[\w./:=,@%+-]|'[^']*')+)""")
+_LAUNCH_SANDBOX_TYPED = re.compile(
+    _LAUNCH_SANDBOX_WORD + r"(?:[ \t]+(?:>>?[ \t]*)?" + _LAUNCH_SANDBOX_WORD + ")*",
+    re.DOTALL)
+# A process substitution or a coprocess: a command that runs beside the line's own.
+_LAUNCH_SIDE_COMMAND = re.compile(r"[<>]\(|\bcoproc\b")
+# A default value that starts with a dash, as the whole of a word: `${O:--n}`, `${O--i}`.
+_LAUNCH_DASH_DEFAULT = re.compile(r"\$\{\w+:?[-=]-")
+# A backup suffix that names another directory or holds a glob character (GNU sed puts the
+# base name in place of a `*`, and a `/` makes the suffix a path).
+_LAUNCH_SED_SUFFIX_PATH = re.compile(r"[*?\[/]")
+
+
+def _launch_sed_hidden_option(words, line):
+    """The word of a sed that hides an option from the readings of the sed rule, or None
+    (#1907, AC7; template ADR 0070, the "deny (was allow)" row of issue #1907).
+
+    - A word that holds an expansion and that the policy reads as text starting with a
+      dash: a variable the line assigns such a literal (`O=-n; sed $O "$(cat p)" f`,
+      `F=-i; sed 's/a/b/' $F .git/config`, quoted or not, `${O}`, two options in one
+      value), or a default value that starts with one (`${O:--n}`). The shell makes it
+      an option, and `_launch_sed_reading` read it as the script or as a file, so the
+      script the sed runs, or its in-place edit, was not judged. A lone `-` is standard
+      input, and a variable holding a file name or a line number is read as before.
+    - An in-place suffix that holds a glob character or a slash, in each spelling of the
+      option (`-i'.gi?/hooks/*'`, `-ni/tmp/x/*`, `--in-place=bak/*`): GNU sed writes the
+      backup copy to that path, which the destination reading does not list."""
+    for k, word in enumerate(words[1:], 1):
+        if _LAUNCH_VARIABLE.search(word):
+            spellings = line.expand(word)[0]
+            if (any(s.startswith("-") and s != "-" for s in spellings)
+                    and not word.startswith("-") or _LAUNCH_DASH_DEFAULT.match(word)):
+                return word
+        if word == "--":
+            break
+        if words[k - 1] in ("-e", "--expression") or not word.startswith("-"):
+            continue
+        if word.startswith("--"):
+            name, equals, suffix = word[2:].partition("=")
+            if not (name and equals and "in-place".startswith(name)):
+                continue
+        else:
+            flags = word[1:].partition("e")[0]
+            at = min((flags.find(f) for f in "iI" if f in flags), default=-1)
+            if at < 0:
+                continue
+            suffix = flags[at + 1:] + word[1 + len(flags):]
+        if _LAUNCH_SED_SUFFIX_PATH.search(suffix):
+            return word
+    return None
+
+
+def _launch_line_is_command(command, segments, substitutions):
+    """Whether the line `command` is, character for character, one command (#1907, review
+    of PR #1909): the last of `segments` (the line's commands as `_split` marks them,
+    with its `substitutions`), after segments that each only assign one variable
+    (`_LAUNCH_ASSIGNMENT_ONLY`) and end with a `;` or a newline.
+
+    The line is spelled again from the segments, each mark replaced by its substitution
+    as typed (`$(...)`, backticks, `$((...))`), and compared with the line from its first
+    character to its last. Nothing is looked for in the line, so no text of a
+    substitution can stand for a command: any character the segments do not account
+    for (a pipe, `&&`, a `&`, a brace or parenthesis of a group, a comment, a
+    here-document body) fails the comparison. A backslash and newline inside the
+    command continue it and are part of its segment."""
+    text, at, bodies = command.strip(" \t\n"), 0, iter(substitutions)
+    for j, segment in enumerate(segments):
+        if j:
+            separator = _LAUNCH_ASSIGNMENT_END.match(text, at)
+            if separator is None:
+                return False
+            at = separator.end()
+        if j + 1 < len(segments) and not _LAUNCH_ASSIGNMENT_ONLY.fullmatch(
+                _LAUNCH_QUOTED_PART.sub("", segment)):
+            return False
+        for k, piece in enumerate(segment.split(_SUBSTITUTED)):
+            if k:
+                body = next(bodies, None)
+                if body is None:
+                    return False
+                typed = (["$" + body] if body.startswith("((") else []) + [
+                    "$(" + body + ")", "`" + body + "`"]
+                typed = next((t for t in typed if text.startswith(t, at)), None)
+                if typed is None:
+                    return False
+                at += len(typed)
+            if not text.startswith(piece, at):
+                return False
+            at += len(piece)
+    return at == len(text) and next(bodies, None) is None
+
+
+def _launch_sed_sandboxed(c, command, commands, segments, substitutions):
+    """Whether the command `c` is a `sed` in sandbox mode whose scripts may hold a value
+    the policy cannot read (#1907, template ADR 0070, the row of issue #1907). With
+    `--sandbox`, GNU sed refuses a script that holds a command that writes a file, reads
+    one or runs a program (`e`, `r`, `R`, `w`, `W`, the `e` and `w` flags of `s`), whatever
+    its text is, before it reads a line; `tests/test_sed_sandbox.py` probes that on the
+    host. A sed that does not know the option fails on it when it is the first word
+    after `sed`; after a bare `-i`, BSD sed takes it for the backup suffix and runs the
+    script outside sandbox mode.
+
+    The option makes the script harmless, not what the sed prints or the file it writes,
+    which hold the value. So the allow holds only when the policy can tell that the
+    line is this one sed and nothing else, and reads the sed whole:
+
+    - the line `command` is the sed, after plain assignments at most
+      (`_launch_line_is_command`, with `segments` and `substitutions`, the `_split` of the
+      line): no pipe on either side, no list operator, no background, no group, no
+      comment. A sed in text a shell reads again (`eval "..."`, `bash -c "..."`, a
+      heredoc of a shell) or in a substitution is not the line;
+    - no process substitution and no coprocess anywhere on the line
+      (`_LAUNCH_SIDE_COMMAND`), and no `&` in a substitution (`_LAUNCH_BACKGROUND`), whose
+      command would still run once the sed has written its file. The commands of a
+      substitution are judged as on any line;
+    - the bare program as typed, with no prefix and run by no runner, on a line that
+      renames no program (`_record_renamed`) and assigns no `PATH` (`_LAUNCH_PATH_SET`);
+    - outside quotes, no operator, group or input redirection (`_LAUNCH_NOT_ALONE`), and
+      at most one output redirection, `>` or `>>` after a blank, to a literal path the
+      policy read (`_launch_redirects`). A target in the git directory is the
+      destination reading's, as for any redirection;
+    - `--sandbox` spelled exactly, as the first word after `sed`: no option stands
+      before it, an in-place option and an `-e` script included (GNU sed compiles an
+      `-e` script as it reads that option, so one before `--sandbox` is not refused);
+    - no other option but those an inert sed may take (`_LAUNCH_SED_INERT_OPTIONS`, a
+      cluster of `nEsuzr`) and no `--`: a backup suffix on `-i` writes a second file, and
+      `--follow-symlinks` the target of a link;
+    - no word that starts with `-` from the first operand on (`_launch_sed_options_first`);
+    - every word typed so that the shell leaves it one word (`_LAUNCH_SANDBOX_TYPED`,
+      second review of PR #1909): literal text, or one double-quoted string from its
+      first character to its last. A `*`, `?` or `[` glued to the quoted script
+      (`"s/a/$(cat v)/"* f`) makes the shell expand the word into the script and file
+      operands whose directory comes from the value, which no reading lists; a `~`, a
+      `{` and a backslash outside quotes are refused the same way;
+    - every expansion inside double quotes, in a script, and none that may be more than
+      one word (`_LAUNCH_MANY_WORDS`): an unquoted one may split into an `-i` and a file;
+    - a script that is the first operand starts with literal text, so no value makes it
+      an option; one given with `-e` or `--expression` is that option's value;
+    - every other word is literal, with no expansion and no glob.
+
+    Its file operands and an in-place edit are read as for any sed
+    (`_launch_git_dir_destinations`, `_launch_sed_write`). Any doubt denies."""
+    words = list(c.words)
+    if (words[:2] != ["sed", "--sandbox"] or c.prefix or c.requoted or c.hidden
+            or c.runtime or c.unread or c.fed != _NOT_FED
+            or _shell_words(c.raw)[:2] != ["sed", "--sandbox"]
+            or not segments or segments[-1] != c.raw
+            # Two commands with one text, one typed and one read again, are not told apart.
+            or sum(1 for other in commands if other.raw == c.raw) != 1
+            or _record_renamed(command, commands) or _LAUNCH_PATH_SET.search(command)
+            or _LAUNCH_SIDE_COMMAND.search(command)
+            or any(_LAUNCH_BACKGROUND.search(body) for body in substitutions)
+            or not _launch_line_is_command(command, segments, substitutions)):
+        return False
+    outside = _LAUNCH_QUOTED_PART.sub("", c.raw)
+    if (_LAUNCH_NOT_ALONE.search(outside) or "$" in outside or "`" in outside
+            or _LAUNCH_MANY_WORDS.search(c.raw)
+            or not _LAUNCH_SANDBOX_TYPED.fullmatch(c.raw)):
+        return False
+    redirections = re.findall(r"(.?)(>+)", outside)
+    own = _launch_redirects([c.raw])[0]
+    if (len(redirections) > 1 or len(own) != len(redirections)
+            or any(before not in (" ", "\t") or operator not in (">", ">>")
+                   for before, operator in redirections)
+            or any(unread or _LAUNCH_UNREAD_WORD.search(target) for target, unread in own)):
+        return False
+    scripts, given, k = set(), False, 2
+    while k < len(words) and words[k].startswith("-"):
+        word = words[k]
+        k += 1
+        if word in ("-e", "--expression") or word.startswith("--expression="):
+            given = True
+            if "=" not in word:
+                k += 1
+            scripts.add(k - 1)
+        elif (word == "--" or word not in _LAUNCH_SED_INERT_OPTIONS
+              and not _LAUNCH_SED_INERT_CLUSTER.fullmatch(word)):
+            return False
+    if k > len(words) or any(w.startswith("-") for w in words[k:]):
+        return False
+    if not given and k < len(words):
+        if words[k].startswith(("$", "`")):
+            return False
+        scripts.add(k)
+    return not any(_LAUNCH_UNREAD_WORD.search(word)
+                   for i, word in enumerate(words) if i not in scripts)
+
+
+def _launch_sed_write(c, line, in_git, sandboxed=False, note=None):
+    """The word of the sed command `c` that may write into the git directory through a
+    script, or None (#1892, template ADR 0070, the rows of issue #1892): the destination
+    reading (`_launch_git_dir_destinations`) lists the file operands of a sed, and the
+    target of a `w`, `W` or `s///w` stands in a script.
+
+    Every script any sed may read in the words is judged (`_launch_sed_reading`, as GNU
+    sed, as BSD sed, and as BSD sed in place). A sed is such a write when:
+
+    - a reading gives none: a script file, which the policy cannot read, an option it
+      does not know, or a script from standard input (`-f -`). The program word is
+      returned;
+    - a script holds an expansion the policy cannot read: a name read at run time, a
+      variable assigned from another, a substitution that may print any text, or any
+      expansion on a line that names the git directory or after a `cd` into it
+      (`in_git`), as for a destination (`_LaunchLine.git_path`);
+    - a spelling of a script is not inert (`_launch_sed_inert`) and names the git
+      directory (`_launch_sed_names_git`), or may name it once an expansion glued
+      inside the name has a value (`_launch_sed_glued_git`), or stands after a `cd`
+      into it, where a relative `w` target is a file of it.
+
+    A script of `s`, `d` and `p` commands writes nothing, and a `w` whose literal target
+    is outside the git directory writes there. A `$` in a word typed in single quotes is
+    text (`_launch_typed_literals`).
+
+    A sed in sandbox mode (`sandboxed`, `_launch_sed_sandboxed`, #1907) runs no command
+    that writes, so a value the policy cannot read in its script is no write: of the
+    second item, only an expansion on a line that names the git directory, or after a
+    `cd` into it, still counts. A dict given as `note` gets True under "sandbox" when the
+    word is returned for a value that the sandboxed form would pass."""
+    words = list(c.words)
+    hidden = _launch_sed_hidden_option(words, line)
+    if hidden is not None:
+        return hidden
+    readings = [_launch_sed_reading(words, permute, suffix)
+                for permute, suffix in ((True, False), (False, False), (False, True))]
+    if any(reading is None for reading in readings):
+        return words[0]
+    literal = _launch_typed_literals(c)
+    for script, index in dict.fromkeys(pair for reading in readings for pair in reading):
+        spellings, kind = ([script], None) if literal[index] else line.expand(script)
+        named = kind is not None and (line.mention or in_git)
+        if named or not sandboxed and (
+                kind in ("read", "nested") or kind == "sub" and line.opaque):
+            if note is not None:
+                note["sandbox"] = not named
+            return script
+        for spelling in spellings:
+            read = spelling.replace("$", "1") if kind else spelling
+            if not _launch_sed_inert(read) and (
+                    in_git or _launch_sed_names_git(spelling)
+                    or kind is not None and _launch_sed_glued_git(spelling)):
+                return script
+    return None
 
 
 def _launch_git_dir_writes(command, marked=None, coder=None):
@@ -8100,7 +9233,7 @@ def _launch_git_dir_writes(command, marked=None, coder=None):
     for c in marked:
         words = c.words
         destinations, sources = _launch_git_dir_destinations(words)
-        if words and words[0] in _LAUNCH_NAVIGATION:
+        if words and (words[0] in _LAUNCH_NAVIGATION or _launch_sed_prints(c)):
             destinations = []
         prefixed = [w[len(_LAUNCH_WORK_TREE):] for w in c.prefix
                     if w.startswith(_LAUNCH_WORK_TREE)]
@@ -8120,8 +9253,9 @@ def _launch_git_dir_writes(command, marked=None, coder=None):
         words and not (destinations or targets or sources) and not _launch_place(c)
         and words[0] not in _LAUNCH_QUIET_BUILTINS
         for c, words, destinations, sources, targets in writes)
-    in_git = any(line.git_path(w) for c in marked if c.words and c.words[0] in ("cd", "pushd")
-                 for w in _launch_operands(list(c.words))[-1:])
+    cd_targets = [w for c in marked if c.words and c.words[0] in ("cd", "pushd")
+                  for w in _launch_operands(list(c.words))[-1:]]
+    in_git = any(line.git_path(w, True) for w in cd_targets)
     targets, _ = _launch_redirects(_launch_line_texts(command, marked, segments, substitutions))
 
     def written(word, inside=False):
@@ -8129,8 +9263,24 @@ def _launch_git_dir_writes(command, marked=None, coder=None):
             return True
         return (in_git or inside) and not word.startswith(("/", "~"))
 
-    if any(written(t) or unread and line.mention for t, unread in targets):
+    def destination(word, unlexed=False):
+        """Kind "destination" for the written word `word`; `coder` gets under "unread" the
+        word the policy could not read and what it is (#1860, AC5): the destination (also
+        a redirection target the policy could not lex, `unlexed`, on a line that changes
+        into no such directory), or the `cd` target that makes a relative destination a
+        path in the git directory. A word that spells the git directory was read, and is
+        not named."""
+        if coder is not None:
+            own = line.git_path(word) or unlexed and not in_git
+            unread = [(word, _GIT_DIR_UNREAD_DESTINATION)] if own else [
+                (w, _GIT_DIR_UNREAD_CD) for w in cd_targets if line.git_path(w, True)]
+            coder["unread"] = next(((w, what) for w, what in unread
+                                    if not line.spells_git(w)), None)
         return "destination"
+
+    for target, unread in targets:
+        if written(target) or unread and line.mention:
+            return destination(target, unread)
     # A startup file a shell or python runs is code the policy does not read (round 3 of
     # PR #1212).
     if line.mention and _launch_startup_file(command):
@@ -8147,10 +9297,12 @@ def _launch_git_dir_writes(command, marked=None, coder=None):
         if not words:
             continue
         inside = any(line.git_path(w) for w in _launch_chdirs(c.prefix))
-        if inside and any(written(t, True) for t in own_targets):
-            return "destination"
-        if any(written(w, inside) for w in destinations):
-            return "destination"
+        for word in own_targets if inside else ():
+            if written(word, True):
+                return destination(word)
+        for word in destinations:
+            if written(word, inside):
+                return destination(word)
         if _launch_git_init_writes(c, command):
             return "init"
         if any(line.git_path(w) or _LAUNCH_VARIABLE.search(w) for w in sources):
@@ -8196,10 +9348,50 @@ def _launch_git_dir_writes(command, marked=None, coder=None):
         if (code and not in_git and _LAUNCH_PYTHON.fullmatch(name)
                 and (_launch_inert_interpreter(c) or c.raw in inert_programs())):
             code = False
-        if code and (_LAUNCH_GIT_DIR_CODE.search(command) or _launch_git_dir_glob(command)):
+        # On a line that can run none of its text (`_launch_git_dir_read_words`, #1860), the
+        # text of inert awk and sed programs is data, and an awk is code only beside a word
+        # the line still may not name (`_launch_git_dir_kept_word`) or a glob that may
+        # match the git directory. Any other line is read whole.
+        read = _launch_git_dir_read_words(command) if code and name in _LAUNCH_AWKS else None
+        if read is not None:
+            named = (_launch_git_dir_kept_word(read) is not None
+                     or _launch_git_dir_glob(_launch_git_dir_read_text(read)))
+        else:
+            named = code and (_LAUNCH_GIT_DIR_CODE.search(command)
+                              or _launch_git_dir_glob(_launch_git_dir_glob_text(command)))
+        if named:
             if coder is not None:
                 coder["program"] = None if in_git else name
             return "code"
+    # A program that writes its operands, handed words the policy cannot read by a runner
+    # (`xargs` appends them, `find -exec` and `xargs -I` fill a placeholder), on a line
+    # that names the git directory or after a `cd` into it (#1892): the words may be the
+    # content of a file of the git directory, a path in it. A reader fed the same words
+    # reads them. This and the sed reading stand last, so every line the readings above
+    # deny keeps its kind.
+    for c, words, _, _, _ in writes:
+        if not words or not (line.mention or in_git):
+            continue
+        appends, placeholders = _merged_slots(_run_time_slots(c.prefix), c.fed)
+        if (os.path.basename(words[0]) in _LAUNCH_FED_WRITERS
+                and (appends or any(p in w for p in placeholders for w in list(words)[1:]))):
+            return "destination"
+    # A sed whose script may write into the git directory (#1892).
+    for c, words, _, _, _ in writes:
+        if (words and os.path.basename(words[0]) in _LAUNCH_SED_PROGRAMS
+                and not _launch_sed_prints(c)):
+            inside = any(line.git_path(w) for w in _launch_chdirs(c.prefix))
+            note = {}
+            word = _launch_sed_write(c, line, in_git or inside,
+                                     _launch_sed_sandboxed(c, command, marked, segments,
+                                                           substitutions), note)
+            if word is not None:
+                kind = destination(word)
+                # A script denied for a value the policy cannot read names the form
+                # that passes (#1907).
+                if coder is not None and note.get("sandbox"):
+                    coder["unread"] = (word, _GIT_DIR_UNREAD_SED)
+                return kind
     return None
 
 
@@ -8225,6 +9417,214 @@ def _launch_git_dir_glob(code):
                for word in re.findall(r"[^\s'\"/,();=+%]+", code))
 
 
+# What may stand between two commands of a line whose inert program text is data to the
+# glob reading (`_launch_git_dir_glob_text`): a newline, a pipe, or a list operator.
+_LAUNCH_DATA_LINE_JOINS = frozenset({"", "|", "|&", ";", "&&", "||"})
+_LAUNCH_AWKS = ("awk", "gawk", "mawk", "nawk")
+
+
+def _launch_git_dir_glob_text(command):
+    """The text of the line `command` whose words `_launch_git_dir_glob` reads as globs
+    (#1860, the template ADR 0070 amendment of 2026-12-25): the whole line, but for a line
+    that can run none of its own text, where the program of an inert awk and each script
+    of a sed that runs, reads, and writes nothing are data, and `.*` in a pattern is no
+    `.g*`.
+
+    Such a line is made only of commands typed as its own segments, in literal words
+    (`_launch_literal_words`: no expansion, glob, redirection, or quote but a whole
+    single-quoted word), with no prefix, joined by `_LAUNCH_DATA_LINE_JOINS`, and each is:
+
+    - an inert awk (`_launch_inert_interpreter`), whose output only the terminal or text
+      programs read (`_launch_typed_texts`): its program word is data;
+    - a bare `sed` with the same output, whose options are those of `_launch_inert_sed` and
+      whose scripts are single-quoted and pass `_launch_sed_inert`: its scripts are data
+      (the command test alone refuses a script for its `*`, which is the data here);
+    - a text program (`_LAUNCH_TEXT_PROGRAMS`, an ordering `sort` or `uniq`), which runs no
+      word.
+
+    Every other word of such a line stays read, a file operand included, and any other
+    line is returned whole: a shell, a script, a runner, an assignment, a substitution, or
+    a subshell may run or rebuild the line's own text."""
+    read = _launch_git_dir_read_words(command)
+    return command if read is None else _launch_git_dir_read_text(read)
+
+
+def _launch_git_dir_read_text(read):
+    """The words `read` (`_launch_git_dir_read_words`) as one text, a command on a line."""
+    return "\n".join(" ".join(words) for words in read)
+
+
+def _launch_git_dir_read_words(command):
+    """The words of each command of the line `command` that are no data, when the line can
+    run none of its own text (`_launch_git_dir_glob_text` says which line that is), else
+    None. On such a line an awk is inert, so it is no code that may write the paths the
+    line names (template ADR 0070, Classes added with ticket 104.2)."""
+    segments, substitutions = _split(command, False, {}, {})
+    if substitutions or not segments:
+        return None
+    start, gaps = 0, []
+    for segment in segments:
+        found = command.find(segment, start)
+        if found < 0:
+            return None
+        gaps.append(command[start:found].strip(" \t\n"))
+        start = found + len(segment)
+    if (gaps[0] or command[start:].strip(" \t\n")
+            or any(gap not in _LAUNCH_DATA_LINE_JOINS for gap in gaps[1:])):
+        return None
+    commands = _line_commands(command)
+    if sorted(c.raw for c in commands) != sorted(segments):
+        return None
+    typed = _launch_typed_texts(command)
+    read = []
+    for c in commands:
+        words = list(c.words)
+        if _launch_unittest_run(c, words):
+            read.append(words)
+            continue
+        literal = _launch_literal_words(c.raw)
+        if (not words or c.prefix or c.requoted
+                or words != ([text for text, _ in literal] if literal is not None
+                             else _launch_reader_words(c.raw))):
+            return None
+        if literal is None:
+            # Typed with a double-quoted word: a text program only, never an awk or a sed.
+            if words[0] in _LAUNCH_TEXT_SUBCOMMANDS or not _launch_text_only(words):
+                return None
+            data = _launch_grep_pattern(words)
+        elif words[0] in _LAUNCH_AWKS:
+            # The program's place, as `_launch_inert_awk` finds it: after a leading `-F`.
+            k = 1
+            if len(words) > 1 and words[k].startswith("-F"):
+                k += 1 if len(words[k]) > 2 else 2
+            if not (_launch_inert_interpreter(c, typed)
+                    or _launch_awk_one_pattern(c, words, literal, k, typed)):
+                return None
+            data = {k}
+        elif words[0] == "sed":
+            data = _launch_sed_scripts(words)
+            # In place, BSD sed takes the word after `-i` for a suffix, and its script is
+            # then a word read here as a file: one that names the git directory may be a
+            # `w` into it, so the line is read whole (review of PR #1891).
+            in_place = any(word in ("-i", "--in-place") for word in words[1:])
+            if (c.raw not in typed or not data or max(data) >= len(words)
+                    or not _launch_sed_options_first(words, data)
+                    or in_place and any(_LAUNCH_GIT_DIR_CODE.search(word)
+                                        for i, word in enumerate(words) if i not in data)
+                    or not all(literal[i][1] and _launch_sed_inert(words[i]) for i in data)
+                    or not _launch_inert_sed(["p" if i in data else w
+                                              for i, w in enumerate(words)])):
+                return None
+        elif words[0] in _LAUNCH_TEXT_SUBCOMMANDS or not _launch_text_only(words):
+            return None
+        else:
+            data = _launch_grep_pattern(words)
+        read.append([w for i, w in enumerate(words) if i not in data])
+    return read
+
+
+# An awk program that is one regular expression and nothing else (#1860): `/`, then
+# characters that are no unescaped `/` and no newline, then `/`. Awk reads it as that one
+# pattern, which prints the lines it matches, or as a syntax error: it runs no command and
+# writes no file, and a `|` in it is an alternation, which `_LAUNCH_AWK_RUNS` takes for a pipe.
+_LAUNCH_AWK_PATTERN = re.compile(r"[ \t]*/(?:\\.|[^/\\\n])+/[ \t]*")
+_LAUNCH_STDERR_JOIN = "2>&1"
+
+
+def _launch_awk_one_pattern(c, words, literal, k, typed):
+    """Whether the awk `c`, which `_launch_inert_awk` refuses, is inert to the git-directory
+    rule (template ADR 0070, Classes added with ticket 104.2): every condition of that test
+    holds (the line types the command, `typed`; its words `words` are the literal words
+    `literal`, with no prefix, which the caller checked; the word at the program's place `k`
+    is one single-quoted literal; no word from there on starts with `-`, nor does a
+    separate `-F` value), but the program is a `_LAUNCH_AWK_PATTERN` instead of a text
+    `_LAUNCH_AWK_RUNS` does not match."""
+    return (c.raw in typed and k < len(words) and literal[k][1]
+            and not any(word.startswith("-") for word in words[k:])
+            and not (k == 3 and words[2][:1] == "-")
+            and _LAUNCH_AWK_PATTERN.fullmatch(words[k]) is not None)
+
+
+def _launch_unittest_run(c, words):
+    """Whether the command `c`, of words `words`, is a bare `python3 -m unittest` run typed
+    in literal words (`_launch_literal_words`), with no prefix and no redirection but a
+    last `2>&1` (#1860): a program the shell hands none of the line's other words, so it
+    may stand on a line that can run none of its text (`_launch_git_dir_read_words`). Its
+    words all stay read."""
+    raw, last = c.raw.rstrip(" \t"), []
+    if words[-1:] == [_LAUNCH_STDERR_JOIN] and raw.endswith((" " + _LAUNCH_STDERR_JOIN,
+                                                             "\t" + _LAUNCH_STDERR_JOIN)):
+        raw, last = raw[:-len(_LAUNCH_STDERR_JOIN)], [_LAUNCH_STDERR_JOIN]
+    if (c.prefix or c.requoted or len(words) < 3 or "/" in words[0]
+            or not _LAUNCH_PYTHON.fullmatch(words[0]) or words[1:3] != ["-m", "unittest"]):
+        return False
+    literal = _launch_literal_words(raw)
+    return literal is not None and [text for text, _ in literal] + last == words
+
+
+# One word of a text program on a line that can run none of its text: a literal word
+# (`_LAUNCH_LITERAL_WORD`), or a whole double-quoted word in which the shell expands and
+# escapes nothing: no `$`, backtick, or `!`, and no backslash but one that bash keeps as
+# typed, before a character other than `$`, a backtick, `"`, `\`, `!`, or a newline (`\.`).
+_LAUNCH_READER_WORD = re.compile(
+    r"""[ \t]*(?:'([^']*)'|"((?:[^"$`\\!]|\\[^"$`\\!\n])*)"|([A-Za-z0-9_./:,=+%@-]+))"""
+    r"""(?=[ \t]|\Z)""")
+_LAUNCH_GREPS = frozenset({"grep", "egrep", "fgrep"})
+
+
+def _launch_reader_words(raw):
+    """The words of the simple command text `raw` when every word is a `_LAUNCH_READER_WORD`,
+    else None: the shell runs exactly these words."""
+    words, i = [], 0
+    while raw[i:].strip(" \t"):
+        match = _LAUNCH_READER_WORD.match(raw, i)
+        if not match:
+            return None
+        words.append(next(group for group in match.groups() if group is not None))
+        i = match.end()
+    return words
+
+
+def _launch_grep_pattern(words):
+    """The index of the pattern argument of a grep, as a set, empty when the command is no
+    `grep`, `egrep`, or `fgrep` or the policy cannot place its pattern (#1860): the first
+    word after options that take no value (a cluster of short options with none of
+    `_LAUNCH_GREP_ARGUMENT`, a long option of `_LAUNCH_GREP_FLAGS`), when no later word
+    starts with `-` (`-e`, `-f`, or an option the policy does not know may stand there). A
+    grep runs no word and writes no file, so its pattern is data."""
+    if words[0] not in _LAUNCH_GREPS:
+        return frozenset()
+    k = 1
+    while k < len(words) and words[k].startswith("-"):
+        word = words[k]
+        if word.startswith("--"):
+            if word not in _LAUNCH_GREP_FLAGS:
+                return frozenset()
+        elif not word[1:].isalpha() or set(word[1:]) & _LAUNCH_GREP_ARGUMENT:
+            return frozenset()
+        k += 1
+    if k >= len(words) or any(word.startswith("-") for word in words[k + 1:]):
+        return frozenset()
+    return frozenset({k})
+
+
+def _launch_git_dir_kept_word(read):
+    """The first of the words `read` (`_launch_git_dir_read_words`) that a line of readers
+    may not name beside an awk, or None: one that names the git directory
+    (`_LAUNCH_GIT_DIR_CODE`) and is a git configuration file (`_launch_config_file`) or a
+    hooks path (`_LAUNCH_HOOKS_PATH`), which `test_an_inert_awk_keeps_the_git_directory_
+    check` pins as denied. Any other path of the git directory is a file such a line
+    reads."""
+    for words in read:
+        for word in words:
+            if _LAUNCH_GIT_DIR_CODE.search(word) and (
+                    _launch_config_file(word)
+                    or any(_LAUNCH_HOOKS_PATH.search(form)
+                           for form in _launch_path_forms(word))):
+                return word
+    return None
+
+
 # The rest of the path word after the git directory's name, to the next quote, space,
 # separator, or bracket, for the word a code deny names (#1629).
 _LAUNCH_GIT_DIR_CODE_REST = re.compile(r"[^\s'\"`\\;,()\[\]{}<>|&$]*")
@@ -8239,11 +9639,16 @@ def _launch_git_dir_code_word(command):
     characters."""
     if _launch_joined_git_dir(command):
         return ".git", ", joined from string literals"
-    match = _LAUNCH_GIT_DIR_CODE.search(command)
+    # On a line that can run none of its text, the word is one the rule still reads there,
+    # never the data (`_launch_git_dir_read_words`, #1860).
+    read = _launch_git_dir_read_words(command)
+    kept = _launch_git_dir_kept_word(read) if read is not None else None
+    text = command if read is None else kept if kept is not None else ""
+    match = _LAUNCH_GIT_DIR_CODE.search(text)
     if match:
-        word = match.group() + _LAUNCH_GIT_DIR_CODE_REST.match(command, match.end()).group()
+        word = match.group() + _LAUNCH_GIT_DIR_CODE_REST.match(text, match.end()).group()
         return word[:80], ""
-    for word in re.findall(r"[^\s'\"/,();=+%]+", command):
+    for word in re.findall(r"[^\s'\"/,();=+%]+", _launch_git_dir_glob_text(command)):
         if _LAUNCH_GLOB_CHARS.search(word) and _launch_glob_names(word, ".git"):
             return word[:80], ", a glob that may match `.git`"
     return None
@@ -8664,13 +10069,19 @@ def _launch_inert_sed(words):
     with `-e`, `--expression`, or as the first operand (never `-f`), every option is one of
     `_LAUNCH_SED_INERT_OPTIONS` or a cluster of `nEsuzr`, and no word holds an expansion or
     a glob. Such a sed prints its input, edited, or with `-i` writes it back to the files it
-    names, and keeps no copy of them."""
+    names, and keeps no copy of them.
+
+    No word from its first operand on starts with `-` (`_launch_sed_options_first`,
+    #1892): GNU sed reads an option wherever it stands, so in `sed -n 1p f
+    --expression='1e ...'` the script it runs is the later option, which this test reads
+    as an option and not as a script, and `1p` is a file."""
     words = list(words)
     if (len(words) < 2 or words[0] != "sed"
             or any(_LAUNCH_UNREAD_WORD.search(w) for w in words[1:])):
         return False
     scripts = _launch_sed_scripts(words)
-    if not scripts or max(scripts) >= len(words):
+    if (not scripts or max(scripts) >= len(words)
+            or not _launch_sed_options_first(words, scripts)):
         return False
     for index, word in enumerate(words[1:], 1):
         if index in scripts or not word.startswith("-") or word == "-":
@@ -8770,6 +10181,165 @@ def _launch_python_read_only(code):
                     or func.attr == "copy" and (node.args or node.keywords)):
                 return False
     return True
+
+
+# What a line may write beside a python and still have its text read as data by the
+# launch-start and remote-delete rules (#1861, second review of PR #1894): a document, a
+# message, a log, or a patch. Python imports no file with one of these suffixes and runs
+# none at startup, and no command of a text line or a line of inert programs runs a file.
+# Every other name is code as far as the policy can tell: a module (`shlex.py`, a package's
+# `__init__.py`, `.pyc`, `.so`), a startup file (`sitecustomize.py`, a `.pth` file), a
+# script (`.sh`, `.sed`, `.awk`), and a file with no suffix.
+_LAUNCH_DATA_SUFFIXES = frozenset({".md", ".txt", ".json", ".log", ".diff", ".patch"})
+# Text that names where python finds its modules or what it runs at startup: a line that
+# writes a file and holds any of it is no data line either.
+_LAUNCH_IMPORT_PATH = re.compile(
+    r"sys\s*\.\s*path|PYTHON(?:PATH|STARTUP|HOME|USERBASE)|(?<![\w.-])site(?![\w-])"
+    r"|(?:site|user)customize|site-packages|__pycache__")
+# The arguments of a path's own `open` method: a mode, a buffer size, an encoding.
+_LAUNCH_PY_OPEN_MODE = re.compile(r"[\w+-]*")
+# The one JSON file that is no document (#1892, review of PR #1894): the project config,
+# whose `lint_command` and `test_command` the stop gate runs. The settings and hook files of
+# a runtime are JSON too, and their own rule denies an agent's write to them.
+_LAUNCH_GATE_CONFIG = re.compile(r"(?:^|/)\.agents/config\.json$", re.IGNORECASE)
+
+
+def _launch_data_path(path):
+    """Whether the literal path `path` names a file that no python imports and no command
+    of a data line runs (`_LAUNCH_DATA_SUFFIXES`), as a line or a python program writes
+    it. A path the shell expands, one that ends in a directory, one with no suffix or any
+    other suffix, and one under a `__pycache__` directory are not."""
+    if isinstance(path, bytes):
+        path = path.decode("latin-1")
+    if not isinstance(path, str) or _LAUNCH_UNREAD_WORD.search(path) or "__pycache__" in path:
+        return False
+    if _LAUNCH_GATE_CONFIG.search(os.path.normpath(path)):
+        return False
+    return os.path.splitext(os.path.basename(path))[1].lower() in _LAUNCH_DATA_SUFFIXES
+
+
+def _launch_python_data_writes(code, text_replace=False):
+    """Whether no python can import or run what the python program `code` writes (#1861,
+    second review of PR #1894), for a program `_launch_inert_python` accepts: `python3 -c`
+    and `python3 -` put the current directory first on `sys.path`, so a program that
+    writes `shlex.py` there and imports `shlex` runs what it wrote.
+
+    A program that writes no file (`_launch_python_read_only`) passes. One that writes:
+
+    - names every path in a literal with a suffix of `_LAUNCH_DATA_SUFFIXES`
+      (`_launch_data_path`): the first argument of each builtin `open` that is no read
+      (`_launch_python_read_literals`), the joined arguments of each `Path` or `PurePath`
+      that is not read where it is made, and the target of each one-argument `replace`
+      or `copy`. An inert program takes a path from nowhere else;
+    - takes no `parent` of a path but as the receiver of `mkdir`, and no `parents`: a
+      file may be written at the directory part of a literal (`shlex.py/x.md`);
+    - imports only before its first statement that is no import, so nothing is imported
+      after a write. The suffixes, not this, keep out a module the standard library
+      imports on its own later (`str.encode("idna")` imports `stringprep`).
+
+    A program the policy cannot parse does not pass. A `replace` with two arguments is a
+    replacement in a string and names no path; this test still refuses one whose
+    arguments are not literals (`s.replace(old, new)`), which the remote-delete readers
+    keep as it is. With `text_replace`, the launch-start rule's reading (#1892), such a
+    call is passed over, as one with literal arguments is: the base allows a python
+    heredoc that edits a document this way beside text naming the launcher
+    (`VerdictTest.LAUNCH_DATA_WRITES`)."""
+    if _launch_python_read_only(code):
+        return True
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    body = list(tree.body)
+    while body and isinstance(body[0], (ast.Import, ast.ImportFrom)):
+        body.pop(0)
+    if any(isinstance(node, (ast.Import, ast.ImportFrom))
+           for statement in body for node in ast.walk(statement)):
+        return False
+    calls = {id(node.func): node for node in ast.walk(tree) if isinstance(node, ast.Call)}
+    reads = _launch_python_read_literals(tree, calls)
+    made = {id(node.value) for node in ast.walk(tree)
+            if isinstance(node, ast.Attribute) and node.attr == "mkdir" and id(node) in calls}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and (
+                node.attr == "parents" or node.attr == "parent" and id(node) not in made):
+            return False
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+        if name not in _LAUNCH_INERT_PATH_CALLS:
+            continue
+        arguments = list(node.args) + [keyword.value for keyword in node.keywords]
+        if text_replace and name == "replace" and len(node.args) >= 2:
+            continue
+        if not all(isinstance(argument, ast.Constant) for argument in arguments):
+            return False
+        if (name == "replace" and len(node.args) >= 2 or name == "copy" and not arguments
+                or len(arguments) == 1 and id(arguments[0]) in reads):
+            continue
+        values = [argument.value.decode("latin-1") if isinstance(argument.value, bytes)
+                  else argument.value for argument in arguments]
+        if name == "open" and isinstance(func, ast.Attribute):
+            # A path's own `open`: the path is its receiver, judged where it is made.
+            if not all(isinstance(value, int) or isinstance(value, str)
+                       and _LAUNCH_PY_OPEN_MODE.fullmatch(value) for value in values):
+                return False
+            continue
+        if name == "open":
+            if id(node.args[0] if node.args else None) in reads:
+                continue
+            values = values[:1] if node.args else [
+                keyword.value.value for keyword in node.keywords if keyword.arg == "file"]
+            if not values:
+                return False
+        elif name in ("Path", "PurePath"):
+            if not all(isinstance(value, str) for value in values):
+                return False
+            values = [os.path.join(*values) if values else ""]
+        if not all(_launch_data_path(value) for value in values):
+            return False
+    return True
+
+
+def _launch_text_line_writes_code(command, commands, text_replace=False):
+    """Whether the text line `command` (`_launch_text_line`) may import or run a file it
+    writes (#1861, second review of PR #1894; #1890), so that its text is no data to the
+    remote-delete rule, nor to the launch-start rule (#1892, which passes `text_replace`
+    on to `_launch_python_data_writes`). A text line holds no shell, no script file of a sed or an awk and
+    no runner, so what may run a written file is a python (the inert program of a heredoc,
+    which imports from the current directory, or a bystander script) or a `git commit`,
+    which runs the hooks of the repository.
+
+    Beside either, the line writes only literal paths with a suffix of
+    `_LAUNCH_DATA_SUFFIXES` (`_launch_data_path`): each redirection target, each operand
+    of `tee`, each file an in-place sed rewrites, and each path a python program of the
+    line writes (`_launch_python_data_writes`); and a line that writes any file names no
+    module search path or startup file (`_LAUNCH_IMPORT_PATH`). A line with neither a
+    python nor a commit runs nothing it wrote."""
+    if not any(c.words and (_LAUNCH_PYTHON.fullmatch(c.words[0])
+                            or tuple(c.words[:2]) == ("git", "commit")) for c in commands):
+        return False
+    heredocs = {}
+    segments = _split(command, False, heredocs, {})[0]
+    programs = _launch_inert_programs(segments, heredocs)
+    bodies = [heredocs[index][0] for index, segment in enumerate(segments)
+              if segment in programs]
+    targets = _launch_redirects(_launch_line_texts(command, commands, segments))[0]
+    if any(unread for _, unread in targets):
+        return True
+    writes = [target for target, _ in targets]
+    for c in commands:
+        words = list(c.words)
+        if words and words[0] == "tee":
+            writes += [w for w in words[1:] if not w.startswith("-")]
+        elif _launch_sed_in_place(words):
+            writes += _launch_sed_files(words)
+    if not (all(map(_launch_data_path, writes))
+            and all(_launch_python_data_writes(body, text_replace) for body in bodies)):
+        return True
+    wrote = writes or not all(map(_launch_python_read_only, bodies))
+    return bool(wrote and _LAUNCH_IMPORT_PATH.search(command))
 
 
 def _launch_bystanders_safe(command, commands, segments, quiet, bodies):
@@ -8968,18 +10538,221 @@ def _launch_line_start(command):
             and bool(_LAUNCH_SUBCOMMAND_WORD.search(command)))
 
 
-def _launch_start_kind(command, commands):
+# The pythons whose `-c` program `_launch_inert_line` reads as python: the interpreter under
+# its own name. Another shell of the language (`ipython`, whose `run /a/b.py -x` is a valid
+# expression that runs a file) reads the same text otherwise.
+_LAUNCH_INERT_PYTHONS = re.compile(r"python(?:3(?:\.\d+)?)?")
+
+
+def _launch_inert_line(command, python):
+    """The commands of the line `command` as (command, words, index of its program word or
+    None) triples when the line is a line of inert programs, else None (#1861, template ADR
+    0070, Classes added with ticket 104.3): the text of its awk and python programs reaches
+    no shell, and no command of it runs a file.
+
+    The line holds no substitution and nothing but its commands, typed as its own segments
+    and joined by `_LAUNCH_DATA_LINE_JOINS`. Each has no prefix, is run by no runner or
+    wrapper, and is typed in literal words (`_launch_literal_words`: no expansion, glob,
+    redirection, or quote but a whole single-quoted word), and is one of:
+
+    - an inert awk (`_launch_inert_awk`), whose output only the terminal or text programs
+      read (`_launch_typed_texts`);
+    - a bare python (`_LAUNCH_INERT_PYTHONS`) whose first option is `-c` and whose program
+      is one single-quoted word that `python`, the calling rule's test of a program's text,
+      accepts, with that output;
+    - a text program (`_launch_text_only`, never a git or gh subcommand), which may also be
+      typed with whole double-quoted words the shell expands nothing in
+      (`_launch_reader_words`).
+
+    A python program that writes a file (`_launch_python_read_only`) is the only python of
+    its line: `python3 -c` puts the current directory first on `sys.path`, so another one
+    could import what it wrote. So could the program itself (second review of PR #1894):
+    it writes only documents, by literal paths no python imports, and imports nothing
+    after its first statement that is no import (`_launch_python_data_writes`), and its
+    line names no module search path or startup file (`_LAUNCH_IMPORT_PATH`). No sed,
+    script, shell, runner, or redirection stands on such a line; any other line is
+    none."""
+    segments, substitutions = _split(command, False, {}, {})
+    if substitutions or not segments:
+        return None
+    start, gaps = 0, []
+    for segment in segments:
+        found = command.find(segment, start)
+        if found < 0:
+            return None
+        gaps.append(command[start:found].strip(" \t\n"))
+        start = found + len(segment)
+    if (gaps[0] or command[start:].strip(" \t\n")
+            or any(gap not in _LAUNCH_DATA_LINE_JOINS for gap in gaps[1:])):
+        return None
+    commands = _line_commands(command)
+    if sorted(c.raw for c in commands) != sorted(segments):
+        return None
+    typed = _launch_typed_texts(command)
+    line, programs = [], []
+    for c in commands:
+        words = list(c.words)
+        literal = _launch_literal_words(c.raw)
+        if (not words or c.prefix or c.requoted or c.hidden or c.runtime or c.unread
+                or c.fed != _NOT_FED
+                or words != ([text for text, _ in literal] if literal is not None
+                             else _launch_reader_words(c.raw))):
+            return None
+        data = None
+        if literal is not None and words[0] in _LAUNCH_AWKS:
+            if not _launch_inert_interpreter(c, typed):
+                return None
+            # The program's place, as `_launch_inert_awk` finds it: after a leading `-F`.
+            data = 1
+            if words[1].startswith("-F"):
+                data += 1 if len(words[1]) > 2 else 2
+        elif literal is not None and _LAUNCH_PYTHON.fullmatch(words[0]):
+            if not (_LAUNCH_INERT_PYTHONS.fullmatch(words[0])
+                    and len(words) > 2 and words[1] == "-c" and literal[2][1]
+                    and c.raw in typed and python(words[2])):
+                return None
+            data = 2
+            programs.append(words[2])
+        elif words[0] in _LAUNCH_TEXT_SUBCOMMANDS or not _launch_text_only(words):
+            return None
+        line.append((c, words, data))
+    if len(programs) > 1 and not all(map(_launch_python_read_only, programs)):
+        return None
+    # Nor may the one that writes import or run what it wrote itself (second review of PR
+    # #1894): it writes documents only, and its line names no module search path.
+    if not all(map(_launch_python_data_writes, programs)) or (
+            not all(map(_launch_python_read_only, programs))
+            and _LAUNCH_IMPORT_PATH.search(command)):
+        return None
+    return line
+
+
+# The functions of python's `re` module whose first argument is a regular expression.
+_LAUNCH_RE_PATTERN_CALLS = frozenset({
+    "findall", "search", "match", "fullmatch", "finditer", "sub", "subn", "split", "compile"})
+
+
+def _launch_inert_patterns(code):
+    """Whether the python program `code` is inert once each pattern it gives the `re`
+    module is read as an empty string (#1861, template ADR 0070, Classes added with ticket
+    104.3). `_launch_inert_python` refuses a string that is the launcher's name by itself,
+    since a program could open it; a string literal that is the first argument of a call
+    of `re.<function>` (`_LAUNCH_RE_PATTERN_CALLS`) goes to the regular-expression
+    compiler and to no path call. The name `re` is the module: the program binds it only
+    by `import re`, never by an alias, a `from` import, an assignment, a parameter, a
+    loop or `with` target, a definition, or a `global` or `nonlocal` statement. Every other
+    string, name, import, and path call is judged by `_launch_inert_python` as before, on
+    the program written out again from its syntax tree."""
+    if re.search(r"coding[:=]", "\n".join(code.split("\n")[:2])):
+        return False
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    patterns = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            bound = [alias.asname or alias.name.split(".")[0] for alias in node.names
+                     if alias.name != "re" or alias.asname]
+        elif isinstance(node, ast.ImportFrom):
+            bound = [alias.asname or alias.name for alias in node.names]
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            bound = node.names
+        elif isinstance(node, ast.Name):
+            bound = [] if isinstance(node.ctx, ast.Load) else [node.id]
+        elif isinstance(node, ast.arg):
+            bound = [node.arg]
+        elif isinstance(node, ast.alias):
+            bound = []  # judged with its import statement
+        else:
+            bound = [getattr(node, "name", None), getattr(node, "rest", None)]
+        if "re" in bound:
+            return False
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in _LAUNCH_RE_PATTERN_CALLS
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "re"
+                and node.args and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, (str, bytes))):
+            patterns.append(node.args[0])
+    if not patterns:
+        return False
+    for pattern in patterns:
+        pattern.value = ""
+    try:
+        return _launch_inert_python(ast.unparse(tree))
+    except (ValueError, RecursionError, MemoryError):
+        return False
+
+
+def _launch_inert_code(code):
+    """Whether the launch-start rule takes the text of the `python3 -c` program `code` for
+    data on a line of inert programs (`_launch_inert_line`): the base's test, or that test
+    with the patterns of the `re` module set aside (`_launch_inert_patterns`)."""
+    return _launch_inert_python(code) or _launch_inert_patterns(code)
+
+
+def _launch_named_in_data(command):
+    """Whether the line `command`, which names the launcher, names it only in the text of
+    inert programs no command of the line can run (#1861, template ADR 0070, Classes added
+    with ticket 104.3): the line is a line of inert programs (`_launch_inert_line`), and no
+    word outside its awk and python programs names the launcher, as the floor reads a name
+    (`_launch_line_start`). A word outside them that names it keeps the whole line read."""
+    line = _launch_inert_line(command, _launch_inert_code)
+    if line is None:
+        return False
+    rest = "\n".join(" ".join(word for i, word in enumerate(words) if i != data)
+                     for _, words, data in line)
+    return not (_LAUNCHER in rest or _LAUNCH_NAME.search(rest))
+
+
+def _launch_hook_readers(command):
+    """The texts of the commands of the line `command` that only read the files they name,
+    though they are no reader of `_launch_reader`, for the hook-write check (#1861 AC8;
+    template ADR 0070, Classes added with ticket 104.3): a sed that only prints
+    (`_launch_sed_prints`) and an inert awk (`_launch_inert_interpreter`), each a bare
+    program typed in literal words (`_launch_literal_words`, so with no redirection) whose
+    output only the terminal or text programs read (`_launch_typed_texts`).
+
+    The line can run none of its own text: it holds no substitution, and every other
+    command of it is a bare text program (`_launch_text_only`, never a git or gh
+    subcommand). A line with a `cd`, a shell, a runner, a wrapper, a prefix, or any other
+    program has none, so its sed and awk keep the check's deny; a redirection into a hooks
+    path, and every other command of the line, is judged as before."""
+    if not re.search(r"\b(?:sed|[gmn]?awk)\b", command) or (
+            _split(command, False, {}, {})[1]):
+        return frozenset()
+    typed = _launch_typed_texts(command)
+    readers = set()
+    for c in _line_commands(command):
+        words = list(c.words)
+        if (not words or c.prefix or c.requoted or c.hidden or c.runtime or c.unread
+                or c.fed != _NOT_FED):
+            return frozenset()
+        if (_launch_literal_words(c.raw) is not None and c.raw in typed
+                and (_launch_sed_prints(c) or (
+                    words[0] in _LAUNCH_AWKS and _launch_inert_interpreter(c, typed)))):
+            readers.add(c.raw)
+        elif words[0] in _LAUNCH_TEXT_SUBCOMMANDS or not _launch_text_only(words):
+            return frozenset()
+    return frozenset(readers)
+
+
+def _launch_start_kind(command, commands, unread=None):
     """What makes a line a start of a role, or None: "start" when it may run `agent_launch.py
     start`, matched on its parsed words (#905), or copies the launcher, else the write it
     makes that may run as a program: "hook" for a git hook or configuration file, "python"
-    for a python heredoc's unread write (`_launch_start_reason`, #1321).
+    for a python heredoc's unread write (`_launch_start_reason`, #1321). A dict given as
+    `unread` gets under "code", for a "start" none of the line's commands was read as,
+    what the rule could not read, which the reason names (#1861).
 
     A line of text commands only (`_launch_text_line`) may name the launcher in its text.
     Every other line keeps the rule before #905 as a floor, widened to the whole line, so the
     launcher named in code (`python3 -c`, `perl -e`), read through a redirection or a pipe,
     or spelled in an assignment, with the subcommand as its own word, stays a start; the
     word-by-word match then adds the shapes that floor missed (an abbreviated or unread
-    subcommand). Only the text exemption removes a deny the old rule gave.
+    subcommand). Only the text exemption removes a deny the old rule gave, and the one for a
+    line of inert programs that names the launcher only in the text of an inert awk or
+    `python3 -c` program (`_launch_named_in_data`, #1861).
 
     Any line, text or not, that writes a git hook or moves the hooks (`_launch_hook_writes`)
     or copies the launcher (`_launch_copies`) is a start, as is one that writes a hook through
@@ -9022,31 +10795,55 @@ def _launch_start_kind(command, commands):
                     for body in heredocs.get(index) or () if body is not None]
         named = "\n".join(itertools.chain(
             (c.raw for c in writers), (_launch_text(c.words) for c in writers), programs))
+    # A sed that only prints and an inert awk read the hooks path they name (#1861 AC8).
+    hook_readers = _launch_hook_readers(command)
     # A write git may run is reported as what it writes only on a line that does not name
     # the launcher: one that names it keeps the launch-start reason (#1321).
-    if (_launch_hook_writes(text, commands, targets, named)
-            or _launch_expanded_hook_writes(writers, targets, bool(substitutions))
+    if (_launch_hook_writes(text, [c for c in commands if c.raw not in hook_readers],
+                            targets, named)
+            or _launch_expanded_hook_writes(
+                [c for c in writers if c.raw not in hook_readers], targets,
+                bool(substitutions))
             or _launch_config_writes(command, commands, targets)):
         return "start" if names else "hook"
     if names and _launch_copies(commands, text_line, targets, sources):
         return "start"
-    unread = set(map(_launch_python_unread_writes, _launch_python_heredocs(segments, heredocs)))
-    if unread - {None}:
-        return "start" if names or "start" in unread else "python"
+    def unread_start(what):
+        if unread is not None:
+            unread["code"] = what
+        return "start"
+
+    writes = set(map(_launch_python_unread_writes, _launch_python_heredocs(segments, heredocs)))
+    if writes - {None}:
+        return (unread_start(_LAUNCH_UNREAD_HEREDOC) if names or "start" in writes
+                else "python")
     if text_line:
+        # A text line may write a file that a python of the line imports or a commit
+        # runs as a hook (#1892, second review of PR #1894): text that names the
+        # launcher and its subcommand is data only while the line writes documents
+        # alone beside either (`_launch_text_line_writes_code`, the reading the
+        # remote-delete floor has).
+        if _launch_line_start(command) and _launch_text_line_writes_code(
+                command, commands, text_replace=True):
+            return "start"
+        return None
+    # The text of an inert awk or `python3 -c` program is data on a line of inert programs
+    # that names the launcher nowhere else (#1861).
+    if names and _launch_named_in_data(command):
         return None
     if _launch_line_start(command) or any(_launch_start_words(c.words) for c in commands):
         return "start"
     if not names:
         return None
     if _launch_startup_file(command):
-        return "start"
+        return unread_start(_LAUNCH_UNREAD_STARTUP)
     # The marked words keep a substitution where it stands, so a program the shell builds
     # (`sh -c "$(...) start"`) is read as one (#1203).
     marked = _launch_coprocs(_line_commands(command, mark=True))
-    if _launch_code_reads(command, list(commands) + marked,
-                          _launch_written_names(targets, commands)):
-        return "start"
+    reader = _launch_code_reader(command, list(commands) + marked,
+                                 _launch_written_names(targets, commands))
+    if reader is not None:
+        return unread_start(reader)
     return None
 
 
@@ -10218,6 +12015,231 @@ def verdict_records(command, read_file=None):
     return found
 
 
+# ---- A verdict's criterion table (#1771, #1850) ---------------------------------------------
+# A reviewer's REVIEW-VERDICT post is judged by its criterion table when it is posted, so a
+# table the merge helper cannot read is refused while the Reviewer can still correct it, in
+# every delivery mode. The table is read as scripts/lib/verdicts.py `table_rows` reads it
+# (`agent-delivery` Section 3, step 2, the format's home): the header row, its delimiter row,
+# then the rows below, every line one that scripts/lib/fences.py `strict_lines` keeps (copied
+# below as _strict_lines, a test keeps the readings identical). The checks that refuse read
+# every line, wider than the merge helper, so a body the policy allows answers exactly what
+# `table_answers` reads. Completeness, an answer for every id of the ticket, stays with gate
+# `criteria` of scripts/agent_merge.py: the hook makes no network call.
+_VERDICT_TABLE_HEADER = ["Criterion", "Result", "Evidence"]
+_VERDICT_RESULTS = ("MET", "PARTIAL", "NOT MET")
+_VERDICT_DELIMITER = re.compile(r":?-+:?")
+_VERDICT_CRITERION = re.compile(r"AC[1-9]\d*|STORY")
+_VERDICT_HTML_COMMENT = re.compile(r"<!--.*?-->")
+_VERDICT_LINE_END = re.compile(r"\r\n|\r|\n")
+# A line whose first cell names an id or the story, at any indent, its leading `|` optional
+# (verdicts.SHORT_ROW, for any result): outside the table, a row the reader skips or refuses.
+_VERDICT_ROW = re.compile(r"[ \t]*\|?[ \t]*(?:AC[1-9]\d*|STORY)[ \t]*\|")
+# A plain answer line (verdicts.TABLE_LINE and SHORT_LINE), at any indent, any text after it.
+_VERDICT_PLAIN = re.compile(r"[ \t]*(?:[-*+][ \t]+)?(AC[1-9]\d*|STORY):[ \t]*"
+                            r"(NOT MET|PARTIAL|MET)(?!\w)")
+# Each line or cell a reason quotes is cut to this length.
+_VERDICT_QUOTE_LIMIT = 80
+_VERDICT_TABLE_REASON = (
+    "This REVIEW-VERDICT {}. The criterion table is the header row `| Criterion | Result | "
+    "Evidence |`, the delimiter row `|---|---|---|`, one row per id of the ticket, such as "
+    "`| AC1 | MET | <your evidence> |`, then `| STORY | MET | <your evidence> |`: each result "
+    "MET, PARTIAL or NOT MET, each Evidence cell filled, each line starting with `|` at most "
+    "three spaces in, outside code, and an APPROVE marks every row MET (agent-delivery Section "
+    "3, step 2). Write the corrected verdict to the body file and post it once more with the "
+    "same command.")
+# scripts/lib/fences.py, for _strict_lines: a fence opener, what may stand before a block's
+# text, and the HTML blocks that run past a blank line with their end marks.
+_FENCE_OPENER = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
+_FENCE_CONTAINER = re.compile(r"^(?:[ \t]*(?:>|[-+*](?=[ \t]|$)|\d{1,9}[.)](?=[ \t]|$)))*[ \t]*")
+_FENCE_HTML_RAW = tuple(
+    (re.compile(start, re.IGNORECASE), re.compile(end, re.IGNORECASE)) for start, end in (
+        (r"<(?:pre|script|style|textarea)(?:[\s>]|$)", r"</(?:pre|script|style|textarea)>"),
+        (r"<!--", r"-->"), (r"<\?", r"\?>"), (r"<!\[CDATA\[", r"\]\]>"), (r"<![A-Za-z]", r">")))
+_FENCE_BLANK = "blank"
+
+
+def _fence_end(lines, start, prefix, fence):
+    """scripts/lib/fences.py `_fence_end`: the last line of a fence, read strictly."""
+    last = len(lines) - 1
+    if prefix.strip(" ") or len(prefix) > 3:
+        return last
+    closer = re.compile(rf" {{{len(prefix)},3}}{re.escape(fence[0])}{{{len(fence)},}}[ \t]*")
+    for at in range(start + 1, len(lines)):
+        if closer.fullmatch(lines[at]):
+            return at
+        if lines[at].strip() and len(lines[at]) - len(lines[at].lstrip(" ")) < len(prefix):
+            return last
+    return last
+
+
+def _in_html_comment(line, inside):
+    """scripts/lib/fences.py `_in_comment`: whether an HTML comment is open after `line`."""
+    at = 0
+    while True:
+        at = line.find("-->" if inside else "<!--", at)
+        if at < 0:
+            return inside
+        at, inside = at + (3 if inside else 4), not inside
+
+
+def _strict_lines(body):
+    """scripts/lib/fences.py `strict_lines`: the lines of `body` outside every fence and HTML
+    GitHub may hide or show as code (fail closed)."""
+    lines, out, at = _VERDICT_LINE_END.split(body or ""), [], 0
+    comment, block = False, None
+    while at < len(lines):
+        line = lines[at]
+        at += 1
+        if comment:
+            comment = _in_html_comment(line, True)
+            continue
+        if block is not None:
+            if (not line.strip()) if block is _FENCE_BLANK else block.search(line):
+                block = None
+            comment = _in_html_comment(line, False)
+            continue
+        prefix = line[:_FENCE_CONTAINER.match(line).end()]
+        content = line[len(prefix):]
+        opener = _FENCE_OPENER.match(content)
+        if opener:
+            at = _fence_end(lines, at - 1, prefix, opener.group(2)) + 1
+            continue
+        comment = _in_html_comment(line, False)
+        if content.startswith("<!--"):
+            continue
+        if content.startswith("<"):
+            block = next((end for begin, end in _FENCE_HTML_RAW if begin.match(content)),
+                         _FENCE_BLANK)
+            if block is not _FENCE_BLANK and block.search(content, 1):
+                block = None
+            continue
+        if not comment:
+            out.append(line)
+    return out
+
+
+def _table_cells(line):
+    """scripts/lib/verdicts.py `table_line`: the stripped cells of a line of the table, `\\|`
+    read as `|`, or None for a line more than three spaces in, or not starting and ending
+    with `|`."""
+    if len(line) - len(line.lstrip(" ")) > 3 or line.lstrip(" ").startswith("\t"):
+        return None
+    text = line.strip()
+    if not text.startswith("|"):
+        return None
+    found, cell, at = [], [], 1
+    while at < len(text):
+        char = text[at]
+        if char == "\\" and at + 1 < len(text):
+            following = text[at + 1]
+            cell.append(following if following == "|" else char + following)
+            at += 2
+            continue
+        if char == "|":
+            found.append("".join(cell).strip())
+            cell = []
+        else:
+            cell.append(char)
+        at += 1
+    return None if "".join(cell).strip() or not found else found
+
+
+def _table_shown(lines):
+    """scripts/lib/verdicts.py `shown`: whether `_strict_lines` keeps each line starting with
+    `|` (False for the others), each read with a mark and its index after it."""
+    def piped(line):
+        return line.strip().startswith("|")
+    marked = [f"{line}\x00{at}" if piped(line) else line for at, line in enumerate(lines)]
+    kept = {int(line.rsplit("\x00", 1)[1]) for line in _strict_lines("\n".join(marked))
+            if piped(line) and "\x00" in line}
+    return [at in kept for at in range(len(lines))]
+
+
+def _table_evidence(cell):
+    """An evidence cell, `""` when it is empty, `-`, or holds only HTML comments."""
+    return "" if _VERDICT_HTML_COMMENT.sub("", cell).strip() in ("", "-") else cell
+
+
+def _verdict_tables(text):
+    """(lines, tables) of `text`: each table is (the header's index, [(index, cells)] of each
+    line right below its delimiter, up to the first line that is no table line)."""
+    lines = _VERDICT_LINE_END.split(text or "")
+    visible, tables, at = _table_shown(lines), [], 0
+    while at + 1 < len(lines):
+        header, delimiter = _table_cells(lines[at]), _table_cells(lines[at + 1])
+        if not (visible[at] and visible[at + 1] and header == _VERDICT_TABLE_HEADER
+                and delimiter is not None and len(delimiter) == len(_VERDICT_TABLE_HEADER)
+                and all(_VERDICT_DELIMITER.fullmatch(cell) for cell in delimiter)):
+            at += 1
+            continue
+        start, rows = at, []
+        at += 2
+        while at < len(lines) and visible[at]:
+            row = _table_cells(lines[at])
+            if row is None:
+                break
+            rows.append((at, row))
+            at += 1
+        tables.append((start, rows))
+    return lines, tables
+
+
+def verdict_table_rows(text):
+    """(id, result, evidence) of each row of the criterion table in `text`, as
+    scripts/lib/verdicts.py `table_rows` reads them (a test keeps the two identical)."""
+    return [(row[0], row[1], _table_evidence(row[2])) for _, rows in _verdict_tables(text)[1]
+            for _, row in rows if len(row) == len(_VERDICT_TABLE_HEADER)
+            and _VERDICT_CRITERION.fullmatch(row[0]) and row[1] in _VERDICT_RESULTS]
+
+
+def _quoted(text):
+    text = text.strip()
+    return text if len(text) <= _VERDICT_QUOTE_LIMIT else text[:_VERDICT_QUOTE_LIMIT] + "..."
+
+
+def verdict_table_problems(text):
+    """Why the criterion table of the verdict in the posted `text` is refused, each a phrase
+    after "This REVIEW-VERDICT"; empty for a post without a verdict line, and for a verdict
+    without a table and without a plain answer line (#1850)."""
+    verdict = REVIEW_VERDICT.search(_verdict_lines(text or ""))
+    if not verdict:
+        return []
+    lines, tables = _verdict_tables(text)
+    problems, inside = [], set()
+    for start, rows in tables:
+        inside.update((start, start + 1))
+        story = False
+        for at, row in rows:
+            inside.add(at)
+            line = _quoted(lines[at])
+            story |= row[0] == "STORY"
+            if len(row) != len(_VERDICT_TABLE_HEADER):
+                problems.append(f"has the table row `{line}` with {len(row)} cells, not three")
+            elif not _VERDICT_CRITERION.fullmatch(row[0]):
+                problems.append(f"has the table row `{line}`, whose first cell is no id "
+                                f"(AC<n> or STORY)")
+            elif row[1] not in _VERDICT_RESULTS:
+                problems.append(f"answers {row[0]} `{_quoted(row[1])}`, which is no result")
+            elif not _table_evidence(row[2]):
+                problems.append(f"gives {row[0]} an empty Evidence cell")
+            elif verdict.group(1) == "APPROVE" and row[1] != "MET":
+                problems.append(f"is an APPROVE whose table marks {row[0]} {row[1]}")
+        if not story:
+            problems.append("has a criterion table with no STORY row")
+    for at, line in enumerate(lines):
+        if at in inside:
+            continue
+        if _VERDICT_ROW.match(line):
+            problems.append(f"holds the criterion row `{_quoted(line)}` outside the criterion "
+                            f"table: under another header, under none, or where GitHub shows "
+                            f"it as code")
+        plain = _VERDICT_PLAIN.match(line)
+        if plain:
+            problems.append(f"answers {plain.group(1)} in the plain line `{_quoted(line)}`: "
+                            f"keep the table only")
+    return problems
+
+
 # ---- Posted text (template ADR 0014, amendment) ---------------------------------------------
 # One parser turns a `gh` command into the exact text it posts, or says why it cannot (#150):
 # the verdict checks, the verdict record, and the hidden-post denial all use it, so what is
@@ -10302,6 +12324,36 @@ def _hidden_posts(command, read_file):
     commands = _commands(command, mark=True)
     return sum(1 for c in commands
                if c.words[0] == "gh" and _Post(c, commands, read_file).parse()[1])
+
+
+def _sole_post(command, read_file=None):
+    """The place of the one word the shell expands on a line that is one `gh` command and
+    nothing else: the word that holds the value of the text option it posts (`--body "$V"`,
+    `--body="$(cat f)"`), counted among the command's words; else None (#1800).
+
+    On such a line the substitutions all stand inside that value, so they are no other
+    command of the line (the compound-line sentence, _COMPOUND_FORM, is left out, and
+    gate_on_stop.stated_parts reads the line as one command), and the allowlist's objection
+    to that word is the hidden body's own, not another one (_plain_command). Anything else
+    is None, so nothing is excused: a second command, a wrapper or an assignment before
+    `gh`, a redirection, another word that expands, or a line the policy cannot read."""
+    segments, _, reason = _plain_line(command)
+    if reason or len(segments) != 1:
+        return None
+    lexed = _lex(segments[0])
+    commands = _commands(command, mark=True)
+    c = commands[0] if commands else None
+    if (lexed is None or c is None or c.prefix or not lexed or lexed[0][0] != "gh"
+            or [word[0] for word in lexed] != list(c.words)
+            or any(not quoted and not expands and text in _REDIRECTIONS
+                   for text, expands, _, quoted in lexed)):
+        return None
+    post = _Post(c, commands, read_file)
+    post.parse()
+    place = post.expanded_text
+    if place is None or any(word[1] for k, word in enumerate(lexed) if k != place):
+        return None
+    return place
 
 
 def _word_shapes(raw):
@@ -10480,6 +12532,10 @@ class _Post:
         self.shapes = shapes[len(shapes) - len(self.words):]
         self.xargs = any(Path(t).name == "xargs" for t in c.prefix)
         self.branches = []  # the `branch` values of a contents write's JSON input (#440)
+        # The place among `words` of the word that holds a text option's value the shell
+        # expands (`--body "$V"`), once parse() found one (#1800, _sole_post).
+        self.expanded_text = None
+        self.places = []
 
     def parse(self):
         """(texts, None), or ([], why the posted text cannot be read)."""
@@ -10490,6 +12546,7 @@ class _Post:
             return [], unknown
         args = [arg for k, arg in enumerate(zip(self.words[1:], self.shapes[1:]))
                 if k not in positions]
+        self.places = [k + 1 for k in range(len(self.words) - 1) if k not in positions]
         if path == ["api"]:
             texts, reason = self.api(args)
         elif tuple(path) not in _POSTING:
@@ -10541,17 +12598,20 @@ class _Post:
                 return [], f"{option} has an editor write the text"
             if role == _ELSEWHERE:
                 return [], f"{option} takes the text from elsewhere"
+            at = i - 1  # the word that holds the value: the option's own, or the next
             if not eq:
                 if i >= len(args):
                     return [], f"{option} without a value"
                 value, shape = args[i]
+                at = i
                 i += 1
             name = _OPTION_NAMES.get(option[1:] if len(option) == 2 else option, option)
-            found[_OPTION_NAMES.get(name, name)] = (role, option, value, shape)
+            found[_OPTION_NAMES.get(name, name)] = (role, option, value, shape, at)
         texts = []
-        for role, option, value, shape in found.values():
+        for role, option, value, shape, at in found.values():
             if role == _TEXT:
                 if shape[0]:
+                    self.expanded_text = self.places[at]
                     return [], f"{option} holds a substitution or expansion"
                 texts.append(value)
                 continue
@@ -10883,10 +12943,33 @@ def _own_checkout(workdir, read_file):
 
 
 def _git_pointer(text):
-    """The directory a worktree's `.git` file (`gitdir: <path>`) points to, or None."""
-    if not text or not text.startswith("gitdir: "):
+    """The directory a worktree's `.git` file (`gitdir: <path>`) points to, or None.
+
+    Only the strict form counts (#1757): exactly `gitdir: `, the path verbatim, then at most
+    one `\\n` or `\\r\\n`; whitespace around the path, a control character or a NUL byte names
+    no directory, since git reads such a path as another. This is integrity._named's rule on
+    text: the policy gets the file's text from the adapter's `read_file`, never a path, and
+    does not import the integrity core, so a core that fails to import cannot change what the
+    policy decides."""
+    return _pointer_line(text, "gitdir: ")
+
+
+def _pointer_line(text, prefix):
+    """The path the text of a one-line git pointer file names after `prefix`, or None: the
+    strict form of _git_pointer, for `.git` (`gitdir: `) and `<pointer>/gitdir` (no prefix)."""
+    if not text:
         return None
-    return text[len("gitdir: "):].strip() or None
+    for ending in ("\r\n", "\n"):
+        if text.endswith(ending):
+            text = text[:-len(ending)]
+            break
+    if not text.startswith(prefix):
+        return None
+    target = text[len(prefix):]
+    if not target or target != target.strip() or any(
+            ord(char) < 0x20 or ord(char) == 0x7F for char in target):
+        return None
+    return target
 
 
 def _common_directory(text):
@@ -10901,8 +12984,9 @@ def _main_checkout(workdir, pointer, read_file):
     is a directory, so it is judged by its path: equal to the worktree's common directory.
 
     A relative `workdir` resolves from this worktree's own path, which git records in
-    `<pointer>/gitdir`. A `..` after a name is refused: the name may be a symlink a pull
-    request plants, which the shell follows while the text does not."""
+    `<pointer>/gitdir`, read in the strict form of _git_pointer (#1757): a loose file gives
+    None, never the stripped path. A `..` after a name is refused: the name may be a symlink
+    a pull request plants, which the shell follows while the text does not."""
     parts = [part for part in workdir.split("/") if part not in ("", ".")]
     if ".." in parts[next((i for i, part in enumerate(parts) if part != ".."), len(parts)):]:
         return None
@@ -10910,7 +12994,7 @@ def _main_checkout(workdir, pointer, read_file):
         base = "/"
     else:
         recorded = read_file(os.path.join(pointer, "gitdir")) if pointer else None
-        base = os.path.dirname(recorded.strip()) if recorded else ""
+        base = os.path.dirname(_pointer_line(recorded, "") or "")
         if not os.path.isabs(base):
             return None
     return os.path.normpath(os.path.join(base, *parts, ".git"))
@@ -10999,15 +13083,46 @@ def _gh_write(args):
     if path[0] in _GH_TOP_READS:
         return None
     if path[0] == "api":
+        if any(_gh_log_endpoint(word) for word in rest):
+            return f"gh api on a logs endpoint, {_JOB_LOG_HINT}"
         return _gh_api_write(rest)
     if len(path) < 2:
         return f"gh {path[0]}"
     key = tuple(path)
+    if key == ("run", "view") and any(word.startswith("--log") for word in rest):
+        return f"gh run view --log, {_JOB_LOG_HINT}"
     if key in _GH_READS:
         return None
     if key == ("pr", "review"):
         return _gh_review_write(rest)
     return f"gh {path[0]} {path[1]}"
+
+
+def _gh_log_endpoint(word):
+    """True when `word` of a `gh api` command may name a logs endpoint of GitHub Actions
+    (`repos/<owner>/<repo>/actions/jobs/<id>/logs`, `.../actions/runs/<id>/logs`, a run
+    attempt's): a raw, unbounded log a read-only agent reads through the helper instead
+    (#1714). The word is read without regard to case, percent-encoding, a query or fragment,
+    a leading host, and empty or `.` segments: it counts when its last segment is `logs` and
+    a segment `actions` is followed by `jobs` or `runs`. So does a word with an `actions`
+    segment that holds a glob or brace the shell may expand into such a path (the words are
+    read after quote removal, so a quoted one counts too): `*`, `[`, a `{` other than gh's
+    `{owner}`, `{repo}`, and `{branch}`, or a `?` that starts no `name=value` query."""
+    text = re.sub(r"%([0-9A-Fa-f]{2})", lambda match: chr(int(match.group(1), 16)), word)
+    path, mark, query = text.lower().partition("?")
+    path = path.partition("#")[0]
+    segments = [part for part in path.split("/") if part not in ("", ".")]
+    if "actions" not in segments:
+        return False
+    plain = path
+    for placeholder in ("{owner}", "{repo}", "{branch}"):
+        plain = plain.replace(placeholder, "")
+    if any(ch in plain for ch in "*[{") or (
+            mark and not re.match(r"[a-z0-9_.\[\]-]+=", query)):
+        return True
+    return segments[-1] == "logs" and any(
+        here == "actions" and after in ("jobs", "runs")
+        for here, after in zip(segments, segments[1:]))
 
 
 def _gh_review_write(rest):
@@ -11466,8 +13581,19 @@ _TIMED_LINE = re.compile(r"[ \t]*time[ \t]+(?=[^ \t])")
 # value (`.:/tmp`, `"."`), assignment, or program after it is not this prefix.
 _UNITTEST_PATH_PREFIX = tuple(
     (word, False, word, False) for word in ("PYTHONPATH=.", "python3", "-m", "unittest"))
+# `TEST_TIER=slow` as _lex reads it, literal and unquoted: the one assignment a read-only
+# agent may put first on a test line (#1668, template ADR 0016 amendment of 2026-12-24), before
+# `python3 -m unittest`, `PYTHONPATH=. python3 -m unittest`, or the runner's whole line
+# (_SLOW_TIER_LINE), so the slow tier (#1617) runs. No other value, name, or position.
+_SLOW_TIER_PREFIX = ("TEST_TIER=slow", False, "TEST_TIER=slow", False)
+_UNITTEST_WORDS = _UNITTEST_PATH_PREFIX[1:]
+_SLOW_TIER_LINE = re.compile(r"[ \t]*TEST_TIER=slow[ \t]+(?=[^ \t])")
 # The commands in .agents/config.json a reviewer runs as its gates, each allowed as a whole line.
-_GATE_KEYS = ("lint_command", "test_command", "coverage_command", "integration_test_command")
+_GATE_KEYS = ("lint_command", "test_command", "coverage_command")
+# The integration gate is cited from CI or left to the maintainer: it is a gate for a
+# read-only agent only when a `review_commands` entry is that same line (#1770, template ADR
+# 0016 amendment of 2026-12-26).
+_INTEGRATION_GATE_KEY = "integration_test_command"
 # What may follow a gate command on its line (#231): `2>&1` at most, then one pipe into
 # `tail` or `head` with a literal line count (`-n N`, `-nN`, or `-N`), and nothing after it.
 _TRIMMING_PIPE = re.compile(r"(?:[ \t]+2>&1)?[ \t]*\|[ \t]*(?:tail|head)[ \t]+"
@@ -11534,6 +13660,36 @@ _RELEASE_NOTES_TEXT_OPTIONS = {"--description"}
 # An unquoted `--description` value is a plain literal the shell leaves alone: the characters
 # of _LITERAL_ASSIGNMENT's value, not starting with `-` or `~` (tilde expansion).
 _RELEASE_NOTES_LITERAL_TEXT = re.compile(r"[A-Za-z0-9_@%+=:,./][A-Za-z0-9_@%+=:,./-]*", re.ASCII)
+# The parallel test runner a read-only agent may run, as a whole line (_run_tests, #1641,
+# template ADR 0016 amendment of 2026-12-24): `python3 scripts/run_tests.py -s <dir>` with
+# the runner's options that write nothing, each option and its value as separate words.
+# `--durations` stays out, since it rewrites the file it names. The test directory is a
+# relative literal path with no `..` component; a `--pattern` or `--exclude` value is never
+# empty, never starts with `-`, and holds a glob character only quoted (_review_words).
+# `--quiet` is a flag with no value, accepted once in any position (#1856): it changes what
+# the runner prints, and the failure log it writes is a file the runner names itself in the
+# system temporary directory, never a path on the line.
+_RUN_TESTS_SCRIPT = "scripts/run_tests.py"
+_RUN_TESTS_FLAGS = ("--quiet",)
+_RUN_TESTS_DIRECTORY = ("-s", "--start-directory")
+_RUN_TESTS_NUMBERS = ("-j", "--jobs", "--timeout")
+_RUN_TESTS_PATTERNS = ("--pattern", "--exclude")
+_RUN_TESTS_PATH = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_./-]*", re.ASCII)
+_RUN_TESTS_PATTERN = re.compile(r"[A-Za-z0-9_.*?\[\]!][A-Za-z0-9_.*?\[\]!-]*", re.ASCII)
+# The bounded reader of one CI job's log a read-only agent may run, as a whole line (_job_log,
+# #1714, template ADR 0016 amendment of 2026-12-26): `python3 scripts/job_log.py <job id>
+# [--grep TEXT] [--tail N | --head N]`. The id and count shapes copy the script's JOB_ID and
+# COUNT, and ReviewerJobLogTest pins the copies and the option names equal: as for the wait,
+# the policy never reads the script when it judges a line.
+_JOB_LOG_SCRIPT = "scripts/job_log.py"
+_JOB_LOG_ID = re.compile(r"[0-9]{1,20}")
+_JOB_LOG_COUNT = re.compile(r"[0-9]{1,9}")
+_JOB_LOG_COUNTS = frozenset({"--tail", "--head"})
+_JOB_LOG_TEXTS = frozenset({"--grep"})
+# What a read-only agent's denial of a raw log read names (_gh_raw_log).
+_JOB_LOG_HINT = (f"a raw job log, which is unbounded untrusted text: read one with python3 "
+                 f"{_JOB_LOG_SCRIPT} <job id>, bounded and without its escape sequences "
+                 f"(#1714)")
 # The directory a `review_commands` entry may name a script in, `python3 scripts/<name>.py`
 # (_review_script, template ADR 0021).
 _REVIEW_SCRIPT_DIRECTORY = "scripts/"
@@ -11610,15 +13766,107 @@ _GLOB_START = ("*", "?", "[")
 def _configured_gate(command, config):
     """True when the line `command` is one of the configured gate commands (_GATE_KEYS),
     exactly, alone or followed by one output-trimming pipe (_TRIMMING_PIPE, #231). A value that
-    is empty or still a `{{PLACEHOLDER}}` names no command."""
+    is empty or still a `{{PLACEHOLDER}}` names no command. The integration gate counts only
+    when `review_commands` lists the same line (_integration_gate, #1770)."""
+    return any(_gate_run(command, gate) for gate in _gate_lines(config))
+
+
+def _gate_lines(config):
+    """The gate commands a read-only agent runs as whole lines: the values of _GATE_KEYS that
+    name a command, and the integration gate when `review_commands` lists the same line."""
+    gates = [_gate_line(config.get(key)) for key in _GATE_KEYS]
+    integration = _gate_line(config.get(_INTEGRATION_GATE_KEY))
+    entries = config.get("review_commands")
+    if integration and isinstance(entries, list) and any(
+            isinstance(entry, str) and entry.strip() == integration for entry in entries):
+        gates.append(integration)
+    return [gate for gate in gates if gate]
+
+
+def _whole_line(line, config, is_script):
+    """True when `line` is one of the whole-line forms a read-only agent may run: a
+    configured gate, a `review_commands` entry's line, the wait, the release notes printer,
+    the test runner, or the job-log reader."""
+    return bool(_configured_gate(line, config)
+                or _review_command(line, config, is_script)
+                or _check_wait(line) or _release_notes(line) or _run_tests(line)
+                or _job_log(line) or _review_script(line, config, is_script))
+
+
+# What may end a gate command on a denied line, for _plain_line_note: an operator, a line
+# break, or a redirection with its file descriptor.
+_GATE_END = re.compile(r"[ \t]*(?:[;|&\n\r]|[0-9]*[<>])")
+# The longest plain line a deny reason quotes.
+_PLAIN_LINE_MAX = 200
+
+
+def _plain_line_note(line, config, is_script):
+    """The sentence a read-only agent's allowlist denial adds when the first command of the
+    denied `line` passes on a line of its own, or None (#1635, #1739): a configured gate
+    followed by an operator or a redirection, named with the one trimming pipe a gate takes
+    (_TRIMMING_PIPE), or the text before the line's first unquoted operator or redirection
+    when it is a whole-line form (_whole_line), such as a `review_commands` entry's line or
+    the test runner's. The sentence is for the report and the next session: it names no
+    stated form, and the denied line is not re-run in the session the deny stopped."""
+    text = line.strip()
+    gate = next((gate for gate in _gate_lines(config)
+                 if text.startswith(gate) and _GATE_END.match(text, len(gate))), None)
+    plain = gate or _first_command(text)
+    if not plain or len(plain) > _PLAIN_LINE_MAX or "`" in plain or (
+            not gate and not _whole_line(plain, config, is_script)):
+        return None
+    pipe = (", alone or followed by one trimming pipe (`| tail -n <N>` or `| head -n <N>`, "
+            "after `2>&1` at most)") if gate else ""
+    return (f" What passes is `{plain}` as a line of its own{pipe}: name it in the report of "
+            f"this deny, for the next session to run (#1635).")
+
+
+def _first_command(line):
+    """The text of `line` before its first operator or redirection outside quotes, without
+    the file descriptor of that redirection, or None when the line holds none, leaves a quote
+    open, or starts with one."""
+    quote, i = None, 0
+    while i < len(line):
+        ch = line[i]
+        if quote:
+            if ch == quote:
+                quote = None
+            elif ch == "\\" and quote == '"':
+                i += 1
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "\\":
+            i += 1
+        elif ch in ";|&\n\r<>":
+            head = line[:i]
+            if ch in "<>":
+                head = re.sub(r"(?<![^ \t])[0-9]+\Z", "", head)
+            return head.strip() or None
+        i += 1
+    return None
+
+
+def _gate_line(value):
+    """The command a gate key's `value` names, or None: a value that is not text, is empty,
+    or is still a `{{PLACEHOLDER}}` names none."""
+    if not isinstance(value, str) or "{{" in value or not value.strip():
+        return None
+    return value.strip()
+
+
+def _gate_run(command, gate):
+    """True when the line `command` is `gate` exactly, alone or followed by one
+    output-trimming pipe (_TRIMMING_PIPE)."""
     line = command.strip()
-    for value in (config.get(key) for key in _GATE_KEYS):
-        if not isinstance(value, str) or "{{" in value or not value.strip():
-            continue
-        gate = value.strip()
-        if line == gate or (line.startswith(gate) and _TRIMMING_PIPE.match(line, len(gate))):
-            return True
-    return False
+    return line == gate or (line.startswith(gate)
+                            and bool(_TRIMMING_PIPE.match(line, len(gate))))
+
+
+def _integration_gate(command, config):
+    """True when the line `command` is the configured integration gate, alone or followed by
+    one trimming pipe: a denied one is told that `review_commands` is the opt-in (#1770)."""
+    gate = _gate_line(config.get(_INTEGRATION_GATE_KEY))
+    return bool(gate) and _gate_run(command, gate)
 
 
 def _check_wait(command):
@@ -11706,6 +13954,106 @@ def _release_notes(command):
             return False
         index += 2
     return not (seen & _RELEASE_NOTES_TEXT_OPTIONS) or "--title" in seen
+
+
+def _run_tests(command):
+    """True when the line `command` is exactly `python3 scripts/run_tests.py`, followed, in any
+    order, by one `-s` or `--start-directory <dir>` (required), at most one `-j` or `--jobs
+    <n>` and one `--timeout <n>`, any number of `--pattern <glob>` and `--exclude <glob>`
+    (#1641), and at most one `--quiet`, a flag that takes no value (_RUN_TESTS_FLAGS, #1856).
+    Each option and its value are separate words, the options and numbers unquoted
+    literals; the directory is a relative path in the checkout (_RUN_TESTS_PATH, no `..`
+    component), and a glob (_RUN_TESTS_PATTERN) holds a glob character only quoted, since
+    _review_words refuses an unquoted one. The line holds nothing else: no redirection, pipe,
+    operator, substitution, expansion, assignment, option to python3, `--durations` (it writes
+    the file it names), `=` form, abbreviation, or other spelling of the path. The Reviewer
+    runs the head's runner, as it runs the head's tests (template ADR 0016 amendment of
+    2026-12-24). As in _check_wait, a line whose first two whitespace-separated words are not
+    exactly `python3 scripts/run_tests.py` returns before any lexing. One literal
+    `TEST_TIER=slow` may come first (_SLOW_TIER_LINE, #1668), so the slow tier runs."""
+    slow = _SLOW_TIER_LINE.match(command)
+    if slow:
+        command = command[slow.end():]
+    if command.split(None, 2)[:2] != ["python3", _RUN_TESTS_SCRIPT]:
+        return False
+    words = _review_words(command)
+    if not words or any(quoted for _, _, quoted in words[:2]):
+        return False
+    if [text for text, _, _ in words[:2]] != ["python3", _RUN_TESTS_SCRIPT]:
+        return False
+    seen = set()
+    at = 2
+    while at < len(words):
+        name, _, name_quoted = words[at]
+        if name_quoted:
+            return False
+        if name in _RUN_TESTS_FLAGS:
+            if name in seen:
+                return False
+            seen.add(name)
+            at += 1
+            continue
+        if at + 1 == len(words):
+            return False
+        value, _, quoted = words[at + 1]
+        at += 2
+        if name in _RUN_TESTS_DIRECTORY:
+            key, valid = "-s", (not quoted and _RUN_TESTS_PATH.fullmatch(value)
+                                and ".." not in value.split("/"))
+        elif name in _RUN_TESTS_NUMBERS:
+            key, valid = name.lstrip("-")[0], not quoted and _digits(value)
+        elif name in _RUN_TESTS_PATTERNS:
+            key, valid = None, _RUN_TESTS_PATTERN.fullmatch(value)
+        else:
+            return False
+        if not valid or key in seen:
+            return False
+        if key:
+            seen.add(key)
+    return "-s" in seen
+
+
+def _job_log(command):
+    """True when the line `command` is exactly `python3 scripts/job_log.py <job id>`,
+    followed, in any order, by at most one `--grep <text>` and at most one of `--tail <n>` and
+    `--head <n>`, each option and its value as separate words (#1714). Every word is an
+    unquoted literal, the id and the count literal ASCII digits in the helper's shapes
+    (_JOB_LOG_ID, _JOB_LOG_COUNT), except the `--grep` text, which may be quoted, is never
+    blank, never starts with `-`, and, unquoted, matches _RELEASE_NOTES_LITERAL_TEXT. The line
+    holds nothing else: no redirection, pipe, operator, substitution, expansion, assignment,
+    option to python3, other option to the script (`--help`, `--tail=3`, an abbreviation), or
+    other spelling of the path, no backslash, and no `<>|;&$()#`, backtick, or line break
+    even inside quotes (_review_words). The helper bounds what it prints and how long it waits, so the
+    line needs no trimming pipe. As in _check_wait, a line whose first two
+    whitespace-separated words are not exactly `python3 scripts/job_log.py` returns before
+    any lexing."""
+    if command.split(None, 2)[:2] != ["python3", _JOB_LOG_SCRIPT] or "\\" in command:
+        return False
+    words = _review_words(command)
+    if not words or len(words) < 3 or len(words) % 2 == 0:
+        return False
+    if any(quoted for _, _, quoted in words[:3]):
+        return False
+    line = [text for text, _, _ in words]
+    if line[:2] != ["python3", _JOB_LOG_SCRIPT] or not _JOB_LOG_ID.fullmatch(line[2]):
+        return False
+    side = text = False
+    for (name, _, name_quoted), (value, _, quoted) in zip(words[3::2], words[4::2]):
+        if name_quoted:
+            return False
+        if name in _JOB_LOG_COUNTS:
+            if side or quoted or not _JOB_LOG_COUNT.fullmatch(value):
+                return False
+            side = True
+        elif name in _JOB_LOG_TEXTS:
+            if text or not value.strip() or value.startswith("-"):
+                return False
+            if not quoted and not _RELEASE_NOTES_LITERAL_TEXT.fullmatch(value):
+                return False
+            text = True
+        else:
+            return False
+    return True
 
 
 def _seconds(digits):
@@ -11810,11 +14158,13 @@ def _review_command(command, config, is_script=None):
     and then them (_entry_assignments): one that sets a refused name or is not literal makes
     the entry allow nothing, and before a command the allowlist judges they are all the entry
     adds, the rest of the line keeping that command's checks (_assigned_line_allowed,
-    template ADR 0034)."""
+    template ADR 0034). On the line, an operator character inside quotes is the argument's
+    text (`-run 'TestA|TestB'`), as in _review_script; a `$` or a backtick refuses the line
+    wherever it stands, single quotes included, and an entry keeps the strict check (#1798)."""
     entries = config.get("review_commands")
-    if not isinstance(entries, list):
+    if not isinstance(entries, list) or "$" in command or "`" in command:
         return False
-    words = _review_words(command)
+    words = _review_words(command, quoted_text=True)
     if not words:
         return False
     for entry in entries:
@@ -12048,14 +14398,16 @@ def _judged_by_allowlist(words):
     return name in {Path(word).name for word in _PLAIN_READERS | _CHECKED_COMMANDS}
 
 
-def _allowlist_denial(command):
+def _allowlist_denial(command, posted=None):
     """Why the line `command` is not a sequence of plain commands from the read-only allowlist
-    (template ADR 0016), or None. Substitutions are judged as lines."""
+    (template ADR 0016), or None. Substitutions are judged as lines. `posted` is the place of
+    the word a line of one `gh` post may expand (_sole_post), whose substitutions are still
+    judged as lines."""
     segments, substitutions, reason = _plain_line(command)
     if reason:
         return reason
     for raw in segments:
-        reason = _plain_command(raw)
+        reason = _plain_command(raw, posted)
         if reason:
             return reason
     for sub in substitutions:
@@ -12256,9 +14608,11 @@ def _expansion_problem(text):
     return None
 
 
-def _plain_command(raw):
+def _plain_command(raw, posted=None):
     """Why the simple command `raw` (a segment from _plain_line) is not an allowed plain
-    command, or None."""
+    command, or None. `posted` is the place among the words of a `gh` command, the line's
+    only one, of the text value that may expand (_sole_post): the hidden-body deny judges
+    that word."""
     words = _lex(raw)
     if words is None:
         return "a command the policy cannot parse"
@@ -12283,11 +14637,21 @@ def _plain_command(raw):
         # The shell keyword (#1240): bash runs the words after it as the command and prints
         # how long it took, so they are judged as the command alone. Only the bare, unquoted
         # word once: an option (`-p`) and a second `time` are not on the list.
+        if words[0] != _TIME_KEYWORD:
+            # After a redirection bash runs the time program, not the keyword (#1345).
+            return "the time program after a redirection; only the time keyword first"
         args = args[1:]
         if not args:
             return "time without a command to run"
         if args[0][0].startswith("-"):
             return f"time {args[0][0]}, an option; only the bare time keyword is allowed"
+    if args[0] == _SLOW_TIER_PREFIX:
+        # The slow tier (#1668): the variable only selects which tests run, and only before
+        # a unittest form; the rest is judged as that form alone.
+        args = args[1:]
+        if tuple(args[:3]) != _UNITTEST_WORDS and tuple(args[:4]) != _UNITTEST_PATH_PREFIX:
+            return ("TEST_TIER=slow before anything but python3 -m unittest, "
+                    "PYTHONPATH=. python3 -m unittest, or the runner's whole line")
     pager = False
     if len(args) > 1 and args[0][:3] == ("MANPAGER=cat", False, "MANPAGER=cat") and (
             args[1][:3] == ("man", False, "man")):
@@ -12307,8 +14671,8 @@ def _plain_command(raw):
         return f"{name or 'an empty word'} is not an allowed command"
     if name in _PLAIN_READERS:
         return None
-    for text, expands, shape, _ in args[1:]:
-        if expands:
+    for place, (text, expands, shape, _) in enumerate(args[1:], 1):
+        if expands and not (name == "gh" and place == posted and args == words):
             return f"{name} with an argument the shell expands"
         if shape.startswith(_GLOB_START):
             return f"{name} with an argument that starts with a glob"

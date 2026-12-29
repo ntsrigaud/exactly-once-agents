@@ -20,5 +20,6 @@ Run the configured gates (`{{LINT_COMMAND}}`, `{{TEST_COMMAND}}`), push the bran
 ```bash
 git checkout main && git pull origin main
 git checkout -b dev
-git push -u origin dev
+git push origin dev:refs/heads/dev
 ```
+The push names its ref and omits `-u`: the Claude Code sandbox keeps `.git/config` read-only, so `-u` cannot save the upstream (template ADR 0070); set one, if wanted, from a terminal outside Claude Code.

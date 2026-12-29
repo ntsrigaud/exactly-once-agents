@@ -7,6 +7,7 @@ runtime, and the hook-file tests skip, naming the reason, for a runtime the conf
 
 Run: python3 -m unittest discover -s .agents/policy/tests -p 'test_runtime_table.py'
 """
+import copy
 import json
 import os
 import shutil
@@ -60,9 +61,15 @@ class GrokStopHookTest(unittest.TestCase):
         for event in GROK_EVENTS:
             script = {"PreToolUse": "adapter_grok.py",
                       "PostToolUse": "turn_budget.py"}.get(event, "gate_on_stop.py")
-            for handler in handlers(hooks, event):
+            # A project's own handlers may sit beside the template's (#1344): each event needs
+            # one handler that runs its script, and only those are checked.
+            ours = [handler for handler in handlers(hooks, event)
+                    if f".agents/policy/{script}" in handler["command"]]
+            with self.subTest(event=event):
+                self.assertTrue(ours, f"no {event} handler runs .agents/policy/{script}: "
+                                      f"{hooks[event]}")
+            for handler in ours:
                 with self.subTest(event=event, command=handler["command"]):
-                    self.assertIn(f".agents/policy/{script}", handler["command"])
                     self.assertGreater(handler["timeout"], 0)
 
     @unittest.skipUnless((REPO_ROOT / ".claude" / "settings.json").is_file(),
@@ -84,6 +91,67 @@ class GrokStopHookTest(unittest.TestCase):
         for event in ("SubagentStop", "Stop"):
             with self.subTest(event=event):
                 self.assertEqual({h["timeout"] for h in handlers(hooks, event)}, {600})
+
+
+def template_shaped_hooks():
+    """The hooks of a file shaped like the template's `.grok/hooks/policy.json`, built here so
+    the tests on it run whatever runtimes a project lists."""
+    def entry(command, timeout, **matcher):
+        return {**matcher, "hooks": [{"type": "command", "command": command,
+                                      "timeout": timeout}]}
+    gate = 'python3 "$CLAUDE_PROJECT_DIR/.agents/policy/gate_on_stop.py"'
+    return {"PreToolUse": [entry(GROK_COMMAND, 10, matcher="Bash"),
+                           entry(GROK_FILE_TOOLS, 10, matcher="Edit|Write")],
+            "PostToolUse": [entry('python3 "$CLAUDE_PROJECT_DIR/.agents/policy/turn_budget.py"',
+                                  10)],
+            **{event: [entry(gate, 600)] for event in GROK_GATE_EVENTS}}
+
+
+# A project's own handler, as NeoTDF's Bash entry runs a pre-check before the template adapter
+# (ntsrigaud/NeoTDF#381).
+PROJECT_HANDLER = {"type": "command", "command": "python3 .grok/hooks/adapter_grok_project.py",
+                   "timeout": 5, "failClosed": True}
+
+
+class GrokProjectHandlerStopHookTest(unittest.TestCase):
+    """#1344: the registration test of GrokStopHookTest checks that the template's handlers
+    are there, not that they are the only ones."""
+
+    TEST = "test_the_file_registers_each_event_with_a_shared_hook_and_a_timeout"
+
+    def run_registration_test(self, hooks):
+        case = GrokStopHookTest(self.TEST)
+        case.hooks = lambda path: copy.deepcopy(hooks)
+        getattr(case, self.TEST)()
+
+    def assert_registration_fails(self, hooks, named):
+        with self.assertRaises(AssertionError) as caught:
+            self.run_registration_test(hooks)
+        self.assertIn(named, str(caught.exception))
+
+    def test_a_template_shaped_file_passes(self):
+        # AC3: the template's own shape passes as before.
+        self.run_registration_test(template_shaped_hooks())
+
+    def test_a_project_handler_before_the_adapter_passes(self):
+        # AC1: a project handler before the template adapter in the Bash entry.
+        hooks = template_shaped_hooks()
+        hooks["PreToolUse"][0]["hooks"].insert(0, dict(PROJECT_HANDLER))
+        self.run_registration_test(hooks)
+
+    def test_a_file_without_the_adapter_fails(self):
+        # AC2: the PreToolUse entries hold only the project's handler.
+        hooks = template_shaped_hooks()
+        hooks["PreToolUse"] = [{"matcher": "Bash", "hooks": [dict(PROJECT_HANDLER)]}]
+        self.assert_registration_fails(hooks, ".agents/policy/adapter_grok.py")
+
+    def test_a_gate_event_without_the_stop_gate_fails(self):
+        # AC2: each gate event still needs the handler that runs the shared stop gate.
+        for event in GROK_GATE_EVENTS:
+            with self.subTest(event=event):
+                hooks = template_shaped_hooks()
+                hooks[event] = [{"hooks": [dict(PROJECT_HANDLER)]}]
+                self.assert_registration_fails(hooks, ".agents/policy/gate_on_stop.py")
 
 
 class TableTest(unittest.TestCase):
@@ -110,7 +178,9 @@ class TableTest(unittest.TestCase):
 
     def test_the_project_files_are_the_files_the_installer_writes_once(self):
         self.assertEqual(runtime_table.files("neo", "project"), [".neo/config.toml"])
-        self.assertEqual(runtime_table.files("grok", "project"), [".grok/hooks/policy.json"])
+        # The sandbox profile of template ADR 0070, decision 2 (#1722).
+        self.assertEqual(runtime_table.files("grok", "project"),
+                         [".grok/hooks/policy.json", ".grok/sandbox.toml"])
         self.assertEqual(runtime_table.files("claude", "project"), [])
         self.assertEqual(runtime_table.files("antigravity", "project"), [])
 

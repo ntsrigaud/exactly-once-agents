@@ -85,6 +85,35 @@ class PostingMethodIsAllowedTest(unittest.TestCase):
         self.assertIn("REVIEW-VERDICT", decision.reason)
 
 
+class DraftAfterADenyTest(unittest.TestCase):
+    """#1864 AC3: a Reviewer stopped by a deny posts its findings as a draft. The policy allows
+    the post and records no verdict for it, so a draft neither approves nor blocks a merge."""
+
+    DRAFT_PATH = "/tmp/r-42-k3Jq"
+    DRAFT = ("REVIEW-DRAFT: no verdict, review stopped by a policy deny\n\n"
+             "Denied: python3 --version (python3 is not an allowed command)\n"
+             "Head tested: 0123456789abcdef0123456789abcdef01234567\n\n"
+             "1. scripts/x.py:12 returns None on an empty list; expected [].\n\n"
+             "Checked: AC1, AC2\n")
+    POST = f"gh pr comment 42 --body-file {DRAFT_PATH}"
+
+    def decide(self, body):
+        files = {self.DRAFT_PATH: body}
+        decision = policy.evaluate(self.POST, {}, agent="reviewer", read_file=files.get,
+                                   project=None)
+        return decision, policy.verdict_records(self.POST, files.get)
+
+    def test_the_draft_post_is_allowed_and_records_no_verdict(self):
+        decision, records = self.decide(self.DRAFT)
+        self.assertEqual(decision.action, "allow", decision.reason)
+        self.assertEqual(records, [])
+
+    def test_the_same_post_with_the_verdict_lines_is_a_verdict(self):
+        # The contrast: what makes the draft no verdict is the two lines it leaves out.
+        _, records = self.decide(self.DRAFT + BODY.split("\n\n", 1)[1])
+        self.assertEqual(records, [("APPROVE", "0123456789abcdef0123456789abcdef01234567")])
+
+
 class OtherFormsAreDeniedTest(unittest.TestCase):
     def test_each_other_form_is_denied_for_the_reviewer(self):
         for name, command in DENIED:
@@ -93,24 +122,26 @@ class OtherFormsAreDeniedTest(unittest.TestCase):
 
 
 class DefinitionAndSkillAgreeTest(unittest.TestCase):
-    """reviewer.md and agent-delivery Section 3 name the same method; reviewer.md states the
-    budget."""
+    """reviewer.md states the posting method, its one home, and agent-delivery Section 3 points
+    to it (#1854); both say what a denied post does; reviewer.md states the budget."""
 
-    SHARED = (
+    METHOD = (
         ("mktemp runs on its own", r"[Rr]un `mktemp` on its own"),
         ("one printf to the literal path", r"`printf '%s\\n' .{0,60}> <literal path>`"),
         ("the post names the literal path", r"`gh pr comment <n> --body-file <literal path>`"),
         ("rm names the literal path", r"`rm <literal path>`"),
         ("never Python", r"[Nn]ever Python"),
+    )
+    SHARED = (
         ("a denied post is not retried or rephrased", r"do not retry or rephrase"),
         ("the full verdict text goes in the hand-back",
          r"return the verdict text to the Lead in full"),
     )
     REVIEWER_ONLY = (
         ("must-do before if-time", r"[Mm]ust-do .{0,200}before if-time"),
-        ("post by turn 45 of 60", r"by turn 45 of 60"),
-        ("an unchecked criterion at turn 45 gets CHANGES naming it",
-         r"by turn 45 of 60; a criterion still unchecked then is never approved: "
+        ("post by turn 55 of 75 (#1849 AC6)", r"by turn 55 of 75"),
+        ("an unchecked criterion at turn 55 gets CHANGES naming it",
+         r"by turn 55 of 75; a criterion still unchecked then is never approved: "
          r"post `CHANGES` naming it"),
         ("checks re-read at posting", r"`gh pr checks <n>` again"),
         ("never approve on a pending or failing check",
@@ -119,12 +150,18 @@ class DefinitionAndSkillAgreeTest(unittest.TestCase):
     )
 
     def test_both_name_the_posting_method(self):
-        texts = {"reviewer.md": flat(REVIEWER.read_text(encoding="utf-8")),
-                 "agent-delivery Section 3": skill_section_3()}
+        reviewer = flat(REVIEWER.read_text(encoding="utf-8"))
+        section = skill_section_3()
+        texts = {"reviewer.md": reviewer, "agent-delivery Section 3": section}
         for name, text in texts.items():
             for rule, pattern in self.SHARED:
                 with self.subTest(text=name, rule=rule):
                     self.assertRegex(text, pattern)
+        for rule, pattern in self.METHOD:
+            with self.subTest(text="reviewer.md", rule=rule):
+                self.assertRegex(reviewer, pattern)
+        self.assertIn("role definition, Budget and Posting the Verdict", section)
+        self.assertNotRegex(section, r"[Rr]un `mktemp` on its own")
 
     def test_reviewer_states_the_budget(self):
         text = flat(REVIEWER.read_text(encoding="utf-8"))

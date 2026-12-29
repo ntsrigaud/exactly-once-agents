@@ -84,15 +84,23 @@ Merges one pull request only if every gate holds, then records the gates on the 
                 Section 3 states the line format): for every criterion id (`scripts/lib/
                 acceptance.py`) of each ticket the PR body closes (`Closes #<n>`, read with
                 `scripts/lib/closing.py`, PR Hygiene's reader: `owner/repo#<n>` and issue URLs
-                of this repository too, fences skipped), one `AC<n>: MET` line and no other
-                answer for that id, and a `STORY: MET` line; an omitted id, a PARTIAL or NOT
-                MET answer, or no `STORY: MET` refuses, naming it. The table is read only from
+                of this repository too, fences skipped), a MET answer and no other answer for
+                that id, and a MET answer for the story: a row of the strict table
+                `| Criterion | Result | Evidence |` (#1771, `scripts/lib/verdicts.py`) or a
+                plain `AC<n>: MET` line of a verdict posted before it; an omitted id, a PARTIAL
+                or NOT MET answer, no `STORY: MET`, or a MET row with an empty Evidence cell
+                refuses, naming each id and what is missing. The table is read only from
                 the verdict gate 7 accepted, never from another comment (template ADRs 0014
-                and 0063). Skipped with a note for a sprint, changelog, or release PR (by head
+                and 0063); when a record of that APPROVE on its head is void, the record ties
+                no comment to the clean session, so every APPROVE on that head must pass, else
+                it refuses naming the void record and the comment (#1735). Skipped with a note for a sprint, changelog, or release PR (by head
                 and base, as PR Hygiene exempts them), a PR that closes no issue, and tickets
                 without criterion ids; a ticket that cannot be read refuses, and so does a
                 closing reference to another repository, naming it (#1337)
-  8. iterations at most max_review_iterations CHANGES verdicts (otherwise: the maintainer decides)
+  8. iterations at most max_review_iterations CHANGES verdicts (otherwise: the maintainer decides),
+                counted by `changes_rounds` of `scripts/lib/verdicts.py`: a body-only round,
+                marked `REVIEW-SCOPE: body` and followed by a verdict on the same head, is none
+                (#1790)
   9. size       ticket PRs change at most max_pr_lines code lines: additions plus deletions of
                 files that are neither tests nor matched by a pr_size_exclude glob (default
                 ["**/*.md", "docs/**"]; [] counts every non-test file); an invalid
@@ -111,9 +119,32 @@ Merges one pull request only if every gate holds, then records the gates on the 
                 (default 70) passes with a warning naming the commit. Unlike pr_checks.py, a
                 range with a merge commit is still checked: the PR payload has no parents, and
                 a subject alone must not waive the rule for the whole range
+  11. integrity the shared git directory and the main checkout's trust roots are as expected
+                (template ADR 0070, decision 3; #1720), run last, right before the merge, with
+                the integrity core (`.agents/policy/integrity.py`) on the main checkout of the
+                git directory the helper runs from, which must be the checkout that holds the
+                helper, else it refuses naming both: (a) no non-sample hook and (b) no program
+                key in the shared git directory, then the main checkout must have the branch
+                the Lead's code comes from checked out (a ticket or changelog PR's base sprint
+                branch; a sprint PR's head sprint branch, never `proto/<name>`), else it
+                refuses naming the `git -C <main checkout> switch <branch>`; E is origin's tip
+                of that branch (`git ls-remote`, 10 s), and a failed or timed-out ls-remote
+                refuses (fail closed); HEAD must be E (else `next:` names the Lead's pull),
+                and (c) the protected files and code directories match E and (d) no role was
+                launched while a Claude Code subagent ran, since the sprint's start (the first
+                line of the branch's reflog; every record when there is none). Each finding
+                is named; any one refuses. The Lead's pull and `git fsck` before the merge are
+                `agent-delivery` Section 11 (template ADR 0074)
 
 Usage: scripts/agent_merge.py <pr-number> [--dry-run] [--config PATH] [--verdict-record PATH]
                               [--decision-log PATH]
+       scripts/agent_merge.py <pr-number> --criteria
+
+`--criteria` (#1850) runs gate 7b alone, in any delivery mode, `supervised` included, and on a PR
+that changes protected paths, where the merge never reaches it: it reads the PR and the tickets
+it closes, compares the newest verdict's table, whatever its word, with their ids, and exits 1
+naming each omitted or unmet id (or a PR without a verdict), else 0. It reads no verdict record,
+runs no other gate, and writes nothing, not even a decision line.
 
 A PR merged while behind still needs a verdict for its current head (gate 7): no review is
 skipped, only the rebase.
@@ -125,7 +156,14 @@ sprint tip` for gate `tip`, `next: review <sha>` for gate `review`, `next: fix C
 `checks`; NEXT_ACTIONS maps the other gates.
 
 The verdict record defaults to `agents/verdicts.jsonl` under the git common directory, which the
-policy hook writes and every worktree shares. Every run appends its decision (merged, queued,
+policy hook writes and every worktree shares. A recorded verdict does not count when every
+record of it is void, or names a session with a `deny_redo` record in the agent records
+(`.agents/state/agent_records.jsonl` in the main checkout, or `AGENT_RECORDS_FILE`): the
+Reviewer re-ran a denied command, and gate `review` asks for a fresh Reviewer (#1638). With
+`agent_records` on (the default), an agent records file that is missing or cannot be read
+refuses a recorded verdict, naming the file, instead of reading as a history without a
+`deny_redo` record (#1735). Every
+run appends its decision (merged, queued,
 unknown, refused, or dry-run; PR, head, reason, time) as one JSON line to
 `agents/merge-decisions.jsonl` there.
 
@@ -138,7 +176,7 @@ claims nothing and the next run reads the state (gate `state` refuses a merged P
 
 After MERGED it prints one `HEAD` line about the head branch (#786): the one delete command of
 the head, leased at the merged head (#1478), with who runs it left to `agent-delivery` Section
-9, One cleanup path (#1509; AGENTS.md Section 5: every remote delete is confirmed), only when
+9, Remote ticket heads (#1509; AGENTS.md Section 5: every remote delete is confirmed), only when
 the head is a sprint ticket branch, origin still has it at the merged head, and no other open
 PR uses it; otherwise why it is kept. It never deletes a branch:
 `scripts/agents_clean.py --remote` lists every merged ticket head with one leased delete
@@ -146,7 +184,7 @@ command each. With `remote_cleanup` set to `sprint_batch` in .agents/config.json
 `per_pr`), it prints no per-PR command and reads nothing: the head waits for the sprint's
 `scripts/agents_clean.py --remote --delete --sprint <sprint issue>` step, one leased delete per
 head, which the Integrator lists with `--remote --sprint <sprint issue>` (#1092); who runs it:
-`agent-delivery` Section 9, One cleanup path. With `ci` (#1494), it reads nothing either: the
+`agent-delivery` Section 9, Remote ticket heads. With `ci` (#1494), it reads nothing either: the
 head is deleted by `.github/workflows/sprint-cleanup.yml` when the maintainer merges the sprint
 PR, and the line names the sweep and that command only as fallbacks.
 
@@ -159,6 +197,7 @@ This script is a gate for agents, not a security boundary: the boundary is the b
 import argparse
 import base64
 import json
+import os
 import re
 import subprocess
 import sys
@@ -181,8 +220,8 @@ from lib.patch_identity import GIT_OPTIONS, GitError, identical_patch, run_git  
 # The one reader of verdict lines and the criterion table, shared with scripts/flow_metrics.py
 # (#1158); scripts/model_route.py reads REVIEWED_HEAD from this module.
 from lib.verdicts import (  # noqa: E402
-    COMMENT, MET, REVIEW, REVIEWED_HEAD, STORY, changes_rounds, parse as verdict_in,
-    table_answers)
+    APPROVE, COMMENT, MET, REVIEW, REVIEWED_HEAD, STORY, changes_rounds, parse as verdict_in,
+    table_answers, table_rows)
 
 DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / ".agents" / "config.json"
 CHANGELOG_FILE = "CHANGELOG.md"
@@ -200,17 +239,20 @@ REQUIRED_PROTECTED_PATHS = (".github/", ".agents/", ".claude/", "AGENTS.md", "CL
 # (template ADR 0025), the Reviewer's base check (template ADR 0026), the scripts Release
 # Publishing runs with contents: write (template ADR 0052), the scripts that report whether CI
 # passed (#562), the script CI runs with sudo (#685), the launcher that binds a role to a
-# session (template ADR 0063), and the script the sprint cleanup job runs with contents: write
-# (#1562). Used when a config has no protected_paths (#343); a project's list replaces it
-# (template ADR 0027).
+# session (template ADR 0063), the script the sprint cleanup job runs with contents: write
+# (#1562), and the job-log reader the read-only allowlist runs as a whole line (#1714). Used
+# when a config has no protected_paths (#343); a project's list replaces it (template ADR
+# 0027).
 DEFAULT_PROTECTED_PATHS = REQUIRED_PROTECTED_PATHS + (
     "scripts/install.sh", "scripts/install_migrations.json", "scripts/pr_checks.py",
     "scripts/review_base.py", "scripts/release_publish.py", "scripts/release_notes.py",
     "scripts/release_tag.py", "scripts/tip_status.py", "scripts/pr_wait.py",
-    "scripts/ci_tools.sh", "scripts/agent_launch.py", "scripts/agents_clean.py")
+    "scripts/ci_tools.sh", "scripts/agent_launch.py", "scripts/agents_clean.py",
+    "scripts/job_log.py")
 # Every earlier template default, oldest first: 0.18.0, then installs from dev since #332, the
-# 0.26.0 default, and last the 0.27.0 to 0.34.x one (#1562), each without the runtime hook
-# entries #769 made required. `scripts/install.sh` reads this name as a literal and adds the
+# 0.26.0 default, the 0.27.0 to 0.34.x one (#1562), and last the 0.35.0 to 0.37.x one (#1714),
+# each without the runtime hook entries #769 made required. `scripts/install.sh` reads this
+# name as a literal and adds the
 # missing default entries to a project list equal to one of them, both sides compared without
 # the required entries (template ADR 0028, #769). A change to DEFAULT_PROTECTED_PATHS appends
 # the previous list here.
@@ -243,6 +285,12 @@ EARLIER_DEFAULT_PROTECTED_PATHS = (
      "scripts/release_publish.py", "scripts/release_notes.py", "scripts/release_tag.py",
      "scripts/tip_status.py", "scripts/pr_wait.py", "scripts/ci_tools.sh",
      "scripts/agent_launch.py"),
+    (".github/", ".agents/", ".claude/", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "CODEOWNERS",
+     "scripts/agent_merge.py", "scripts/lib/", "scripts/install.sh",
+     "scripts/install_migrations.json", "scripts/pr_checks.py", "scripts/review_base.py",
+     "scripts/release_publish.py", "scripts/release_notes.py", "scripts/release_tag.py",
+     "scripts/tip_status.py", "scripts/pr_wait.py", "scripts/ci_tools.sh",
+     "scripts/agent_launch.py", "scripts/agents_clean.py"),
 )
 # template ADR 0051: the only .agents/config.json keys a ticket PR into a sprint branch may change
 # without the maintainer. Each shapes text or a CI timeout, never a gate, a role, or the command
@@ -342,12 +390,21 @@ MOVE_DIFF_COMMON = ("--no-ext-diff", "--no-textconv", "--no-relative", "--find-r
                     "--ignore-submodules=none", "--submodule=short", "--diff-algorithm=myers")
 MOVE_DIFF_OPTIONS = MOVE_DIFF_COMMON + (
     "--color=always", "--color-moved=blocks", "--color-moved-ws=no", "--ws-error-highlight=none",
-    "--src-prefix=a/", "--dst-prefix=b/", "--unified=0", "--inter-hunk-context=0")
+    "--src-prefix=a/", "--dst-prefix=b/")
+# The context both diffs run with (#1840): git's default of 3 lines, which `--numstat` and the
+# PR payload's totals count. With zero context git trims the files' common tail before diffing,
+# which can match a repeated line differently and count fewer changed lines. Set as
+# configuration, since --unified would add a patch to the --numstat output.
+MOVE_DIFF_CONTEXT = ("-c", "diff.context=3", "-c", "diff.interHunkContext=0")
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 VERDICT_RECORD = "agents/verdicts.jsonl"
 # The unblock paths when no recorded reviewer verdict covers the head (template ADR 0063).
 NO_REVIEWER_VERDICT = ("start a reviewer, or the maintainer merges the PR by hand "
                        "(template ADR 0063)")
+# The agent records the hooks write (.agents/policy/session_records.py, RECORDS_FILE and
+# ENV_FILE), read for the `deny_redo` records that void a verdict (#1638).
+AGENT_RECORDS = ".agents/state/agent_records.jsonl"
+AGENT_RECORDS_ENV = "AGENT_RECORDS_FILE"
 # One JSON line per run, next to the verdict record; agents never write it (template ADR 0014).
 MERGE_DECISIONS = "agents/merge-decisions.jsonl"
 # Same pattern as scripts/pr_checks.py (a test keeps them identical).
@@ -393,9 +450,10 @@ NEXT_ACTIONS = {
     "size": "split the PR",
     "attribution": "rewrite the commits",
     "subjects": "reword the commit subjects",
+    "integrity": "the maintainer inspects each finding",
 }
 CONFIG_ERROR = "fix .agents/config.json"
-# Gate `tip`: its `next:` line names the wait; a rebase also passes it (agent-delivery Section 7).
+# Gate `tip`: its `next:` line names the wait; a rebase also passes it (agent-delivery Section 11).
 WAIT_OR_REBASE = "wait for the sprint tip, or rebase"
 
 
@@ -508,7 +566,7 @@ def sprint_changelog_pr(config):
 # after each merge (the default); `sprint_batch`, the sprint's `scripts/agents_clean.py --remote
 # --delete --sprint` step, one leased delete per head, listed by the Integrator with `--remote
 # --sprint`; `ci`, the sprint cleanup workflow's leased deletes when the maintainer merges the
-# sprint PR (#1494). Who runs it: `agent-delivery` Section 9, One cleanup path.
+# sprint PR (#1494). Who runs it: `agent-delivery` Section 9, Remote ticket heads.
 REMOTE_CLEANUP = ("per_pr", "sprint_batch", "ci")
 
 
@@ -1402,30 +1460,131 @@ def git_common_dir():
     return Path(common.stdout.strip()) if common.returncode == 0 else None
 
 
-def verdict_record(path):
-    """The (verdict, head) pairs the policy hook recorded for reviewer agents."""
-    if path is None:
-        common = git_common_dir()
-        if common is None:
-            return set()
-        path = common / VERDICT_RECORD
+def json_lines(path, strict=False):
+    """The JSON objects of the file at `path`, one per line; a line that is no object gives
+    none, and so does a file that cannot be read, unless `strict`, where the read error
+    (OSError or UnicodeDecodeError) is raised."""
     try:
         lines = Path(path).read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return set()
-    pairs = set()
+    except (OSError, UnicodeDecodeError):
+        if strict:
+            raise
+        return []
+    entries = []
     for line in lines:
         try:
             entry = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if isinstance(entry, dict) and isinstance(entry.get("head"), str):
-            pairs.add((entry.get("verdict"), entry["head"]))
-    return pairs
+        if isinstance(entry, dict):
+            entries.append(entry)
+    return entries
+
+
+def verdict_entries(path):
+    """The records the policy hook wrote for reviewer agents' verdicts, each naming a head."""
+    if path is None:
+        common = git_common_dir()
+        if common is None:
+            return []
+        path = common / VERDICT_RECORD
+    return [entry for entry in json_lines(path) if isinstance(entry.get("head"), str)]
+
+
+def verdict_record(path):
+    """The (verdict, head) pairs the policy hook recorded for reviewer agents."""
+    return {(entry.get("verdict"), entry["head"]) for entry in verdict_entries(path)}
+
+
+def same_head(head, recorded):
+    return head.startswith(recorded) or recorded.startswith(head)
 
 
 def is_recorded(verdict, head, record):
-    return any(v == verdict and (head.startswith(h) or h.startswith(head)) for v, h in record)
+    return any(v == verdict and same_head(head, h) for v, h in record)
+
+
+def agent_records_path():
+    """The agent records file the hooks write (.agents/policy/session_records.py): the file
+    AGENT_RECORDS_ENV names, else AGENT_RECORDS in the main checkout; None outside one."""
+    if os.environ.get(AGENT_RECORDS_ENV):
+        return Path(os.environ[AGENT_RECORDS_ENV])
+    common = git_common_dir()
+    if common is None or common.name != ".git":
+        return None
+    return common.parent / AGENT_RECORDS
+
+
+def agent_records(path):
+    """The agent records at `path` for a recorded verdict (#1735): a file that is missing or
+    cannot be read is no history without a `deny_redo` record, so it refuses, naming it."""
+    if path is None:
+        raise Refused("review", f"the agent records file cannot be found: the git common "
+                                f"directory is no main checkout's `.git` and "
+                                f"{AGENT_RECORDS_ENV} is unset, so the helper cannot tell "
+                                f"whether the Reviewer's session re-ran a denied command; run "
+                                f"the helper from the main checkout (#1735)")
+    try:
+        return json_lines(path, strict=True)
+    except (OSError, UnicodeDecodeError) as error:
+        raise Refused("review", f"the agent records file {path} cannot be read "
+                                f"({type(error).__name__}), so the helper cannot tell whether "
+                                f"the Reviewer's session re-ran a denied command (#1735): "
+                                f"restore the file, or set `agent_records: false` only when "
+                                f"the project records no sessions") from None
+
+
+def records_required(config):
+    """Whether a recorded verdict needs a readable agent records file: `agent_records` is on
+    (the default; `.agents/policy/session_records.py`)."""
+    return config.get("agent_records", True) is not False
+
+
+def record_voids(verdict, head, record_path=None, records_path=None, required=False):
+    """Per record of `verdict` on `head`, oldest first, why it does not count, or None for a
+    clean record (#1638): the record is void (the recorder found a deny redo at the post,
+    verdict_recorder.py) or comes from a session whose stop wrote a `deny_redo` record
+    (gate_on_stop.py). When `required` (`agent_records` on), an agent records file that is
+    missing or cannot be read refuses, naming it (`agent_records`); else it reads as empty."""
+    matching = [entry for entry in verdict_entries(record_path)
+                if entry.get("verdict") == verdict and same_head(head, entry["head"])]
+    if not matching:
+        return []
+    path = agent_records_path() if records_path is None else records_path
+    if required:
+        entries = agent_records(path)
+    else:
+        entries = json_lines(path) if path is not None else []
+    redos = {}
+    for entry in entries:
+        agent = entry.get("agent_id")
+        if entry.get("record") == "deny_redo" and isinstance(agent, str) and agent:
+            redos.setdefault(agent, entry)
+    reasons = []
+    for entry in matching:
+        agent, void = entry.get("agent_id"), entry.get("void")
+        if isinstance(void, str) and void:
+            reasons.append(f"its record is void: {void}")
+        elif isinstance(agent, str) and agent in redos:
+            redo = redos[agent]
+            done = (f"then ran: {redo.get('redo')}" if redo.get("route") == "command"
+                    else f"then {redo.get('tool')}: {redo.get('path')}")
+            reasons.append(f"its session {agent} has a deny_redo record ({redo.get('time')}, "
+                           f"route {redo.get('route')}): denied: {redo.get('command')} "
+                           f"(reason: {redo.get('reason')}); {done}")
+        else:
+            reasons.append(None)
+    return reasons
+
+
+def void_verdict(verdict, head, record_path=None, records_path=None, required=False):
+    """Why the recorded `verdict` on `head` does not count, or None (#1638): every record of
+    it is void (`record_voids`). A clean record of the same verdict on the same head, a fresh
+    Reviewer's, counts, so the verdict does too."""
+    reasons = record_voids(verdict, head, record_path, records_path, required)
+    if not reasons or None in reasons:
+        return None
+    return "; ".join(reasons)
 
 
 def carries_same_patch(pr, earlier, current):
@@ -1461,6 +1620,13 @@ def check_review(pr, sha, config, record_path=None, same_patch=None):
             raise Refused("review", f"no recorded reviewer verdict: the latest REVIEW-VERDICT has "
                                     f"no local record, so a reviewer agent did not post it here; "
                                     f"{NO_REVIEWER_VERDICT}")
+        void = void_verdict(verdict, reviewed.group(1), record_path,
+                            required=records_required(config))
+        if void:
+            raise Refused("review", f"the latest REVIEW-VERDICT does not count: the Reviewer "
+                                    f"session that posted it re-ran a denied command; {void}. "
+                                    f"A fresh Reviewer must review the head (agent-delivery "
+                                    f"Section 3, #1638)")
     if verdict != "APPROVE":
         raise Refused("review", f"the latest review verdict is {verdict}", "fix round")
     if not reviewed:
@@ -1494,12 +1660,36 @@ def ticket_ids(number):
     return [criterion.id for criterion in criteria_of(body or "")]
 
 
-def check_criteria(pr):
+def criteria_problems(body, ids):
+    """What the verdict `body` leaves unanswered of `ids` and the story: an omitted id, an
+    answer short of MET, no story answer, or a MET row of the strict table with no evidence
+    (#1771); empty when it answers all of them MET."""
+    answers = table_answers(body)
+    omitted = [i for i in ids if i not in answers]
+    problems = [f"omits {', '.join(omitted)}"] if omitted else []
+    for name in ids + [STORY]:
+        short = [a for a in answers.get(name, ()) if a != MET]
+        if short:
+            problems.append(f"marks {name} {short[0]}")
+    if STORY not in answers:
+        problems.append(f"lacks `{STORY}: {MET}`")
+    bare = list(dict.fromkeys(row.id for row in table_rows(body)
+                              if row.result == MET and not row.evidence))
+    if bare:
+        problems.append(f"gives {', '.join(bare)} no evidence (a MET row's Evidence cell is "
+                        f"empty)")
+    return problems
+
+
+def check_criteria(pr, config=None, record_path=None):
     """Gate `criteria` (#1165): the approval answers every ticket id and the story MET.
 
     The closed tickets and the exemption come from `scripts/lib/closing.py`, PR Hygiene's
-    reader too (#1337): a closing reference to another repository refuses, naming it.
+    reader too (#1337): a closing reference to another repository refuses, naming it. When
+    `verdict_provenance` is on and a record of the approval on its head is void
+    (`record_voids`), every APPROVE comment or review on that head must answer (#1771 AC4).
     """
+    config = {} if config is None else config
     exempt = closing.exempt_kind(pr["baseRefName"], pr["headRefName"])
     if exempt:
         label = "sprint changelog" if exempt == "changelog" else exempt
@@ -1519,22 +1709,60 @@ def check_criteria(pr):
     ids = list(dict.fromkeys(i for n in tickets for i in ticket_ids(str(n))))
     if not ids:
         return f"skipped: {named} has no criterion ids"
-    # Gate `review` accepted the newest verdict: the table is read from it alone.
-    answers = table_answers(verdicts_of(pr)[-1][1])
-    omitted = [i for i in ids if i not in answers]
-    problems = [f"omits {', '.join(omitted)}"] if omitted else []
-    for name in ids + [STORY]:
-        short = [a for a in answers.get(name, ()) if a != MET]
-        if short:
-            problems.append(f"marks {name} {short[0]}")
-    if STORY not in answers:
-        problems.append(f"lacks `{STORY}: {MET}`")
+    # Gate `review` accepted the newest verdict: the table is read from it alone, unless a
+    # record of that approval is void (#1735).
+    verdicts = verdicts_of(pr)
+    newest = verdicts[-1][1]
+    problems = criteria_problems(newest, ids)
     if problems:
         raise Refused("criteria", f"the approval's criterion table for {named} "
                                   f"{'; '.join(problems)}; a Reviewer posts a verdict answering "
                                   f"each of {', '.join(ids)} and the story MET (`agent-delivery` "
                                   f"Section 3)")
-    return f"the approval answers {', '.join(ids)} of {named} and the story MET"
+    reviewed = REVIEWED_HEAD.search(newest)
+    voids = ([reason for reason in record_voids(APPROVE, reviewed.group(1), record_path,
+                                                 required=records_required(config)) if reason]
+             if reviewed and config.get("verdict_provenance", True) is not False else [])
+    if not voids:
+        return f"the approval answers {', '.join(ids)} of {named} and the story MET"
+    # The record ties no comment to its session (#1771 AC4): every APPROVE on the approved head
+    # must answer, so the clean session's own comment is among those that pass.
+    head = reviewed.group(1)
+    for when, body, word, _ in verdicts:
+        approved = REVIEWED_HEAD.search(body)
+        if word != APPROVE or not approved or not same_head(head, approved.group(1)):
+            continue
+        problems = criteria_problems(body, ids)
+        if problems:
+            raise Refused("criteria", f"a record of the APPROVE on {head[:12]} is void "
+                                      f"({'; '.join(voids)}), and no record ties a comment to "
+                                      f"its session, so every APPROVE on that head must answer "
+                                      f"the criteria: the APPROVE posted {when or 'at no time'} "
+                                      f"for {named} {'; '.join(problems)}; the helper cannot "
+                                      f"tell whether the clean record posted it, so the "
+                                      f"maintainer merges the PR by hand")
+    return (f"every APPROVE on {head[:12]} answers {', '.join(ids)} of {named} and the story MET "
+            f"(a record of the approval is void, so none was read alone)")
+
+
+def criteria_only(number):
+    """`--criteria` (#1850 AC6): gate `criteria` alone, in any delivery mode and on any path,
+    reading only. It compares the newest verdict's table, whatever its word, with the ids of
+    the tickets the PR closes, and prints the gate's line: 0 when it passes or is skipped, 1
+    when it refuses or the PR has no verdict. No other gate runs, no verdict record is read,
+    and nothing is written: no merge, comment, or decision log."""
+    try:
+        pr = pr_view(number)
+        if not verdicts_of(pr):
+            raise Refused("criteria", "the PR has no REVIEW-VERDICT, so no table to compare "
+                                      "with its tickets; start a Reviewer (agent-delivery "
+                                      "Section 3)")
+        detail = check_criteria(pr, {"verdict_provenance": False})
+    except Refused as refusal:
+        print(f"REFUSED {refusal.gate}: {refusal.reason}")
+        return 1
+    print(f"PASS    criteria: {detail}")
+    return 0
 
 
 def check_iterations(pr, config):
@@ -1658,10 +1886,11 @@ def count_moves(pr, paths, payload):
                                    sha], cwd=top).decode().strip()
     colors = [arg for key, value in MOVE_COLORS for arg in ("-c", f"color.diff.{key}={value}")]
     pathspecs = ["--", *sorted(paths)]
-    diff = move_git("diff", [*colors, "--literal-pathspecs", "diff", *MOVE_DIFF_OPTIONS, base,
-                             sha, *pathspecs], cwd=top)
-    numstat = move_git("diff --numstat", ["--literal-pathspecs", "diff", "--numstat",
-                                          *MOVE_DIFF_COMMON, base, sha, *pathspecs], cwd=top)
+    diff = move_git("diff", [*MOVE_DIFF_CONTEXT, *colors, "--literal-pathspecs", "diff",
+                             *MOVE_DIFF_OPTIONS, base, sha, *pathspecs], cwd=top)
+    numstat = move_git("diff --numstat", [*MOVE_DIFF_CONTEXT, "--literal-pathspecs", "diff",
+                                          "--numstat", *MOVE_DIFF_COMMON, base, sha, *pathspecs],
+                       cwd=top)
     return moved_counts(diff, numstat, payload)
 
 
@@ -1758,6 +1987,100 @@ def check_subjects(pr, config):
     return detail, warnings
 
 
+# Gate `integrity` (template ADR 0070, decision 3; #1720): the integrity core and the stop
+# check's reader of the sprint's start live in the policy directory beside this helper.
+POLICY_DIR = Path(__file__).resolve().parent.parent / ".agents" / "policy"
+HELPER_CHECKOUT = Path(__file__).resolve().parents[1]
+PULL ="git --no-replace-objects pull --ff-only origin {branch}"
+
+
+def integrity_modules():
+    """(integrity, sprint_start) from the policy directory; Refused when they cannot be
+    imported, since the gate fails closed."""
+    if str(POLICY_DIR) not in sys.path:
+        sys.path.insert(0, str(POLICY_DIR))
+    try:
+        import integrity
+        from gate_on_stop import sprint_start
+    except (ImportError, SyntaxError) as error:
+        raise Refused("integrity", f"the integrity core in {POLICY_DIR} cannot be imported "
+                                   f"({type(error).__name__}: {error})")
+    return integrity, sprint_start
+
+
+def integrity_branch(pr, kind):
+    """The branch the Lead's code comes from, which the main checkout must hold: a sprint PR
+    into `proto/<name>` (kind "sprint") is its head; a ticket or changelog PR its base."""
+    return pr["headRefName"] if kind == "sprint" else pr["baseRefName"]
+
+
+def check_integrity(pr, kind, start=None):
+    """Gate `integrity`: checks (a) to (d) of the integrity core on the main checkout of the git
+    directory holding `start` (default: the working directory) against E, origin's tip of
+    `integrity_branch`. Every finding, a main checkout other than the one holding this helper,
+    off that branch or detached, a failed or timed-out `git ls-remote`, and a HEAD other than
+    E refuses, naming it."""
+    integrity, sprint_start = integrity_modules()
+    branch = integrity_branch(pr, kind)
+    start = Path.cwd() if start is None else Path(start)
+    try:
+        _, common = integrity.git_dirs(start)
+    except integrity.IntegrityError as error:
+        raise Refused("integrity", f"no main checkout to check from {start}: {error}")
+    if common.name != ".git":
+        raise Refused("integrity", f"the common git directory {common} is not a main "
+                                   "checkout's .git, so there is no main checkout to check")
+    main = common.parent
+    # A `.git` pointer file at the working directory's top can name any git directory: only
+    # the main checkout that holds this helper is checked.
+    if main.resolve() != HELPER_CHECKOUT:
+        raise Refused("integrity", f"the main checkout found from {start}, {main.resolve()}, is "
+                                   f"not {HELPER_CHECKOUT}, the checkout that holds this "
+                                   f"helper; run `python3 scripts/agent_merge.py` from "
+                                   f"{HELPER_CHECKOUT}")
+    findings = integrity.check_git_directory(main)
+    if findings:
+        raise Refused("integrity", "; ".join(findings))
+    switch = f"git -C {main} switch {branch}"
+    try:
+        ref = integrity._git(main, "rev-parse", "--symbolic-full-name", "HEAD")
+    except integrity.IntegrityError as error:
+        raise Refused("integrity", f"the main checkout's branch cannot be read: {error}")
+    ref = ref.decode("utf-8", "replace").strip()
+    if ref != f"refs/heads/{branch}":
+        state = "detached" if ref == "HEAD" else f"on {ref.removeprefix('refs/heads/')}"
+        raise Refused("integrity", f"the main checkout {main} is {state}, not on {branch}, the "
+                                   f"branch the Lead's code comes from for this PR; switch it "
+                                   f"back with `{switch}`", next=switch)
+    try:
+        expected = integrity.expected_commit(main, branch)
+    except integrity.RemoteUnavailable as error:
+        raise Refused("integrity", f"E is unknown, so the gate fails closed: `git ls-remote "
+                                   f"origin refs/heads/{branch}` failed or timed out ({error})",
+                      next="run the dry run again once origin answers")
+    except integrity.IntegrityError as error:
+        raise Refused("integrity", str(error))
+    try:
+        head = integrity._git(main, "rev-parse", "--verify", "HEAD^{commit}")
+    except integrity.IntegrityError as error:
+        raise Refused("integrity", f"the main checkout's HEAD cannot be read: {error}")
+    head = head.decode("ascii").strip()
+    if head != expected:
+        pull = PULL.format(branch=branch)
+        raise Refused("integrity", f"the main checkout {main} is at {head}, not at E {expected}, "
+                                   f"origin's {branch}; the Lead runs `{pull}`, then `git fsck "
+                                   f"--no-dangling` (agent-delivery Section 11)", next=pull)
+    since = sprint_start(common, branch)
+    findings = integrity.check_protected(main, expected) + integrity.check_role_starts(
+        common / integrity.LAUNCH_RECORD, main / integrity.SESSION_RECORDS, since=since)
+    if findings:
+        raise Refused("integrity", "; ".join(findings))
+    read = (f"since {since.isoformat(timespec='seconds')}" if since else
+            f"every record, since no reflog of {branch} names the sprint's start")
+    return (f"the main checkout {main} is on {branch} at E {expected[:12]}; checks (a) to (d) "
+            f"found nothing ((d) read {read})")
+
+
 def log_decision(path, pr, head, decision, reason, gate=None):
     """Append one decision as a JSON line to the merge decision log."""
     entry = {"decision": decision, "pr": int(pr) if str(pr).isdigit() else pr, "head": head,
@@ -1810,12 +2133,12 @@ def merged_head(pr, sha, config=None):
 
     The one delete command of the head, leased at the merged head `sha` as `agents_clean.py
     --remote` leases each head (#1478), naming no actor: who runs it is `agent-delivery`
-    Section 9, One cleanup path (#1509; AGENTS.md Section 5: every remote delete is
+    Section 9, Remote ticket heads (#1509; AGENTS.md Section 5: every remote delete is
     confirmed), only when the head is a sprint ticket branch, origin still
     has it at the merged head `sha`, and no other open PR uses it; otherwise one
     line saying why it is kept. With `remote_cleanup` `sprint_batch` (#1092), one line leaving
     the head to the sprint's `--remote --delete --sprint` step, one leased delete per head
-    (#1478), with no read; who runs it is `agent-delivery` Section 9, One cleanup path. With
+    (#1478), with no read; who runs it is `agent-delivery` Section 9, Remote ticket heads. With
     `ci` (#1494), one line leaving the head to the sprint cleanup workflow, which deletes it
     when the maintainer merges the sprint PR, naming the sweep and the hand command only as
     fallbacks, with no read. Any other value prints no command and names it.
@@ -1831,7 +2154,7 @@ def merged_head(pr, sha, config=None):
                 "`python3 scripts/agents_clean.py --remote --delete --sprint <sprint issue>` "
                 "runs one leased delete per head; the Integrator lists it with "
                 "`scripts/agents_clean.py --remote --sprint <sprint issue>` in the sprint PR; "
-                "who runs the delete: `agent-delivery` Section 9, One cleanup path"]
+                "who runs the delete: `agent-delivery` Section 9, Remote ticket heads"]
     if cleanup == "ci":
         return [f"HEAD    {head} left for the sprint cleanup (remote_cleanup is ci): it is "
                 "deleted by CI when the maintainer merges the sprint PR, one leased delete "
@@ -1839,7 +2162,7 @@ def merged_head(pr, sha, config=None):
                 "issue; only as fallbacks, when that run kept it: the sweep "
                 "`gh workflow run sprint-cleanup.yml -f delete=true`, or "
                 "`python3 scripts/agents_clean.py --remote --delete --sprint <sprint issue>`; "
-                "who runs them: `agent-delivery` Section 9, One cleanup path"]
+                "who runs them: `agent-delivery` Section 9, Remote ticket heads"]
     if cleanup not in REMOTE_CLEANUP:
         return [f"HEAD    {head} kept: remote_cleanup must be one of "
                 + ", ".join(REMOTE_CLEANUP) + f" in .agents/config.json, not {cleanup!r}; "
@@ -1863,7 +2186,7 @@ def merged_head(pr, sha, config=None):
                 + ", ".join(f"#{number}" for number in others) + " uses it"]
     return [f"HEAD    {head} is merged at {sha[:12]} and no open PR uses it; its delete, "
             "leased at the merged head, is this command; who runs it: `agent-delivery` "
-            "Section 9, One cleanup path (AGENTS.md Section 5: every remote delete is "
+            "Section 9, Remote ticket heads (AGENTS.md Section 5: every remote delete is "
             "confirmed; this helper deletes nothing):",
             f"        git push origin --force-with-lease=refs/heads/{head}:{sha} "
             f"--delete {head}"]
@@ -1889,7 +2212,11 @@ def main(argv=None):
                         help=f"default: <git common dir>/{VERDICT_RECORD}")
     parser.add_argument("--decision-log", type=Path, default=None,
                         help=f"default: <git common dir>/{MERGE_DECISIONS}")
+    parser.add_argument("--criteria", action="store_true",
+                        help="run gate criteria alone, in any mode, reading only (#1850)")
     args = parser.parse_args(argv)
+    if args.criteria:
+        return criteria_only(args.pr)
     log_path = args.decision_log
     if log_path is None:
         common = git_common_dir()
@@ -1930,12 +2257,14 @@ def main(argv=None):
         passed.append(("review", check_review(
             pr, sha, config, args.verdict_record,
             same_patch=lambda earlier, current: carries_same_patch(pr, earlier, current))))
-        passed.append(("criteria", check_criteria(pr)))
+        passed.append(("criteria", check_criteria(pr, config, args.verdict_record)))
         passed.append(("iterations", check_iterations(pr, config)))
         passed.append(("size", check_size(pr, kind, config)))
         passed.append(("attribution", check_attribution(pr)))
         detail, warnings = check_subjects(pr, config)
         passed.append(("subjects", detail))
+        # Last, right before the merge (template ADR 0070, decision 3; #1720).
+        passed.append(("integrity", check_integrity(pr, kind)))
     except Refused as refusal:
         for gate, detail in passed:
             print(f"PASS    {gate}: {detail}")

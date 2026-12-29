@@ -38,7 +38,7 @@ What the payloads show:
 
 Not captured:
 
-- **Worktree isolation**: both subagents ran in the shared workspace (`cwd` is the repository). A second run that asked for an isolated subagent got the agent's answer that its subagent tool takes no `isolation` parameter in this build, although the user guide's Subagents chapter documents one; the parent's call (`spawn_subagent`, kept here) carries `description`, `prompt`, `subagent_type`, and `background` only. So the fixtures show only the shared-workspace case, and whether a worktree subagent's stop names its worktree in `cwd` is still open (`agent-delivery` Section 10, Sessions).
+- **Worktree isolation**: both subagents ran in the shared workspace (`cwd` is the repository). A second run that asked for an isolated subagent got the agent's answer that its subagent tool takes no `isolation` parameter in this build, although the user guide's Subagents chapter documents one; the parent's call (`spawn_subagent`, kept here) carries `description`, `prompt`, `subagent_type`, and `background` only. So the fixtures show only the shared-workspace case, and whether a worktree subagent's stop names its worktree in `cwd` is still open (`agent-delivery` Section 13, Sessions).
 - **Transcript rows**: the payloads name the transcript files, not what they hold, so no row of a Grok transcript, and no deny inside one, is recorded here.
 
 ## Hook Process Ancestry

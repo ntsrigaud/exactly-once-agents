@@ -57,7 +57,8 @@ def setUpModule():
 
 
 ADAPTERS = ("policy.py", "adapter_claude.py", "adapter_agy.py", "adapter_neo.py",
-            "adapter_grok.py", "verdict_recorder.py", "role_binding.py", "session_guard.py")
+            "adapter_grok.py", "verdict_recorder.py", "role_binding.py", "session_guard.py",
+            "hook_io.py", "integrity.py")
 
 # A policy.py that cannot be imported or used: None removes it from the copy.
 BROKEN_POLICIES = {
