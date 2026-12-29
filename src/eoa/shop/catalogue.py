@@ -10,11 +10,12 @@ wish. A drink with milk has the options `MILKS`: a choice costs nothing, and is 
 line is.
 
 An id is one short word. The assistant does not write it: its prompt has a plain name for each
-product (`eoa.model.order.NAMES`). `words` are the words and phrases by which a customer's text names the product, for the
-marks of `eoa.model.order`. They are narrow on purpose: a word that could mean something else
-("cup", "beans", "roast") is left out, because a line whose product the text does not name is
-only marked for the customer to check, and a mark too many costs less than one too few. A few
-words name two products of the menu, as "decaf" does; ADR 0014, Section 6, says how each is read.
+product (`eoa.model.order.NAMES`). `words` are the words and phrases by which a customer's text
+names the product, for the marks of `eoa.model.order`. They are narrow on purpose: a word that
+could mean something else ("cup", "beans", "roast") is left out, because a line whose product the
+text does not name is only marked for the customer to check, and a mark too many costs less than
+one too few. A few words name two products of the menu, as "decaf" does; ADR 0014, Section 6, says
+how each is read.
 
 Standard library only, as `eoa.model.order`: the evaluation of the assistant
 (`experiments/model/evaluate_orders.py`) runs on a host without the project's dependencies.
