@@ -15,24 +15,26 @@ from typing import Any
 import pytest
 from model_stub import body, call
 
-from eoa.model import order, wish
+from eoa.model import order, wish, words
 from eoa.model.order import Basket, Refusal, decide
 from eoa.model.wish import Choice, Wish
-from eoa.shop.catalogue import MENU, MILKS, Line
+from eoa.shop.catalogue import GROUPS, MENU, MILKS, Line
 
 ADR = Path(__file__).resolve().parents[3] / "docs" / "adr" / "0014-the-cafe.md"
 
 
 def filling(*lines: tuple[Any, ...]) -> dict[str, Any]:
-    """The reply of a model that fills the basket: an id, a quantity and perhaps a milk."""
-    keys = ("id", "qty", "milk")
+    """The reply of a model that fills the basket: a product, a quantity and perhaps a milk. An id
+    is written as the prompt names the product."""
+    keys = ("product", "qty", "milk")
+    named = [(order.NAMES.get(line[0], line[0]), *line[1:]) for line in lines]
     return body(
-        call("fill_basket", {"lines": [dict(zip(keys, line, strict=False)) for line in lines]})
+        call("fill_basket", {"lines": [dict(zip(keys, line, strict=False)) for line in named]})
     )
 
 
-def finding(**fields: Any) -> dict[str, Any]:
-    return body(call("find_products", fields))
+def finding(*wants: Any) -> dict[str, Any]:
+    return body(call("find_products", {"wants": list(wants)}))
 
 
 def basket(text: str, *lines: tuple[Any, ...], shown: tuple[str, ...] = ()) -> Basket:
@@ -45,8 +47,8 @@ def marks(text: str, *lines: tuple[Any, ...], shown: tuple[str, ...] = ()) -> li
     return [each.marks for each in basket(text, *lines, shown=shown).lines]
 
 
-def choice(text: str, **fields: Any) -> Choice:
-    outcome = decide(text, finding(**fields))
+def choice(text: str, *wants: str) -> Choice:
+    outcome = decide(text, finding(*wants))
     assert isinstance(outcome, Choice), outcome
     return outcome
 
@@ -62,8 +64,15 @@ def code(outcome: object) -> str:
 def test_the_prompt_holds_every_product_of_the_menu_and_three_tools() -> None:
     sent = order.request_body("a wish")
     system = sent["messages"][0]["content"]
-    for product in MENU.values():
-        assert f"\n{product.product_id}: {product.name}" in system
+    menu = system.partition("\nMenu:\n")[2].partition("\nExamples:\n")[0].splitlines()
+    listed = [line.partition(": ") for line in menu]
+    assert [group for group, _, _ in listed] == list(GROUPS.values())
+    assert [name for _, _, names in listed for name in names.split(", ")] == [
+        order.NAMES[product_id]
+        for group in GROUPS
+        for product_id in MENU
+        if in_group(product_id, group)
+    ]
     assert [tool["function"]["name"] for tool in sent["tools"]] == [
         "fill_basket",
         "find_products",
@@ -71,16 +80,32 @@ def test_the_prompt_holds_every_product_of_the_menu_and_three_tools() -> None:
     ]
 
 
-def test_the_model_is_asked_for_the_fields_of_a_wish_and_requires_none() -> None:
+def in_group(product_id: str, group: str) -> bool:
+    return MENU[product_id].group == group
+
+
+def test_every_product_has_one_name_that_a_customer_would_say() -> None:
+    assert list(order.NAMES) == list(MENU)
+    assert len(set(order.NAMES.values())) == len(MENU)
+    for product_id, name in order.NAMES.items():
+        assert order.resolve(name) == product_id
+        # A customer who says it names this product, and no other one is meant.
+        assert marks(f"a {name}", (product_id, 1)) == [()], name
+
+
+def test_the_model_is_asked_for_one_list_of_keywords_that_give_every_value_of_a_wish() -> None:
     asked = order.FIND_TOOL["function"]["parameters"]
-    assert "required" not in asked
-    assert list(asked["properties"]) == [*wish.VALUES, "max_price"]
-    told = dict(re.findall(r"(\w+): ([^;]+)", order.FIND_TOOL["function"]["description"]))
-    assert {field: tuple(each.split(", ")) for field, each in told.items()} == dict(wish.VALUES)
+    assert list(asked["properties"]) == asked["required"] == ["wants"]
+    assert asked["properties"]["wants"]["description"] == "of: " + ", ".join(order.KEYWORDS)
+    told = [words.of_keywords([each]) for each in order.KEYWORDS]
+    assert all(len(each) == 1 for each in told)
+    values = {(field, value) for each in told for field, value in each.items()}
+    assert values == {(field, value) for field, all_ in wish.VALUES.items() for value in all_}
+    assert len(values) == len(order.KEYWORDS)
     (lines,) = order.FILL_TOOL["function"]["parameters"]["properties"].values()
-    assert lines["items"]["required"] == ["id", "qty"]
-    told = re.findall(r"\w+", lines["items"]["properties"]["milk"]["description"])
-    assert {each.option_id for each in MILKS} <= set(told)
+    assert lines["items"]["required"] == ["product", "qty"]
+    named = re.findall(r"\w+", lines["items"]["properties"]["milk"]["description"])
+    assert {each.option_id for each in MILKS} <= set(named)
 
 
 def test_a_follow_up_says_what_was_shown_in_the_last_message_alone() -> None:
@@ -89,10 +114,29 @@ def test_a_follow_up_says_what_was_shown_in_the_last_message_alone() -> None:
     assert plain["messages"].pop()["content"] == "the second one"
     assert follow_up["messages"].pop() == {
         "role": "user",
-        "content": "The customer was just shown: 1. flat, 2. siesta.\n"
-        "The customer typed: the second one",
+        "content": 'Shown 1. flat white, 2. decaf latte: "the second one"',
     }
     assert plain == follow_up
+
+
+@pytest.mark.parametrize(
+    ("text", "sent"),
+    [
+        ("4 Harbour Flat White", "4 flat white"),
+        ("a Lantern Espresso, please", "a espresso shot, please"),
+        ("Siesta Decaf and SIESTA DECAF LATTE", "decaf beans and decaf latte"),
+        ("Cloud Paper Filters", "paper filters"),
+        ("2 lantern dark and an Acorn grinder", "2 dark and an grinder"),
+        ("the Night Shift brew", "the brew"),
+        # Nothing else is changed: these words are not the shop's here.
+        ("a mug for my garden, under a cloud", "a mug for my garden, under a cloud"),
+        ("a lantern", "a lantern"),
+        ("Orchard", "Orchard"),
+        ("two bags of dark roast", "two bags of dark roast"),
+    ],
+)
+def test_the_shop_s_own_names_are_sent_as_the_prompt_has_them(text: str, sent: str) -> None:
+    assert order.request_body(text)["messages"][-1]["content"] == sent
 
 
 # What the server's template (Qwen2.5, with tools) puts around the fixed part.
@@ -144,9 +188,8 @@ def test_the_fixed_part_is_at_most_800_tokens() -> None:
     assert tokens_about(start + order.SYSTEM + before + tools + after + end) <= 800
 
 
-def test_a_wish_with_every_field_fits_the_bound_on_the_answer() -> None:
-    longest = {field: max(values, key=len) for field, values in wish.VALUES.items()}
-    answer = {"name": "find_products", "arguments": {**longest, "max_price": 10000.99}}
+def test_a_wish_with_every_keyword_fits_the_bound_on_the_answer() -> None:
+    answer = {"name": "find_products", "arguments": {"wants": list(order.KEYWORDS)}}
     assert tokens_about(f"<tool_call>\n{json.dumps(answer)}\n</tool_call>") < order.MAX_TOKENS
 
 
@@ -161,42 +204,89 @@ def test_each_example_of_the_prompt_is_decided_as_it_says() -> None:
             assert isinstance(outcome, Choice)
             assert (outcome.marks, outcome.left_out) == ((), None)
             assert outcome.products
+            asked = {key: value for key, value in outcome.wish.asked.items() if key != "max_cents"}
+            assert asked == words.of_keywords(example.arguments["wants"])
         else:
             assert isinstance(outcome, Basket)
             assert not outcome.marked, outcome
-    # One for each call and a follow-up, and none that fills every field.
+    # One for each call and a follow-up.
     assert {each.tool for each in order.EXAMPLES} == {"fill_basket", "find_products", "decline"}
     assert any(each.shown for each in order.EXAMPLES)
-    for each in order.EXAMPLES:
-        assert each.tool != "find_products" or len(each.arguments) <= 3
 
 
 # --- A wish ---------------------------------------------------------------------------------------
 
 
 def test_a_wish_becomes_products_of_the_menu() -> None:
-    found = choice(
-        "something warm, not too strong, under $5", served="hot", strength="mild", max_price=5
-    )
+    found = choice("something warm, not too strong, under $5", "hot", "mild")
     assert found == wish.choose(Wish(served="hot", strength="mild", max_cents=500))
     assert [each.product.product_id for each in found.products] == ["flat", "siesta", "mint"]
 
 
 @pytest.mark.parametrize(
-    "fields",
+    "arguments",
     [
-        {"served": "warm"},
-        {"product": "flat"},
-        {"products": ["flat"], "served": "hot"},
-        {"reason": "it is lovely"},
-        {"max_cents": 500},
-        {"max_price": "5"},
-        {"max_price": -1},
-        {"lines": [{"id": "flat", "qty": 1}]},
+        *({}, [], None, "hot", {"wants": "hot"}, {"wants": None}, {"wants": {"hot": True}}),
+        *({"wants": [each]} for each in (1, None, ["hot"], {"served": "hot"}, True)),
+        {"served": "hot"},
+        {"wants": ["hot"], "reason": "it is lovely"},
+        {"wants": ["hot"], "max_price": 5},
+        {"lines": [{"product": "flat white", "qty": 1}]},
     ],
 )
-def test_a_wish_of_another_form_is_refused(fields: Any) -> None:
-    assert code(decide("something warm under $5", finding(**fields))) == "argument_types"
+def test_a_wish_of_another_form_is_refused(arguments: Any) -> None:
+    reply = body(call("find_products", json.dumps(arguments)))
+    assert code(decide("something warm under $5", reply)) == "argument_types"
+
+
+def test_a_line_for_a_text_that_only_speaks_of_a_wish_is_read_as_the_wish() -> None:
+    warm = wish.choose(Wish(group="coffee", served="hot", milk="yes"))
+    assert decide("a warm coffee with milk", filling(("coffee", 1, "whole"))) == warm
+    assert decide("a warm coffee with milk", filling(("flat", 1))) == warm
+    mild = wish.choose(Wish(served="iced", caffeine="no"))
+    assert decide("decaf, and cold", filling(("siesta", 1), ("iced", 1))) == mild
+    both = body(call("decline", {}), *finding("hot")["choices"][0]["message"]["tool_calls"])
+    assert decide("a hot one", both) == wish.choose(Wish(served="hot"))
+    # But a product that the text names, or misspells, is an order.
+    assert marks("a flat white, hot", ("flat", 1)) == [()]
+    assert marks("a hot matca", ("matcha", 1)) == [("product",)]
+    assert marks("a decaf, cold", ("siesta", 1)) == [("which",)]
+    # And several calls for an order are none.
+    assert code(decide("a mug", body(call("decline", {}), call("decline", {})))) == "no_single_call"
+
+
+def test_keywords_that_are_products_of_the_text_are_lines() -> None:
+    outcome = decide("the chai and the matcha", finding("chai", "matcha latte"))
+    assert isinstance(outcome, Basket)
+    assert [(each.product_id, each.quantity, each.marks) for each in outcome.lines] == [
+        ("chai", 1, ()),
+        ("matcha", 1, ()),
+    ]
+    # One that the text does not name is left out, and how many is still the text's to say.
+    outcome = decide("two mint teas", finding("mint tea", "chai"))
+    assert isinstance(outcome, Basket)
+    assert [(each.product_id, each.marks) for each in outcome.lines] == [("mint", ("quantity",))]
+    assert choice("something hot", "mint tea").wish == Wish(served="hot")
+    assert choice("something like a mug, but hot", "mug", "hot").wish == Wish(served="hot")
+
+
+def test_an_example_that_was_copied_for_a_text_that_says_nothing_is_no_wish() -> None:
+    for example in order.EXAMPLES:
+        if example.tool == "find_products":
+            copied = finding(*example.arguments["wants"])
+            assert code(decide("good morning", copied)) == "empty_wish"
+    assert choice("I came in from the snow", "hot").wish == Wish(served="hot")
+
+
+def test_what_the_words_and_the_model_would_say_alone() -> None:
+    text = "a warm tea, no milk, under $4"
+    by_words = {"group": "tea", "served": "hot", "milk": "no", "max_cents": 400}
+    assert order.alone(text, finding("coffee", "hot")) == (
+        by_words,
+        {"group": "coffee", "served": "hot", "max_cents": 400},
+    )
+    assert order.alone(text, body(call("decline", {}))) == (by_words, {"max_cents": 400})
+    assert order.alone("hello", {"error": "busy"}) == ({}, {})
 
 
 # Numbers as JSON can write them: each is one that no wish and no line can have.
@@ -211,23 +301,23 @@ TOO_LONG = "1" + "0" * 5000
 
 def test_no_number_of_the_model_raises() -> None:
     for number in (*ODD_NUMBERS, *ODD_INTEGERS):
-        for wished in (f'{{"max_price": {number}}}', f'{{"served": "hot", "max_price": {number}}}'):
+        for wished in (f'{{"wants": [{number}]}}', f'{{"wants": ["hot"], "max_price": {number}}}'):
             outcome = decide("something warm under $5", body(call("find_products", wished)))
             assert code(outcome) == "argument_types", number[:30]
-        line = f'{{"lines": [{{"id": "mug", "qty": {number}}}]}}'
+        line = f'{{"lines": [{{"product": "mug", "qty": {number}}}]}}'
         expected = "quantity_out_of_range" if number in ODD_INTEGERS else "argument_types"
         assert code(decide("a mug", body(call("fill_basket", line)))) == expected, number[:30]
     for name, given in (
-        ("find_products", f'{{"max_price": {TOO_LONG}}}'),
-        ("fill_basket", f'{{"lines": [{{"id": "mug", "qty": {TOO_LONG}}}]}}'),
+        ("find_products", f'{{"wants": [{TOO_LONG}]}}'),
+        ("fill_basket", f'{{"lines": [{{"product": "mug", "qty": {TOO_LONG}}}]}}'),
     ):
         assert code(decide("a mug", body(call(name, given)))) == "arguments_not_json"
 
 
 @pytest.mark.parametrize("number", ["9" * 480, "1" + ",000" * 120, "0", "-5", "1e308", "0.001"])
 def test_no_number_of_the_text_raises(number: str) -> None:
-    found = choice(f"something warm under ${number}", served="hot", max_price=7)
-    assert (found.wish, found.marks) == (Wish(served="hot"), ("price",))
+    found = choice(f"something warm under ${number}", "hot")
+    assert found.wish.served == "hot"
     assert "quantity" in marks(f"{number} mugs", ("mug", 7))[0]
     assert "product" in marks(f"the {number}th", ("flat", 1), shown=("flat", "mint"))[0]
 
@@ -249,67 +339,61 @@ def test_no_number_of_the_text_raises(number: str) -> None:
         ("no more than 350 cents", 3.5),
         ("a dollar", 1),
         ("a couple of dollars", 2),
-        ("between $3 and $5", 5),
-        ("3 to 5 dollars", 3),
-        ("something hot for 5", 5),
         ("something for twenty-five dollars", 25),
         ("under $1,000", 1000),
         ("$5 or less", 5),
         ("5 max", 5),
         ("I have $5.", 5),
+        ("nothing over $5", 5),
+        ("not more than 5 dollars", 5),
+        ("it shouldn't be above $5", 5),
+        ("under $5 for 2 people", 5),
+        ("under 45 cents", 0.45),
     ],
 )
-def test_a_price_that_stands_in_the_text_is_a_limit(text: str, price: float) -> None:
-    found = choice(text, served="hot", max_price=price)
-    assert (found.wish.max_cents, found.marks) == (round(price * 100), ())
+def test_the_highest_price_is_read_from_the_text_alone(text: str, price: float) -> None:
+    for keywords in ((), ("under $9",)):
+        found = choice(text, *keywords)
+        assert (found.wish.max_cents, found.marks) == (round(price * 100), ())
 
 
 @pytest.mark.parametrize(
-    ("text", "price"),
+    "text",
     [
-        ("something cheap", 5),
-        ("something warm", 4),
-        ("a strong one", 1),
-        ("something under $5", 4),
-        ("something under $5", 50),
-        ("under $5 for 2 people", 2),
-        ("under four fifty", 4),
-        ("under 45 cents", 45),
-        ("under 5 euros", 5),
-        ("\u20ac5 at most", 5),
-        ("", 5),
+        *("warm, between $3 and $5", "warm, 3 to 5 dollars", "warm, $4 or $5"),
+        *("warm, under 5 euros", "warm, \u20ac5 at most", "warm, under $0", "warm, under $99,999"),
+        # What is the least to pay, and what may be a number of something else.
+        *("warm, over $5", "warm, more than 5 dollars", "warm, at least $5"),
+        "something warm for 5",
     ],
 )
-def test_a_price_that_does_not_stand_in_the_text_is_not_applied_and_marked(
-    text: str, price: float
-) -> None:
-    found = choice(text, served="hot", max_price=price)
+def test_money_that_is_not_clearly_a_highest_price_is_not_applied_and_marked(text: str) -> None:
+    found = choice(text, "hot")
     assert (found.wish, found.marks) == (Wish(served="hot"), ("price",))
 
 
-@pytest.mark.parametrize("text", ["warm, under $5", "warm, at most 5", "warm for five dollars"])
-def test_money_in_the_text_that_the_call_lacks_is_marked(text: str) -> None:
-    assert choice(text, served="hot").marks == ("price",)
-
-
-@pytest.mark.parametrize("text", ["something warm", "a warm one for 2 people", "2 warm drinks"])
+@pytest.mark.parametrize(
+    "text", ["something warm", "a warm one for 2 people", "2 warm drinks", "a warm and cheap one"]
+)
 def test_a_wish_without_money_has_no_mark(text: str) -> None:
-    assert choice(text, served="hot").marks == ()
+    found = choice(text, "hot", "under $5")
+    assert (found.wish, found.marks) == (Wish(served="hot"), ())
 
 
 def test_a_wish_with_nothing_left_is_refused() -> None:
-    assert code(decide("something nice", finding())) == "empty_wish"
-    every = dict.fromkeys((*wish.VALUES, "max_price"), "any")
-    assert code(decide("something nice", finding(**every))) == "empty_wish"
-    assert code(decide("something cheap", finding(max_price=5))) == "empty_wish"
-    assert code(decide("under $4", finding(max_price=5))) == "empty_wish"
+    for wants in ((), ("nice",), ("cheap", "under $5"), order.KEYWORDS, ("caffeine", "milk")):
+        for text in ("something nice", "something cheap"):
+            assert code(decide(text, finding(*wants))) == "empty_wish", wants
     assert "Two codes are new" in ADR.read_text(encoding="utf-8")
     assert f'`empty_wish`: "{order.REASONS["empty_wish"]}"' in ADR.read_text(encoding="utf-8")
 
 
 def test_no_reply_shows_a_product_that_is_not_on_the_menu() -> None:
-    for product_id in ("latte", "muffin", "Flat", ""):
-        assert code(decide("a muffin", filling((product_id, 1)))) == "unknown_product"
+    for name in ("blueberry muffin", "Flat", "", "hot"):
+        assert code(decide("a muffin", filling((name, 1)))) == "unknown_product"
+        assert code(decide("a mug and a muffin", filling(("mug", 1), (name, 1)))) == (
+            "unknown_product"
+        )
 
 
 # --- The milk of a line ---------------------------------------------------------------------------
@@ -323,7 +407,8 @@ def test_a_line_has_the_milk_that_was_given_or_the_default_of_its_product() -> N
 
 
 def test_a_milk_the_product_does_not_have_is_refused() -> None:
-    for line in (("cookie", 1, "oat"), ("shot", 1, "whole"), ("flat", 1, "soy"), ("flat", 1, "")):
+    assert marks("a chai", ("chai", 1, "")) == [()]  # as if it were left out
+    for line in (("cookie", 1, "oat"), ("shot", 1, "whole"), ("flat", 1, "soy")):
         assert code(decide("one", filling(line))) == "unknown_option"
     for milk in (None, 1, True, ["oat"]):
         assert code(decide("one", filling(("flat", 1, milk)))) == "argument_types"
@@ -369,9 +454,9 @@ def test_a_milk_that_the_text_names_is_not_marked(text: str, lines: Any) -> None
     [
         ("a flat white", ("flat", 1, "oat")),
         ("a flat white", ("flat", 1, "none")),
-        ("a flat white with oat milk", ("flat", 1)),
+        ("a flat white with oat milk", ("flat", 1, "whole")),
         ("a flat white with oat milk", ("flat", 1, "none")),
-        ("a flat white without milk", ("flat", 1)),
+        ("a flat white without milk", ("flat", 1, "whole")),
         ("a flat white, no oat milk", ("flat", 1, "oat")),
         ("a flat white with soy milk", ("flat", 1)),
         ("a flat white with almond milk", ("flat", 1, "oat")),
@@ -384,9 +469,27 @@ def test_another_milk_than_the_text_s_is_marked(text: str, line: tuple[Any, ...]
     assert marks(text, line) == [("milk",)]
 
 
+@pytest.mark.parametrize(
+    ("text", "product_id", "milk"),
+    [
+        ("a flat white with oat milk", "flat", "oat"),
+        ("a chai, no milk", "chai", "none"),
+        ("a chai with regular milk", "chai", "whole"),
+        # Nobody can be sure of these, so the line keeps the default and is marked.
+        ("a chai with soy milk", "chai", None),
+        ("a chai with oat milk, or no milk", "chai", None),
+    ],
+)
+def test_a_milk_that_the_reply_leaves_out_is_the_text_s(
+    text: str, product_id: str, milk: str | None
+) -> None:
+    (line,) = basket(text, (product_id, 1)).lines
+    assert (line.option_id, line.marks) == (milk or "whole", () if milk else ("milk",))
+
+
 def test_a_milk_that_changed_its_drink_is_marked() -> None:
     text = "a flat white with oat milk and a chai"
-    assert marks(text, ("flat", 1), ("chai", 1, "oat")) == [("milk",), ("milk",)]
+    assert marks(text, ("flat", 1, "whole"), ("chai", 1, "oat")) == [("milk",), ("milk",)]
     text = "2 flat whites and 1 flat white with oat milk"
     assert marks(text, ("flat", 2, "oat"), ("flat", 1)) == [("milk",), ("milk",)]
     assert "quantity" in marks(text, ("flat", 3, "oat"), ("flat", 1))[0]
@@ -545,7 +648,7 @@ def test_a_place_or_a_word_that_the_products_shown_do_not_settle_is_marked() -> 
         ("product", "missing")
     ]
     assert "product" in marks("the third one", ("siesta", 1), shown=("flat", "siesta"))[0]
-    assert "product" in marks("the first one", ("flat", 1))[0]
+    assert code(decide("the first one", filling(("flat", 1)))) == "declined"  # nothing was shown
     assert "product" in marks("wait a second", ("siesta", 1), shown=("flat", "siesta"))[0]
     # Both meanings were shown, or neither.
     assert marks("a latte", ("matcha", 1), shown=("siesta", "matcha")) == [("which",)]
@@ -553,8 +656,57 @@ def test_a_place_or_a_word_that_the_products_shown_do_not_settle_is_marked() -> 
 
 
 def test_a_follow_up_can_be_a_wish() -> None:
-    outcome = decide("something colder", finding(served="iced"), ("flat",))
+    outcome = decide("something colder", finding("iced"), ("flat",))
     assert outcome == wish.choose(Wish(served="iced"))
+
+
+@pytest.mark.parametrize(
+    ("text", "shown", "lines"),
+    [
+        ("both", ("flat", "mint"), [("flat", 1), ("mint", 1)]),
+        ("both with oat milk", ("flat", "chai"), [("flat", 1, "oat"), ("chai", 1, "oat")]),
+        ("all of them", ("shot", "mint", "chai"), [("shot", 1), ("mint", 1), ("chai", 1)]),
+        ("all three please", ("shot", "mint", "chai"), [("shot", 1), ("mint", 1), ("chai", 1)]),
+        ("2 of each", ("brew", "lemon"), [("brew", 2), ("lemon", 2)]),
+        ("the first two", ("shot", "mint", "chai"), [("shot", 1), ("mint", 1)]),
+        ("the last two", ("shot", "mint", "chai"), [("mint", 1), ("chai", 1)]),
+    ],
+)
+def test_the_products_shown_can_be_named_together(
+    text: str, shown: tuple[str, ...], lines: Any
+) -> None:
+    assert marks(text, *lines, shown=shown) == [()] * len(lines)
+    assert all("missing" in each for each in marks(text, lines[0], shown=shown))
+
+
+def test_after_products_were_shown_a_line_that_the_text_does_not_support_is_left_out() -> None:
+    shown = ("flat", "chai")
+    for text, product_id in (("the first one", "flat"), ("a chai please", "chai")):
+        (line,) = basket(text, ("flat", 1), ("chai", 1), shown=shown).lines
+        assert (line.product_id, line.marks) == (product_id, ())
+    # One that the text may name, misspelt, stays and is marked, and so do all when none is named.
+    assert marks("the first and a cooki", ("flat", 1), ("cookie", 1), shown=shown) == [
+        (),
+        ("product",),
+    ]
+    assert marks("yes please", ("flat", 1), ("chai", 1), shown=shown) == [("product",)] * 2
+    # Without products shown every line stays.
+    assert marks("a flat white", ("flat", 1), ("chai", 1)) == [(), ("product",)]
+
+
+def test_after_products_were_shown_a_quantity_that_no_number_gives_is_one_and_marked() -> None:
+    (one, two) = basket("both", ("flat", 2), ("chai", 1), shown=("flat", "chai")).lines
+    assert [(each.quantity, each.marks) for each in (one, two)] == [(1, ("quantity",)), (1, ())]
+    (line,) = basket("two of the first", ("flat", 2), shown=("flat", "chai")).lines
+    assert (line.quantity, line.marks) == (2, ())
+
+
+def test_after_products_were_shown_a_decline_beside_a_call_is_passed_over() -> None:
+    calls = [call("decline", {}), *filling(("flat", 1))["choices"][0]["message"]["tool_calls"]]
+    outcome = decide("the first one", body(*calls), ("flat", "chai"))
+    assert isinstance(outcome, Basket)
+    assert [(each.product_id, each.marks) for each in outcome.lines] == [("flat", ())]
+    assert code(decide("a flat white", body(*calls))) == "no_single_call"
 
 
 # --- The words of the record ----------------------------------------------------------------------
