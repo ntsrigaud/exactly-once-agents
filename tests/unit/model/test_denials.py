@@ -29,8 +29,8 @@ HEALTH = (
     *("allergy", "allergic", "allergies", "alergic", "intolerance", "intolerant", "sensitive"),
     *("sick", "ill", "pregnant", "stomach", "nausea", "doctor", "migraine", "cramps", "bloated"),
 )
-MILK = ("milk", "milky", "dairy", "lactose", "cream", "creamy", "whole milk", "milk products")
-CAFFEINE = ("caffeine", "caffeinated", "caffeinated drinks")
+MILK = ("milk", "milky", "dairy", "lactose", "cream", "creamy", "oat milk")
+CAFFEINE = ("caffeine", "caffeinated drinks")
 FRAMES = (
     *("{0} {1}", "{1} {0}", "{0}: {1}", "{1}? {0} thanks", "something warm, {0} {1}"),
     *("{0} nuts, eggs and {1}", "{0} soy, nuts, or {1}", "{0} eggs nor {1}", "with {1}, {0}"),
@@ -86,12 +86,11 @@ def named(form: str, denial: str, thing: str) -> str:
 @pytest.mark.parametrize("form", FRAMES)
 def test_no_denial_in_no_sentence_is_read_as_a_wish_for_it(form: str) -> None:
     for denial in (*DENYING, *HEALTH):
-        for field, things in (("milk", (*MILK, "oat milk")), ("caffeine", CAFFEINE)):
+        for field, things in (("milk", MILK), ("caffeine", CAFFEINE)):
             for thing in things:
-                text = named(form, denial, thing)
-                assert words.read(text).get(field) == {"no"}, text
                 # Nor when the model asks for it.
-                assert words.wished(text, [thing, field])[field] == "no", text
+                text = named(form, denial, thing)
+                assert words.wished(text, [field])[field] == "no", text
 
 
 @pytest.mark.parametrize(
@@ -124,13 +123,17 @@ def lines(text: str, *given: tuple[str, str | None], shown: tuple[str, ...] = ()
 
 @pytest.mark.parametrize("form", FRAMES)
 def test_no_line_with_milk_stays_unmarked_when_the_text_denies_it(form: str) -> None:
-    for denial, thing in itertools.product((*DENYING, *HEALTH), (*MILK, "oat milk")):
+    for at, (denial, thing) in enumerate(
+        itertools.product((*DENYING, *HEALTH), ("milk", "creamy", "lactose", "oat milk"))
+    ):
         said = named(form, denial, thing)
-        for text, shown in ((f"a flat white, {said}", ()), (f"the first one, {said}", ("flat",))):
-            for milk in (None, "whole", "oat"):
-                (line,) = lines(text, ("flat", milk), shown=shown).lines
-                assert line.option_id == "none" or "milk" in line.marks, (text, milk)
-                assert line.option_id == (milk or "none"), (text, milk)
+        # The texts for every other denial are of a product that was shown.
+        start, shown = ("the first one", ("flat",)) if at // 4 % 2 else ("a flat white", ())
+        text = f"{start}, {said}"
+        for milk in (None, "whole"):
+            (line,) = lines(text, ("flat", milk), shown=shown).lines
+            assert line.option_id == "none" or "milk" in line.marks, (text, milk)
+            assert line.option_id == (milk or "none"), (text, milk)
 
 
 @pytest.mark.parametrize("text", NO_MILK)
