@@ -20,7 +20,7 @@ from test_makefile import ROOT
 
 sys.path.insert(0, str(ROOT / "docker"))
 
-import image_inputs  # noqa: E402
+import image_inputs
 
 SCRIPT = ROOT / "docker" / "image_inputs.py"
 # What the copy holds: the images' inputs that these tests change, and what is none.
@@ -134,9 +134,21 @@ class Fingerprints(Tree):
                 ("a link's target", link, ["app"]),
                 ("the locked packages", add("uv.lock"), ["app"]),
                 ("an ADR, which the image holds", add("docs/adr/README.md"), ["app"]),
-                ("a pinned base image", replace("docker/Dockerfile", "@sha256:5", "@sha256:6"), ["app"]),
-                ("an argument's default", replace("docker/Dockerfile", "PG_MAJOR=17", "PG_MAJOR=18"), ["app"]),
-                ("the allowlist", replace("docker/Dockerfile.dockerignore", "!src/\n", ""), ["app"]),
+                (
+                    "a pinned base image",
+                    replace("docker/Dockerfile", "@sha256:5", "@sha256:6"),
+                    ["app"],
+                ),
+                (
+                    "an argument's default",
+                    replace("docker/Dockerfile", "PG_MAJOR=17", "PG_MAJOR=18"),
+                    ["app"],
+                ),
+                (
+                    "the allowlist",
+                    replace("docker/Dockerfile.dockerignore", "!src/\n", ""),
+                    ["app"],
+                ),
                 # docker/ is in eoa-app whole, so what eoa-llm is built from belongs to both.
                 ("the model's Dockerfile", add("docker/llm/Dockerfile"), ["app", "llm"]),
                 ("the script that downloads", add("docker/llm/fetch.py"), ["app", "llm"]),
@@ -200,11 +212,14 @@ class Fingerprints(Tree):
             "RUN --mount=type=bind,source=src,target=/src make",
             "COPY <<EOF /app/file",
         ):
-            with self.subTest(line), self.assertRaisesRegex(image_inputs.Stop, "does not read"):
+            with (
+                self.subTest(line),
+                self.assertRaisesRegex(image_inputs.StopError, "does not read"),
+            ):
                 image_inputs.copied(f"FROM x\n{line}\n")
         ignore = self.root / "docker/Dockerfile.dockerignore"
         ignore.write_text("[a-z]*\n", encoding="utf-8")
-        with self.assertRaisesRegex(image_inputs.Stop, "does not read"):
+        with self.assertRaisesRegex(image_inputs.StopError, "does not read"):
             image_inputs.rules(ignore)
 
 
@@ -300,7 +315,9 @@ class TheScript(unittest.TestCase):
         ast.parse(source, feature_version=(3, 9))
         self.assertIn("from __future__ import annotations\n", source)
 
-    @unittest.skipUnless(importlib.util.find_spec("mypy"), "no mypy here: eoa CI's native job has it")
+    @unittest.skipUnless(
+        importlib.util.find_spec("mypy"), "no mypy here: eoa CI's native job has it"
+    )
     def test_its_types_are_right(self) -> None:
         # It runs on the host, never in the image, so it is checked here with the project's
         # settings, and not through the `files` of pyproject.toml.
