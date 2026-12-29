@@ -1,7 +1,10 @@
 ---
 title: "An Online Shop Whose Payment Agent Pays Once"
-subtitle: "Analysis and design documentation. CSIE52400/CSIE71900/CSIEM0140 Distributed Systems, National Dong Hwa University"
-author: "[AUTHOR NAME AND STUDENT NUMBER: TO BE FILLED IN]"
+author: "[NAME: TO BE FILLED IN]"
+student-id: "[NUMBER: TO BE FILLED IN]"
+course: "CSIE52400/CSIE71900/CSIEM0140 Distributed Systems, National Dong Hwa University"
+instructor: "Prof. Shiow-yang Wu"
+document: "Analysis and design documentation"
 date: "December 2026"
 lang: en
 ---
