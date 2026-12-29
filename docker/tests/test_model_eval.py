@@ -12,7 +12,6 @@ Standard library only, as the commands are: `eoa.model.order` is loaded from `sr
 
 import ast
 import contextlib
-import hashlib
 import io
 import json
 import os
@@ -755,11 +754,6 @@ class TheRecording(unittest.TestCase):
         self.assertIn("did not answer", err)
 
 
-# The page of version 0.3.0, recorded before the script asked for a wish, by its SHA-256. The
-# maintainer's recording of the café replaces it (#245).
-PAGE_OF_0_3_0 = "fb96d01f38b28f29ce58358c9973e5fee59867ecb3d42830b857a11cc53b35e7"
-
-
 class TheRecordedRun(unittest.TestCase):
     """`docs/app/recorded-run.md`: the page the script printed on the maintainer's machine."""
 
@@ -775,9 +769,7 @@ class TheRecordedRun(unittest.TestCase):
         with self.assertRaises(ValueError):
             record_run.read("# Another document\n")
 
-    def test_the_run_of_the_shop_has_the_scripts_form_and_the_expected_charges(self):
-        if hashlib.sha256(self.text.encode()).hexdigest() == PAGE_OF_0_3_0:
-            self.skipTest("the page is still the one of version 0.3.0, unchanged")
+    def test_the_run_of_the_cafe_has_the_scripts_form_and_the_expected_charges(self):
         values = record_run.read(self.text)
         self.assertEqual(record_run.render(values), self.text)
         self.assertEqual(record_run.problems(values), [])
