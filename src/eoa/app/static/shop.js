@@ -595,7 +595,7 @@ function toCheck(added) {
 }
 
 function checkNotes(sentences) {
-  return sentences.filter(Boolean).map((each) => make("p", "check", each));
+  return sentences.filter(Boolean).map((each) => make("p", "check-note", each));
 }
 
 function smallButton(words, more, work) {
@@ -628,7 +628,11 @@ function fill(turn, lines) {
     }
     const others = lines.flatMap((line, at) => (lineFor(line) ? line.others || [] : [])
       .filter((id) => shop.products.has(id))
-      .map((id) => smallButton(`Take ${shop.products.get(id).name} instead`, `of ${named(line)}`, () => takeOther(turn, lines, at, id))));
+      .map((id) => smallButton(`Take ${shop.products.get(id).name} instead`, `of ${named(line)}`, (event) => {
+        if (!isSecond(event)) { // the button for the way back has taken its place
+          takeOther(turn, lines, at, id);
+        }
+      })));
     const undone = smallButton("Undo", "what was added by this answer", () => undo(turn.words));
     const basket = make("a", "", "Go to your basket");
     basket.href = "#basket-title";
@@ -652,14 +656,19 @@ function fill(turn, lines) {
 function takeOther(turn, lines, at, id) {
   const { [at]: line } = lines;
   const { product_id, name, price_cents, options } = shop.products.get(id);
-  const milk = options.find(({ option_id }) => option_id === line.option_id) || options[0];
+  // The milk that the answer gave, which goes along over a product without any. An answer for such
+  // a product does not say whether the text refused milk, so the default is then to be checked.
+  const milk = line.milk || { option_id: line.option_id ?? null, unsure: line.marks.includes("milk") };
+  const same = options.find(({ option_id }) => option_id === milk.option_id);
+  const unsure = options.length > 0 && (!same || milk.unsure);
   const chosen = {
     product_id,
     name,
     price_cents,
-    ...milk,
+    ...(same || options[0]),
     quantity: line.quantity,
-    marks: line.marks.filter((mark) => mark !== "which" && (milk || mark !== "milk")),
+    marks: [...line.marks.filter((mark) => mark !== "which" && mark !== "milk"), ...(unsure ? ["milk"] : [])],
+    milk,
     others: [line.product_id, ...line.others.filter((each) => each !== id)],
   };
   restore();
