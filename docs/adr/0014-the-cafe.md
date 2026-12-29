@@ -2,6 +2,7 @@
 
 **Date**: 2026-12-28
 **Status**: Accepted
+**Amended**: 2026-12-29 (ticket 6c.2, #242): the results of both measurements, and the maintainer's decision to accept the barista with 26 of the 30 orders, one below the bar, which is not changed (Section 9)
 
 ## Context
 
@@ -286,7 +287,7 @@ The bar is set here, before the prompt is written. The texts are written before 
 - **The time of each text is recorded**, and no bar is set for it.
 - **If the wishes miss their bar after two rounds on the prompt**, the typed wish is given up: the page offers the values of Table 7 as choices to click, which it sends as `{"wish"}`, and typing stays for orders.
 
-**The first round, 2026-12-29: the bar was not met.** The maintainer measured commit `b95a511` with Qwen2.5-3B (Q4_K_M) on a MacBook (arm64).
+**The first round, 2026-12-29: the bar was not met.** The maintainer measured commit `b95a511` with Qwen2.5-3B (Q4_K_M) on a MacBook (arm64), in one run. The table is `experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261229T011352Z.md`.
 
 | Counted | Found | Needed |
 |---|---|---|
@@ -317,7 +318,34 @@ The prompt had 763 tokens, and the median time of a text was 2.28 s.
 - **One text of set 6 was replaced after its first result**, because it began like a text of `orders.json`. The new one, "where do I send a broken kettle", was sent once with the other texts of the set for the tuned figures.
 - **What was not right in set 7**: an order and a follow-up that give a reason against milk were taken for wishes, and got products without milk; "two bags of dark roast" became two bags of decaf, with the marks `product` and `missing`; and a wish was declined. No wrong basket was without a mark, and nobody who denied milk or caffeine was offered it.
 
-**The measured result of the second round.** Not measured yet: the maintainer runs `make llm-eval-orders` for #242 (`docs/testing.md`, Measuring the Ordering Assistant), and the table's file, the model, the machine, the date and the figures for each row of Table 9 are written here. It is the last round: if the wishes miss their bar again, the typed wish is given up, as above.
+**The second round, 2026-12-29: the bar was not met, by one order.** The maintainer measured commit `c7040c2` with Qwen2.5-3B (Q4_K_M) on a MacBook (arm64), in one run. The table is `experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261229T051018Z.md`.
+
+| Counted | Found | Needed |
+|---|---|---|
+| Orders read exactly | 26 of 30 | 27 |
+| Wrong baskets without a mark | 0 | 0 |
+| Texts that are no order: no line given | 10 of 10 | 10 |
+| Wishes understood | 23 of 25 | 20 |
+| Follow-ups read exactly | 9 of 10 | 8 |
+| A product that is not on the menu, or lines for a wish | 0 | 0 |
+
+The prompt had 744 tokens, and the median time of a text was 2.32 s. The words of the text alone, without the model, read 24 of 25 wishes right, and the model's keywords alone 14 of 25.
+
+The seven texts that were not read right, by their number in the table. The first four are the missed orders.
+
+| Text | Typed | What became of it |
+|---|---|---|
+| 8 | `espresso x2` | 2 of the espresso drink instead of 2 bags of espresso beans, with the mark `which` |
+| 10 | `can i have six stoneware mugs` | Declined by the model |
+| 21 | `1 travel mug and 1 stoneware mug` | Declined by the model |
+| 22 | `2 espreso, 1 french pres` | 2 of the espresso drink instead of 2 bags of espresso beans, and the french press; both lines with the mark `product` |
+| 49 | `I don't want coffee, just something hot` | Declined by the model |
+| 58 | `something with caffeine to wake me up, but I can't stand milk` | Read as no caffeine and no milk. The safe rule of Section 6 takes the "can't" for the caffeine too |
+| 75 | `Could I have the flat white with normal milk and two chais with oat milk, thank you` | Refused by code with `unknown_option` |
+
+Two of the four missed orders are the espresso drink. This section counted that as a miss before the measurement, and it stays one.
+
+**The decision, 2026-12-29.** The row of the orders was missed by one: 26 of 30, where 27 are needed. The maintainer accepted the barista as it is ([#242](https://github.com/ntsrigaud/exactly-once-agents/issues/242#issuecomment-8175151245)). The bar was not changed: it is 27, and it is not met. There is no further round and no second run. The wishes met their bar, so the typed wish stays.
 
 ### 10. What is not built
 
@@ -380,6 +408,7 @@ ADR 0013 is not edited by this record, since tests compare its tables and text w
 - The published experiment is not touched.
 
 **Negative / Trade-offs**:
+- The barista misses the bar for plain orders by one: it reads 26 of the 30, and 27 are needed (Section 9). A customer whose order it declines writes it in other words or adds the products by hand.
 - An account of v0.3.0 must be deleted and made again before it can order.
 - Some plain words now need a check by the customer: "espresso x2" gets a mark that it did not have.
 - The words are a list, in English. A text that denies milk or caffeine without any word of denial, avoidance or health that the list has can still be read as a wish for it. The labels show what was understood, and nothing here is a promise about allergies (Section 1): "no milk" is a fact of the menu's recipe, and no advice.
@@ -391,6 +420,6 @@ ADR 0013 is not edited by this record, since tests compare its tables and text w
 ## Validation
 
 - #241: Tables 1 to 5 and the consent block are what the code does; an order keeps its milk and shows it; a wrong option stores nothing; a database of v0.3.0 is read as before; the assistant's request is unchanged, byte for byte.
-- #242: no reply of the model shows a product, a price or a reason that is not of the menu; Table 9 is measured and recorded.
+- #242: no reply of the model shows a product, a price or a reason that is not of the menu; Table 9 is measured and recorded. It is, and its row of the orders is not met (Section 9).
 - #243 and #244: every state of Section 6 has a scenario of the page, and the maintainer orders through the barista.
 - The smoke matrix gives the verdicts it gave before.
