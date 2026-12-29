@@ -46,6 +46,8 @@ SCENARIOS = (
     "a_label_that_is_removed_chooses_again_without_the_model",
     "a_label_that_could_not_be_removed_comes_back_with_the_reason",
     "a_follow_up_sends_what_was_shown_last",
+    "a_product_that_was_shown_is_added_with_the_milk_of_its_card",
+    "another_milk_than_that_of_the_card_is_to_be_checked",
     "the_changed_basket_is_shown_beside_what_was_added_and_can_be_undone",
     "an_answer_that_comes_after_a_change_by_hand_adds_to_what_is_there_then",
     "a_word_with_two_meanings_offers_the_other_product",
