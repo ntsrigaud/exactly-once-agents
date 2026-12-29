@@ -21,7 +21,7 @@ abstract: |
 
 Consider a customer who orders two bags of coffee and a software agent that pays for them. The payment service charges the card, and the agent crashes before it has recorded the payment. After a restart it finds no trace of the payment and pays again. The customer has placed one order and has been charged twice.
 
-Agents based on large language models are exposed to this problem, because the runtimes that execute them save the state of a run and resume it after a crash. The state is preserved exactly once, whereas an action on the outside world may be repeated.
+Agents based on large language models are exposed to this problem, because the runtimes that execute them save the state of a run and resume it after a crash. The state is saved, whereas an action on the outside world may be repeated.
 
 The contributions of this project are as follows:
 
@@ -309,7 +309,7 @@ The model turns the text into exactly one call: the products and quantities of a
 
 - It reads the text itself, and for a wish the words of the text take precedence over the keywords of the model. The maximum price is always read by code. If the text excludes milk or caffeine, no keyword can reverse this.
 - It selects suitable products from the facts of the menu, states the reason for each, and sets every price. The model receives no price, and its own words are never shown.
-- It marks each line of the basket that may differ from what was typed.
+- It marks lines of the basket that may differ from what was typed, although no rule finds every misreading.
 
 Nothing is charged until the customer has seen the order and its total and has confirmed the payment.
 
@@ -351,7 +351,7 @@ In the first row the card was charged at 09:44:57.926 and the agent crashed. A n
 
 ## Course requirements
 
-Table \ref{tab:guide} relates the four requirements (R) and the seven items to submit (S) of the course guide to this project. The file `docs/guide-traceability.md` lists the files and tests for each.
+Table \ref{tab:guide} relates the four requirements (R) and the seven items to submit (S) of the course guide to this project. The file `docs/guide-traceability.md` lists the files and tests for each. At the time of writing (30 December 2026), the video, the public repository with the released image, and the verification of the submission on a clean machine remained to be completed.
 
 | | Course guide | This project |
 |---|-----------------------------------|--------------------------------------|
@@ -365,7 +365,7 @@ Table \ref{tab:guide} relates the four requirements (R) and the seven items to s
 | S4 | "Test cases and results" | `docs/testing.md`, `RESULTS.md` |
 | S5 | "Readme (or any other supplementary docs)" | `README.md`, `docs/REPRODUCE.md` |
 | S6 | "Analysis/design documentation and final report (in PDF)" | The design documentation, a PDF of its own, and this report |
-| S7 | "Demo video" | Shows the application, with an order charged twice and once |
+| S7 | "Demo video" | To be recorded: the application, with an order charged twice and once |
 
 : Requirements and items of the course guide. \label{tab:guide}
 
@@ -416,7 +416,7 @@ The following limits apply to the project as a whole, in addition to those of Se
 
 LangGraph repeated the charge in every run in which the worker was killed between the effect and its record. No durability mode prevents this, because at that moment there is nothing to save yet. A common retry policy had the same effect after a lost reply. The proposed fix assigns a key to each logical step, records the intention first, and has the service perform each key once. With either half, no run held a duplicate. With both, the median call took 5.026 ms longer on the workstation and 28.450 ms longer on the laptops, which exceeds our bound of 10 ms on the latter.
 
-The café illustrates the consequence for one customer: the same order, with the same crash, costs \$129.00 without the fix and \$64.50 with it. It also indicates how a small language model can be used responsibly: it is given a narrow task, while prices, checks and the decision to pay remain with code and with the customer.
+The café illustrates the consequence for one customer: the same order, with the same crash, costs \$129.00 without the fix and \$64.50 with it. It also suggests giving a small language model a narrow task, while prices, checks and the decision to pay remain with code and with the customer.
 
 Future work should measure the late commit, close the gap of a service that restarts, examine a second runtime, and place a live model inside the run. Saving the state of a program does not save its effects: the caller and the service must agree on a name for each action.
 
