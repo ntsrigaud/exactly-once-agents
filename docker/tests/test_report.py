@@ -576,7 +576,10 @@ class ApplicationTest(unittest.TestCase):
         for number, asked, met in rows:
             with self.subTest(number):
                 self.assertIn(asked.strip('"'), guide[number][1])
-                for path in re.findall(r"`([^`]+)`", met):
+                # `table` strips the outer backticks of a cell, so a path is known by its form.
+                paths = re.findall(r"[\w./-]*(?:/|\.md)[\w./-]*", met)
+                self.assertEqual(bool(paths), number in ("S1", "S2", "S3", "S4", "S5", "S6"))
+                for path in paths:
                     self.assertTrue((ROOT / path).exists(), path)
                     self.assertIn(path, " ".join(guide[number]))
 
