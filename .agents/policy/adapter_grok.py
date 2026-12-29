@@ -102,7 +102,8 @@ session (subagent_type, which reads no other key, the environment, or the comman
 is passed to the policy as the agent, so `read_only_agents` holds for a Grok subagent, and when
 the decision is allow, verdict_recorder.record_verdicts, the recorder the Claude adapter uses
 too, records the REVIEW-VERDICT a subagent whose type is in `review_agents` posts, with
-`runtime: "grok"` (template ADR 0014). A record that cannot be written, or a recorder that
+`runtime: "grok"` (template ADR 0014) and the subagent's own id as `agent_id`, the id its stop
+records carry (verdict_agent_id, #1734). A record that cannot be written, or a recorder that
 cannot be imported, denies the call.
 
 Launched roles (#1385, template ADR 0063): a role started by scripts/agent_launch.py runs with
@@ -117,6 +118,11 @@ recorded with its launch id as `agent_id`. A marker that no record binds denies 
 BINDING_DENY and the reason, on both entries, and is never judged as the main session; with no
 marker no binding is tried and the call is judged by `subagentType` as before. The helpers the
 adapters share live in hook_io.py.
+
+Before each shell command, for every caller and before any role is bound, the adapter runs
+integrity checks (a) and (b) through hook_io.integrity_denial (template ADR 0070, decision 3;
+#1718) and denies the command while the shared git directory holds a non-sample hook or a
+program key, naming the file and key; a check that raises or cannot be imported fails closed.
 
 Gaps under Grok Build (README.md, Shared Policy, Native Enforcement):
 - The main session posts no REVIEW-VERDICT line through this hook. While `verdict_provenance`
@@ -199,6 +205,14 @@ try:  # The temporary-path rule has one home, hook_io.py (#1121, #1385); without
     from hook_io import read_temporary_file  # noqa: E402
 except BaseException:  # noqa: BLE001 - None reads only inside the workspace, as before
     read_temporary_file = None
+
+# The integrity check before each command (template ADR 0070, decision 3; #1718) has one home,
+# hook_io.integrity_denial. Without it a shell call is denied (fail closed).
+INTEGRITY_ERROR = None
+try:
+    from hook_io import integrity_denial  # noqa: E402
+except BaseException as exc:  # noqa: BLE001 - any import failure must fail closed
+    integrity_denial, INTEGRITY_ERROR = None, exc
 
 # A launched role is bound through its launch record (template ADR 0063, #1385). Without the
 # module a call made under a launch marker is denied; one without a marker is judged as before.
@@ -356,6 +370,24 @@ def call_agent(payload, checkout):
     if failure is not None:
         return None, None, failure
     return role, os.environ.get("AGENT_LAUNCH_ID"), None
+
+
+def verdict_agent_id(payload, launch_id):
+    """The `agent_id` a verdict is recorded under (#1734): the launch id of a launched role,
+    else a subagent's own id, the `sessionId` of its call, which the stop hook's records name
+    as its `subagentId` (session_records.payload_identity; the capture in tests/fixtures/grok/
+    subagent_payloads.json shows the two equal), so scripts/agent_merge.py `void_verdict`
+    matches the verdict to the session's `deny_redo` record. None for the main session, or a
+    `sessionId` that is no string or disagrees with its alias `session_id`."""
+    if launch_id:
+        return launch_id
+    if subagent_type(payload) is None:
+        return None
+    session = payload.get("sessionId")
+    if not isinstance(session, str) or not session or payload.get("session_id",
+                                                                   session) != session:
+        return None
+    return session
 
 
 def whole_input(payload):
@@ -554,8 +586,15 @@ def respond(payload, file_tools=False):
             base = str(Path(workspace, base))  # an absolute cwd stays as it is
         # Grok Build lets a call through on the hook's timeout: answer before it.
         config = policy.load_config()
+        denial = None
+        if not file_tools:  # every caller's shell call, before any role is bound (#1718)
+            if integrity_denial is None:
+                raise RuntimeError(f"hook_io could not be imported: {INTEGRITY_ERROR!r}")
+            denial = integrity_denial()
         agent, launch_id, failure = call_agent(payload, base or workspace or os.getcwd())
-        if failure is not None:  # never judged as the main session (#1385 AC2)
+        if denial is not None:
+            decision = policy.Decision("deny", denial)
+        elif failure is not None:  # never judged as the main session (#1385 AC2)
             decision = policy.Decision("deny", BINDING_DENY.format(failure))
             if file_tools:
                 command = unrecorded or (payload.get("toolName") or payload.get("tool_name")
@@ -583,7 +622,8 @@ def respond(payload, file_tools=False):
                 # records: an ask, like a deny, never lets the post run under this hook.
                 record_verdicts(checkout=base or workspace, command=command,
                                 read_file=read_file, config=config, agent_type=agent,
-                                agent_id=launch_id, runtime="grok")
+                                agent_id=verdict_agent_id(payload, launch_id),
+                                runtime="grok", payload=payload)
             return 0
         reason = decision.reason or ""
         if decision.action == "deny":

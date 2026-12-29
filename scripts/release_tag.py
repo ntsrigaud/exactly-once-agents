@@ -25,7 +25,7 @@ script reads no config and only reads: it never creates, edits, or pushes a tag.
 
 The maintainer runs it before `git push origin v<version>` when `.agents/config.json →
 release_tag_check` is true (default false). Tags made before the pattern was strict are not
-checked or retitled (git-orchestration Section 6).
+checked or retitled (git-orchestration Section 10).
 
 Exit codes: 0 the message matches; 1 it does not, or the tag is missing or lightweight (the
 reason is on standard error); 2 usage error.

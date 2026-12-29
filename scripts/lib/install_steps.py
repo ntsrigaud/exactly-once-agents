@@ -867,7 +867,8 @@ def write_manifest(target, manifest_rel, version, unrecorded):
 def merge_settings(template_path, target_path, config_path):
     """.claude/settings.json may hold project customizations: merge template hooks and
     permission rules into it instead of overwriting. Prints `removed <kind> <rule>` for each
-    exempted rule it removes from permissions.deny or permissions.ask (#1607)."""
+    exempted rule it removes from permissions.deny or permissions.ask (#1607), and names on
+    stderr each `sandbox` value of the project it keeps over the template's (#1721)."""
     template = json.load(open(template_path, encoding="utf-8"))
     target = json.load(open(target_path, encoding="utf-8")) if os.path.exists(target_path) else {}
     # Template rules the project exempted on purpose (template ADR 0009) are not added back,
@@ -918,6 +919,35 @@ def merge_settings(template_path, target_path, config_path):
     # (template v0.8.0); keep a project's own value if it set one.
     if "worktree" in template:
         target.setdefault("worktree", template["worktree"])
+    # The Claude Code sandbox (template ADR 0070, layer A; #1721): add the template's missing
+    # keys, take the union of its lists, and keep the project's value where one differs,
+    # naming each such key on stderr.
+    def merge_kept(project, shipped, key, conflicts):
+        """`project` with what `shipped` adds: a missing key, a list item not yet listed. Where
+        the two hold different values that are not both objects or both lists, the project's
+        is kept and (key, project value, shipped value) is appended to `conflicts`."""
+        if isinstance(project, dict) and isinstance(shipped, dict):
+            merged = dict(project)
+            for name, value in shipped.items():
+                merged[name] = (merge_kept(project[name], value, f"{key}.{name}", conflicts)
+                                if name in project else value)
+            return merged
+        if isinstance(project, list) and isinstance(shipped, list):
+            return project + [item for item in shipped if item not in project]
+        if project != shipped or type(project) is not type(shipped):
+            conflicts.append((key, project, shipped))
+        return project
+
+    if "sandbox" in template:
+        conflicts = []
+        if "sandbox" in target:
+            target["sandbox"] = merge_kept(target["sandbox"], template["sandbox"], "sandbox",
+                                           conflicts)
+        else:
+            target["sandbox"] = template["sandbox"]
+        for key, kept, shipped in conflicts:
+            print(f"Kept the project's {key} ({json.dumps(kept)}) in .claude/settings.json; "
+                  f"the template sets {json.dumps(shipped)}.", file=sys.stderr)
 
     os.makedirs(os.path.dirname(target_path), exist_ok=True)
     with open(target_path, "w", encoding="utf-8") as f:

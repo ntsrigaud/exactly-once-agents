@@ -893,6 +893,60 @@ class OwnsReaderTest(unittest.TestCase):
                 self.assertIn("**Owns**:", owns.owns_problem(body))
                 self.assertEqual(owns.own_items(body), [])
 
+    def test_a_scope_holding_parentheses_is_read_whole(self):
+        """#1633 AC1: a scope with balanced parentheses or a code span holding `(` or `)` keeps
+        its whole text, and the next item is still read."""
+        owns = self.load("lib.owns")
+        cases = {
+            "`a.py` (the `exempt()` call), `b.md`":
+                [("a.py", "the `exempt()` call"), ("b.md", None)],
+            "`a.py` (see (note)), `b.md`": [("a.py", "see (note)"), ("b.md", None)],
+            "`a.py` (the `name()` helper), `docs/b/` (guide)":
+                [("a.py", "the `name()` helper"), ("docs/b/", "guide")],
+            "`a.py` (the `(` opener), `b.md` (the `)` closer), `c.py`":
+                [("a.py", "the `(` opener"), ("b.md", "the `)` closer"), ("c.py", None)],
+        }
+        for text, expected in cases.items():
+            with self.subTest(line=text):
+                items, error = owns.parse_own_items(text)
+                self.assertIsNone(error)
+                self.assertEqual([(item["path"], item["scope"]) for item in items], expected)
+        items, _ = owns.parse_own_items("`a.py` (see (note)), `b.md`")
+        self.assertEqual(items[0]["raw"], "`a.py` (see (note))")
+
+    def test_an_unbalanced_scope_or_an_open_backtick_is_an_error_naming_the_item(self):
+        """#1633 AC2: an unbalanced parenthesis or a backtick left open is an error that names
+        the item and the problem, never a partial list or the backticks message."""
+        owns = self.load("lib.owns")
+        cases = {
+            "`a.py` (see (note), `b.md`": ("`a.py`", "parenthesis"),
+            "`a.py` (note)), `b.md`": ("`a.py`", "parenthesis"),
+            "`a.py` (the `exempt() call), `b.md`": ("`a.py`", "backtick"),
+            "`a.py`, `b.md": ("b.md", "backtick"),
+        }
+        for text, (item, problem) in cases.items():
+            with self.subTest(line=text):
+                items, error = owns.parse_own_items(text)
+                self.assertIsNone(items)
+                self.assertIn(item, error)
+                self.assertIn(problem, error)
+                self.assertNotIn("must be backticked", error)
+
+    def test_a_trace_line_with_parenthesised_scopes_names_each_path_with_its_reason(self):
+        """#1633 AC3: a `**Trace**:` line with the same scope forms gives each named path the
+        line's reason, and a code span inside a scope names no path."""
+        owns = self.load("lib.owns")
+        body = ("## Plan note\n"
+                "- **Owns**: `a.py`\n"
+                "- **Trace**: `x.py` (the `exempt()` call), `y.md` (see (note)): reads only\n"
+                "- **Trace**: `docs/` (the `name()` helper) and `z.py` - names the module\n")
+        self.assertEqual(owns.trace_dispositions(body), [
+            {"path": "x.py", "reason": "reads only"},
+            {"path": "y.md", "reason": "reads only"},
+            {"path": "docs/", "reason": "names the module"},
+            {"path": "z.py", "reason": "names the module"},
+        ])
+
     def test_a_changed_path_is_owned_by_a_file_a_directory_a_glob_or_a_scoped_entry(self):
         owns = self.load("lib.owns")
         items = owns.own_items(OWNS_BODY)

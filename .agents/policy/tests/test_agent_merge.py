@@ -5,6 +5,8 @@ scenario file and records every call, so each gate can be exercised without GitH
 
 Run: python3 -m unittest discover -s .agents/policy/tests -v
 """
+import atexit
+import errno
 import importlib.util
 import itertools
 import json
@@ -23,6 +25,7 @@ from unittest import mock
 # The Grok adapter run in process judges the template's rules, never a project's file (#1314).
 from policy_isolation import setUpModule  # noqa: F401
 from python_fake import write_python_fake
+import runtime_table
 from script_harness import QUIET_GIT, bare_push_target, copy_of_fixture, run_script
 
 
@@ -272,6 +275,11 @@ TICKET_BODY = ("## User Story\nAs the maintainer,\nI want the node advertised,\n
                "- **AC1** Given a node, When it starts, Then it advertises itself.\n"
                "- **AC2** (doc) Given the README, Then it names the advertisement.\n")
 FULL_TABLE = ("AC1: MET", "AC2: MET", "STORY: MET")
+# The strict table of #1771: its header and delimiter rows, then a row per id and the story.
+STRICT_HEADER = ("| Criterion | Result | Evidence |", "|---|---|---|")
+STRICT_TABLE = (*STRICT_HEADER, "| AC1 | MET | test_advertise passes |",
+                "| AC2 | MET | the README names the advertisement |",
+                "| STORY | MET | peers find the node |")
 
 
 def approve_table(*lines, head=HEAD, when="2026-09-28T12:00:00Z"):
@@ -390,6 +398,94 @@ GIT_ENV = {"GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.com",
            "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.com",
            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", **QUIET_GIT}
 SPRINT, TICKET = "feat/sprint-1-discovery", "feat/ticket-1.2-advertise"
+# The config a main checkout commits so that check (c) of gate `integrity` reads its protected
+# paths at E, not the merge helper's default, which these fixtures do not carry (#1720).
+CLEAN_CONFIG = (".agents/config.json", json.dumps({"protected_paths": []}) + "\n")
+# The helper and every module it can import, copied into each CleanCheckout and tracked there:
+# gate `integrity` checks only the main checkout that holds the running helper (#1720).
+HELPER_FILES = ("scripts/agent_merge.py",
+                *(f"scripts/lib/{path.name}"
+                  for path in sorted((REPO_ROOT / "scripts" / "lib").glob("*.py"))),
+                *(f".agents/policy/{path.name}"
+                  for path in sorted((REPO_ROOT / ".agents" / "policy").glob("*.py"))))
+
+
+def copy_helper(work):
+    """Copy HELPER_FILES into the checkout `work` and stage them for its first commit, so the
+    helper `run_helper` runs from `work` is the copy `work` tracks."""
+    for name in HELPER_FILES:
+        (work / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(REPO_ROOT / name, work / name)
+    subprocess.run(["git", "add", "--", *HELPER_FILES], cwd=work, capture_output=True,
+                   text=True, env={**os.environ, **GIT_ENV}, check=True, timeout=30)
+
+
+class CleanCheckout:
+    """A main checkout on the sprint branch at E, origin's tip, in which gate `integrity` finds
+    nothing (template ADR 0070, decision 3; #1720): the state the other gates are tested in.
+
+    Its config protects nothing, and it tracks `scripts/tool.py`, which check (c) hashes
+    whatever protected_paths says, and a copy of the helper and its modules (HELPER_FILES),
+    which `run_helper` runs when it runs from the checkout. `work` is the checkout, on
+    `branch`, and `origin` the bare remote.
+    """
+
+    def __init__(self, root, branch=SPRINT):
+        root = Path(root)
+        self.work, self.origin = root / "work", root / "origin.git"
+        bare_push_target(self.origin, env={**os.environ, **GIT_ENV})
+        self.work.mkdir()
+        self.git("init", "-q", "-b", branch)
+        self.git("remote", "add", "origin", str(self.origin))
+        for name, text in (CLEAN_CONFIG, ("scripts/tool.py", "print('tool')\n")):
+            (self.work / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.work / name).write_text(text)
+            self.git("add", name)
+        copy_helper(self.work)
+        self.git("commit", "-q", "-m", "chore: start")
+        self.git("push", "-q", "origin", branch)
+
+    @classmethod
+    def copied_to(cls, root):
+        """The checkout in `root`, a copy of one built elsewhere; it reads the copied origin."""
+        checkout = cls.__new__(cls)
+        root = Path(root)
+        checkout.work, checkout.origin = root / "work", root / "origin.git"
+        checkout.git("remote", "set-url", "origin", str(checkout.origin))
+        return checkout
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.work, capture_output=True, text=True,
+                              env={**os.environ, **GIT_ENV}, check=True,
+                              timeout=30).stdout.strip()
+
+
+_clean_checkouts = {}
+
+
+def integrity_branch(data):
+    """The branch gate `integrity` wants the main checkout on for the PR of scenario `data`:
+    the head of a PR into `proto/<name>`, else the base; SPRINT for a payload with no names."""
+    pr = data.get("pr")
+    if not isinstance(pr, dict) or not isinstance(pr.get("baseRefName"), str):
+        return SPRINT
+    if pr["baseRefName"].startswith("proto/") and isinstance(pr.get("headRefName"), str):
+        return pr["headRefName"]
+    return pr["baseRefName"]
+
+
+def clean_checkout(branch=SPRINT):
+    """The work directory of one CleanCheckout on `branch` per test process, which `run_helper`
+    runs from by default: built on first use, removed when the process ends. The helper only
+    reads it. A name git refuses as a branch gets the SPRINT checkout: no route merges it."""
+    valid = subprocess.run(["git", "check-ref-format", "--branch", branch], capture_output=True,
+                           check=False, timeout=30).returncode == 0
+    branch = branch if valid else SPRINT
+    if branch not in _clean_checkouts:
+        root = Path(tempfile.mkdtemp(prefix="clean-main-checkout-")).resolve()
+        atexit.register(shutil.rmtree, root)
+        _clean_checkouts[branch] = CleanCheckout(root, branch).work
+    return _clean_checkouts[branch]
 
 
 class RebasedTicket:
@@ -397,7 +493,8 @@ class RebasedTicket:
 
     `reviewed` is the approved head, `rebased` the same change on top of the moved base; both
     are pushed to a bare `origin`, as a reviewer and an implementer working in worktrees leave
-    them.
+    them. The clone ends on the sprint branch at origin's tip, a main checkout gate
+    `integrity` passes (#1720).
     """
 
     def __init__(self, root):
@@ -407,6 +504,10 @@ class RebasedTicket:
         self.work.mkdir()
         self.git("init", "-q", "-b", SPRINT)
         self.git("remote", "add", "origin", str(root / "origin.git"))
+        (self.work / ".agents").mkdir()
+        (self.work / CLEAN_CONFIG[0]).write_text(CLEAN_CONFIG[1])
+        self.git("add", CLEAN_CONFIG[0])
+        copy_helper(self.work)
         self.commit("discovery.py", "def advertise():\n    return None\n", "chore: start")
         self.git("push", "-q", "origin", SPRINT)
         self.git("switch", "-q", "-c", TICKET)
@@ -421,6 +522,7 @@ class RebasedTicket:
         self.git("rebase", "-q", SPRINT)
         self.rebased = self.git("rev-parse", "HEAD")
         self.git("push", "-q", "--force", "origin", TICKET)
+        self.git("switch", "-q", SPRINT)
         (root / "heads.json").write_text(json.dumps([self.reviewed, self.rebased]))
 
     @classmethod
@@ -446,17 +548,23 @@ class RebasedTicket:
 
     def amend_a_line(self):
         """Push a rebased head that also changes one line of the reviewed change."""
+        self.git("switch", "-q", TICKET)
         self.rebased = self.commit("discovery.py", "def advertise():\n    return 'nodes'\n",
                                    "fix(discovery): pluralize")
         self.git("push", "-q", "origin", TICKET)
+        self.git("switch", "-q", SPRINT)
 
 
 class AgentMergeTest(unittest.TestCase):
     def run_helper(self, data, config=CONFIG, *extra, records=RECORDED, cwd=None,
-                   decision_log=True, in_process=True):
-        """Run the helper; from `cwd` (default: a directory outside any git repository).
+                   decision_log=True, in_process=True, agent_records=(), helper=None):
+        """Run the helper; from `cwd` (default: `clean_checkout`, a main checkout on the PR's
+        `integrity_branch` in which gate `integrity` finds nothing). The helper run is
+        `helper`, else the copy `cwd` holds (a CleanCheckout's), else this repository's.
 
         In process by default (script_harness); `in_process=False` starts a real interpreter.
+        `agent_records` are the agent records (session_records.py) the helper reads, through
+        AGENT_RECORDS_FILE, for the `deny_redo` records of a verdict's session (#1638).
         """
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp)
@@ -464,6 +572,9 @@ class AgentMergeTest(unittest.TestCase):
         if decision_log:
             extra = (*extra, "--decision-log", str(self.decision_log))
         (tmp / "verdicts.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+        if agent_records is not None:  # None: no agent records file (#1735)
+            (tmp / "agent_records.jsonl").write_text(
+                "".join(json.dumps(r) + "\n" for r in agent_records))
         (tmp / "bin").mkdir()
         write_python_fake(tmp / "bin" / "gh", FAKE_GH)
         (tmp / "scenario.json").write_text(json.dumps(data))
@@ -472,20 +583,29 @@ class AgentMergeTest(unittest.TestCase):
         log.write_text("")
         env = {**os.environ, **GIT_ENV, "GIT_CEILING_DIRECTORIES": str(tmp.parent),
                "PATH": f"{tmp / 'bin'}{os.pathsep}{os.environ['PATH']}",
-               "FAKE_GH_SCENARIO": str(tmp / "scenario.json"), "FAKE_GH_LOG": str(log)}
+               "FAKE_GH_SCENARIO": str(tmp / "scenario.json"), "FAKE_GH_LOG": str(log),
+               "AGENT_RECORDS_FILE": str(tmp / "agent_records.jsonl")}
         args = ["12", "--config", str(tmp / "config.json"),
                 "--verdict-record", str(tmp / "verdicts.jsonl"), *extra]
+        cwd = cwd or clean_checkout(integrity_branch(data))
+        if helper is None:
+            copy = Path(cwd) / "scripts" / "agent_merge.py"
+            helper = copy if copy.is_file() else HELPER
+        # No compiled cache in the checkout: check (c) refuses one of a file outside P.
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         if in_process:
-            result = run_script(HELPER, args, env=env, cwd=cwd or tmp)
+            with mock.patch.object(sys, "dont_write_bytecode", True):
+                result = run_script(helper, args, env=env, cwd=cwd)
         else:
-            result = subprocess.run([sys.executable, str(HELPER), *args], env=env,
-                                    cwd=cwd or tmp, capture_output=True, text=True, timeout=60,
+            result = subprocess.run([sys.executable, str(helper), *args], env=env,
+                                    cwd=cwd, capture_output=True, text=True, timeout=60,
                                     check=False)
         calls = [json.loads(line) for line in log.read_text().splitlines()]
         return result, calls
 
-    def assert_refused(self, data, reason, config=CONFIG, records=RECORDED):
-        result, calls = self.run_helper(data, config, records=records)
+    def assert_refused(self, data, reason, config=CONFIG, records=RECORDED, agent_records=()):
+        result, calls = self.run_helper(data, config, records=records,
+                                        agent_records=agent_records)
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn(reason, result.stdout + result.stderr)
         self.assertFalse(any(c[:2] == ["pr", "merge"] for c in calls), "merged despite refusal")
@@ -497,8 +617,9 @@ class AgentMergeTest(unittest.TestCase):
         self.assertIn(["pr", "merge", "12", "--merge", "--match-head-commit", HEAD], calls)
         self.assertTrue(any(c[:2] == ["pr", "comment"] for c in calls), "no audit comment")
 
-    def assert_merged(self, data, config=CONFIG, records=RECORDED):
-        result, calls = self.run_helper(data, config, records=records)
+    def assert_merged(self, data, config=CONFIG, records=RECORDED, agent_records=()):
+        result, calls = self.run_helper(data, config, records=records,
+                                        agent_records=agent_records)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue(any(c[:2] == ["pr", "merge"] for c in calls), "not merged")
 
@@ -1331,6 +1452,24 @@ class AgentMergeTest(unittest.TestCase):
                                     f"{limit + 1} CHANGES rounds exceed max_review_iterations "
                                     f"({limit})", config=config)
 
+    def test_a_body_only_round_on_the_approved_head_is_not_counted(self):
+        # #1790, #1771 AC6: three code rounds, then a CHANGES marked `REVIEW-SCOPE: body` whose
+        # next verdict, the APPROVE, names the same head: the cap of 3 holds.
+        def body_only(head, when):
+            return {"body": f"1. Fix the PR body.\n\nREVIEW-SCOPE: body\nREVIEW-VERDICT: CHANGES"
+                            f"\nREVIEWED-HEAD: {head}", "createdAt": when}
+        three = [changes(1), changes(2), changes(3)]
+        result, _ = self.run_helper(
+            scenario(pr={"comments": [*three, body_only(HEAD, "2026-09-28T04:00:00Z"),
+                                      approve()]}), CONFIG, "--dry-run")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS    iterations: 3 CHANGES round(s) (cap 3)", result.stdout)
+        # A marked round whose next verdict is on another head, and an unmarked one, count.
+        for extra in (body_only("0" * 40, "2026-09-28T04:00:00Z"), changes(4)):
+            with self.subTest(extra=extra["body"]):
+                self.assert_refused(scenario(pr={"comments": [*three, extra, approve()]}),
+                                    "4 CHANGES rounds exceed max_review_iterations (3)")
+
     def test_a_changes_verdict_posted_as_a_comment_and_a_review_is_one_round(self):
         # #1158 AC2: the flow metrics and the cap count the same rounds; a pair on one head is
         # one round, two comments (a re-review of the same head) stay two.
@@ -1372,10 +1511,13 @@ class AgentMergeTest(unittest.TestCase):
         self.assert_refused(scenario(pr={"mergeStateStatus": "BLOCKED"}), "BLOCKED")
 
     def run_waiting(self, reads, *extra):
-        """Run the helper with the PR changing on each read; return (result, calls, sleeps)."""
+        """Run the helper with the PR changing on each read; return (result, calls, sleeps).
+        The sleeps are the helper's waits of a second or more: the mock also catches the
+        sub-second polls of `subprocess` while git runs, in gate `integrity` and in the
+        harness's `clean_checkout` (#1720)."""
         with mock.patch("time.sleep") as sleep:
             result, calls = self.run_helper(scenario(pr_reads=reads), CONFIG, *extra)
-        return result, calls, [c.args[0] for c in sleep.call_args_list]
+        return result, calls, [c.args[0] for c in sleep.call_args_list if c.args[0] >= 1]
 
     def test_an_unknown_merge_state_is_read_again_until_clean(self):
         # Neo Sprint 27: right after the base moved, GitHub said UNKNOWN for 20 to 160 seconds.
@@ -1901,6 +2043,129 @@ class AgentMergeTest(unittest.TestCase):
         self.assertIn("no local record", result.stdout)
         self.assertNotIn("Traceback", result.stderr)
 
+    # #1638: the Sprint 92 Reviewer's session, which re-ran the `git diff` part of a denied
+    # line, and the `deny_redo` record its stop wrote (session_records.record_deny_redo).
+    REDO_SESSION = [{"verdict": "APPROVE", "head": HEAD, "agent_type": "reviewer",
+                     "agent_id": "r-redo"}]
+    DENY_REDO = {"record": "deny_redo", "v": 1, "time": "2026-12-21T14:51:17+00:00",
+                 "runtime": "claude", "agent_type": "reviewer", "agent_id": "r-redo",
+                 "route": "command", "tool": "Bash",
+                 "command": "git diff origin/feat/x...HEAD -- a.py && for f in a; do :; done",
+                 "reason": "for is not an allowed command",
+                 "redo": "gh pr diff 12 --name-only && git diff origin/feat/x HEAD -- a.py"}
+
+    def test_a_verdict_whose_session_has_a_deny_redo_record_is_refused(self):
+        # #1638 AC2: the refusal names the record and asks for a fresh Reviewer of the head.
+        result, calls = self.run_helper(scenario(), records=self.REDO_SESSION,
+                                        agent_records=[self.DENY_REDO])
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("REFUSED review", result.stdout)
+        self.assertIn("deny_redo", result.stdout)
+        self.assertIn(self.DENY_REDO["command"], result.stdout)
+        self.assertIn(self.DENY_REDO["redo"], result.stdout)
+        self.assertIn("fresh Reviewer", result.stdout)
+        self.assertFalse(any(c[:2] == ["pr", "merge"] for c in calls))
+        result, _ = self.run_helper(scenario(), CONFIG, "--dry-run", records=self.REDO_SESSION,
+                                    agent_records=[self.DENY_REDO])
+        self.assertIn(f"next: review {HEAD}", result.stdout)
+
+    def test_a_verdict_recorded_void_is_refused(self):
+        # #1638 AC1 and AC2: the recorder voided the verdict at its post.
+        void = "the session re-ran a denied command before this verdict: denied: x"
+        records = [dict(self.REDO_SESSION[0], void=void)]
+        result, calls = self.run_helper(scenario(), records=records)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(void, result.stdout)
+        self.assertIn("fresh Reviewer", result.stdout)
+        self.assertFalse(any(c[:2] == ["pr", "merge"] for c in calls))
+
+    def test_a_clean_session_verdict_is_accepted_as_before(self):
+        # #1638 AC3: a deny_redo of another session, or a record with no agent id, changes
+        # nothing; nor does a void record once a fresh Reviewer's clean one covers the head.
+        other = dict(self.DENY_REDO, agent_id="r-other")
+        no_id = dict(self.DENY_REDO, agent_id=None)
+        self.assert_merged(scenario(), records=self.REDO_SESSION, agent_records=[other, no_id])
+        self.assert_merged(scenario(), agent_records=[self.DENY_REDO, no_id])
+        fresh = dict(self.REDO_SESSION[0], agent_id="r-fresh")
+        void = dict(self.REDO_SESSION[0], void="the session re-ran a denied command")
+        self.assert_merged(scenario(), records=[void, fresh], agent_records=[self.DENY_REDO])
+
+    def test_criteria_are_never_accepted_on_a_voided_session_s_table_alone(self):
+        # #1735, #1771 AC4: a voided APPROVE and a clean one on the same head, each with its
+        # own comment. The record ties no comment to its session, so whenever a record of the
+        # approval is void every APPROVE on that head must pass gate `criteria`. On the base
+        # the newest comment, the voided session's full table, decided alone.
+        fresh = dict(self.REDO_SESSION[0], agent_id="r-fresh")
+        void = dict(self.REDO_SESSION[0], void="the session re-ran a denied command")
+        clean_short = approve_table(*STRICT_HEADER, *STRICT_TABLE[2:3], STRICT_TABLE[4],
+                                    when="2026-09-28T11:00:00Z")
+        voided_full = approve_table(*STRICT_TABLE, when="2026-09-28T12:00:00Z")
+        for records, agent_records in (([void, fresh], []),
+                                       ([self.REDO_SESSION[0], fresh], [self.DENY_REDO])):
+            with self.subTest(records=records):
+                result, calls = self.run_helper(ticketed([clean_short, voided_full]), CONFIG,
+                                                "--dry-run", records=records,
+                                                agent_records=agent_records)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("PASS    review:", result.stdout)
+                self.assertIn("REFUSED criteria:", result.stdout)
+                self.assertIn("omits AC2", result.stdout)
+                self.assertIn("2026-09-28T11:00:00Z", result.stdout)
+                self.assertIn("void", result.stdout)
+                self.assertIn("every APPROVE", result.stdout)
+                self.assertFalse(any(c[:2] == ["pr", "merge"] for c in calls))
+
+    def test_a_voided_and_a_clean_approval_that_both_answer_pass_criteria(self):
+        # #1771 AC4: with every APPROVE on the head answering, the clean one is among them.
+        fresh = dict(self.REDO_SESSION[0], agent_id="r-fresh")
+        void = dict(self.REDO_SESSION[0], void="the session re-ran a denied command")
+        both = [approve_table(*STRICT_TABLE, when="2026-09-28T11:00:00Z"),
+                approve_table(*FULL_TABLE, when="2026-09-28T12:00:00Z")]
+        self.assert_merged(ticketed(both), records=[void, fresh])
+        # An APPROVE on an older head is no approval of this head and is not read.
+        older = approve_table("AC1: MET", head="0" * 40, when="2026-09-28T10:00:00Z")
+        self.assert_merged(ticketed([older, *both]), records=[void, fresh])
+        # Without a void record, the newest verdict alone decides, as before.
+        self.assert_merged(ticketed([approve_table("AC1: MET", when="2026-09-28T11:00:00Z"),
+                                     both[1]]))
+
+    def test_a_missing_agent_records_file_refuses_naming_it(self):
+        # #1735, #1771 AC5: with verdict_provenance and agent_records on, a records file that
+        # is missing is no history without a deny_redo record: gate `review` refuses, naming it.
+        result, calls = self.run_helper(scenario(), CONFIG, "--dry-run", agent_records=None)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("REFUSED review:", result.stdout)
+        self.assertIn("agent_records.jsonl", result.stdout)
+        self.assertIn("cannot be read", result.stdout)
+        self.assertIn(f"next: review {HEAD}", result.stdout)
+        self.assertFalse(any(c[:2] == ["pr", "merge"] for c in calls))
+
+    def test_an_unreadable_agent_records_file_refuses_naming_it(self):
+        # #1771 AC5: a directory or a file that is not UTF-8 at the path cannot be read.
+        helper = load_helper()
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        record = tmp / "verdicts.jsonl"
+        record.write_text("".join(json.dumps(r) + "\n" for r in RECORDED))
+        (tmp / "a-directory").mkdir()
+        (tmp / "not-utf-8.jsonl").write_bytes(b"\xff\xfe\n")
+        pr = {"comments": [approve()], "reviews": []}
+        for name in ("a-directory", "not-utf-8.jsonl", "missing.jsonl"):
+            with self.subTest(file=name), mock.patch.dict(
+                    os.environ, {"AGENT_RECORDS_FILE": str(tmp / name)}):
+                with self.assertRaises(helper.Refused) as refused:
+                    helper.check_review(pr, HEAD, {"verdict_provenance": True}, record)
+                self.assertEqual(refused.exception.gate, "review")
+                self.assertIn(str(tmp / name), refused.exception.reason)
+
+    def test_a_missing_agent_records_file_is_not_read_with_either_setting_off(self):
+        # #1771 AC5: `agent_records: false` turns recording off, so no file is expected, and
+        # `verdict_provenance: false` reads no record at all.
+        for config in ({**CONFIG, "agent_records": False},
+                       {**CONFIG, "verdict_provenance": False}):
+            with self.subTest(config=config):
+                self.assert_merged(scenario(), config=config, agent_records=None)
+
     def test_verdict_patterns_match_the_policy(self):
         # The helper reads verdicts through scripts/lib/verdicts.py (#1158), whose patterns are
         # the ones the policy hook records with.
@@ -2178,6 +2443,59 @@ class AgentMergeTest(unittest.TestCase):
                     short = approve_table(*FULL_TABLE, f"{indent}{marker}AC2: PARTIAL")
                     self.assert_refused(ticketed([short]), "marks AC2 PARTIAL")
 
+    def test_a_strict_table_answering_every_id_and_the_story_with_evidence_passes(self):
+        # #1771 AC3: the table alone answers the ticket; on the base it answered nothing.
+        result, calls = self.run_helper(ticketed([approve_table(*STRICT_TABLE)]))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS    criteria: the approval answers AC1, AC2 of #7", result.stdout)
+        self.assertTrue(any(c[:2] == ["pr", "merge"] for c in calls), "not merged")
+
+    def test_a_strict_table_short_of_an_id_the_story_or_evidence_is_refused(self):
+        # #1771 AC3: an omitted id, no STORY row, or a MET row with an empty evidence cell
+        # refuses, naming each id and what is missing.
+        ac1, ac2, story = STRICT_TABLE[2:]
+        for rows, named in (
+            ((ac1, story), ["omits AC2"]),
+            ((ac1, ac2), ["lacks `STORY: MET`"]),
+            ((ac1, "| AC2 | MET |  |", story), ["gives AC2 no evidence"]),
+            ((ac1, "| AC2 | MET | - |", story), ["gives AC2 no evidence"]),
+            ((ac1, "| AC2 | MET | <!-- hidden --> |", story), ["gives AC2 no evidence"]),
+            (("| AC1 | MET | |", ac2, "| STORY | MET |   |"),
+             ["gives AC1, STORY no evidence"]),
+            (("| AC1 | MET | |", story), ["omits AC2", "gives AC1 no evidence"]),
+        ):
+            with self.subTest(rows=rows):
+                result, calls = self.run_helper(
+                    ticketed([approve_table(*STRICT_HEADER, *rows)]), CONFIG, "--dry-run")
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("REFUSED criteria:", result.stdout)
+                for text in named:
+                    self.assertIn(text, result.stdout)
+                self.assertFalse(any(c[:2] == ["pr", "merge"] for c in calls))
+
+    def test_a_short_table_row_beside_a_plain_met_line_is_refused_naming_it(self):
+        # #1771 AC2: the form of verdicts posted before the table, a plain `AC<n>: MET` line,
+        # beside a table row marking the same id short of MET; on the base the row was unread.
+        for name, short in (("AC1", "NOT MET"), ("AC2", "PARTIAL"), ("STORY", "PARTIAL")):
+            for lines in ((*STRICT_HEADER, f"| {name} | {short} | half of it |", "",
+                           *FULL_TABLE),
+                          (*FULL_TABLE, "", *STRICT_HEADER, f"| {name} | {short} | x |")):
+                with self.subTest(name=name, lines=lines):
+                    self.assert_refused(ticketed([approve_table(*lines)]),
+                                        f"marks {name} {short}")
+
+    def test_every_short_row_github_shows_beside_a_plain_met_line_is_refused(self):
+        # #1771 AC2, #1926 round 1: a note after the result in its cell, a `\|` in the result
+        # cell, or a last row without its outer pipes, each shown by GitHub as AC1 short of
+        # MET, beside a plain `AC1: MET` line; on the round-1 head the gate passed them.
+        for short in ("NOT MET", "PARTIAL"):
+            for row in (f"| AC1 | {short} (a note) | x |", rf"| AC1 | {short} \| note | x |",
+                        f"AC1 | {short} | x"):
+                lines = (*STRICT_HEADER, "| AC2 | MET | y |", "| STORY | MET | z |", row, "",
+                         "AC1: MET")
+                with self.subTest(row=row):
+                    self.assert_refused(ticketed([approve_table(*lines)]), f"marks AC1 {short}")
+
     def test_the_table_is_read_from_the_newest_recorded_verdict_only(self):
         # #1165 AC1 under template ADRs 0014 and 0063: a table outside the verdict counts not.
         later = {"body": "\n".join(FULL_TABLE), "createdAt": "2026-09-28T13:00:00Z"}
@@ -2217,42 +2535,37 @@ class AgentMergeTest(unittest.TestCase):
                             "REFUSED review:")
 
     def test_the_table_format_has_one_home_that_the_helper_reads(self):
-        # #1165 AC3 and AC4: `agent-delivery` Section 3 states the line format, the helper reads
-        # it, and both Reviewer role files point there without restating it.
+        # #1165, #1771 and #1849 AC1: `agent-delivery` Section 3 states the table format, the
+        # helper reads its sample, and both Reviewer role files show the table, not the plain
+        # answer lines, without restating the format. The Grok file is read only when
+        # `runtimes` lists grok (runtime_table.py, #1765).
         home = (REPO_ROOT / ".agents" / "skills" / "agent-delivery" / "references"
                 / "3-the-reviewer-loop.md").read_text(encoding="utf-8")
-        formats = ("`AC<n>: MET|PARTIAL|NOT MET`", "`STORY: MET|PARTIAL|NOT MET`")
-        for line in formats:
-            self.assertIn(line, home)
+        self.assertIn("the home of its format: the header `| Criterion | Result | Evidence |`",
+                      home)
         load_helper()  # puts scripts/ on sys.path, where the helper's table reader lives (#1158)
-        table = importlib.import_module("lib.verdicts").TABLE_LINE
-        for line in ("AC1: MET", "AC12: PARTIAL", "STORY: NOT MET", "- AC2: MET - a test"):
-            self.assertRegex(line, table)
-        # #1335 AC4: the home states both evidence forms and the indent that ends a table
-        # line, and each form it names is one the helper reads.
-        for stated in ("` - <evidence>` or ` (<evidence>)`", "four or more spaces"):
-            self.assertIn(stated, home)
-        for line in ("AC1: MET (a test)", "STORY: MET (the story holds)", "- AC2: PARTIAL (half)",
-                     "   AC3: NOT MET (no test)"):
-            self.assertRegex(line, table)
-        for line in ("    AC1: MET", "\tAC1: MET", "AC1: MET(a test)", "AC1: METHOD (a test)"):
-            self.assertNotRegex(line, table)
-        sample = ["AC1", "AC2", "STORY"]
-        self.assertEqual([name for name, answer in table.findall(home) if answer == "MET"],
-                         sample)
-        for role in (REPO_ROOT / ".claude" / "agents" / "reviewer.md",
-                     REPO_ROOT / ".grok" / "agents" / "reviewer.md"):
+        verdicts = importlib.import_module("lib.verdicts")
+
+        def sample(text):
+            """The rows the helper reads in the ```text block holding the criterion table."""
+            blocks = re.findall(r"^ *```text\n(.*?)^ *```", text, re.MULTILINE | re.DOTALL)
+            block = next(block for block in blocks if "| Criterion |" in block)
+            return [(row.id, row.result) for row in verdicts.table_rows(block)]
+
+        self.assertEqual(sample(home), [("AC1", "MET"), ("AC2", "MET"), ("STORY", "MET")])
+        self.assertEqual(verdicts.TABLE_LINE.findall(home), [])
+        for runtime in ("claude", "grok"):
+            role = REPO_ROOT / f".{runtime}" / "agents" / "reviewer.md"
             with self.subTest(role=role.parent.parent.name):
+                if runtime not in runtime_table.listed():
+                    self.skipTest(f"{runtime} is not listed in .agents/config.json → runtimes")
                 text = role.read_text(encoding="utf-8")
                 self.assertIn("criterion table", text)
                 self.assertIn("derive your own evidence", text)
                 self.assertIn("including each `(doc)` id", text)
-                for line in formats:
-                    self.assertNotIn(line, text)
-                # #1335 AC4: the role's example shows one accepted form, which the helper
-                # reads, and leaves the list of forms to its home.
-                self.assertEqual(table.findall(text), [("AC1", "MET"), ("STORY", "MET")])
-                self.assertNotIn("(<evidence>)", text)
+                self.assertNotIn("is the home of its format", text)
+                self.assertEqual(sample(text), [("AC1", "MET"), ("STORY", "MET")])
+                self.assertEqual(verdicts.TABLE_LINE.findall(text), [])
 
     def test_an_unreadable_ticket_refuses(self):
         # #1165 AC1: the ids cannot be read, so the table cannot be judged (fail closed).
@@ -2588,8 +2901,11 @@ class AgentMergeTest(unittest.TestCase):
                 self.assertNotIn("Traceback", result.stderr)
                 self.assertFalse(any(c[:2] == ["pr", "merge"] for c in calls))
         # Outside any repository, git itself fails: still a refusal.
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside)
         result, _ = self.run_helper(scenario(pr={"comments": [approve(head="0" * 40)]}),
-                                    records=[{"verdict": "APPROVE", "head": "0" * 40}])
+                                    records=[{"verdict": "APPROVE", "head": "0" * 40}],
+                                    cwd=outside)
         self.assertIn("REFUSED review", result.stdout)
 
     def test_only_a_full_reviewed_head_carries_over(self):
@@ -2619,6 +2935,7 @@ class AgentMergeTest(unittest.TestCase):
         file the rewrite leaves. Returns the ticket: `reviewed` is the head of two commits,
         `rebased` the rewritten head."""
         ticket = self.rebased_ticket()
+        ticket.git("switch", "-q", TICKET)
         reviewed = ticket.commit("test_discovery.py", "def test_advertise():\n    pass\n",
                                  "test(discovery): cover advertise")
         ticket.git("push", "-q", "origin", TICKET)
@@ -2628,6 +2945,7 @@ class AgentMergeTest(unittest.TestCase):
         ticket.git("commit", "-q", "-m", "feat(discovery): advertise the node, with its test")
         ticket.git("push", "-q", "--force", "origin", TICKET)
         ticket.reviewed, ticket.rebased = reviewed, ticket.git("rev-parse", "HEAD")
+        ticket.git("switch", "-q", SPRINT)
         return ticket
 
     def test_an_approval_carries_over_to_a_rewrite_with_an_identical_tree(self):
@@ -2746,10 +3064,13 @@ class AgentMergeTest(unittest.TestCase):
 
     def run_merge_reads(self, reads):
         """Merge with the PR read back as `reads` after `gh pr merge`; return (result, calls,
-        sleeps). time.sleep is mocked, so the bounded wait never sleeps for real."""
+        sleeps). time.sleep is mocked, so the bounded wait never sleeps for real. The sleeps
+        are the helper's waits of a second or more: the mock also catches the sub-second
+        polls of `subprocess` while git runs, in gate `integrity` and in the harness's
+        `clean_checkout` (#1720)."""
         with mock.patch("time.sleep") as sleep:
             result, calls = self.run_helper(scenario(merged_reads=reads))
-        return result, calls, [c.args[0] for c in sleep.call_args_list]
+        return result, calls, [c.args[0] for c in sleep.call_args_list if c.args[0] >= 1]
 
     def after_merge(self, calls):
         return calls[[c[:2] for c in calls].index(["pr", "merge"]) + 1:]
@@ -2915,7 +3236,7 @@ class AgentMergeTest(unittest.TestCase):
                 self.assertEqual(self.push_lines(result), [self.LEASED])
                 line = self.head_line(result)
                 self.assertIn("leased at the merged head", line)
-                self.assertIn("`agent-delivery` Section 9, One cleanup path", line)
+                self.assertIn("`agent-delivery` Section 9, Remote ticket heads", line)
                 for actor in ("maintainer", "Lead", "Integrator", "Implementer"):
                     self.assertNotIn(actor, line)
 
@@ -2939,7 +3260,7 @@ class AgentMergeTest(unittest.TestCase):
         self.assertIn("`python3 scripts/agents_clean.py --remote --delete --sprint <sprint issue>`",
                       line)
         self.assertIn("after the maintainer merges the sprint PR", line)
-        self.assertIn("`agent-delivery` Section 9, One cleanup path", line)
+        self.assertIn("`agent-delivery` Section 9, Remote ticket heads", line)
         self.assertNotIn("batched", line)
         self.assertNotIn("Lead", line)
 
@@ -2973,7 +3294,7 @@ class AgentMergeTest(unittest.TestCase):
         self.assertIn("`gh workflow run sprint-cleanup.yml -f delete=true`", line)
         self.assertIn("`python3 scripts/agents_clean.py --remote --delete --sprint <sprint issue>`",
                       line)
-        self.assertIn("`agent-delivery` Section 9, One cleanup path", line)
+        self.assertIn("`agent-delivery` Section 9, Remote ticket heads", line)
         self.assertLess(line.index("deleted by CI"), line.index("only as fallbacks"))
         self.assertLess(line.index("only as fallbacks"), line.index("gh workflow run"))
         self.assertLess(line.index("only as fallbacks"), line.index("--remote --delete"))
@@ -3121,6 +3442,49 @@ def behind(pr_files, base_files, count=2, events=None, **overrides):
     return data
 
 
+class ReviewerDefinitionRuntimesTest(unittest.TestCase):
+    """#1765 AC1 and AC3: the role definition subtests of the table format test read the Claude
+    Code Reviewer file always and the Grok one only for a listed runtime (runtime_table.py), so
+    the shipped suite passes in a project that installed the template without Grok Build."""
+
+    TEST = "test_the_table_format_has_one_home_that_the_helper_reads"
+    GROK = REPO_ROOT / ".grok" / "agents"
+    REASON = "grok is not listed in .agents/config.json → runtimes"
+
+    def run_without_grok_agents(self, config):
+        """The table format test's result with `config` as the project's config and no
+        `.grok/agents/` (each read of a file there raises), and the files it read."""
+        real_read, read = Path.read_text, []
+
+        def read_text(path, *args, **kwargs):
+            if path.parent == self.GROK:
+                raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
+            read.append(path)
+            return real_read(path, *args, **kwargs)
+
+        result = unittest.TestResult()
+        with mock.patch.object(runtime_table, "project_config", return_value=config), \
+                mock.patch.object(Path, "read_text", read_text):
+            AgentMergeTest(self.TEST).run(result)
+        return result, read
+
+    def test_an_unlisted_grok_skips_its_reviewer_file_and_names_the_reason(self):
+        # AC1: the Claude Code file is still read; the Grok one is skipped, naming why.
+        result, read = self.run_without_grok_agents({"runtimes": ["claude", "antigravity"]})
+        self.assertEqual(result.errors + result.failures, [])
+        self.assertEqual([reason for _, reason in result.skipped], [self.REASON])
+        self.assertIn(REPO_ROOT / ".claude" / "agents" / "reviewer.md", read)
+
+    def test_a_listed_grok_without_its_reviewer_file_still_fails_naming_it(self):
+        # AC3: an absent `runtimes`, or one listing grok, keeps the Grok file required.
+        for config in ({}, {"runtimes": ["claude", "grok"]}):
+            with self.subTest(config=config):
+                result, _ = self.run_without_grok_agents(config)
+                self.assertEqual(result.skipped, [])
+                self.assertEqual(len(result.errors), 1, result.errors)
+                self.assertIn(str(self.GROK / "reviewer.md"), result.errors[0][1])
+
+
 def handler_lines(edited=()):
     """The 300-line block a ticket moves (#1330); the lines numbered in `edited` changed in it."""
     return "".join(f"def handler_{i:03d}(): return "
@@ -3128,15 +3492,28 @@ def handler_lines(edited=()):
                    for i in range(300))
 
 
+# A file whose zero-context diff counts fewer changed lines than its --numstat (#1840): with
+# zero context git trims the common tail first, so the `c` line kept in the old head matches
+# the new head's `c`, 0 added and 7 deleted; with git's default context the tail's many `c`
+# lines make it too common to match, 1 added and 8 deleted, as --numstat and the payload count.
+CONTEXT_TAIL = "".join(f"c\ncommon line {i:02d}\n" for i in range(64))
+CONTEXT_BEFORE = ("".join(f"old {i}\n" for i in range(3)) + "c\n"
+                  + "".join(f"old {i}\n" for i in range(3, 7)) + CONTEXT_TAIL)
+CONTEXT_AFTER = "c\n" + CONTEXT_TAIL
+
+
 class MovedTicket:
     """A real clone whose ticket branches move a 300-line block between files (#1330).
 
     Each branch moves the block from src/zco/big.py to the new src/zco/moved.py and adds 10
     import lines to src/zco/main.py: `pure` moves it as it is, `edited` changes 50 of its lines
-    on the way. Both are pushed to a bare `origin`. `heads` maps each to its head sha and its
-    changed files as the REST API lists them (path, additions, deletions).
+    on the way, `context` moves it as it is and also changes src/zco/context.py from
+    CONTEXT_BEFORE to CONTEXT_AFTER (#1840). All are pushed to a bare `origin`. `heads` maps each
+    to its head sha and its changed files as the REST API lists them (path, additions,
+    deletions).
     """
-    BRANCHES = {"pure": TICKET, "edited": "feat/ticket-1.3-move-edited"}
+    BRANCHES = {"pure": TICKET, "edited": "feat/ticket-1.3-move-edited",
+                "context": "feat/ticket-1.4-move-context"}
 
     def __init__(self, root):
         root = Path(root)
@@ -3145,22 +3522,29 @@ class MovedTicket:
         self.work.mkdir()
         self.git("init", "-q", "-b", SPRINT)
         self.git("remote", "add", "origin", str(root / "origin.git"))
+        copy_helper(self.work)
         self.commit("chore: start", {"src/zco/big.py": "BIG = 'module'\n" + handler_lines(),
-                                     "src/zco/main.py": "import os\n"})
+                                     "src/zco/main.py": "import os\n",
+                                     "src/zco/context.py": CONTEXT_BEFORE,
+                                     CLEAN_CONFIG[0]: CLEAN_CONFIG[1]})
         self.git("push", "-q", "origin", SPRINT)
         imports = "".join(f"from zco.moved import handler_{i:03d}\n" for i in range(10))
         self.heads = {}
-        for name, edited in (("pure", ()), ("edited", range(125, 175))):
+        for name, edited, extra in (("pure", (), {}), ("edited", range(125, 175), {}),
+                                    ("context", (), {"src/zco/context.py": CONTEXT_AFTER})):
             self.git("switch", "-q", "-c", self.BRANCHES[name], SPRINT)
             sha = self.commit("refactor(zco): move the handlers",
                               {"src/zco/big.py": "BIG = 'module'\n",
                                "src/zco/moved.py": handler_lines(edited),
-                               "src/zco/main.py": "import os\n" + imports})
+                               "src/zco/main.py": "import os\n" + imports, **extra})
             self.git("push", "-q", "origin", self.BRANCHES[name])
             numstat = self.git("diff", "--numstat", SPRINT, sha).splitlines()
             files = [(path, int(added), int(deleted))
                      for added, deleted, path in (line.split("\t") for line in numstat)]
             self.heads[name] = {"sha": sha, "files": files}
+        # The clone ends on the sprint branch at origin's tip, a main checkout gate `integrity`
+        # passes (#1720).
+        self.git("switch", "-q", SPRINT)
         (root / "heads.json").write_text(json.dumps(self.heads))
 
     @classmethod
@@ -3287,8 +3671,52 @@ class MovedLinesSizeTest(unittest.TestCase):
         with self.assertRaisesRegex(module.GitError, "1 added and 0 deleted.*2 added and 0"):
             module.moved_counts(diff, b"2\t0\tsrc/a.py\n")
 
+    def test_both_diffs_run_with_the_context_of_numstat(self):
+        # #1840 AC1: the colored diff and --numstat run with one context and inter-hunk context,
+        # git's default of 3 lines, the context whose totals the PR payload counts.
+        module = load_helper()
+        calls = []
+
+        def move_git(step, args, cwd=None):
+            calls.append((step, args))
+            return {"rev-parse": b"/top\n", "merge-base": b"b" * 40 + b"\n"}.get(step, b"")
+
+        context = ("diff.context=", "diff.interHunkContext=")
+        options = ("-U", "--unified", "--inter-hunk-context", "-W", "--function-context")
+        pr = {"headRefOid": "a" * 40, "baseRefName": SPRINT}
+        with mock.patch.object(module, "move_git", move_git), \
+                mock.patch.object(module, "fetch_pr_branches", lambda *args, **kwargs: None):
+            self.assertEqual(module.count_moves(pr, {"src/a.py"}, (0, 0)), (0, 0, 0))
+        read = {}
+        for step, args in calls:
+            if step.startswith("diff"):
+                read[step] = sorted([value for flag, value in zip(args, args[1:])
+                                     if flag == "-c" and value.startswith(context)]
+                                    + [arg for arg in args if arg.startswith(options)])
+        self.assertEqual(sorted(read), ["diff", "diff --numstat"])
+        self.assertEqual(read["diff"], read["diff --numstat"])
+        self.assertEqual(read["diff"], ["diff.context=3", "diff.interHunkContext=0"])
+
+    def test_a_diff_that_zero_context_counts_lower_still_counts_moves(self):
+        # #1840 AC2: src/zco/context.py reads 0 added and 7 deleted lines with zero context and 1
+        # and 8 with --numstat; the 300 moved lines still count once: 311 added and 308 deleted
+        # are 619 code lines, 300 moved and 19 other, under the cap of 400.
+        result = self.run_moved("context")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS    size: 319 code lines (300 moved, counted once, 19 other; cap 400)",
+                      result.stdout)
+        self.assertNotIn("the moved-line diff reads", result.stdout)
+
+    def test_context_lines_count_as_no_change(self):
+        # #1840 AC3: a context line, plain or in a color the clone sets, is no added, deleted
+        # or moved line.
+        module = load_helper()
+        diff = (b"\x1b[1;34m@@ -1,3 +1,3 @@\x1b[m\n context line\n\x1b[31m context line\x1b[m\n"
+                b"\x1b[31m-old line\x1b[m\n\x1b[32m+new line\x1b[m\n \x1b[36m+context\n")
+        self.assertEqual(module.moved_counts(diff, b"1\t1\tsrc/a.py\n"), (0, 0, 2))
+
     def test_a_file_local_attributes_hide_from_git_still_counts(self):
-        # AC5: src/zco/main.py marked -diff in the clone's .git/info/attributes reads as binary
+        # AC5, and #1840 AC4: src/zco/main.py marked -diff in the clone's .git/info/attributes reads as binary
         # to git, so its 10 changed lines vanish from git's diff; the payload still counts them,
         # and the count in doubt is refused, not lowered to 300 under a cap of 305.
         ticket = self.ticket()
@@ -3730,7 +4158,7 @@ class TipGateTest(MergeWhileBehindCase):
 
     def test_an_up_to_date_pr_needs_no_tip_check(self):
         # Its own checks ran on the merged result, so a fix or revert of a red tip still merges
-        # (agent-delivery Section 7).
+        # (agent-delivery Section 11).
         data = scenario(push_runs=[push_run("failure")])
         result, calls = self.run_helper(data, RELAXED)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

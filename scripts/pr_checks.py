@@ -765,7 +765,7 @@ def pipeline_parity_problem(base_tip, dev, paths):
             f"one on {RELEASE_BASE}, not {dev}'s (template ADR 0043): port what the hotfix needs "
             "into this PR, which is its release PR and may carry them, or say in the PR body "
             "why not. Run the Release workflow's dry run on the hotfix branch and put its tag "
-            "message and Release title in the body (git-orchestration Section 4, Hotfix Lane)"
+            "message and Release title in the body (git-orchestration Section 9, Hotfix Lane)"
             + (":\n" + shown + more if commits else ""))
 
 
@@ -1225,9 +1225,28 @@ def row_gaps(kind, cells):
     return "lacks " + ", ".join(gaps) if gaps else None
 
 
-def evidence_problems(ticket, criteria, rows):
+def red_commit_gap(red, commits):
+    """Why the red commit `red` names no single one of the PR's `commits`, or None (#1661).
+
+    `red` names a commit when it is a prefix of its SHA, ignoring case. A rebase gives every
+    commit a new SHA, so a row written before it names a commit that is no longer in the PR.
+    """
+    prefix = red.casefold()
+    found = sum(1 for sha in commits if sha.casefold().startswith(prefix))
+    if found == 0:
+        return (f"names red commit {red}, which is not in the PR: name the PR's commit that "
+                "adds the failing test (after a rebase, its new SHA, which "
+                "`scripts/rebase_ticket.py` prints)")
+    if found > 1:
+        return (f"names red commit {red}, which is a prefix of {found} commits of the PR: "
+                "write a longer SHA")
+    return None
+
+
+def evidence_problems(ticket, criteria, rows, commits=None):
     """One message per criterion of `ticket` without an evidence row, and per row that names
-    no criterion id, an id the ticket lacks, or lacks what its kind needs (#1164)."""
+    no criterion id, an id the ticket lacks, or lacks what its kind needs (#1164). With the
+    PR's `commits` (full SHAs), a test row's red commit must name one of them (#1661)."""
     kinds = {}
     for criterion in criteria:
         kinds.setdefault(criterion.id, criterion.kind)
@@ -1244,6 +1263,8 @@ def evidence_problems(ticket, criteria, rows):
                             f"lacks: answer only its criteria ({', '.join(kinds)})")
             continue
         gaps = row_gaps(kinds[name], cells)
+        if not gaps and commits is not None and bare(cells[1]).casefold() != DOC_CELL:
+            gaps = red_commit_gap(bare(cells[2]), commits)
         if gaps:
             problems.append(f"the evidence row for {name} {gaps}: {line!r}")
     problems += [f"{name} has no evidence row: {EVIDENCE_HINT}"
@@ -1381,7 +1402,7 @@ def ticket_ownership(body, base_ref, head_ref, fetch, changed, repository=None):
             "; ".join(notes) or None)
 
 
-def acceptance_evidence(body, base_ref, head_ref, fetch, repository=None):
+def acceptance_evidence(body, base_ref, head_ref, fetch, repository=None, commits=None):
     """(status, detail, problems, message) of the Acceptance Evidence row (#1164).
 
     A sprint, changelog, or release PR, a body without a closing reference, and a ticket
@@ -1391,7 +1412,8 @@ def acceptance_evidence(body, base_ref, head_ref, fetch, repository=None):
     fails the row, naming it, while the readable ones are still checked. The closed tickets
     and the exemption come from `scripts/lib/closing.py`, the merge helper's reader too
     (#1337); a closing reference to another repository (`repository` is this one) fails the
-    row, naming it, as the merge helper refuses it.
+    row, naming it, as the merge helper refuses it. With the PR's `commits`, each red commit
+    of the evidence block must name one of them (#1661).
     """
     kind = closing.exempt_kind(base_ref, head_ref)
     if kind:
@@ -1431,7 +1453,7 @@ def acceptance_evidence(body, base_ref, head_ref, fetch, repository=None):
         detail = f"{listed} have criterion ids"
     elif criteria:
         (ticket, found), = criteria.items()
-        problems += evidence_problems(ticket, found, evidence_rows(body))
+        problems += evidence_problems(ticket, found, evidence_rows(body), commits)
         detail = f"#{ticket}: {len({criterion.id for criterion in found})} criteria"
     else:
         detail = f"{named}: no criterion ids"
@@ -1732,8 +1754,10 @@ def main(argv=None, fetch_ticket=None):
         rows.append(("Acceptance Evidence", "Skipped (exempt author)",
                      f"{author} is in issue_reference_exempt_authors"))
     else:
-        status, detail, problems, message = acceptance_evidence(body, base_ref, head_ref,
-                                                                fetch_ticket, repository)
+        # A red commit names one of the PR's commits (#1661): `base..head`, as every row reads.
+        status, detail, problems, message = acceptance_evidence(
+            body, base_ref, head_ref, fetch_ticket, repository,
+            commits=git_log("%H", base, head).split())
         if problems:
             failures.append("The PR body's acceptance evidence does not answer its ticket "
                             "(git-orchestration Section 5, Acceptance evidence):\n"

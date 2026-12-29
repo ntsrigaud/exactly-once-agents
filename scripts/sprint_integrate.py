@@ -48,7 +48,7 @@ outside a code span, is a follow-up the Lead proposes and the maintainer decides
 passes, and `--preflight` and `--verify` print an `AWAITING THE MAINTAINER:` line naming it,
 its sub-items included.
 
-The acceptance table (#1170, `agent-delivery` Section 2): each row of a table whose header has a
+The acceptance table (#1170, `agent-delivery` Section 14): each row of a table whose header has a
 `Criterion...` and a `Status` column must name an `AC<n>` id of a ticket of the sprint, the
 sub-issues of the issues the body references, their ids read with `scripts/lib/acceptance.py`.
 A row names its ticket before the id (`#<issue> AC<n>` or `<N>.<M> AC<n>`), or under a heading
@@ -139,7 +139,7 @@ HEAD_HINT = "pass --head <sprint branch>"
 CONFLICT_ROUTE = ("Route: the Lead asks the maintainer to merge the base into the sprint branch "
                   "through a chore/sprint-<N>-sync-<base> PR (`git-orchestration` Section 6).")
 # The acceptance table (#1170): a Markdown table whose header has a `Criterion...` and a
-# `Status` column (`agent-delivery` Section 2, The sprint acceptance review).
+# `Status` column (`agent-delivery` Section 14, The sprint acceptance review).
 CRITERION_ID = re.compile(r"\bAC([1-9]\d*)\b", re.ASCII)
 ROW_ISSUE = re.compile(r"#([1-9]\d*)\b", re.ASCII)
 ROW_TICKET = re.compile(r"(?<![\w.])(\d+[a-z]?\.\d+[a-z]?)(?![\w.])", re.ASCII)
@@ -516,7 +516,7 @@ def acceptance_table_problems(body, read_tickets):
                 problems.append(
                     f"the acceptance table row {row.criterion!r} is {PARTIAL} and names no "
                     "`#<issue>` follow-up: name the issue that finishes the criterion in the "
-                    "row (`agent-delivery` Section 2), outside a code span, on a line GitHub "
+                    "row (`agent-delivery` Section 14), outside a code span, on a line GitHub "
                     "shows")
     return problems
 

@@ -218,6 +218,98 @@ class AgentsCleanTest(unittest.TestCase):
         self.assertIn("not merged", self.line_for(result.stdout, str(unmerged)))
         self.assertIn("feat/ticket-1.1-dirty", self.branches())
 
+    # --- the integrity check before git runs in a worktree (#1748) -------------------------
+
+    def planted_git_dir(self, path):
+        """(a copy of the worktree at `path`'s git directory, outside `.git/worktrees/`, whose
+        config.worktree makes git run a program as core.fsmonitor; the file it writes)."""
+        entry = Path(self.git("rev-parse", "--absolute-git-dir", cwd=path))
+        planted = self.tmp / f"planted-{path.name}"
+        shutil.copytree(entry, planted)
+        (planted / "commondir").write_text(f"{self.repo / '.git'}\n")
+        marker = self.tmp / f"fsmonitor-ran-{path.name}"
+        program = self.tmp / f"fsmonitor-{path.name}"
+        program.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 1\n")
+        program.chmod(0o755)
+        (planted / "config.worktree").write_text(f"[core]\n\tfsmonitor = {program}\n")
+        self.git("config", "extensions.worktreeConfig", "true")
+        return planted, marker
+
+    def redirect(self, path):
+        planted, marker = self.planted_git_dir(path)
+        (path / ".git").write_text(f"gitdir: {planted}\n")
+        return marker
+
+    def test_redirected_worktree_is_kept_without_running_git_in_it(self):
+        merged, _ = self.ticket("t1", "feat/ticket-1.1-merged", merged=True)
+        redirected, _ = self.ticket("t2", "feat/ticket-1.2-redirected", merged=True)
+        marker = self.redirect(redirected)
+
+        result = self.clean("--apply")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(merged.exists())
+        self.assertTrue(redirected.exists())
+        line = self.line_for(result.stdout, f"worktree {redirected}")
+        self.assertIn("integrity check", line)
+        self.assertIn(str(redirected / ".git"), line)
+        self.assertFalse(marker.exists(), "git ran the planted core.fsmonitor program")
+
+    def test_check_names_a_redirected_worktree_without_running_git_in_it(self):
+        redirected, _ = self.ticket("t1", "feat/ticket-1.1-redirected", merged=True)
+        marker = self.redirect(redirected)
+
+        result = self.clean("--check")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("integrity check", self.line_for(result.stdout, f"worktree {redirected}"))
+        self.assertFalse(marker.exists(), "git ran the planted core.fsmonitor program")
+
+    def test_worktree_redirected_after_the_plan_is_not_removed(self):
+        branch = "feat/ticket-1.1-squashed"
+        path = self.worktree("t1", branch)
+        tip = self.commit(path, "t1.txt")
+        self.gh_merged({branch: [{"number": 42, "headRefOid": tip}]})
+        planted, marker = self.planted_git_dir(path)
+        # While gh judges the branch: after the plan checked the worktree, before the removal.
+        Path(self.env["FAKE_GH_HOOKS"]).write_text(json.dumps({branch: [
+            sys.executable, "-c", "import sys; open(sys.argv[1], 'w').write(sys.argv[2])",
+            str(path / ".git"), f"gitdir: {planted}\n"]}))
+
+        result = self.clean("--apply")
+
+        self.assertTrue(path.exists())
+        line = self.line_for(result.stdout, f"worktree {path}")
+        self.assertIn("integrity check", line)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(marker.exists(), "git ran the planted core.fsmonitor program")
+
+    def test_worktree_whose_pointer_git_reads_elsewhere_is_kept(self):
+        # Review of #1750: git takes `gitdir:  <entry>` (two spaces) as ` <entry>`, a path
+        # relative to the worktree, so it reads a copy the subagent planted there.
+        redirected, _ = self.ticket("t1", "feat/ticket-1.1-spaced", merged=True)
+        entry = Path(self.git("rev-parse", "--absolute-git-dir", cwd=redirected))
+        planted, marker = self.planted_git_dir(redirected)
+        shutil.copytree(planted, Path(f"{redirected}/ {entry}"))
+        (redirected / ".git").write_text(f"gitdir:  {entry}\n")
+
+        result = self.clean("--apply")
+
+        self.assertTrue(redirected.exists())
+        self.assertIn("integrity check", self.line_for(result.stdout, f"worktree {redirected}"))
+        self.assertFalse(marker.exists(), "git ran the planted core.fsmonitor program")
+
+    def test_worktree_whose_pointer_holds_a_nul_byte_is_kept_without_a_traceback(self):
+        path, _ = self.ticket("t1", "feat/ticket-1.1-nul", merged=True)
+        entry = Path(self.git("rev-parse", "--absolute-git-dir", cwd=path))
+        (path / ".git").write_bytes(f"gitdir: {entry}\0\n".encode())
+
+        result = self.clean("--apply", in_process=False)
+
+        self.assertTrue(path.exists())
+        self.assertIn("integrity check", self.line_for(result.stdout, f"worktree {path}"))
+        self.assertNotIn("Traceback", result.stderr)
+
     def test_remote_branches_are_untouched(self):
         self.ticket("t1", "feat/ticket-1.1-merged", merged=True, push=True)
         remote_before = self.remote_branches()
@@ -1538,7 +1630,7 @@ class AgentsCleanTest(unittest.TestCase):
         step = self.line_for(result.stdout, "--remote --delete --sprint 7")
         self.assertIn("`python3 scripts/agents_clean.py --remote --delete --sprint 7`", step)
         self.assertIn("one per head, each leased on the tip listed above", step)
-        self.assertIn("`agent-delivery` Section 9, One cleanup path", step)
+        self.assertIn("`agent-delivery` Section 9, Remote ticket heads", step)
         self.assertNotIn("maintainer", step)
         self.assertNotIn("Lead", step)
         self.assertEqual(self.delete_lines(result.stdout),
@@ -1566,7 +1658,7 @@ class AgentsCleanTest(unittest.TestCase):
         self.assertIn("only as fallbacks", step)
         self.assertIn(self.CI_SWEEP, step)
         self.assertIn("`python3 scripts/agents_clean.py --remote --delete --sprint 7`", step)
-        self.assertIn("`agent-delivery` Section 9, One cleanup path", step)
+        self.assertIn("`agent-delivery` Section 9, Remote ticket heads", step)
         self.assertLess(step.index("deleted by CI"), step.index("only as fallbacks"))
         self.assertLess(step.index("only as fallbacks"), step.index("gh workflow run"))
         self.assertLess(step.index("only as fallbacks"), step.index("--remote --delete"))
@@ -1612,7 +1704,7 @@ class AgentsCleanTest(unittest.TestCase):
         self.assertIn(self.CI_SWEEP, line)
         self.assertIn(f"`git push --force-with-lease=refs/heads/{SPRINT}:{tip} origin --delete "
                       f"{SPRINT}`", line)
-        self.assertIn("`agent-delivery` Section 9, One cleanup path", line)
+        self.assertIn("`agent-delivery` Section 9, Remote ticket heads", line)
         self.assertLess(line.index("deleted by CI"), line.index("only as fallbacks"))
         self.assertIn(SPRINT, self.branches())
         self.assertIn(SPRINT, self.remote_branches())
@@ -2178,6 +2270,9 @@ class AgentsCleanTest(unittest.TestCase):
         tool = self.tmp / "tool" / "scripts"
         shutil.copytree(CLEANER.parent / "lib", tool / "lib")
         shutil.copy(CLEANER, tool / "agents_clean.py")
+        # The integrity check alone: without it the copy keeps every worktree (#1748).
+        (tool.parent / ".agents" / "policy").mkdir(parents=True)
+        shutil.copy(POLICY_DIR / "integrity.py", tool.parent / ".agents" / "policy")
         path = self.pushed_head("nm")
         self.final_stop(path)
         directory = self.turn_markers("nm", (100,))
@@ -2190,6 +2285,22 @@ class AgentsCleanTest(unittest.TestCase):
         self.assertNotIn("Failed", result.stdout)
         self.assertNotIn("Traceback", result.stderr)
         self.assertTrue((directory / "nm-100").is_file())
+
+    def test_a_copy_without_the_integrity_check_keeps_the_worktree(self):
+        # #1748: git runs in no worktree the integrity check has not judged.
+        tool = self.tmp / "tool" / "scripts"
+        shutil.copytree(CLEANER.parent / "lib", tool / "lib")
+        shutil.copy(CLEANER, tool / "agents_clean.py")
+        path = self.pushed_head("nm")
+        self.final_stop(path)
+
+        result = subprocess.run([sys.executable, str(tool / "agents_clean.py"), "--apply"],
+                                cwd=self.repo, env=self.env, capture_output=True, text=True,
+                                check=False)
+
+        self.assertTrue(path.exists(), result.stdout)
+        self.assertIn("integrity check", self.line_for(result.stdout, f"worktree {path}"))
+        self.assertNotIn("Traceback", result.stderr)
 
     def test_the_markers_of_an_ended_agent_without_a_worktree_are_deleted(self):
         # #1156 AC4: the runtime removed the agent's unchanged worktree itself, so only the
@@ -4319,23 +4430,28 @@ class CleanerProtectedPathTest(unittest.TestCase):
         # A default entry, not a required one (template ADR 0027): a project list is kept.
         self.assertNotIn(self.ENTRY, helper.REQUIRED_PROTECTED_PATHS)
 
-    def test_the_previous_default_is_the_last_earlier_one(self):
+    def test_the_previous_default_is_an_earlier_one(self):
         # template ADR 0028: the installer compares without the required entries, so a project
-        # on the previous default (0.27.0 to 0.34.x) gains the cleaner on update.
+        # on the previous default (0.27.0 to 0.34.x) gains the cleaner on update. It is the
+        # earlier default just before the first list that holds the cleaner, or the last
+        # earlier one while only the current default holds it; a later release appends more
+        # (0.38.0, #1862).
         helper = self.merge_helper()
         required = set(helper.REQUIRED_PROTECTED_PATHS)
-        previous = [entry for entry in helper.DEFAULT_PROTECTED_PATHS
-                    if entry != self.ENTRY and entry not in required]
-        self.assertEqual([entry for entry in helper.EARLIER_DEFAULT_PROTECTED_PATHS[-1]
-                          if entry not in required], previous)
+        lists = [[entry for entry in each if entry not in required]
+                 for each in (*helper.EARLIER_DEFAULT_PROTECTED_PATHS,
+                              helper.DEFAULT_PROTECTED_PATHS)]
+        first = next(index for index, each in enumerate(lists) if self.ENTRY in each)
+        self.assertGreater(first, 0)
+        self.assertEqual(lists[first - 1] + [self.ENTRY], lists[first])
 
     @unittest.skipUnless(MIGRATIONS.exists(),
                          "scripts/install_migrations.json is template-only: the installer does "
                          "not ship it into projects")
     def test_the_migrations_table_records_the_release_that_added_it(self):
         table = json.loads(MIGRATIONS.read_text())
-        self.assertEqual(table["default_protected_paths"][-1],
-                         {"version": "0.35.0", "paths": [self.ENTRY]})
+        self.assertIn({"version": "0.35.0", "paths": [self.ENTRY]},
+                      table["default_protected_paths"])
 
 
 if __name__ == "__main__":

@@ -746,7 +746,8 @@ class RouteRecordTest(RouterCase):
         self.assertEqual((record["unit"], record["tier"], record["effort"]),
                          ("implement", fields["tier"], fields["effort"]))
         self.assertEqual((record["risk"], record["risk_domains"]), ("path", ["idp-config"]))
-        self.assertEqual((record["issue"], record["pr"], record["sprint"]), (717, None, 74))
+        # The sprint key is text since #1713, so a lettered sprint has one.
+        self.assertEqual((record["issue"], record["pr"], record["sprint"]), (717, None, "74"))
         self.assertFalse(record["extra_review"])
         self.assertEqual(record["reason"], fields["reason"])
 
@@ -780,9 +781,28 @@ class RouteRecordTest(RouterCase):
         fields = self.routed("--unit", "review", "--implemented-tier", "default", "--pr", "9")
         record = self.written()[-1]
         self.assertEqual((record["pr"], record["issue"], record["head"], record["sprint"]),
-                         (9, 717, "b" * 40, 1))
+                         (9, 717, "b" * 40, "1"))
         self.assertEqual(fields["extra_review"], "yes")
         self.assertTrue(record["extra_review"])
+
+    def test_a_route_on_a_lettered_sprint_is_reported_under_that_sprint_only(self):
+        # #1713 (ticket 103.1 AC1): the PR's base, then the issue's ticket branch, name
+        # sprint 15d; the report lists both routes under 15d and none under 15.
+        self.scenario(issue="**Ticket branch**: `perf/ticket-15d.1-speed`\n" + IDP_ISSUE,
+                      pr=dict(self.pr(head="d" * 40), baseRefName="feat/sprint-15d-records",
+                              body="**Issue Reference**: Closes #717"))
+        self.routed("--unit", "implement", "--issue", "717")
+        self.routed("--unit", "review", "--implemented-tier", "default", "--pr", "9")
+        self.assertEqual([record["sprint"] for record in self.written()], ["15d", "15d"])
+
+        def routes(sprint):
+            result = run_script(RECORDS_SCRIPT, ["--file", str(self.records), "--sprint",
+                                                 sprint, "--format", "json"], cwd=self.tmp)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(result.stdout)
+            return sum(row["routes"] for row in report["route_escapes"])
+
+        self.assertEqual((routes("15d"), routes("15")), (2, 0))
 
     def test_agent_records_false_writes_no_route_record(self):
         config = json.loads(self.config_path.read_text())

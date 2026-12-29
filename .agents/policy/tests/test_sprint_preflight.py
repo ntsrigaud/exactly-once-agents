@@ -985,10 +985,10 @@ class SprintPreflightTest(PreflightCase):
         for text in ("feat/ticket-7.1-thing", "docs/sprint-7-changelog", self.EARLIER):
             self.assertIn(text, warning[0])
         # The Lead runs the delete, the maintainer confirms it at the policy's ask prompt
-        # (`agent-delivery` Section 9, One cleanup path): the warning names the Lead.
+        # (`agent-delivery` Section 9, Remote ticket heads): the warning names the Lead.
         self.assertIn(f"the Lead deletes them with {self.DELETE_70}", warning[0])
         self.assertNotIn("the maintainer deletes", warning[0])
-        self.assertIn("One cleanup path", warning[0])
+        self.assertIn("Remote ticket heads", warning[0])
         for text in ("feat/ticket-7.2-thing", "feat/ticket-9.1-thing"):
             self.assertNotIn(text, result.stderr)
         self.assertEqual(self.heads_on_origin(), before)  # it deletes nothing
@@ -1023,7 +1023,7 @@ class SprintPreflightTest(PreflightCase):
         self.assertIn("(remote_cleanup is ci: `.github/workflows/sprint-cleanup.yml`", warning)
         self.assertIn("only as fallbacks", warning)
         self.assertIn("`gh workflow run sprint-cleanup.yml -f delete=true`", warning)
-        self.assertIn("One cleanup path", warning)
+        self.assertIn("Remote ticket heads", warning)
         self.assertLess(warning.index("deleted by CI"), warning.index("only as fallbacks"))
         self.assertLess(warning.index("only as fallbacks"), warning.index("gh workflow run"))
         self.assertLess(warning.index("only as fallbacks"), warning.index(self.DELETE_70))

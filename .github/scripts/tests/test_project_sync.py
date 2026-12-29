@@ -2253,7 +2253,7 @@ class AutoParentTest(unittest.TestCase):
             "a patch branch under a numbered sprint": (sprint_issue(40), ticket(5, "fix/x")),
             "a numbered ticket under a patch sprint": (sprint_issue(40, branch=None),
                                                        ticket(5, "feat/ticket-35.4-old")),
-            # Linked by hand once its sprint is closed (`agile-workflow` Section 3).
+            # Linked by hand once its sprint is closed (`agile-workflow` Section 7).
             "the release issue": (sprint_issue(40), ticket(5, "chore/release-0.25.0")),
             "a parent elsewhere": (sprint_issue(40),
                                    ticket(5, "feat/ticket-36.2-x", parent="acme/app#3")),

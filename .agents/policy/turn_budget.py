@@ -91,6 +91,34 @@ or holds otherwise, after the tool call that left it: the SubagentStop check of 
     warning as it is. Each git command is ended after NOTICE_GIT_TIMEOUT seconds, which counts
     as such an error, and the notice is read before the turn warning claims its marker: a
     hook killed at its timeout while git runs has claimed no warning, so a later call gives it.
+
+Section reads (#1829). The hook has no matcher, so it also sees which skill files a session
+reads, the main session's too, and writes one `section_read` record per file per call
+(session_records.record_section_read). `.claude/settings.json` needs no change for it.
+  - a skill file is a `SKILL.md` or a `references/<N>-<slug>.md` of a skill, under
+    `.agents/skills/` or the `.claude/skills/` mirror, at the top of the main checkout or of
+    one of its linked worktrees (the directory holding the tree has a `.git` entry and the
+    same main checkout as this hook's project), and it exists. Finding it runs no command;
+  - the tool is read from `tool_name` and Grok Build's `toolName`, its input from `tool_input`
+    and `toolInput`; keys that disagree name no tool. Three ways are recorded, each under its
+    own `how`: "read", the file-reading tool (READ_TOOLS) whose `file_path` is such a file,
+    taken against `cwd` when relative; "skill", the skill-loading tool (SKILL_TOOLS) whose
+    `skill` names a directory of the project's `.agents/skills/` (the key is the one a
+    Claude Code session transcript shows for the call; no Grok payload of it is captured);
+    and "command", the shell tool (SHELL_TOOLS) whose command text names such a path, which
+    says that a command named the file, not that it was read. A command adds at most
+    SECTION_READS_PER_CALL records, each file once, and only its first MAX_COMMAND_CHARS
+    characters are searched;
+  - the record names the subagent as the turn warning does (identity); a payload that names
+    none is the main session's, recorded with a null agent type and id. `session` is the
+    payload's session id when it is a safe name;
+  - what it cannot see: a file read through a pipe or by a path the command does not spell
+    (a glob, a variable, `xargs`), a tool the hook does not name (a search tool, an MCP
+    tool), the skills a runtime preloads without a tool call, and a call that failed, for
+    which no PostToolUse fires;
+  - it never changes the answer: the files are looked for before the config is read, a call
+    that names none reads nothing more, `"agent_records": false` writes nothing, and any
+    error writes no record and leaves the turn warning and the notice as they are.
 """
 import hashlib
 import json
@@ -114,6 +142,28 @@ NOTICE_BASE = 10 ** 20
 NOTICE_THEN = "before your hand-back, which ends your run"
 # Seconds each git command of the notice may run: two of them end well inside the hook's 10.
 NOTICE_GIT_TIMEOUT = 2
+# Section reads (#1829). The tools whose call names a skill file: Claude Code's name, then the
+# Grok Build names its user guide maps it to (10-hooks.md, Tool Name Aliases: `Read` to
+# `read_file`, `Bash` to `run_terminal_command` and, as a client tool name, `Shell`).
+READ_TOOLS = ("Read", "read_file")
+SKILL_TOOLS = ("Skill",)
+SHELL_TOOLS = ("Bash", "run_terminal_command", "Shell")
+TOOL_NAME_KEYS = ("tool_name", "toolName")
+TOOL_INPUT_KEYS = ("tool_input", "toolInput")
+SESSION_KEYS = ("session_id", "sessionId")
+# The records one command may add, and the characters of its text that are searched.
+SECTION_READS_PER_CALL = 16
+MAX_COMMAND_CHARS = 64 * 1024
+_SKILL_FILE = (r"(?P<tree>\.agents|\.claude)/skills/(?P<skill>[A-Za-z0-9][A-Za-z0-9_-]{0,127})/"
+               r"(?P<file>SKILL\.md|references/(?P<section>\d{1,6})-[A-Za-z0-9_-]+\.md)")
+# A whole path that names a skill file, and such a path inside a command's text: there it is a
+# run of path characters, so it starts after a space, a quote, or an operator, and `top` is
+# the directory before the tree ("" for a path relative to the working directory).
+SKILL_PATH = re.compile(rf"(?P<top>.*/){_SKILL_FILE}", re.ASCII | re.DOTALL)
+_PATH_CHARS = r"A-Za-z0-9_.~/+@%-"
+SKILL_PATH_IN_TEXT = re.compile(
+    rf"(?<![{_PATH_CHARS}])(?P<top>(?:[{_PATH_CHARS}]*/)?){_SKILL_FILE}"
+    r"(?![A-Za-z0-9_/-]|\.[A-Za-z0-9])", re.ASCII)
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _MARKER = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 
@@ -396,19 +446,124 @@ def load_config(root):
     return config if isinstance(config, dict) else {}
 
 
+def tool_call(payload):
+    """(tool name, tool input) of the call the payload reports, or (None, None): the name
+    under TOOL_NAME_KEYS and the input under TOOL_INPUT_KEYS, as Claude Code and Grok Build
+    name them. Keys that disagree, a name that is no text, and an input that is no object
+    name no call."""
+    names = [payload[key] for key in TOOL_NAME_KEYS if key in payload]
+    inputs = [payload[key] for key in TOOL_INPUT_KEYS if key in payload]
+    if (not names or not inputs or any(name != names[0] for name in names)
+            or any(given != inputs[0] for given in inputs)
+            or not isinstance(names[0], str) or not isinstance(inputs[0], dict)):
+        return None, None
+    return names[0], inputs[0]
+
+
+def _skill_file(match, cwd, root):
+    """(skill, section, file, tree) of a SKILL_PATH or SKILL_PATH_IN_TEXT match, or None: its
+    `top`, taken against `cwd` when relative, must be the top of the main checkout of `root`
+    or of one of its linked worktrees, and the file must exist."""
+    top = match.group("top")
+    if not os.path.isabs(top):
+        if not isinstance(cwd, str) or not os.path.isabs(cwd):
+            return None
+        top = os.path.join(cwd, top)
+    top = os.path.normpath(top)
+    tree, skill, file = match.group("tree", "skill", "file")
+    records = _session_records()
+    project = records.main_checkout(root)
+    if (project is None or not os.path.lexists(os.path.join(top, ".git"))
+            or records.main_checkout(top) != project
+            or not os.path.isfile(os.path.join(top, tree, "skills", skill, file))):
+        return None
+    section = match.group("section")
+    return skill, int(section) if section else None, file, tree
+
+
+def skill_files(payload, root):
+    """The skill files the payload's tool call read or named (#1829), each once and in order,
+    as (skill, section, file, how, tree): one for a READ_TOOLS call on a skill file ("read"),
+    one for a SKILL_TOOLS call that names a skill of the project ("skill", with no tree), and
+    at most SECTION_READS_PER_CALL for a SHELL_TOOLS command whose text names such paths
+    ("command"). [] for any other call."""
+    tool, given = tool_call(payload)
+    cwd = payload.get("cwd")
+    if tool in SKILL_TOOLS:
+        skill = given.get("skill")
+        if _safe(skill) and (Path(root) / ".agents" / "skills" / skill / "SKILL.md").is_file():
+            return [(skill, None, "SKILL.md", "skill", None)]
+        return []
+    if tool in READ_TOOLS:
+        path = given.get("file_path")
+        if not isinstance(path, str) or not path:
+            return []
+        if not os.path.isabs(path):
+            if not isinstance(cwd, str) or not os.path.isabs(cwd):
+                return []
+            path = os.path.join(cwd, path)
+        match = SKILL_PATH.fullmatch(os.path.normpath(path))
+        found = _skill_file(match, cwd, root) if match else None
+        return [(*found[:3], "read", found[3])] if found else []
+    if tool not in SHELL_TOOLS or not isinstance(given.get("command"), str):
+        return []
+    files = {}
+    for match in SKILL_PATH_IN_TEXT.finditer(given["command"][:MAX_COMMAND_CHARS]):
+        found = _skill_file(match, cwd, root)
+        if found is not None:
+            files.setdefault(found[:3], (*found[:3], "command", found[3]))
+            if len(files) == SECTION_READS_PER_CALL:
+                break
+    return list(files.values())
+
+
+def record_section_reads(payload, root, named):
+    """Record each skill file of `skill_files` as a `section_read` (#1829) and return how many
+    were written. `named` is the subagent's `identity`; without one the payload's own names
+    are kept when safe, and the main session has neither. It never raises: any error writes
+    nothing more."""
+    try:
+        found = skill_files(payload, root)
+        if not found:
+            return 0
+        config = load_config(root)
+        records = _session_records()
+        if named is not None:
+            agent_id, agent_type, runtime = named
+        else:
+            agent_type, agent_id, runtime = records.payload_identity(payload, "claude")
+            agent_type = agent_type if _safe(agent_type) else None
+            agent_id = agent_id if agent_type and _safe(agent_id) else None
+        session = next((payload[key] for key in SESSION_KEYS if _safe(payload.get(key))), None)
+        return sum(1 for skill, section, file, how, tree in found
+                   if records.record_section_read(
+                       payload.get("cwd") or str(root), config, skill, section, how,
+                       file=file, tree=tree, session=session, agent_type=agent_type,
+                       agent_id=agent_id, runtime=runtime,
+                       project_dir=os.environ.get("CLAUDE_PROJECT_DIR")))
+    except Exception:  # noqa: BLE001 - a record never changes the hook's answer
+        return 0
+
+
 def answer(payload, root):
     """The answer for one PostToolUse payload in the project at `root`, or None: the turn
     warning, the ignored-output notice, or both in one context, the warning first; a warning
-    is also recorded."""
+    is also recorded, and so is each skill file the call read (record_section_reads), for
+    the main session too."""
     if not isinstance(payload, dict) or payload.get("hook_event_name") != EVENT:
         return None
     named = identity(payload)
+    record_section_reads(payload, root, named)
     if named is None:
         return None
     agent_id, agent_type, runtime = named
     # The notice first: it runs git, and a hook killed there has then claimed no warning.
     notice = output_notice(payload, root, agent_id)
-    warned = turn_warning(payload, root, agent_id, agent_type, runtime)
+    try:
+        warned = turn_warning(payload, root, agent_id, agent_type, runtime)
+    except Exception:  # noqa: BLE001 - the notice is claimed already: a warning that raises
+        # must not lose it (#1345), so it adds no warning and the notice still goes out.
+        warned = None
     lines = [line for line in (warned, notice) if line]
     return context("\n".join(lines)) if lines else None
 

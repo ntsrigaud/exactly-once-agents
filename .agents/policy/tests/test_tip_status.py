@@ -49,6 +49,8 @@ FAKE_GH = textwrap.dedent('''\
         kind = "ref"
     elif url.split("?")[0].endswith("/jobs"):
         kind = "jobs"
+    elif url.split("?")[0].endswith("/annotations"):
+        kind = "annotations"
     elif "/check-runs" in url:
         kind = "checks"
     elif "/status" in url:
@@ -95,12 +97,13 @@ def suite_of(run_id):
 
 
 def check(name=GATE, run_id=PUSH_RUN, conclusion="success", status="completed", head=HEAD,
-          started=EARLY, completed=LATE, check_id=127648689699):
+          started=EARLY, completed=LATE, check_id=127648689699, annotations=0):
     """One entry of REST `commits/<sha>/check-runs`."""
     return {"id": check_id, "name": name, "head_sha": head, "status": status,
             "conclusion": conclusion if status == "completed" else None,
             "started_at": started, "completed_at": completed if status == "completed" else None,
             "check_suite": {"id": suite_of(run_id)},
+            "output": {"title": None, "summary": None, "annotations_count": annotations},
             "details_url": f"https://github.com/ntsrigaud/skills/actions/runs/{run_id}/job/1"}
 
 
@@ -158,11 +161,22 @@ def statuses(*entries, total=None):
              "statuses": [{"context": context, "state": state} for context, state in entries]}]
 
 
+def annotation(message, level="notice"):
+    """One entry of REST `check-runs/<id>/annotations`, as check run 161145680807 of this
+    repository returned it for a `::notice::` of its Universal Quality Gate job."""
+    return {"path": ".github", "start_line": 31, "start_column": None, "end_line": 31,
+            "end_column": None, "annotation_level": level, "title": "", "message": message,
+            "raw_details": "",
+            "blob_href": "https://github.com/ntsrigaud/skills/blob/ca36f1d/.github"}
+
+
 def green(**overrides):
-    """A tip every read proves: the push gate's two jobs passed on HEAD."""
+    """A tip every read proves: the push gate's two jobs passed on HEAD, and its gate job holds
+    no annotation."""
     return {"ref": [ref()], "checks": [checks(check(), check(SETTINGS, check_id=2))],
             "runs": [runs(actions_run())], "statuses": [statuses()],
-            "gates": [gates(actions_run())], "jobs": [jobs()], **overrides}
+            "gates": [gates(actions_run())], "jobs": [jobs()], "annotations": [[[]]],
+            **overrides}
 
 
 def load_helper():
@@ -874,6 +888,153 @@ class ReplacedRunReadTest(TipStatusCase):
                                          runs=[runs(actions_run(), sync_run())]))
         self.assertEqual(code, 2, out)
         self.assertIn("HEAD MOVED", out)
+
+
+GATE_CHECK = 127648689699  # the id check() gives the gate job
+SKIP_OPENING = "Agent policy tests skipped:"
+# The two rules of skip_rule() in Gate 1b of ci.yml, as its notice writes them (#1866).
+RULE_987 = ("every one of the 3 changed paths matches policy_skip_paths and none is a policy "
+            "suite input (#987)")
+RULE_1619 = ("none of the 3 changed paths is a governance path or in policy_test_paths, the "
+             "default without policy_skip_paths; set it to [] to always run the suite (#1619)")
+TIER = ("Test tier: slow, for the change since 23f131c3eada32f482f3fc7c0dc47602f861d0a6 "
+        "touches a slow-tier path (.agents/policy/tests/test_agent_merge.py).")
+
+
+def annotated(*entries, count=None, pages=None):
+    """A green tip whose gate job carries these annotations, `count` of them by its output."""
+    gate = check(annotations=len(entries) if count is None else count)
+    return green(checks=[checks(gate, check(SETTINGS, check_id=2))],
+                 annotations=[pages if pages is not None else [list(entries)]])
+
+
+class SkippedSuiteTest(TipStatusCase):
+    """The PASSED line names a policy suite Gate 1b skipped, from the notice annotation it writes
+    on the gate job (#1866)."""
+
+    def passed_line(self, scenario):
+        code, out, err, _ = self.tip(scenario)
+        self.assertEqual(code, 0, out + err)
+        last = out.splitlines()[-1]
+        self.assertTrue(last.startswith("PASSED"), out)
+        return last
+
+    def annotation_reads(self):
+        return [call["args"] for call in self.calls() if call["kind"] == "annotations"]
+
+    def test_a_skip_notice_on_the_gate_job_is_named_in_the_passed_line_with_its_rule(self):
+        # AC2: either rule; the line still names the run and the exit code stays 0.
+        for rule in (RULE_987, RULE_1619):
+            with self.subTest(rule=rule[-7:]):
+                self.log.write_text("")
+                last = self.passed_line(annotated(annotation(TIER),
+                                                  annotation(f"{SKIP_OPENING} {rule}.")))
+                self.assertIn(f"push gate run {PUSH_RUN}", last)
+                self.assertIn("policy suite", last)
+                self.assertIn("skipped", last)
+                self.assertIn(rule, last)
+                self.assertIn("no proof", last)
+
+    def test_a_gate_job_without_the_skip_notice_keeps_the_passed_line(self):
+        # AC3 (holds on the base, pinned): no annotation, another notice, or the opening at
+        # another level leaves the line as it was.
+        expected = (f"PASSED: all 2 checks passed on {HEAD}, the tip of {BRANCH}; push gate run "
+                    f"{PUSH_RUN}: https://github.com/ntsrigaud/skills/actions/runs/{PUSH_RUN}.")
+        for scenario in (green(), annotated(annotation(TIER)),
+                         annotated(annotation(f"{SKIP_OPENING} {RULE_987}.", level="warning")),
+                         annotated(annotation(f"Note: {SKIP_OPENING} {RULE_987}."))):
+            with self.subTest(scenario=scenario["annotations"]):
+                self.log.write_text("")
+                self.assertEqual(self.passed_line(scenario), expected)
+
+    def test_the_read_asks_for_the_gate_jobs_annotations_and_is_a_read(self):
+        # AC4: every page of the gate job's check run, nothing written.
+        self.passed_line(annotated(annotation(TIER)))
+        (args,) = self.annotation_reads()
+        self.assertIn(f"check-runs/{GATE_CHECK}/annotations", args[-1])
+        self.assertIn("--paginate", args)
+        self.assertEqual(args[0], "api")
+        for flag in ("-X", "--method", "-f", "-F", "--input"):
+            self.assertNotIn(flag, args)
+
+    def test_annotations_over_two_pages_count_as_one_list(self):
+        last = self.passed_line(annotated(
+            count=2, pages=[[annotation(TIER)], [annotation(f"{SKIP_OPENING} {RULE_987}.")]]))
+        self.assertIn(RULE_987, last)
+
+    def test_the_read_is_made_once_and_only_when_the_tip_would_pass(self):
+        # AC4: a poll that waits reads them once, at the pass; a red or pending tip never.
+        pending = checks(check(status="in_progress"), check(SETTINGS, check_id=2))
+        scenario = annotated(annotation(TIER))
+        scenario["checks"] = [pending, *scenario["checks"]]
+        code, out, _, _ = self.tip(scenario, "--timeout", "60")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.annotation_reads()), 1)
+        for checks_read, exit_code in ((checks(check(conclusion="failure")), 1), (pending, 2)):
+            with self.subTest(exit_code=exit_code):
+                self.log.write_text("")
+                self.assertEqual(self.tip(green(checks=[checks_read]))[0], exit_code)
+                self.assertEqual(self.annotation_reads(), [])
+
+    def assert_refused(self, scenario, text=""):
+        code, out, err, _ = self.tip(scenario, "--timeout", "60")
+        self.assertEqual(code, 3, out + err)
+        self.assertNotIn("PASSED", out)
+        self.assertIn(text, err)
+
+    def test_a_failed_or_malformed_read_exits_3(self):
+        # AC4: as for the script's other reads.
+        for response in (None, "{not json", ""):
+            with self.subTest(response=response):
+                self.log.write_text("")
+                self.assert_refused(green(annotations=[response]))
+
+    def test_a_partial_list_exits_3(self):
+        # AC4: fewer annotations than the gate job's output counts.
+        self.assert_refused(annotated(annotation(TIER), count=2), "partial")
+        self.log.write_text("")
+        self.assert_refused(annotated(count=1), "partial")
+
+    def test_a_malformed_entry_or_page_exits_3(self):
+        # AC4: an entry without a level or a message, or one that is not text, and a page that
+        # is not a list.
+        broken = []
+        for key in ("annotation_level", "message"):
+            for value in (None, 3, ""):
+                entry = annotation(TIER)
+                entry[key] = value
+                broken.append([[entry]])
+            entry = annotation(TIER)
+            del entry[key]
+            broken.append([[entry]])
+        broken += [[["text"]], [{"annotations": []}]]
+        for pages in broken:
+            with self.subTest(pages=pages):
+                self.log.write_text("")
+                self.assert_refused(annotated(count=len(pages[0]) if isinstance(
+                    pages[0], list) else 0, pages=pages))
+
+    def test_a_gate_job_without_an_annotation_count_exits_3(self):
+        # AC4: the count the read is held to comes from the gate job's own output.
+        for output in (None, {}, {"annotations_count": "0"}):
+            with self.subTest(output=output):
+                gate = check()
+                if output is None:
+                    del gate["output"]
+                else:
+                    gate["output"] = output
+                self.log.write_text("")
+                self.assert_refused(green(checks=[checks(gate, check(SETTINGS, check_id=2))]))
+
+    def test_a_hung_read_exits_3_within_its_own_bound(self):
+        self.assert_hung_gh_ends_within_its_bound(green(annotations=["hang"]))
+
+    def test_the_module_docstring_names_the_read(self):
+        # AC4, and a gate that ran an older ci.yml without the notice reads as AC3.
+        doc = " ".join(load_helper().__doc__.split())
+        self.assertIn("annotations", doc)
+        self.assertIn(SKIP_OPENING, doc)
+        self.assertIn("older ci.yml", doc)
 
 
 class ReadRefusalTest(TipStatusCase):

@@ -2,7 +2,7 @@
 
 A push that deletes a remote ref is a maintainer-confirmed action (template ADR 0046), so the
 git-orchestration cleanup step proposes the leased command and points to `agent-delivery`
-Section 9, One cleanup path, for who runs it: under `per_pr`, the Lead from the main session,
+Section 9, Remote ticket heads, for who runs it: under `per_pr`, the Lead from the main session,
 whose ask prompt is the maintainer's confirmation, and never a subagent.
 
 Run: python3 -m unittest discover -s .agents/policy/tests -v
@@ -15,7 +15,7 @@ from skill_text import skill_text
 def cleanup_section():
     text = skill_text("git-orchestration")
     start = text.index("**Branch Cleanup After Merge**")
-    return text[start:text.index("#### Hotfix Lane", start)]
+    return text[start:text.index("### 5. ", start)]
 
 
 class BranchCleanupRemoteDeleteTest(unittest.TestCase):

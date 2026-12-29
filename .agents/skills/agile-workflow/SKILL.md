@@ -14,9 +14,10 @@ Agile processes prevent scope creep and misalignment in agentic workflows. Witho
 
 ## Sections
 
-- Section 1, Ticket Anatomy: `references/1-ticket-anatomy-agent-ready.md`.
-- Section 2, Ticket Decomposition Rule: `references/2-ticket-decomposition-rule.md`.
-- Section 3, Sprint Planning & Hierarchical Branching: `references/3-sprint-planning-hierarchical-branching.md`.
-- Section 4, Ticket Lifecycle & PR Merge Gates: `references/4-ticket-lifecycle-pr-merge-gates.md`.
-- Section 5, Velocity & Retrospective: `references/5-velocity-retrospective.md`.
-- Section 6, Human-in-the-Loop Gates: `references/6-human-in-the-loop-gates.md`.
+- Section 1, Ticket Anatomy: `references/1-ticket-anatomy-agent-ready.md`. Read when writing a ticket. Skip it when you only work one. 8 KB.
+- Section 2, Ticket Decomposition Rule: `references/2-ticket-decomposition-rule.md`. Read when splitting work into tickets, or for ticket ownership and `Gaps seen`. Skip it otherwise. 10 KB.
+- Section 3, Sprint Planning & Hierarchical Branching: `references/3-sprint-planning-hierarchical-branching.md`. Read before planning or implementing a sprint. The Reviewer never needs it. 12 KB.
+- Section 4, Ticket Lifecycle & PR Merge Gates: `references/4-ticket-lifecycle-pr-merge-gates.md`. Read when moving a ticket or PR through its gates. Skip it otherwise. 2 KB.
+- Section 5, Velocity & Retrospective: `references/5-velocity-retrospective.md`. Read when closing a sprint. Implementers and Reviewers never need it. 4 KB.
+- Section 6, Human-in-the-Loop Gates: `references/6-human-in-the-loop-gates.md`. Read for what needs the maintainer. Skip it if you know `AGENTS.md` Section 5. 1 KB.
+- Section 7, Releases and the Board: `references/7-releases-and-the-board.md`. Read when releasing, planning a hotfix or patch sprint, or reading the board. Skip it in a sprint ticket. 10 KB.

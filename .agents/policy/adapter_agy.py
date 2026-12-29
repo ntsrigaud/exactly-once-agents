@@ -14,6 +14,10 @@ that cannot build the AGY rules (no `Rule`, or one that raises, #654). An answer
 written (a closed pipe) ends the hook with exit 2, not with a crash (#646). A decision whose
 action is not allow, ask, or deny, or whose reason is not text, is answered with a JSON deny, and
 so is an answer that cannot be written as JSON (#651).
+Before each `run_command` call, for every caller, the adapter runs integrity checks (a) and
+(b) through hook_io.integrity_denial (template ADR 0070, decision 3; #1718) and denies the
+command while the shared git directory holds a non-sample hook or a program key, naming the
+file and key; a check that raises or cannot be imported denies (fail closed).
 Each deny or ask is also appended to the agent records (session_records.py, #584); that write
 is best effort and never changes the decision. It goes to the main checkout of the first
 workspace root (`workspacePaths[0]`), not of the command's `Cwd`, which the agent chooses.
@@ -26,8 +30,11 @@ Gaps under Antigravity (README.md, Shared Policy, Native Enforcement; template A
   with VERDICT_NOTE, which names the supported unblock paths, and nothing is recorded (#610).
   The note is added when the policy's own deny is that one (adapter_grok.denies_review_verdict),
   so the command is parsed once, within the evaluation budget (#646). A `--body-file` is read
-  inside the workspace and, when the path is a literal file under a temporary directory, from
-  there too (same rules as the mktemp allowlist).
+  inside the workspace or the checkout holding the command's `Cwd` (a sibling worktree,
+  #1600) and, when the path is a literal file under a temporary directory, from there too
+  (same rules as the mktemp allowlist).
+- A `review_commands` entry naming a repository script is checked with the Claude adapter's
+  `is_script` predicate (template ADR 0021, #1205), in the directory the command runs in.
 
 File tools (#1178, template ADR 0068): a `write_to_file` or `replace_file_content` call
 (FILE_TOOLS) that reaches the adapter is decided by adapter_claude.file_tool_decision, the one
@@ -39,13 +46,13 @@ the one captured PreToolUse payload is a `run_command` call (tests/fixtures/agy/
 template ADR 0065), so no captured payload shows which key names a file tool's path, whether
 it is absolute, or that PreToolUse fires for these tools at all, and none is assumed. Every
 file-tool call that reaches the adapter is therefore denied, and `.agents/hooks.json` routes
-none here: the gap is recorded in `agent-delivery` Section 10 and closes with a live capture
+none here: the gap is recorded in `agent-delivery` Section 13 and closes with a live capture
 (the key added to FILE_PATH_KEYS, the payload to the fixtures, then the hook entry).
 
 Stop (#1178): not wired. The Stop hook fires and inherits the launcher's environment (run T1
 of tests/fixtures/agy/hook_env.json), but no capture shows its payload or how a hook blocks a
 stop, and gate_on_stop.py answers by Claude Code's contract (exit 2, bounded by
-`stop_hook_active`); Section 10 records that gap too.
+`stop_hook_active`); Section 13 records that gap too.
 
 Delivery preflight prompt hook (#716): not wired. The hooks page lists SessionStart,
 PreToolUse, PostToolUse, PreInvocation, PostInvocation, and Stop: no prompt-submit event.
@@ -83,6 +90,19 @@ try:
     from adapter_claude import file_tool_decision  # noqa: E402
 except BaseException as exc:  # noqa: BLE001 - any import failure must fail closed
     file_tool_decision, FILE_JUDGE_ERROR = None, exc
+
+try:  # `is_script` has one home (template ADR 0021, #1205); without it no entry names a script.
+    from adapter_claude import script_predicate  # noqa: E402
+except BaseException:  # noqa: BLE001 - the policy then judges as with no predicate
+    script_predicate = None
+
+# The integrity check before each command (template ADR 0070, decision 3; #1718) has one home,
+# hook_io.integrity_denial. Without it a `run_command` call is denied (fail closed).
+HOOK_IO_ERROR = None
+try:
+    import hook_io  # noqa: E402
+except BaseException as exc:  # noqa: BLE001 - any import failure must fail closed
+    hook_io, HOOK_IO_ERROR = None, exc
 
 # The file-writing tools (GEMINI.md, Hooks and Permissions, AGY-only rules).
 FILE_TOOLS = ("write_to_file", "replace_file_content")
@@ -142,11 +162,38 @@ def _resolved_under_temporary(path):
                for root in policy._TEMPORARY_DIRECTORIES)
 
 
+def checkout_root(base):
+    """The checkout that holds `base`: the nearest directory at or above it, links resolved,
+    with a `.git` entry (a linked worktree's is a `gitdir:` file), or None.
+
+    `base` is the payload's `Cwd`, which the agent's own call supplies. That is acceptable:
+    the reader it widens only lets the policy judge the text a command posts (a verdict in
+    it is still denied), and the Claude Code adapter's reader resolves against its
+    payload's `cwd` the same way."""
+    if not base:
+        return None
+    try:
+        start = Path(base).resolve()
+    except (OSError, RuntimeError):
+        return None
+    for directory in (start, *start.parents):
+        if os.path.lexists(directory / ".git"):
+            return directory
+    return None
+
+
 def file_reader(workspace, base):
-    """`read_file` for policy.evaluate: a file's text, or None when it cannot be read."""
+    """`read_file` for policy.evaluate: a file's text, or None when it cannot be read.
+
+    A regular file is read when, links resolved, it lies in the workspace or in the checkout
+    that holds the command's own directory (a sibling worktree, #1600), or when it is named by
+    a literal path below a temporary directory and resolves there."""
     if not workspace:
         return None
-    root = Path(workspace).resolve()
+    roots = [Path(workspace).resolve()]
+    checkout = checkout_root(base)
+    if checkout is not None:
+        roots.append(checkout)
 
     def read(path):
         try:
@@ -154,14 +201,14 @@ def file_reader(workspace, base):
             target = (literal if literal.is_absolute() else Path(base or workspace, path)).resolve()
             if not target.is_file():
                 return None
-            if target.is_relative_to(root):
+            if any(target.is_relative_to(root) for root in roots):
                 return target.read_text(encoding="utf-8")
             if (literal.is_absolute() and policy._temporary_path(path, False, path)
                     and _resolved_under_temporary(literal)):
                 return target.read_text(encoding="utf-8")
             return None
-        except (OSError, UnicodeDecodeError, ValueError):
-            return None
+        except (OSError, RuntimeError, UnicodeDecodeError, ValueError):
+            return None  # RuntimeError: a symlink loop before Python 3.13
     return read
 
 
@@ -219,11 +266,13 @@ def main():
                 decision, command = file_decision(tool, args, config, base or os.getcwd(), agent)
             else:
                 read_file = file_reader(workspace, base)
-                decision = policy.evaluate_in_time(command, config,
-                                                   extra_rules=AGY_RULES,
-                                                   is_directory=directory_predicate(base),
-                                                   read_file=read_file, agent=agent,
-                                                   cwd=base)
+                if hook_io is None:
+                    raise RuntimeError(f"hook_io could not be imported: {HOOK_IO_ERROR!r}")
+                denial = hook_io.integrity_denial()  # every caller, bound role or not
+                decision = policy.Decision("deny", denial) if denial else policy.evaluate_in_time(
+                    command, config, extra_rules=AGY_RULES,
+                    is_directory=directory_predicate(base), read_file=read_file, agent=agent,
+                    is_script=script_predicate and script_predicate(base), cwd=base)
             if decision.action not in ("allow", "ask", "deny"):
                 raise RuntimeError(f"the policy returned an unknown action: {decision.action!r}")
             if decision.action != "deny" and not file_tool:

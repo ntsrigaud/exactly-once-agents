@@ -29,7 +29,7 @@ on:
   # skips and the filter misses has no gate run: the ADR lists them and what catches each.
   # Pushes to the persistent branches re-validate the merged result. Pushes to a sprint branch
   # verify its tip after each ticket merge: two tickets that pass alone can break together
-  # (agent-delivery Section 7: a red sprint tip is fixed or reverted first). Title and body
+  # (agent-delivery Section 11: a red sprint tip is fixed or reverted first). Title and body
   # edits re-run only pr-checks.yml, not this whole gate.
   # `**` crosses `/`, as `startsWith` in the `settings` condition does; `*` would not.
   push:
@@ -136,6 +136,8 @@ jobs:
       # another commit is not the merge the script reports. The summary records what was tested.
       # It runs before any step that runs checked-out code, which could write $GITHUB_PATH or
       # $GITHUB_ENV and so forge the record (#1244); it needs only bash and git, as the checkout.
+      # Nor may this job or the workflow set `env` or `defaults`, which reach this step too
+      # (#1675; TRUSTED_RECORDS in test_ci_workflow.py lists each record a merge gate trusts).
       - name: Record the merge under test
         if: github.event_name == 'workflow_dispatch' && inputs.pr != ''
         env:
@@ -398,6 +400,28 @@ jobs:
           fi
           echo "::notice::Test tier: $tier, for $reason."
 
+      # The policy suite's YAML round trip (#1676) loads every workflow with PyYAML and skips
+      # without it; the template itself needs only the standard library. This step keeps an
+      # installed PyYAML, installs it from the distro archive on a self-hosted runner with
+      # password-less sudo and apt-get (as scripts/ci_tools.sh does), else with pip, and fails
+      # naming it when it is still missing, so the round trip never skips here. template-ci.yml
+      # runs the same script before its installed policy suite (a test keeps them equal).
+      - name: Install PyYAML for the Policy Tests
+        if: hashFiles('.agents/policy/tests/*.py') != ''
+        run: |
+          if ! python3 -c 'import yaml' 2> /dev/null; then
+            if [ "$RUNNER_ENVIRONMENT" = self-hosted ] && command -v apt-get > /dev/null && sudo -n true 2> /dev/null; then
+              sudo apt-get update
+              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-yaml
+            else
+              python3 -m pip install --disable-pip-version-check 'PyYAML==6.0.2'
+            fi
+          fi
+          if ! python3 -c 'import yaml'; then
+            echo "::error::PyYAML is missing and was not installed: the policy suite's YAML round trip (#1676) would skip. Install python3-yaml or PyYAML in the runner image or in .github/actions/project-setup."
+            exit 1
+          fi
+
       # The policy suite runs on every run but two. (1) A project that sets policy_skip_paths in
       # .agents/config.json (#987): a pull request whose every changed path matches one of its
       # globs and none is an input of the suite (a file at the root, a governance or template
@@ -507,6 +531,9 @@ jobs:
             if [ -n "$SKIP_RULE" ]; then
               echo "Agent policy tests skipped: $SKIP_RULE."
               echo "| Agent Policy Tests | Skipped | $SKIP_RULE |" >> $GITHUB_STEP_SUMMARY
+              # The API serves this annotation on the job's check run, unlike the summary, so
+              # scripts/tip_status.py names the skip in its PASSED line (#1866).
+              echo "::notice::Agent policy tests skipped: $SKIP_RULE."
               echo "AGENT_POLICY_TESTS_SKIPPED=1" >> "$GITHUB_ENV"
             else
               # One process per test module, as many at once as the runner has CPUs (#1612).

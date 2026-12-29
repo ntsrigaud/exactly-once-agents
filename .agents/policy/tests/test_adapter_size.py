@@ -1,15 +1,16 @@
 """Size caps of the files every session loads (#1284).
 
 `CLAUDE.md` and `AGENTS.md` load into every Claude Code session and every subagent, so each
-states a rule in one line and leaves the mechanism at its home (`agent-delivery` Section 10 or
-the template ADR the line cites). The caps keep them from growing back: a file over its cap
+states a rule in one line and leaves the mechanism at its home (`agent-delivery` Sections 10,
+12 and 13, or the template ADR the line cites). The caps keep them from growing back: a file over its cap
 fails here, named with its size. The size is what `wc -c` prints, the file's bytes, which is
 never less than its characters.
 
 A project may hold its own edited `AGENTS.md` or `CLAUDE.md` (`scripts/install.sh --update`
 stops on a locally edited file and keeps it unless `--force` is given), so the caps are checked
-in the template repository only. So is the wording of the three `CLAUDE.md` lines the review of
-PR #1360 asked for (#1188).
+in the template repository only. So is the wording of the three lines the review of PR #1360
+asked for (#1188), which moved with the Lead's procedure to `.claude/commands/lead.md` (#1855),
+and what `CLAUDE.md` still states for a subagent after that move.
 
 Run: python3 -m unittest discover -s .agents/policy/tests -p 'test_adapter_size.py'
 """
@@ -19,8 +20,13 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
-# The most bytes each file may hold.
-CAPS = {"CLAUDE.md": 11000, "AGENTS.md": 16000}
+# The most bytes each file may hold. #1855: the Lead's procedure left `CLAUDE.md` for
+# `.claude/commands/lead.md`, and each role definition states its rules once, so the role
+# definitions are capped too, the Reviewer's at its size on the base of that ticket.
+CAPS = {"CLAUDE.md": 7000, "AGENTS.md": 16000, ".claude/agents/implementer.md": 10000,
+        ".claude/agents/integrator.md": 12000, ".claude/agents/reviewer.md": 12975}
+# The Lead's file (#1855 AC2): read by the main session before it starts a role, by no subagent.
+LEAD_FILE = ".claude/commands/lead.md"
 
 
 def in_template(root):
@@ -42,7 +48,7 @@ def oversized(root, caps):
         if size > cap:
             problems.append(f"{name} is {size} bytes, over its cap of {cap}: state each "
                             "rule in one line and move the mechanism to its home "
-                            "(agent-delivery Section 10)")
+                            "(agent-delivery Sections 10, 12 and 13)")
     return problems
 
 
@@ -83,7 +89,10 @@ class OversizedTest(unittest.TestCase):
 
 class AdapterSizeTest(unittest.TestCase):
     def test_the_caps_are_those_of_the_ticket(self):
-        self.assertEqual(CAPS, {"CLAUDE.md": 11000, "AGENTS.md": 16000})
+        self.assertEqual(CAPS, {"CLAUDE.md": 7000, "AGENTS.md": 16000,
+                                ".claude/agents/implementer.md": 10000,
+                                ".claude/agents/integrator.md": 12000,
+                                ".claude/agents/reviewer.md": 12975})
 
     @unittest.skipUnless(in_template(REPO_ROOT), "not the template repository")
     def test_the_adapters_stay_within_their_caps(self):
@@ -130,9 +139,76 @@ class AdapterWordingTest(unittest.TestCase):
         self.assertIn("0 lines start with '- **Model tiers**', not one", gaps)
 
     @unittest.skipUnless(in_template(REPO_ROOT), "not the template repository")
-    def test_the_claude_adapter_states_the_three_reviewed_lines(self):
-        text = (REPO_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+    def test_the_lead_file_states_the_three_reviewed_lines(self):
+        # #1855 AC2: what the main session is asked, the settings restart, and the model per
+        # call are the Lead's, so the three lines moved with the Lead's procedure.
+        text = (REPO_ROOT / LEAD_FILE).read_text(encoding="utf-8")
         self.assertEqual(wording_gaps(text), [])
+
+
+# #1855 AC2: what a subagent must still find in `CLAUDE.md`, each by a phrase of its line.
+SUBAGENT_RULES = (
+    ("the deny rule", "A **deny** blocks the command"),
+    ("the stop gate", "**Stop** and **SubagentStop** run `.agents/policy/gate_on_stop.py`"),
+    ("the process guard", "independently of `stop_gate`"),
+    ("the turn-budget notice", "runs `.agents/policy/turn_budget.py`"),
+    ("git in another repository", "**Another repository**"),
+    ("the configured commands", "## Configuration Values"),
+    # What pointers elsewhere say `CLAUDE.md` states: `agent-delivery` Section 7 (isolation,
+    # the ConfigChange hook), Section 8 and `README.md` (how the model is passed).
+    ("the isolation Claude Code enforces",
+     "Claude Code enforces each role definition's `isolation: worktree`"),
+    ("the pointer to the per-call model", "states how the Lead passes a role's model"),
+    ("the ConfigChange hook", "ConfigChange"),
+    # `agent-delivery` Section 13 (the ConfigChange hook) and Section 12 (the agent records, the
+    # permissions mirror: the adapter's Hooks and Permissions) and Sections 7 and 9 (the shell
+    # timeout at its maximum: see the runtime adapter).
+    ("the pointer to the records and the permissions mirror",
+     "the agent records and the `permissions.ask` / `permissions.deny` mirror"),
+    ("the shell timeout maximum", "600000 ms"),
+)
+# The one line that sends the main session to the Lead's file before it starts a role.
+LEAD_POINTER = ("Before it starts a role, the main session (the Lead) reads "
+                "`.claude/commands/lead.md`")
+# #1855 AC5: no definition has a `skills:` key, so no skill is preloaded.
+SESSION_START = ("a new Agent starts fresh from its definition, the brief, and the files the "
+                 "runtime loads for every session")
+
+
+def lead_split_gaps(claude, lead):
+    """One line per thing the split of `CLAUDE.md` (#1855 AC2, AC5) lacks: a subagent rule
+    `CLAUDE.md` no longer states, the pointer to the Lead's file not on one line, the Lead's
+    procedure still in `CLAUDE.md`, or the stale preloaded-skills wording."""
+    gaps = [f"CLAUDE.md lacks {name}" for name, phrase in SUBAGENT_RULES if phrase not in claude]
+    if len([line for line in claude.splitlines() if LEAD_POINTER in line]) != 1:
+        gaps.append("CLAUDE.md lacks the one line that points to the Lead's file")
+    if "## Parallel Tickets in Worktrees" in claude or "`TaskStop`" in claude:
+        gaps.append("CLAUDE.md still holds the Lead's procedure")
+    for name, text in (("CLAUDE.md", claude), (LEAD_FILE, lead)):
+        if "its preloaded skills" in text:
+            gaps.append(f"{name} says a subagent starts from its preloaded skills")
+    if SESSION_START not in lead:
+        gaps.append(f"{LEAD_FILE} lacks what a new subagent starts from")
+    return gaps
+
+
+class LeadSplitTest(unittest.TestCase):
+    def test_the_earlier_adapter_is_reported(self):
+        before = ("- A **deny** blocks the command.\n## Parallel Tickets in Worktrees\n"
+                  "- a new Agent starts fresh from its definition, the brief, CLAUDE.md, and "
+                  "its preloaded skills\n")
+        gaps = lead_split_gaps(before, "")
+        self.assertIn("CLAUDE.md lacks the stop gate", gaps)
+        self.assertIn("CLAUDE.md still holds the Lead's procedure", gaps)
+        self.assertIn("CLAUDE.md says a subagent starts from its preloaded skills", gaps)
+        self.assertIn(f"{LEAD_FILE} lacks what a new subagent starts from", gaps)
+        self.assertNotIn("CLAUDE.md lacks the deny rule", gaps)
+
+    @unittest.skipUnless(in_template(REPO_ROOT), "not the template repository")
+    def test_claude_md_keeps_the_subagent_rules_and_points_to_the_lead_file(self):
+        claude = (REPO_ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+        lead = (REPO_ROOT / LEAD_FILE).read_text(encoding="utf-8")
+        self.assertEqual(lead_split_gaps(claude, lead), [])
 
 
 if __name__ == "__main__":

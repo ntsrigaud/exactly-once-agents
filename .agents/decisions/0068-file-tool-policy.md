@@ -2,6 +2,7 @@
 
 **Date**: 2026-11-28
 **Status**: Accepted (2026-12-15, #1392 AC4, maintainer-approved scope: its code is merged, `policy.evaluate_file_write`, the file-tool and `ConfigChange` entries of `.claude/settings.json`)
+**Amended by**: [0070](./0070-enforcement-without-shell-parsing.md)
 
 ## Context
 

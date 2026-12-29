@@ -20,6 +20,13 @@ ticket branch whose remote was deleted after its PR merged also counts as merged
 When that `gh` call fails, and nothing else shows the work merged, the branch is kept as
 "unjudged (gh failed)": no run deletes work it could not judge.
 
+Before it runs git in a linked worktree (`git status`, `ls-files`, `rev-parse`) and again
+before `git worktree remove`, it runs the integrity check on that worktree
+(`.agents/policy/integrity.py`, check_worktree; template ADR 0070, decision 3; #1748): a
+`.git` file, entry link, hook or config git there would use that the check reports keeps the
+worktree for the maintainer, its line naming the finding, and the others are still cleaned. A
+copy of this script without that check keeps every worktree it would run git in.
+
 A fix round that made its own branch leaves one no name rule finds once its worktree is gone
 (#747). Two more kinds of branch are therefore listed as "fix-round leftover"s: a branch whose
 upstream is another ticket branch (`ticket-46.6-nits` tracking `origin/fix/ticket-46.6-x`), and
@@ -210,7 +217,7 @@ leftover: inspect it and run `git worktree remove <path>` once its launch has en
 whose tip is the head of a merged PR and that no open PR uses (one
 `gh pr list --head <branch> --state all` call each), with one leased delete command per head,
 `git push --force-with-lease=refs/heads/<head>:<tip> origin --delete <head>`, and each other
-head with why it is kept; who runs those commands: `agent-delivery` Section 9, One cleanup path
+head with why it is kept; who runs those commands: `agent-delivery` Section 9, Remote ticket heads
 (#1509). It deletes nothing. Each command deletes its head only while origin
 still has it at the tip judged here, and on its own, so a head deleted another way or moved
 since blocks no other (#1317). A head `gh` cannot judge is named "unjudged (gh failed)" and
@@ -460,7 +467,7 @@ def sprint_branch_actions(main_path, current_branch):
                 reason += (f"; it is {CI_DELETES}, and --apply then deletes it here; only as "
                            f"fallbacks, when that run kept it: the sweep {CI_SWEEP}, or `"
                            + " ".join(leased_delete(branch, on_origin)) + "`; who runs them: "
-                           "`agent-delivery` Section 9, One cleanup path")
+                           "`agent-delivery` Section 9, Remote ticket heads")
             found.append((branch, tip, label, False, reason, None))
             continue
         if not is_ancestor(tip, integration):
@@ -857,10 +864,31 @@ def unique_work(branch, head, refs):
         return None, f"cannot be judged: {error}"
 
 
+INTEGRITY_REFUSAL = "the integrity check refuses to run git in it"
+INTEGRITY_LEFTOVER = ("the maintainer inspects its `.git` file and its entry under "
+                      f"`.git/worktrees/` (template ADR 0070, decision 3), then runs `{APPLY}`")
+
+
+def worktree_refusal(path):
+    """Why git must not run in the linked worktree at `path`, or None: the findings of the
+    integrity check (`.agents/policy/integrity.py`, check_worktree), which reads its `.git`
+    file, its entry's links, the hooks and the config git there reads, without a process
+    (#1748). A redirected `.git` or `commondir` would otherwise make git run a program the
+    worktree's subagent chose. A policy that cannot be imported refuses too."""
+    integrity = policy_module("integrity")
+    if integrity is None or not hasattr(integrity, "check_worktree"):
+        return f"{INTEGRITY_REFUSAL}: {POLICY_DIR}/integrity.py has no check_worktree"
+    findings = integrity.check_worktree(path, git_common_dir())
+    return f"{INTEGRITY_REFUSAL}: {'; '.join(findings)}" if findings else None
+
+
 def activity(path):
     """When the worktree at `path` last changed: its directory, and the index, HEAD, and HEAD
     reflog of its administrative directory, which every commit, switch, and add rewrites."""
     times = [os.stat(path).st_mtime]
+    refusal = worktree_refusal(path)
+    if refusal:
+        raise CleanError(refusal)
     admin = git("-C", path, "rev-parse", "--absolute-git-dir").strip()
     for name in ("index", "HEAD", os.path.join("logs", "HEAD")):
         try:
@@ -918,7 +946,10 @@ def age_text(seconds):
 
 def created(path):
     """When the worktree at `path` was added (its administrative `commondir` file, which
-    `git worktree add` writes once), or None when that cannot be read."""
+    `git worktree add` writes once), or None when that cannot be read or the integrity check
+    refuses to run git there."""
+    if worktree_refusal(path):
+        return None
     ok, admin = try_git("-C", path, "rev-parse", "--absolute-git-dir")
     try:
         return os.stat(os.path.join(admin, "commondir")).st_mtime if ok else None
@@ -1624,8 +1655,12 @@ def plan(current):
     for index, entry in enumerate(entries):
         path, branch = entry["path"], entry.get("branch")
         if index and path.startswith(launcher_dir) and path != current:
-            remove, reason, leftover = launcher_action(entry, entries[0]["path"], refs, records,
-                                                       git_common_dir(), now)
+            refusal = not entry.get("prunable") and worktree_refusal(path)
+            if refusal:
+                remove, reason, leftover = False, refusal, INTEGRITY_LEFTOVER
+            else:
+                remove, reason, leftover = launcher_action(entry, entries[0]["path"], refs,
+                                                           records, git_common_dir(), now)
             label = f"launcher worktree {path}" + (f" on {branch}" if branch else " (detached)")
             worktree_actions.append((entry, label, remove, reason, leftover))
             if branch and not remove:
@@ -1643,6 +1678,9 @@ def plan(current):
         remove, leftover = False, None
         if path == current:
             reason = "the current checkout"
+        elif not entry.get("prunable") and (refusal := worktree_refusal(path)):
+            # Before any git command there: status, ls-files, rev-parse (#1748).
+            reason, leftover = refusal, INTEGRITY_LEFTOVER
         elif entry.get("locked"):
             reason = "locked"
             stale = stale_lock(entry, refs, sessions, finals)
@@ -1930,6 +1968,13 @@ def run(apply):
             still_checked_out.update((entry.get("branch"), entry.get("runtime_branch")))
             print(f"Keep {label}: {moved} after the plan, so it was not removed; run this "
                   "script again to judge it anew")
+            continue
+        # `git worktree remove` runs `git status` in the worktree: check it again (#1748).
+        refusal = worktree_refusal(entry["path"])
+        if refusal:
+            failures += 1
+            still_checked_out.update((entry.get("branch"), entry.get("runtime_branch")))
+            print(f"Keep {label}: {refusal}; {INTEGRITY_LEFTOVER}")
             continue
         ok, message = try_git("worktree", "remove", entry["path"])
         if ok:
@@ -2245,14 +2290,14 @@ def remote(out=print, sprint=None, delete=False, cleanup=None):
     if cleanup == CI_CLEANUP:
         out(f"They are {CI_DELETES}; only as fallbacks, when that run kept them: the sweep "
             f"{CI_SWEEP}, or `{command}`, or these commands, one per head, each leased on the "
-            "tip listed above; who runs them: `agent-delivery` Section 9, One cleanup path "
+            "tip listed above; who runs them: `agent-delivery` Section 9, Remote ticket heads "
             "(AGENTS.md Section 5: every remote delete is confirmed; this listing deletes "
             "nothing):")
         for branch, tip in merged_heads:
             out("  " + " ".join(leased_delete(branch, tip)))
         return status
     out(f"Delete them with `{command}`, or with these commands, one per head, each leased on "
-        "the tip listed above; who runs them: `agent-delivery` Section 9, One cleanup path "
+        "the tip listed above; who runs them: `agent-delivery` Section 9, Remote ticket heads "
         "(AGENTS.md Section 5: every remote delete is confirmed; this listing deletes "
         "nothing):")
     for branch, tip in merged_heads:

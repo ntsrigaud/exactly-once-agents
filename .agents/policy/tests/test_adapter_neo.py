@@ -204,6 +204,60 @@ class NeoAdapterTest(unittest.TestCase):
             self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
 
 
+class NeoReviewScriptTest(unittest.TestCase):
+    """#1205: the adapter passes the policy the `is_script` predicate the Claude adapter builds
+    (adapter_claude.script_predicate, template ADR 0021) for the command's own directory, so a
+    `review_commands` entry naming a repository script is judged as under Claude Code once a
+    payload names an agent; without that predicate the policy judges as before."""
+
+    REVIEW_SCRIPT = "python3 scripts/rule_repeats.py"
+
+    def setUp(self):
+        config = dict(policy.load_config())
+        config.update(read_only_agents=["reviewer"], review_commands=[self.REVIEW_SCRIPT])
+        self.config = config
+        patch = mock.patch.object(policy, "load_config", return_value=config)
+        patch.start()
+        self.addCleanup(patch.stop)
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        subprocess.run(["git", "init", "-q", str(tmp)], check=True)
+        (tmp / "scripts").mkdir()
+        (tmp / "scripts" / "rule_repeats.py").write_text("print('ok')\n", encoding="utf-8")
+        self.checkout = tmp
+
+    def judged(self):
+        """The adapter's result on REVIEW_SCRIPT and the keywords it passed the policy."""
+        with mock.patch.object(policy, "evaluate_in_time",
+                               wraps=policy.evaluate_in_time) as evaluate:
+            result = run_adapter(neo_payload(self.REVIEW_SCRIPT, workspace=self.checkout))
+        return result, evaluate.call_args.kwargs
+
+    def reviewer_action(self, is_script):
+        return policy.evaluate(self.REVIEW_SCRIPT, self.config, agent="reviewer",
+                               is_script=is_script).action
+
+    def test_the_adapter_passes_the_claude_adapters_is_script(self):
+        import adapter_claude
+        result, kwargs = self.judged()
+        # The payload names no agent: the main session's answer is unchanged (no opinion).
+        self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
+        is_script = kwargs.get("is_script")
+        self.assertIsNotNone(is_script)
+        self.assertTrue(is_script("scripts/rule_repeats.py"))
+        self.assertFalse(is_script("scripts/missing.py"))
+        claude = adapter_claude.script_predicate(str(self.checkout))
+        self.assertEqual(self.reviewer_action(is_script), self.reviewer_action(claude))
+        self.assertEqual(self.reviewer_action(is_script), "allow")
+
+    def test_without_the_script_predicate_a_review_script_is_judged_as_before(self):
+        with mock.patch.dict(sys.modules, {"adapter_claude": None}):
+            result, kwargs = self.judged()
+        self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
+        self.assertIsNone(kwargs.get("is_script"))
+        self.assertEqual(self.reviewer_action(kwargs.get("is_script")), "deny")
+
+
 class NeoEvaluationBudgetTest(unittest.TestCase):
     def setUp(self):
         import adapter_neo

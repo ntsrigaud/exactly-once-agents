@@ -7,14 +7,21 @@ wait and how often they need rework. Per ticket of the sprint issue (its sub-iss
 - cycle time: from the branch's earliest activity entry to the merge of its pull request;
 - review wait: from the PR being ready for review to its first review verdict;
 - merge wait: from the last `APPROVE` at or before the merge to the merge;
-- `CHANGES` rounds: the `REVIEW-VERDICT: CHANGES` verdicts on the PR;
+- `CHANGES` rounds: the `REVIEW-VERDICT: CHANGES` verdicts on the PR, less the body-only ones;
 - rebases: every `head_ref_force_pushed` event on the PR timeline, including a force push that
   only amends a fix round;
+- escapes: the issues that name the ticket's merged PR on an `**Escaped from**: #<pr>` line
+  (#1830), as a count and as their numbers;
 
-and, per sprint, the median and the 85th percentile (p85, linear interpolation) of each over the
-merged tickets. `--milestone <title>` reports every sprint issue (label `sprint`) of that
-milestone, then the same statistics over all their merged tickets. A milestone with no sprint
-issues prints a 0-sprint summary and exits 0.
+and, per sprint, the median and the 85th percentile (p85, linear interpolation) of each but the
+escapes over the merged tickets, then the escape figures: the merged PRs that had an `APPROVE`
+at or before the merge, how many of those have at least one escape, the escapes of those PRs in
+total, and the escape rate (the second figure over the first, `n/a` when the first is 0).
+`--milestone <title>` reports every sprint issue (label `sprint`) of that milestone, then the
+same statistics and escape figures over all their merged tickets. A milestone with no sprint
+issues prints a 0-sprint summary and exits 0. `--format csv` gives the escape figures on a row
+named `escapes` (columns `approved_merged`, `escaped_prs`, `escapes`, `escape_rate`, the rate as
+a fraction).
 
 Sources and their limits:
 - The ticket branch is the one the first line of the ticket names (`**Ticket branch**:`). Its PR
@@ -32,14 +39,35 @@ Sources and their limits:
   author is not checked here (the merge helper does that). The same post made as a
   comment and as a PR review (equal bodies once line endings, trailing whitespace, and edge
   blank lines are normalised) counts once; other findings on the same head are two. Every `CHANGES` verdict is a round,
-  as the merge helper counts them; only a verdict with a `REVIEWED-HEAD: <sha>` line times the
+  as the merge helper counts them, except a body-only round: one that carries the line
+  `REVIEW-SCOPE: body` and whose next verdict names the same `REVIEWED-HEAD` (#1790,
+  `changes_rounds`); only a verdict with a `REVIEWED-HEAD: <sha>` line times the
   review wait or the merge wait. A word other than `APPROVE` or `CHANGES` is a verdict that
   neither approves nor counts as a round.
+- An escape is a defect, a missed case, or a claim that did not hold, found after the PR that
+  introduced it merged (`git-orchestration` Section 7). The issue filed for it carries
+  `**Escaped from**: #<pr>` on a line of its own, from the margin, with nothing else on the
+  line; several PRs are `**Escaped from**: #<pr>, #<pr>`. The body is read with
+  `strict_lines` of `scripts/lib/fences.py`, which keeps only the lines GitHub surely shows
+  outside code: a line in fenced code, in an HTML comment, or in an HTML block is not read, nor
+  is one below a fence the reader cannot close for sure (an unclosed fence, or one opened on a
+  list marker's or a quote's line), so an escape may be missed there and a quoted example never
+  counts. A line in a code span or without a `#<n>` is not read, and neither is the body of a
+  pull request. An issue closed as not planned is not counted, and an issue that names one PR
+  several times counts once for it. A number counts only for the merged
+  PR of a ticket of the reported sprint, so one that names an issue, a sprint PR, an unmerged
+  PR, or another sprint's PR counts nowhere in that sprint. A row shows the escapes of a PR
+  merged without an `APPROVE`, and the sprint's escape figures leave that PR out; an `APPROVE`
+  without a `REVIEWED-HEAD: <sha>` line is none here, as for the merge wait. An open issue
+  counts like a closed one: the report does not judge whether the escape is real.
 
 GitHub calls: two for a sprint issue (the issue, its sub-issues), and per ticket at most three
 paginated reads (the branch's PRs, the ref's activity, the PR timeline; a ticket without a PR
 needs one, a ticket without a branch line none); `--milestone` adds two (the milestones, the
-milestone's sprint issues). It only reads: every call is a GET.
+milestone's sprint issues). The escapes take one more paginated read per run, not per ticket or
+per sprint: `issues?state=all&since=<the earliest merge among the reported tickets>`, the issues
+updated since that merge, which an issue filed or edited to name a PR after its merge always
+is; a run without a merged ticket PR does not make it. It only reads: every call is a GET.
 
 Exit codes: 0 reported; 2 usage error (an unknown milestone among them); 3 a gh call failed (the
 call is named).
@@ -58,16 +86,22 @@ from urllib.parse import quote
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from agent_records import csv_cell  # noqa: E402
 from lib.branches import ticket_line_branch  # noqa: E402
+from lib.fences import strict_lines  # noqa: E402
 from lib.verdicts import (  # noqa: E402
     COMMENT, REVIEW, approves, changes_rounds, distinct)
 from sprint_issues import GhError, gh_json, repository  # noqa: E402
 
 METRICS = ("cycle_hours", "review_wait_hours", "merge_wait_hours", "changes_rounds", "rebases")
+# The escape figures of a sprint or a milestone, in the order the summary gives them (#1830).
+ESCAPE_TOTALS = ("approved_merged", "escaped_prs", "escapes", "escape_rate")
 COLUMNS = ("sprint", "ticket", "title", "pr", "state", "start_source", "start", "ready",
-           "first_verdict", "last_approve", "merged") + METRICS
+           "first_verdict", "last_approve", "merged") + METRICS + (
+               "escapes", "escape_issues", "approved_merged", "escaped_prs", "escape_rate")
 LABELS = {"cycle_hours": "cycle", "review_wait_hours": "review wait",
           "merge_wait_hours": "merge wait", "changes_rounds": "CHANGES rounds",
           "rebases": "rebases"}
+# The whole line, from the margin: `**Escaped from**: #12` or `**Escaped from**: #12, #15`.
+ESCAPE_LINE = re.compile(r"^\*\*Escaped from\*\*:[ \t]*#\d+(?:[ \t]*,[ \t]*#\d+)*[ \t]*$")
 
 
 class UsageError(Exception):
@@ -200,6 +234,71 @@ def summary(rows):
     return {m: stats([r[m] for r in merged if r.get(m) is not None]) for m in METRICS}
 
 
+def escaped_from(body):
+    """The pull request numbers the `**Escaped from**:` lines of an issue body name.
+
+    Read strictly (`fences.strict_lines`): a line GitHub shows as code or hides never counts.
+    """
+    named = set()
+    for line in strict_lines(body or ""):
+        if ESCAPE_LINE.match(line):
+            named.update(int(number) for number in re.findall(r"#(\d+)", line))
+    return named
+
+
+def escapes_since(repo, since):
+    """{PR number: the issues that name it as escaped from}, over the issues updated since."""
+    issues = listed(f"repos/{repo}/issues?state=all&since={quote(show(since), safe='')}"
+                    "&per_page=100")
+    found = {}
+    for issue in issues:
+        if "pull_request" in issue or issue.get("state_reason") == "not_planned":
+            continue
+        for number in escaped_from(issue.get("body")):
+            found.setdefault(number, set()).add(issue["number"])
+    return found
+
+
+def add_escapes(repo, sprints):
+    """Give every row its `escapes` and `escape_issues`, with one read for all of `sprints`."""
+    rows = [r for report in sprints for r in report["rows"]]
+    merges = [r["merged"] for r in rows if r.get("state") == "merged" and r.get("merged")]
+    found = escapes_since(repo, min(merges)) if merges else {}
+    for row in rows:
+        issues = []
+        if row.get("state") == "merged":
+            issues = sorted(found.get(int(row["pr"].lstrip("#")), ()))
+        row["escapes"] = len(issues)
+        row["escape_issues"] = " ".join(f"#{number}" for number in issues)
+
+
+def escape_totals(rows):
+    """The ESCAPE_TOTALS of `rows`; the rate is None without an approved merged PR."""
+    approved = [r for r in rows
+                if r.get("state") == "merged" and r.get("last_approve") is not None]
+    escaped = sum(1 for r in approved if r.get("escapes"))
+    return {"approved_merged": len(approved), "escaped_prs": escaped,
+            "escapes": sum(r.get("escapes") or 0 for r in approved),
+            "escape_rate": escaped / len(approved) if approved else None}
+
+
+def escape_line(rows):
+    totals = escape_totals(rows)
+    rate = totals["escape_rate"]
+    return (f"  escapes: {totals['approved_merged']} merged PRs with an APPROVE, "
+            f"{totals['escaped_prs']} with an escape, {totals['escapes']} escapes in total, "
+            f"escape rate {'n/a' if rate is None else f'{rate:.1%}'}")
+
+
+def escape_cells(sprint, rows):
+    """The CSV row of the escape figures, named `escapes` in the ticket column."""
+    totals = escape_totals(rows)
+    rate = totals["escape_rate"]
+    cells = {"sprint": sprint, "ticket": "escapes", **totals,
+             "escape_rate": "n/a" if rate is None else f"{rate:.3f}"}
+    return [show(cells.get(column)) for column in COLUMNS]
+
+
 def milestone_sprints(repo, title):
     milestones = listed(f"repos/{repo}/milestones?state=all&per_page=100")
     found = next((m for m in milestones if m.get("title") == title), None)
@@ -231,16 +330,19 @@ def render_text(sprints, milestone=None):
             lines.append("")
             continue
         lines.append(f"  {'ticket':<8}{'PR':<8}{'state':<18}{'cycle h':>8}{'review h':>10}"
-                     f"{'merge h':>9}{'CHANGES':>9}{'rebases':>9}  start")
+                     f"{'merge h':>9}{'CHANGES':>9}{'rebases':>9}{'escapes':>9}  start")
         for r in rows:
-            lines.append(f"  {r['ticket']:<8}{r.get('pr', '') or '-':<8}{r['state']:<18}"
-                         f"{show(r.get('cycle_hours'), 1):>8}"
-                         f"{show(r.get('review_wait_hours'), 1):>10}"
-                         f"{show(r.get('merge_wait_hours'), 1):>9}"
-                         f"{show(r.get('changes_rounds'), 1):>9}{show(r.get('rebases'), 1):>9}"
-                         f"  {r.get('start_source') or '-'}")
+            lines.append((f"  {r['ticket']:<8}{r.get('pr', '') or '-':<8}{r['state']:<18}"
+                          f"{show(r.get('cycle_hours'), 1):>8}"
+                          f"{show(r.get('review_wait_hours'), 1):>10}"
+                          f"{show(r.get('merge_wait_hours'), 1):>9}"
+                          f"{show(r.get('changes_rounds'), 1):>9}"
+                          f"{show(r.get('rebases'), 1):>9}{show(r.get('escapes'), 1):>9}"
+                          f"  {r.get('start_source') or '-':<10}"
+                          f"{r.get('escape_issues') or ''}").rstrip())
         lines.append(f"  {len(rows)} tickets, {merged} merged; median and p85 over the merged:")
         lines.extend(summary_lines(summary(rows)))
+        lines.append(escape_line(rows))
         lines.append("")
     if milestone is not None:
         rows = [r for report in sprints for r in report["rows"]]
@@ -248,6 +350,7 @@ def render_text(sprints, milestone=None):
         lines.append(f"Milestone {milestone}: {len(sprints)} sprints, {len(rows)} tickets, "
                      f"{merged} merged; median and p85 over the merged:")
         lines.extend(summary_lines(summary(rows)))
+        lines.append(escape_line(rows))
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
@@ -265,11 +368,14 @@ def csv_rows(sprints, milestone=None):
         for index, name in enumerate(("median", "p85")):
             yield [show({"sprint": f"#{report['number']}", "ticket": name,
                          **{m: totals[m][index] for m in METRICS}}.get(c)) for c in COLUMNS]
+        yield escape_cells(f"#{report['number']}", report["rows"])
     if milestone is not None:
-        totals = summary([r for report in sprints for r in report["rows"]])
+        rows = [r for report in sprints for r in report["rows"]]
+        totals = summary(rows)
         for index, name in enumerate(("median", "p85")):
             yield [show({"sprint": "milestone", "ticket": name,
                          **{m: totals[m][index] for m in METRICS}}.get(c)) for c in COLUMNS]
+        yield escape_cells("milestone", rows)
 
 
 def issue_number(text):
@@ -295,6 +401,7 @@ def main(argv=None):
         repo = repository()
         numbers = [args.sprint] if args.sprint else milestone_sprints(repo, args.milestone)
         sprints = [sprint_report(repo, number) for number in numbers]
+        add_escapes(repo, sprints)
     except UsageError as error:
         print(f"Error: {error}", file=sys.stderr)
         return 2
