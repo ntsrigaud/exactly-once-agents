@@ -1051,6 +1051,7 @@ scenarios({
     await types("a latte");
     assert.deepEqual(checks(), ["Did you mean Flat White, or something else?", "Flat White with whole milk: is the milk right?"]);
     assert.equal(basket().at(-1)[3].length, 2);
+    assert.deepEqual(offered(parts(last(), "check-row")[0]), ["Take it out Flat White with whole milk"], "no other product is known");
   },
 
   async a_refusal_shows_its_reason_and_adds_nothing() {
