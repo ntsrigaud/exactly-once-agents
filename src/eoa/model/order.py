@@ -799,11 +799,13 @@ _DETERMINERS: Final = frozenset({"the", "my", "your", "this", "that", "some"})
 _WHOLE_MILKS: Final = frozenset(
     {"whole", "regular", "normal", "ordinary", "standard", "full", "cow", "cows"}
 )
-_OTHER_MILKS: Final = frozenset(
-    {"soy", "soya", "almond", "coconut", "rice", "skim", "skimmed", "semi", "lactose"}
-)
+# Those that say it without the word "milk" too: the others are in `facts.OTHER_MILKS`.
+_OTHER_MILKS: Final = facts.MILKS_BY_NAME | {"skim", "skimmed", "semi", "lactose"}
 _MILK_KINDS: Final = (
-    _WHOLE_MILKS | _OTHER_MILKS | {"oat", "dairy", "fat", "cream", "free", "s"}  # "cow's milk"
+    _WHOLE_MILKS
+    | _OTHER_MILKS
+    | facts.OTHER_MILKS
+    | {"oat", "dairy", "fat", "cream", "free", "s"}  # "cow's milk"
 )
 # Between a product and a milk, these leave open which products the milk is said of.
 _APART: Final = frozenset({",", ";", ".", "!", "?", "/", "\n", "but", "also", "then"})
@@ -970,7 +972,7 @@ def _together(words: list[str], at: int, shown: Sequence[str]) -> tuple[Sequence
 def _said(text: str, shown: Sequence[str]) -> list[_Named | _Number | str]:
     """The products and the numbers `text` names, and its other words, in its order. It names some
     of `shown` together, also beside one that it names alone: "both, and no milk in the chai"."""
-    words = _TOKEN.findall(text.casefold())
+    words = _TOKEN.findall(facts.spelled_out(text))
     said: list[_Named | _Number | str] = []
     at = 0
     # The place in `said` of the product just named, while more words of its name may follow: they
@@ -1071,6 +1073,12 @@ def _denied_milk(before: _Gap) -> bool:
     return False
 
 
+def _of_another_kind(gap: _Gap, at: int) -> bool:
+    """Whether the word at `at` names a milk that the shop does not have: "soy", "plant milk"."""
+    before_milk = gap[at + 1 : at + 2] == ["milk"]
+    return gap[at] in _OTHER_MILKS or (before_milk and gap[at] in facts.OTHER_MILKS)
+
+
 def _milk(gap: _Gap, at: int) -> str | None:
     """The milk that the word at `at` names: an option's id, `other` for one the shop does not
     have or that nobody can be sure of, or None when it is no milk."""
@@ -1085,7 +1093,7 @@ def _milk(gap: _Gap, at: int) -> str | None:
         return "other" if denied else "oat"
     if word == "dairy":
         return "none" if denied or then == "free" else "whole"
-    if word in _OTHER_MILKS:
+    if _of_another_kind(gap, at):
         return "other"
     plain = word in _WHOLE_MILKS and then in ("milk", "fat", "cream")
     if plain or (word == "whole" and then not in ("bean", "beans")):
@@ -1136,7 +1144,7 @@ def _asks_for_another(gap: _Gap, at: int) -> bool:
     free = gap[at] != "lactose" or gap[at + 1 : at + 2] == ["free"]
     before = gap[at - 1] if at else ""
     asked = isinstance(before, _Number) or before in ("with", "some", "use")
-    return gap[at] in _OTHER_MILKS and free and asked
+    return _of_another_kind(gap, at) and free and asked
 
 
 def _without_milk(
