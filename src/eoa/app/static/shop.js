@@ -36,6 +36,10 @@ const MARKS = {
   price: "The highest price in your text may not have been understood, so none was used. Please check it.",
 };
 
+// The words with which a text may speak of milk, in any way: the plainest of those that
+// `src/eoa/model/words.py` and `order.py` know. One too many only asks the customer to check.
+const OF_MILK = /milk|dairy|lactose|cream|vegan|allerg|intoleran|\b(?:oat|soy|almond|coconut|rice|skim|semi|cow|full|whole|regular|normal|ordinary|standard|usual|plain|black)/i;
+
 // What the shop left out of a wish to find the nearest products (ADR 0014, Section 6), by its field.
 const LEFT_OUT = {
   sweetness: "how sweet it is",
@@ -101,7 +105,7 @@ const shop = {
 const talk = {
   turns: [], // each message of the customer's with what came of it
   waiting: null, // the turn whose answer is awaited
-  shown: [], // the ids of the products shown last, which a follow-up may name by their place
+  shown: [], // the products shown last, as on their cards, which a follow-up may name by their place
 };
 
 // How far the page is with a confirmation that has no answer.
@@ -767,7 +771,7 @@ function showProducts(turn, trouble = "") {
   turn.list.replaceChildren(...turn.cards.map(({ node }) => node));
   turn.more.textContent = more;
   showChange(turn);
-  talk.shown = products.map(({ product_id }) => product_id);
+  talk.shown = products;
   const names = products.length ? `: ${listed(products.map(named))}.` : ".";
   tell([words.replace(/\.$/, names), more, ...why.map(({ textContent }) => textContent)].filter(Boolean).join(" "));
 }
@@ -841,7 +845,23 @@ async function removeLabel(turn, field) {
 
 // --- a message to the barista --------------------------------------------------------------------------
 
-function showAnswer(turn, answer) {
+// A line of a follow-up, with the milk of its product's card in `shown`. The server gets the ids
+// alone, so after oat milk was shown it reads "the first one" as whole milk, the default. A text
+// without a word of milk chose what is on the card. Any other milk than the card's is to be
+// checked, and so is one that is not the default or has a mark: the server had a reason for it.
+function asOnCard(line, shown, text) {
+  const card = shown.find(({ product_id }) => product_id === line.product_id);
+  if (!card || isAlike(card, line)) {
+    return line;
+  }
+  const { options } = shop.products.get(line.product_id);
+  const silent = options[0].option_id === line.option_id && !line.marks.includes("milk") && !OF_MILK.test(text);
+  return silent
+    ? { ...line, option_id: card.option_id, option_name: card.option_name }
+    : { ...line, marks: [...new Set([...line.marks, "milk"])] };
+}
+
+function showAnswer(turn, answer, shown) {
   if (answer.refusal) {
     const failed = answer.refusal.startsWith("model_"); // the barista's failure, not the text's
     giveBack(turn.text);
@@ -849,7 +869,7 @@ function showAnswer(turn, answer) {
   } else if (answer.wish) {
     showWish(turn, answer);
   } else {
-    fill(turn, answer.lines);
+    fill(turn, answer.lines.map((line) => asOnCard(line, shown, turn.text)));
   }
   bringUp(turn);
 }
@@ -868,7 +888,8 @@ async function askBarista(text) {
     if (!isAwaited()) {
       return;
     }
-    answer = await api("POST", "/api/assistant", shown.length ? { text, shown } : { text });
+    const ids = shown.map(({ product_id }) => product_id);
+    answer = await api("POST", "/api/assistant", ids.length ? { text, shown: ids } : { text });
   } catch (error) {
     if (!isAwaited()) {
       return;
@@ -888,7 +909,7 @@ async function askBarista(text) {
   }
   if (isAwaited()) {
     waitFor(null);
-    showAnswer(turn, answer);
+    showAnswer(turn, answer, shown);
   }
 }
 
