@@ -246,14 +246,18 @@ def _without_one_letter(word: str) -> set[str]:
     return {word[:at] + word[at + 1 :] for at in range(len(word))}
 
 
+_ONE_LESS: Final = {known: _without_one_letter(known) for known in _SPELLED}
+
+
 def _spelled(word: str) -> str:
     """The known word that `word` is, but for a letter too many, too few or two that changed
     places. Another letter is another word: "means" is no "beans"."""
     if word in MEANINGS or word in _REFUSING or len(word) < 4:
         return word
-    for known in _SPELLED:
-        swapped = sorted(word) == sorted(known) and word[0] == known[0]
-        if swapped or word in _without_one_letter(known) or known in _without_one_letter(word):
+    shorter = _without_one_letter(word)
+    for known, one_less in _ONE_LESS.items():
+        swapped = word[0] == known[0] and sorted(word) == sorted(known)
+        if swapped or word in one_less or known in shorter:
             return known
     return word
 
@@ -479,7 +483,7 @@ def _elsewhere(tokens: Sequence[str], at: int, field: str) -> range | None:
         return range(at - 1, at + 1) if other and not listed else None
     if word not in ("no", "not", "without", "less", "nothing"):
         return None
-    end = at + (word != "less")
+    end = at + 1
     while end < len(tokens) and (
         tokens[end] in _MONEY
         or tokens[end].isdecimal()
