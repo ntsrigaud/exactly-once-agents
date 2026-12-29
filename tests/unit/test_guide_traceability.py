@@ -21,7 +21,7 @@ from pathlib import Path
 from eoa.model.wish import Choice, Wish, choose
 from eoa.shop.catalogue import MENU
 
-ROOT =Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[2]
 TABLE = ROOT / "docs" / "guide-traceability.md"
 # A document beside the table: where it is missing too, this is the image and no checkout.
 GUIDE = ROOT / "docs" / "testing.md"
@@ -29,9 +29,7 @@ README = ROOT / "README.md"
 ROW = re.compile(r"^\| ([RS]\d) \| (.*) \|$", re.M)
 ADR = ROOT / "docs" / "adr" / "0014-the-cafe.md"
 # The café's second measurement, which the maintainer accepted: the figures come from its table.
-MEASURED = (
-    "experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261229T051018Z.md"
-)
+MEASURED = "experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261229T051018Z.md"
 # The tickets of milestone M05 — Submission (v0.5.0). The café is M04 — Café (v0.4.0).
 M05 = ("#19", "#20", "#21", "#22", "#23")
 # How README.md and the table say the figures of its three parts.
