@@ -79,6 +79,23 @@ NO_CAFFEINE = (
 )
 
 
+# Other spellings of a plain denial, each a whole phrase, and sentences that they stand in.
+SPELLINGS = (
+    *("w/o {}", "w/out {}", "w/ out {}", "with out {}", "without {}", "W/OUT {}", "with-out {}"),
+    *("0 {}", "with 0 {}", "0% {}", "zero {}", "nil {}", "with nil {}", "no{}", "sans {}"),
+    *("{}free", "{}-free", "{} free", "{} - free", "{}less"),
+    *("I donot want {}", "I dont want {}", "I cant have {}", "I cannot have {}", "I can not do {}"),
+    *("it wont have {}", "it doesnt need {}", "it doesnot need {}", "I dont. {}", "havenot {}"),
+    *("take the {} out", "please keep the {} out", "leave the {} out", "leave the {} off"),
+    *("hold the {}", "skip the {}", "cut the {} out", "keep {} out", "take out the {}"),
+    *("take any {} off", "leave out the {}", "with the {} left out", "keep out the {}"),
+)
+SENTENCES = (
+    *("{}", "something hot {}", "something hot, {}", "{}. thanks", "hi, {} please"),
+    *("strong and {}", "sweet but {}", "{}, and warm", "one for me {} and quick"),
+)
+
+
 def named(form: str, denial: str, thing: str) -> str:
     return form.format(denial, thing)
 
@@ -147,6 +164,93 @@ def test_an_order_that_denies_milk_has_none(text: str) -> None:
             assert "milk" not in line.marks, order_text
             (line,) = lines(order_text, ("chai", "whole"), shown=shown).lines
             assert "milk" in line.marks, order_text
+
+
+@pytest.mark.parametrize("spelling", SPELLINGS)
+def test_no_spelling_of_a_plain_denial_is_a_wish_for_it(spelling: str) -> None:
+    for sentence in SENTENCES:
+        for field, things in (("milk", (*MILK, "whole milk")), ("caffeine", ("caffeine",))):
+            for thing in things:
+                text = sentence.format(spelling.format(thing))
+                assert words.wished(text, [field])[field] == "no", text
+                # The model's own right "no" is kept too.
+                assert words.wished(text, [f"no {field}"])[field] == "no", text
+
+
+@pytest.mark.parametrize("spelling", SPELLINGS)
+def test_no_spelling_of_a_plain_denial_leaves_whole_milk_in_a_line(spelling: str) -> None:
+    for sentence, thing in itertools.product(SENTENCES, ("milk", "dairy", "lactose", "whole milk")):
+        said = sentence.format(spelling.format(thing))
+        for start, shown in (("a flat white", ()), ("the first one", ("flat",))):
+            for text in (f"{start} {said}", f"{start}, {said}"):
+                (line,) = lines(text, ("flat", None), shown=shown).lines
+                assert line.option_id == "none", text
+                (line,) = lines(text, ("flat", "whole"), shown=shown).lines
+                assert "milk" in line.marks, text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *("a tea w/out milk", "a dairyfree coffee", "something hot, please keep the milk out"),
+        *("take the milk out", "I donot want milk", "a lactosefree drink", "a milkfree tea"),
+        *("I am lactos intolerant", "something hot with out milk"),
+    ],
+)
+def test_the_spellings_of_the_second_review_deny_milk(text: str) -> None:
+    assert words.read(text)["milk"] == {"no"}
+
+
+def test_the_spellings_of_the_second_review_deny_caffeine() -> None:
+    for text in ("a tea w/out caffeine", "something hot with 0 caffeine", "a caffeinefree tea"):
+        assert words.read(text)["caffeine"] == {"no"}, text
+
+
+def test_a_spelling_of_a_denial_changes_no_ordinary_order() -> None:
+    """No "0", "out" or "free" of something else is a denial, a quantity or a price."""
+    (line,) = lines("a dairyfree flat white w/out sugar", ("flat", "none")).lines
+    assert line.marks == ()
+    for text, product_id, count, milk in (
+        ("2 flat whites to take out", "flat", 2, "whole"),
+        ("10 mugs", "mug", 10, None),
+        ("a chai to take out with milk", "chai", 1, "whole"),
+        ("take out: a chai with milk", "chai", 1, "whole"),
+        ("10 chais with milk", "chai", 10, "whole"),
+        ("a chai with 0 milk", "chai", 1, "none"),
+        ("2 chais, 0% milk", "chai", 2, "none"),
+        ("keep the change, 2 mugs", "mug", 2, None),
+        ("3 mugs w/out a box", "mug", 3, None),
+    ):
+        filled = {"product": order.NAMES[product_id], "qty": count}
+        outcome = decide(text, body(call("fill_basket", {"lines": [filled]})))
+        assert isinstance(outcome, Basket), text
+        (line,) = outcome.lines
+        assert (line.quantity, line.option_id, line.marks) == (count, milk, ()), text
+    for text in ("something with milk under $5.0", "a tea with milk to take out, under $10"):
+        assert words.read(text)["milk"] == {"yes"}, text
+
+
+def test_another_milk_is_never_whole_milk_without_a_mark() -> None:
+    for kind in ("plant", "nut", "soy", "soya", "almond", "coconut", "rice", "cashew", "hazelnut"):
+        for milk in (f"{kind} milk", f"{kind}milk", f"{kind}-milk", f"{kind} based milk"):
+            for text in (f"a chai with {milk}", f"a chai, {milk} please", f"a {milk} chai"):
+                assert words.read(text)["milk"] == {"no"}, text
+                for given in (None, "whole"):
+                    (line,) = lines(text, ("chai", given)).lines
+                    assert "milk" in line.marks, text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *("a chai with milk and no rush", "a chai with whole milk not oat"),
+        *("a chai with milk and no cinnamon", "a chai with milk, no nuts"),
+    ],
+)
+def test_a_milk_that_is_asked_for_beside_a_denial_is_marked(text: str) -> None:
+    for given in (None, "none", "whole"):
+        (line,) = lines(text, ("chai", given)).lines
+        assert line.marks == ("milk",), (text, given)
 
 
 def test_a_denial_that_may_be_for_every_line_leaves_no_line_unmarked() -> None:
