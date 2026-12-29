@@ -612,8 +612,11 @@ def refusal(text: str) -> str:
     if not named or values <= {"yes"}:
         return ""
     if not refusing:
-        # Another milk, as "soy", is no denial; "milk gives me wind" is one.
-        return "far" if any(_against(tokens, at) for at in named) else ""
+        # "Milk gives me wind" is a denial, and so is the milk of "no sugar, milk". "Soy" is none.
+        if values == {"oat"} or all(tokens[at - 1] in _OTHER_MILKS for at in named if at):
+            return ""
+        against = any(_against(tokens, at) for at in named)
+        return "far" if against or "yes" not in _values(tokens, "milk") else "doubt"
     if _each_beside_its_milk(tokens, named, refusing):
         return "plain"
     if any(_HEALTH.match(tokens[at]) for at in refusing) or "yes" not in _values(tokens, "milk"):
