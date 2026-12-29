@@ -123,16 +123,35 @@ $(error $(COMMIT_REFUSED))
 endif
 endif
 IT_ID ?= local
-# The shop's targets take their settings from the command line alone (#246). One that a shell still
-# exports is refused, with make's status 2 and before anything runs: with it, `make down` would
-# remove another shop than the one that is meant.
-SHOP_TARGETS := build up restart status logs down app-up app-down
-SHOP_SETTINGS := IT_ID EOA_APP_PORT APP_SECRETS PULL_TRIES PULL_WAIT $(if $(filter logs,$(MAKECMDGOALS)),SERVICE)
-ifneq ($(filter $(SHOP_TARGETS),$(MAKECMDGOALS)),)
-SHOP_EXPORTED := $(strip $(foreach name,$(SHOP_SETTINGS),$(if $(findstring environment,$(origin $(name))),$(name))))
-ifneq ($(SHOP_EXPORTED),)
-$(error $(SHOP_EXPORTED) comes from the environment: unset it, and give the value on the command line, as in `make up EOA_APP_PORT=9000`)
-endif
+# A target takes its settings from the command line alone (#246). One that a shell still exports is
+# refused, with make's status 2 and before anything runs: with it, `make down` would remove another
+# shop than the one that is meant, and `make matrix` run a part of the matrix. The table names, for
+# each setting, the targets that read it, the shop's all together; docker/tests/test_targets.py
+# holds it to the recipes. What else comes from the environment has its own rule: the commit above,
+# the template's switches (POLICY_TESTS and the two at the top) and GITHUB_ACTIONS.
+SHOP := build up restart status logs down app-up app-down
+BUILDERS := image image-check unit check it-up it matrix cell bench llm-image
+USES_IT_ID := $(SHOP) it-up it it-down matrix cell bench lock
+USES_EOA_APP_PORT := $(SHOP)
+USES_APP_SECRETS := $(SHOP)
+USES_SERVICE := logs
+USES_PULL_TRIES := $(SHOP) $(BUILDERS)
+USES_PULL_WAIT := $(SHOP) $(BUILDERS)
+USES_PYTEST_ARGS := it
+USES_MATRIX := matrix cell
+USES_SHARD := matrix cell
+USES_CELL := matrix cell
+USES_RUNS_OUT := matrix cell
+USES_COPY_TURN_WAIT := matrix cell
+USES_RUN_PREFIX := matrix cell bench
+USES_BENCH_OUT := bench
+USES_EOA_LLM_URL := llm-eval-orders llm-retention
+USES_EOA_LLM_MODEL := llm-eval-orders llm-retention
+USES_EOA_LLM_ARCH := llm-eval-orders llm-retention
+SETTINGS := $(patsubst USES_%,%,$(filter USES_%,$(.VARIABLES)))
+EXPORTED := $(strip $(foreach name,$(SETTINGS),$(if $(filter $(USES_$(name)),$(MAKECMDGOALS)),$(if $(findstring environment,$(origin $(name))),$(name)))))
+ifneq ($(EXPORTED),)
+$(error $(EXPORTED) comes from the environment: unset it, and give the value on the command line, as in `make $(firstword $(MAKECMDGOALS)) $(firstword $(EXPORTED))=<value>`)
 endif
 IT_PROJECT = eoa-it-$(IT_ID)
 COMPOSE = EOA_GIT_SHA=$(EOA_GIT_SHA) EOA_TAG=$(EOA_TAG) docker compose -p $(IT_PROJECT) -f deploy/compose.yaml
@@ -682,8 +701,8 @@ llm-retention:
 # The shop: the application's stack, deploy/compose.app.yaml, as project eoa-app-<IT_ID>; its page
 # is at http://127.0.0.1:<EOA_APP_PORT>. The maintainer decides who runs these targets: no CI job
 # does (ADR 0011), and no agent on its own.
-# `build` makes an image only when what it is built from has changed, and `up` and `restart` build
-# the same way first (docker/image_inputs.py, #246). While Postgres runs, no start replaces it, so
+# `build` makes an image only when what it is built from has changed; `up` builds both the same way
+# first, and `restart` the application's alone (docker/image_inputs.py, #246). While Postgres runs, no start replaces it, so
 # the accounts, which it keeps in memory, stay: `up` replaces the services whose image has changed,
 # and `restart` the four of the application, always. `down` removes everything.
 # The password of the stack's Postgres is made at the first start from /dev/urandom, 64
@@ -754,8 +773,8 @@ restart:
 	@$(APP_NEEDS_COMPOSE)
 	@$(call NEED_BUILDX,restart: the image builds need,$(README_START),3)
 	@plan="$$($(APP_PLAN))" || exit 1; \
-	$(APP_BUILD) || exit 1; \
-	echo "restart: the application's services are replaced; the model service and Postgres go on"; \
+	$(APP_BUILD) app || exit 1; \
+	echo "restart: the application's services are replaced; the model service and Postgres go on as they are (\`make up\` replaces the model service when its files have changed)"; \
 	$(APP_START)
 
 status:
