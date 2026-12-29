@@ -6,10 +6,14 @@ So code reads the text's own words for the facts of the menu (`read`), and the k
 same rules, and `wished` puts the two together.
 
 The rule that matters most: caffeine and milk are things a customer may avoid, and one who avoids
-them must never be offered them for a text that said so. So a denial wins over a wish, whether the
-text or the model makes it, and a denial reaches far: over "or" and "and", over the words between,
-and back from "free", "allergy" or "is bad for me". Where that is wrong, the customer sees the
-label "no milk" and can remove it.
+them must never be offered them for a text that said so. No list of denials is complete, and no
+grammar here is, so the rule fails to the safe side (`_judged`). A text that names one of them and
+holds a word of denial, inability, avoidance or health anywhere is read as "no", unless it has one
+of a few plain forms in which that word is clearly said of something else: "not too sweet, with
+milk". Where that is wrong, the customer sees the label "no milk" and can remove it. The milk of an
+order's line is held to the same rule (`refusal`).
+
+This is no advice on an allergy: what is read as "no milk" only chooses among the facts of the menu.
 
 It reads plain words and no grammar. It does not know what a text means without saying it ("I am
 freezing"), and a word it knows can be said of something else. Standard library only, as
@@ -23,6 +27,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Final
 
 from eoa.model.wish import VALUES
+from eoa.shop.catalogue import MENU
 
 # --- The words ------------------------------------------------------------------------------------
 
@@ -121,7 +126,7 @@ _IS: Final = frozenset({"is", "am", "are", "was", "feel", "feels", "feeling", "g
 # A coffee that is not asked for: "coffee lover", "to go with my coffee", "she loves coffee".
 _ASIDE_AFTER: Final = frozenset(
     {
-        *("lover", "lovers", "drinker", "drinkers", "fan", "fans", "person", "corner", "maker"),
+        *("lover", "lovers", "drinker", "drinkers", "fan", "fans", "person", "maker"),
         *("machine", "break", "table", "cup", "mug"),
     }
 )
@@ -136,20 +141,105 @@ _NIGHT: Final = frozenset(
 # The words whose misspelling is common, or would turn a denial around.
 _SPELLED: Final = (
     *("coffee", "strong", "sweet", "medium", "caffeine", "decaf", "sugar", "pastry", "snack"),
-    *("beans", "dairy", "without", "nothing"),
+    *("beans", "dairy", "without", "nothing", "milk", "allergic", "allergy", "intolerant"),
+    *("intolerance", "stomach", "pregnant"),
 )
 _WRITTEN: Final = (
-    (re.compile("\u2019"), "'"),
+    (re.compile("[\u2018\u2019`\u00b4]"), "'"),
     (re.compile(r"n't\b"), " not"),
     (re.compile(r"\bw/o\b"), "without"),
     (re.compile(r"\bw/"), "with "),
     (re.compile(r"(?<=\w)-(?=\w)"), " "),
+    # The one double denial that is a wish: "I can't start the day without caffeine".
+    (
+        re.compile(
+            r"\b(?:ca not|cannot|cant) (?:do|live|start|begin|survive|function)"
+            r"(?: (?:a|the|my|day|morning))* without\b"
+        ),
+        "with",
+    ),
     (re.compile(r"\b(?:instead of|rather than|(?:any|every)thing but)\b"), "not"),
-    (re.compile(r"\bnothing but\b"), "with"),
+    (re.compile(r"\b(?:other than|apart from|aside from)\b"), "not"),
     (re.compile(r"\b(?:g[ai]ven?|giving) up\b|\b(?:cut|cutting|leave|leaving) out\b"), "without"),
     (re.compile(r"\baway from\b|\bdone with\b"), "without"),
+    (re.compile(r"\bas little\b"), "less"),
 )
 _TOKEN: Final = re.compile(r"[^\W\d_]+(?:'[^\W\d_]+)?|\d+|[^\w\s]|\n")
+
+# --- A denial of milk or caffeine -----------------------------------------------------------------
+
+# With one of these anywhere in a text, milk or caffeine in it needs a plain form to be wanted.
+# A stray "t" is the end of a "can t".
+_REFUSING: Final = _NEGATORS | {
+    *("nor", "nope", "nah", "t", "unable", "cannt", "couldnt", "wouldnt", "didnt", "arent"),
+    *("wasnt", "werent", "havent", "hasnt", "hadnt", "aint", "mustnt", "refrain", "abstain"),
+    *("hates", "hated", "detest", "despise", "loathe", "disgusting", "gross", "yuck", "skipping"),
+    *("cut", "cutting", "reduce", "reducing", "limit", "limiting", "fewer", "minimal", "ditch"),
+    *("ban", "banned", "forbidden", "prohibited", "removed", "excluded", "excludes", "avoids"),
+    *("avoided", "quitting", "stopping", "refuses", "clear", "away", "against", "enough"),
+    *("already", "alternative", "alternatives", "substitute", "substitutes", "replace"),
+    *("replacement", "aviod", "harmful", "worried", "wary", "careful", "beware", "unless"),
+    *("ew", "eww", "pass", "passed", "reject", "rejects", "die", "kills", "swore"),
+}
+# Those of them that are often said of something else: "leave room for milk", "off to work".
+_SOFT: Final = frozenset({"leave", "hold", "off", "stop", "enough", "already"})
+_DENIED_ALONE: Final = frozenset({"caffeine", "milk"})
+# How a word of health or harm begins.
+_HEALTH: Final = re.compile(
+    r"al+erg|intoler|sensitiv|pregnan|breastfe|naus|vomit|sick|ill(?:ness)?$|unwell|stomach|tumm"
+    r"|bell(?:y|ies)$|guts?$|bowel|ibs$|crohn|co?eliac|digest|indigest|reflux|heartburn|bloat"
+    r"|cramp|diarr|rash|hives|itch|migr?ain|headache|ache|anxi|jitter|nervous|palpitat|doctor"
+    r"|medic|diet|condition$|react|trigger|insomnia|hurt|upset|disagree|wreck|ruin|harm|poison"
+    r"|danger|trouble|afraid|scared|fear|problem|issue"
+)
+_VEGAN: Final = frozenset(_WORDS["milk", "no"].split())
+_OATS: Final = frozenset(_WORDS["milk", "oat"].split())
+_ANDS: Final = frozenset({"and", "n", "&"})
+# What asks for the milk that follows, and what may stand between them.
+_ASKING: Final = frozenset({"with", "some", "extra", "lot", "lots", "plenty"})
+_SMALL: Final = frozenset(
+    {
+        *("a", "an", "any", "the", "added", "more", "real", "fresh", "hot", "warm", "steamed"),
+        *("whole", "regular", "normal", "full", "fat", "cow", "cows", "cow's"),
+    }
+)
+_NUMBERS: Final = frozenset(
+    {
+        *("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"),
+        *("twenty", "thirty", "forty", "fifty"),
+    }
+)
+_MONEY: Final = _LIMITS | _NUMBERS | {"more", "dollar", "dollars", "buck", "bucks", "cents"}
+# With these alone beside it, a "milk" is asked for. Any other word could turn it around.
+_PLAIN: Final = (
+    MEANINGS.keys()
+    | _SMALL
+    | _ASKING
+    | _NUMBERS
+    | _DEGREES
+    | _LITTLE
+    | {word for each in MENU.values() for name in each.words for word in name.split()}
+    | {
+        *("i", "we", "i'd", "i'll", "i'm", "it", "is", "it's", "that", "that's", "this", "s", "am"),
+        *("me", "us", "my", "our", "for", "of", "in", "to", "on", "also", "but", "do", "you"),
+        *("would", "could", "can", "may", "might", "will", "want", "like", "love", "need"),
+        *("have", "take", "give", "make", "made", "please", "thanks", "hi", "hello", "good"),
+        *("something", "anything", "drink", "drinks", "cup", "mug", "glass", "splash", "drop"),
+        *("dash", "nice", "big", "large", "small", "today", "now", "kid", "kids", "then", "maybe"),
+        *("get", "bring", "looking", "just", "really", "bag", "strength", "first", "second"),
+        *("third", "last", "ones", "both", "all", "them", "each"),
+    }
+)
+# After "not", these say that the customer has not decided.
+_UNDECIDED: Final = frozenset({"sure", "idea", "know"})
+# After "milk", these say nothing against it: "milk for my tea".
+_NOT_AGAINST: Final = frozenset(
+    {
+        *("for", "in", "on", "with", "to", "is", "please", "and", "or", "helps", "wakes", "gets"),
+        *("so", "lets", "kick", "boost", "fix"),
+    }
+)
+_ME: Final = frozenset({"me", "my", "us", "our", "him", "his", "her", "them"})
 
 
 def _without_one_letter(word: str) -> set[str]:
@@ -159,7 +249,7 @@ def _without_one_letter(word: str) -> set[str]:
 def _spelled(word: str) -> str:
     """The known word that `word` is, but for a letter too many, too few or two that changed
     places. Another letter is another word: "means" is no "beans"."""
-    if word in MEANINGS or word in _NEGATORS or len(word) < 4:
+    if word in MEANINGS or word in _REFUSING or len(word) < 4:
         return word
     for known in _SPELLED:
         swapped = sorted(word) == sorted(known) and word[0] == known[0]
@@ -168,13 +258,17 @@ def _spelled(word: str) -> str:
     return word
 
 
-def _clauses(text: str) -> list[list[str]]:
-    """The words of `text` in its parts. A comma that goes on with a list parts nothing: "no milk,
-    sugar or caffeine"."""
+def _tokens(text: str) -> list[str]:
+    """The words and signs of `text`, the common short forms and misspellings written out."""
     text = text.casefold()
     for form, plain in _WRITTEN:
         text = form.sub(plain, text)
-    tokens = [_spelled(each) for each in _TOKEN.findall(text)]
+    return [_spelled(each) for each in _TOKEN.findall(text)]
+
+
+def _clauses(tokens: Sequence[str]) -> list[list[str]]:
+    """The words of a text in its parts. A comma that goes on with a list parts nothing: "no milk,
+    sugar or caffeine"."""
     clauses: list[list[str]] = [[]]
     for at, token in enumerate(tokens):
         after = tokens[at + 1] if at + 1 < len(tokens) else ""
@@ -323,9 +417,7 @@ def _part(words: Sequence[str]) -> list[tuple[_Fact, bool]]:
         if behind:
             denied.update(dict.fromkeys(behind, False))
         elif _negates(words, at) and not (word == "too" and denial):
-            # "I can't do without milk" wants it.
-            twice = denial is not None and not denial.last and denial.word in ("not", "cannot")
-            denial = None if twice and word == "without" else _Denial(word)
+            denial = _Denial(word)
         elif word in _JOINS:
             if denial:
                 denial.join = word
@@ -356,6 +448,209 @@ def _part(words: Sequence[str]) -> list[tuple[_Fact, bool]]:
     return told
 
 
+# --- Milk and caffeine beside a denial ------------------------------------------------------------
+
+
+def _named(tokens: Sequence[str], field: str) -> list[int]:
+    """The places of the words for milk, or for caffeine."""
+    values = ((field, "yes"), (field, "oat"))
+    return [at for at, word in enumerate(tokens) if MEANINGS.get(word) in values]
+
+
+def _refuses(tokens: Sequence[str], at: int) -> bool:
+    """Whether the word at `at` is one of denial, inability, avoidance or health."""
+    word = tokens[at]
+    then = tokens[at + 1] if at + 1 < len(tokens) else ""
+    if word == "bad":
+        return then == "for"
+    if word == "too":
+        return then in ("much", "many")
+    return word in _REFUSING or _HEALTH.match(word) is not None
+
+
+def _elsewhere(tokens: Sequence[str], at: int, field: str) -> range | None:
+    """The places of a denial at `at` with what it denies, when that is plainly something else than
+    `field`: "not too sweet,", "sugar free", "no more than 5 dollars", "not sure,"."""
+    word = tokens[at]
+    if word == "free":
+        fact = MEANINGS.get(tokens[at - 1], ("", "")) if at else ("", "")
+        other = fact[0] == "sweetness" or fact[0] in _DENIED_ALONE - {field}
+        listed = at > 1 and tokens[at - 2] in _JOINS
+        return range(at - 1, at + 1) if other and not listed else None
+    if word not in ("no", "not", "without", "less", "nothing"):
+        return None
+    end = at + (word != "less")
+    while end < len(tokens) and (
+        tokens[end] in _MONEY
+        or tokens[end].isdecimal()
+        or (tokens[end] == "." and "".join(tokens[end - 1 : end + 2 : 2]).isdecimal())
+    ):
+        end += 1
+    if any(each in _LIMITS for each in tokens[at:end]):
+        return range(at, end)
+    if word == "nothing":  # "nothing sweet or creamy" goes on
+        return None
+    end = at + 1
+    while end < len(tokens) and tokens[end] in _DEGREES | {"a", "any", "be", "added"}:
+        end += 1
+    target = tokens[end] if end < len(tokens) else ""
+    then = tokens[end + 1] if end + 1 < len(tokens) else ""
+    other = target in _UNDECIDED or (
+        target in MEANINGS and MEANINGS[target][0] not in (field, "group")
+    )
+    ends = then in _BREAKS | _ANDS | {"", "please", "thanks"}
+    ends = ends or (target == "sugar" and then == "with")
+    return range(at, end + 1) if ends and other else None
+
+
+def _asked_for(tokens: Sequence[str], at: int, spent: set[int]) -> bool:
+    """Whether the milk or caffeine at `at` is plainly wanted: only plain words stand in its part
+    of the text, and after a denial, whose places are `spent`, a "with" or a "but" starts it."""
+    parts = _BREAKS | _ANDS
+    start = end = at
+    while start and tokens[start - 1] not in parts and start - 1 not in spent:
+        start -= 1
+    while end < len(tokens) and tokens[end] not in parts and end not in spent:
+        end += 1
+    if any(word not in _PLAIN and not word.isdecimal() for word in tokens[start:end]):
+        return False
+    first = min(spent, default=at) > at
+    return first or tokens[start - 1] == "but" or not _ASKING.isdisjoint(tokens[start:at])
+
+
+def _against(tokens: Sequence[str], at: int) -> bool:
+    """Whether the milk or caffeine at `at` does something to the customer, in whatever words:
+    "milk gives me wind"."""
+    before = tokens[at - 1] if at else ""
+    then = tokens[at + 1 : at + 5]
+    asked = before in _ASKING | _LITTLE | {"of", "want", "need", "like", "love"}
+    if asked or not then or then[0] in _NOT_AGAINST:
+        return False
+    until = next((place for place, word in enumerate(then) if word in _BREAKS), len(then))
+    return not _ME.isdisjoint(then[:until])
+
+
+def _dairy_near(tokens: Sequence[str], at: int) -> bool:
+    """Whether the denial at `at` stands beside milk that is not oat milk, in its own part."""
+    for step in (1, -1):
+        for place in range(at + step, at + 5 * step, step):
+            if not 0 <= place < len(tokens) or tokens[place] in _BREAKS:
+                break
+            cows = MEANINGS.get(tokens[place]) == ("milk", "yes")
+            if cows and tokens[place - 1 : place] not in (["oat"], ["oats"]):
+                return True
+    return False
+
+
+def _oat_stands(tokens: Sequence[str], refusing: Sequence[int]) -> bool:
+    """Whether the oat milk of a text is wanted beside these denials: each is of other milk, and
+    the oat milk is not one more thing in its list."""
+    if not all(_dairy_near(tokens, at) and tokens[at - 1 : at] != ["or"] for at in refusing):
+        return False
+    for at, word in enumerate(tokens):
+        if word not in _OATS or not any(each < at for each in refusing):
+            continue
+        before = tokens[at - 1]
+        after = tokens[at + 1 + (tokens[at + 1 : at + 2] == ["milk"]) :][:1]
+        list_goes_on = after in (["and"], ["or"], ["nor"], [","])
+        cows = MEANINGS.get(tokens[at - 2]) == ("milk", "yes") if at > 1 else False
+        if before in _ANDS | {"or", "nor"} or (before == "," and (list_goes_on or not cows)):
+            return False
+    return True
+
+
+def _judged(tokens: Sequence[str], field: str, values: set[str]) -> set[str]:
+    """The `values` that were read for caffeine or milk, held to the rule that needs no grammar:
+    beside a word of denial, inability, avoidance or health only a plain form keeps the wish.
+
+    All else is "no". That is the safe reading, and it is seen: it stands on the page as a label.
+    """
+    named = _named(tokens, field)
+    if not named:
+        return values
+    refusing = [at for at in range(len(tokens)) if _refuses(tokens, at)]
+    spent: set[int] = set()
+    for at in list(refusing):
+        places = _elsewhere(tokens, at, field)
+        if places is not None:
+            spent |= {*places}
+            refusing.remove(at)
+    if "oat" in values:
+        return {"oat"} if _oat_stands(tokens, refusing) else {"no"}
+    if refusing:
+        return {"no"}
+    if values == {"yes"}:
+        plain = all(_asked_for(tokens, at, spent) for at in named) if spent else True
+        if not plain or any(_against(tokens, at) for at in named):
+            return {"no"}
+    return values
+
+
+def refusal(text: str) -> str:
+    """How `text` denies milk, for the lines of an order:
+
+    - "": it does not, or it only asks for a milk;
+    - `plain`: each denial is a "no" or "without" right before its milk, so its place tells which
+      product it is said of;
+    - `far`: in any other words, as "I'm allergic to milk", so it is said of every drink;
+    - `doubt`: a word of denial is there, but the text may well want the milk.
+    """
+    tokens = _tokens(text)
+    values = read(text).get("milk", set())
+    if not _VEGAN.isdisjoint(tokens):
+        return "far"
+    named = _named(tokens, "milk")
+    refusing = [
+        at
+        for at in range(len(tokens))
+        if _refuses(tokens, at) and _elsewhere(tokens, at, "milk") is None
+    ]
+    if not named or values <= {"yes"}:
+        return ""
+    if not refusing:
+        # Another milk, as "soy", is no denial; "milk gives me wind" is one.
+        return "far" if any(_against(tokens, at) for at in named) else ""
+    if _each_beside_its_milk(tokens, named, refusing):
+        return "plain"
+    if any(_HEALTH.match(tokens[at]) for at in refusing) or "yes" not in _values(tokens, "milk"):
+        return "far"
+    soft = all(tokens[at] in _SOFT for at in refusing)
+    return "doubt" if soft or _apart(tokens, named, refusing) else "far"
+
+
+def _each_beside_its_milk(
+    tokens: Sequence[str], named: Sequence[int], refusing: Sequence[int]
+) -> bool:
+    """Whether each denial is a "no" or "without" right before a milk, and each milk has one or is
+    asked for."""
+    denied = set()
+    for at in named:
+        start = at
+        while start and tokens[start - 1] in _SMALL | _OATS | {"dairy"}:
+            start -= 1
+        before = tokens[start - 1] if start else ""
+        if tokens[at] not in _OATS | {"milk", "dairy"}:
+            return False
+        if before in ("no", "without"):
+            denied.add(start - 1)
+        elif before not in _ASKING and not (tokens[at] in _OATS or tokens[at - 1] in _OATS):
+            return False
+    return denied == set(refusing)
+
+
+def _apart(tokens: Sequence[str], named: Sequence[int], refusing: Sequence[int]) -> bool:
+    """Whether a milk that is asked for stands in another part of the text than each denial."""
+    for at in named:
+        start = at
+        while start and tokens[start - 1] in _SMALL:
+            start -= 1
+        if tokens[max(start - 1, 0) : start] and tokens[start - 1] in _ASKING:
+            parts = [place for place, word in enumerate(tokens) if word in _BREAKS]
+            if all(any(min(at, each) < p < max(at, each) for p in parts) for each in refusing):
+                return True
+    return False
+
+
 # --- A whole text ---------------------------------------------------------------------------------
 
 
@@ -368,10 +663,16 @@ def _narrowed(values: set[str]) -> set[str]:
     return values
 
 
+def _values(tokens: Sequence[str], field: str) -> set[str]:
+    """What the grammar alone reads of a field, before `_judged`."""
+    return {value for each in _clauses(tokens) for (name, value), _ in _part(each) if name == field}
+
+
 def read(text: str) -> dict[str, set[str]]:
     """What the words of `text` say of each field of a wish. Two values of a field are both given,
     but of caffeine and milk a denial wins."""
-    clauses = _clauses(text)
+    tokens = _tokens(text)
+    clauses = _clauses(tokens)
     found: dict[str, set[str]] = {}
     groups: dict[bool, set[str]] = {True: set(), False: set()}
     for clause in clauses:
@@ -380,11 +681,15 @@ def read(text: str) -> dict[str, set[str]]:
                 groups[wanted].add(value)
             else:
                 found.setdefault(field, set()).add(value)
-    for field in ("caffeine", "milk"):
-        if "no" in found.get(field, ()):
-            found[field] &= {"no", "oat"}
-    if "oat" in found.get("milk", ()):
-        found["milk"] = {"oat"}
+    for field in _DENIED_ALONE:
+        values = found.get(field, set())
+        if "no" in values:
+            values = values & {"no", "oat"}
+        if "oat" in values:
+            values = {"oat"}
+        values = _judged(tokens, field, values)
+        if values:
+            found[field] = values
     group = groups[True] - groups[False]
     said = {word for clause in clauses for word in clause}
     drinks = groups[False] & {"coffee", "tea"}
@@ -428,7 +733,7 @@ def wished(text: str, keywords: Iterable[str], priced: bool = False) -> dict[str
     """
     said, asked = read(text), _asked(keywords)
     silent = not said and not priced
-    night = not _NIGHT.isdisjoint(word for clause in _clauses(text) for word in clause)
+    night = not _NIGHT.isdisjoint(_tokens(text))
     found = {}
     for field in VALUES:
         values, given = said.get(field, set()), asked.get(field, set())
