@@ -123,6 +123,8 @@ scenarios({
     await $("register-form").fire("submit");
     assert.match($("message").textContent, /database/);
     assert.equal(asked("POST /api/register").length, 0);
+    await $("consent-again").fire("click");
+    assert.equal($("consent-none").hidden, false, "still not there");
     // The text comes with the next try. The box was ticked without it, so it is to be read first.
     replies["GET /api/consent"] = [200, { version: "2", text: "the text" }];
     await $("register-form").fire("submit");
