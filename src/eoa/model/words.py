@@ -111,7 +111,13 @@ _BREAKS: Final = frozenset(
 )
 # "not more than $5" speaks of a price.
 _LIMITS: Final = frozenset({"over", "above", "than", "under", "below", "exceed", "$"})
-_OTHER_MILKS: Final = frozenset({"soy", "soya", "almond", "coconut", "rice", "nut", "plant"})
+# The kinds of milk that the shop does not have, for `eoa.model.order` too. The first name a milk
+# without the word as well, "a latte with soy"; the others only before "milk".
+MILKS_BY_NAME: Final = frozenset({"soy", "soya", "almond", "coconut", "rice"})
+OTHER_MILKS: Final = MILKS_BY_NAME | {
+    *("nut", "plant", "cashew", "hazelnut", "macadamia", "walnut", "pistachio", "pea", "hemp"),
+    *("goat", "sheep"),
+}
 _MEALS: Final = frozenset({"snack", "meal", "bite", "lunch", "breakfast", "roast"})
 # "Hot" and "cold" are said of these, not of a drink.
 _WEATHER: Final = frozenset(
@@ -142,12 +148,40 @@ _NIGHT: Final = frozenset(
 _SPELLED: Final = (
     *("coffee", "strong", "sweet", "medium", "caffeine", "decaf", "sugar", "pastry", "snack"),
     *("beans", "dairy", "without", "nothing", "milk", "allergic", "allergy", "intolerant"),
-    *("intolerance", "stomach", "pregnant"),
+    *("intolerance", "stomach", "pregnant", "lactose"),
+)
+
+# The other spellings of a plain denial, each written as the one that the lists below know. A "0",
+# an "out" and an "off" are only read right beside a word for milk or caffeine, so they change no
+# quantity, no price and no "to take out".
+_THING: Final = "(?:oat )?(?:{})".format(
+    "|".join([*_WORDS["milk", "yes"].split(), *_WORDS["caffeine", "yes"].split(), "oatmilk", "oat"])
+)
+_SOME: Final = r"(?:(?:the|any|all|my|your|that|this|added|whole|regular|normal|cows?|cow's) )*"
+_LIST: Final = rf"{_SOME}{_THING}(?:(?:,| and| or|, and|, or| &) {_SOME}{_THING})*"
+_LEAVE: Final = (
+    r"\b(?:leave|leaving|take|taking|keep|keeping|hold|holding|skip|skipping|cut|cutting)"
+)
+_SPELLINGS: Final = (
+    (re.compile(r"[^\S\n]+"), " "),
+    (re.compile(r"\bw/ ?o(?:ut)?\b|\bwith[ -]out\b|\bsans\b"), "without"),
+    (
+        re.compile(r"\b(do|does|did|is|are|was|were|could|would|should|must|have|has|had)not\b"),
+        r"\1 not",
+    ),
+    (re.compile(rf"(?<![\d.,$])\b(?:0 ?%?|zero|nil) (?={_SOME}{_THING}\b)"), "no "),
+    (re.compile(rf"\bno(?={_SOME}{_THING}\b)"), "no "),
+    (re.compile(rf"\b({_THING})(?:(?: ?- ?)?free|-?less)\b"), r"\1 free"),
+    (re.compile(rf"\b({_THING}) (?:left|taken|kept|cut|held) (?:out|off)\b"), r"\1 free"),
+    (re.compile(rf"{_LEAVE} ({_LIST}|it|them) (?:out|off)\b"), r"avoid \1"),
+    (re.compile(rf"{_LEAVE} (?:out|off) (?={_SOME}{_THING}\b)"), "avoid "),
+    (
+        re.compile(rf"\b({'|'.join(sorted(OTHER_MILKS))})(?:'?s)?[ -]?(?:based[ -])?milk\b"),
+        r"\1 milk",
+    ),
 )
 _WRITTEN: Final = (
-    (re.compile("[\u2018\u2019`\u00b4]"), "'"),
     (re.compile(r"n't\b"), " not"),
-    (re.compile(r"\bw/o\b"), "without"),
     (re.compile(r"\bw/"), "with "),
     (re.compile(r"(?<=\w)-(?=\w)"), " "),
     # The one double denial that is a wish: "I can't start the day without caffeine".
@@ -262,9 +296,18 @@ def _spelled(word: str) -> str:
     return word
 
 
+def spelled_out(text: str) -> str:
+    """`text` in small letters, with one spelling for each plain denial of milk or caffeine: "w/out
+    milk", "0 milk", "milkfree" and "take the milk out". The lists of denials are read after it."""
+    text = re.sub("[\u2018\u2019`\u00b4]", "'", text.casefold())
+    for form, plain in _SPELLINGS:
+        text = form.sub(plain, text)
+    return text
+
+
 def _tokens(text: str) -> list[str]:
     """The words and signs of `text`, the common short forms and misspellings written out."""
-    text = text.casefold()
+    text = spelled_out(text)
     for form, plain in _WRITTEN:
         text = form.sub(plain, text)
     return [_spelled(each) for each in _TOKEN.findall(text)]
@@ -324,7 +367,7 @@ def _fact(words: Sequence[str], at: int) -> _Fact | None:
             return None
     if (word == "light" and after in _MEALS) or (word == "strong" and before == "medium"):
         return None
-    if word == "milk" and before in _OTHER_MILKS | {"oat", "based"}:
+    if word == "milk" and before in OTHER_MILKS | {"oat", "based"}:
         # The shop has oat milk alone: whoever asks for another kind does not want cow's milk.
         return None if before == "oat" else ("milk", "no")
     if fact == ("sweetness", "sweet"):
@@ -613,15 +656,15 @@ def refusal(text: str) -> str:
         return ""
     if not refusing:
         # "Milk gives me wind" is a denial, and so is the milk of "no sugar, milk". "Soy" is none.
-        if values == {"oat"} or all(tokens[at - 1] in _OTHER_MILKS for at in named if at):
+        if values == {"oat"} or all(tokens[at - 1] in OTHER_MILKS for at in named if at):
             return ""
         against = any(_against(tokens, at) for at in named)
         return "far" if against or "yes" not in _values(tokens, "milk") else "doubt"
     if _each_beside_its_milk(tokens, named, refusing):
         return "plain"
-    if any(_HEALTH.match(tokens[at]) for at in refusing) or "yes" not in _values(tokens, "milk"):
+    if any(_HEALTH.match(tokens[at]) for at in refusing):
         return "far"
-    soft = all(tokens[at] in _SOFT for at in refusing)
+    soft = all(tokens[at] in _SOFT for at in refusing) and "yes" in _values(tokens, "milk")
     return "doubt" if soft or _apart(tokens, named, refusing) else "far"
 
 
@@ -646,14 +689,15 @@ def _each_beside_its_milk(
 
 
 def _apart(tokens: Sequence[str], named: Sequence[int], refusing: Sequence[int]) -> bool:
-    """Whether a milk that is asked for stands in another part of the text than each denial."""
+    """Whether a milk that is asked for stands before each denial or in another part of the text:
+    "with milk and no rush"."""
     for at in named:
         start = at
         while start and tokens[start - 1] in _SMALL:
             start -= 1
         if tokens[max(start - 1, 0) : start] and tokens[start - 1] in _ASKING:
             parts = [place for place, word in enumerate(tokens) if word in _BREAKS]
-            if all(any(min(at, each) < p < max(at, each) for p in parts) for each in refusing):
+            if all(at < each or any(each < p < at for p in parts) for each in refusing):
                 return True
     return False
 
