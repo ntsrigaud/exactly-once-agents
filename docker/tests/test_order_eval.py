@@ -322,7 +322,7 @@ class Evaluation(unittest.TestCase):
         status, _, err = self.run_main(None)
         self.assertEqual(status, 2)
         self.assertIn("EOA_LLM_URL is not set", err)
-        self.assertIn("make llm-eval-orders", err)
+        self.assertIn("make llm-eval-orders EOA_LLM_URL=http://127.0.0.1:8080", err)
         self.assertFalse(self.out.exists())
 
     def test_a_server_that_does_not_answer_is_no_evaluation(self):
@@ -432,7 +432,7 @@ class TheGuide(unittest.TestCase):
             "make llm-image",
             "docker run -d --pull never --name eoa-llm-check -p 127.0.0.1:8080:8080",
             "http://127.0.0.1:8080/health",
-            "EOA_LLM_URL=http://127.0.0.1:8080 make llm-eval-orders",
+            "make llm-eval-orders EOA_LLM_URL=http://127.0.0.1:8080",
             "docker rm -f eoa-llm-check",
             "experiments/model/results/orders-",
         )
