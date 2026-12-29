@@ -6,6 +6,10 @@ built and which container is the same one as before. Of Compose it plays `up`, `
 replaces any other; `--no-deps` with names touches those alone; `--force-recreate` replaces all it
 touches. That the real Compose does the same is the maintainer's to see on a machine.
 
+A test may write more containers of a project's services into the state, under `others`: those of
+`docker compose run`, or a second one of a service. They are listed after the stack's own, and no
+command but `down` touches them.
+
 The environment: STUB_LOG, the calls, one per line; with `.seen` after its name, the password, tag
 and port each call was given; with `.env`, the `--env-file` it read; with `.state`, the images and
 containers. STUB_FAIL fails each call that holds its text, after STUB_FAIL_AFTER seconds, and
@@ -95,6 +99,7 @@ def main(words):
         after(words, "-p") if words[0] == "compose" else line.partition(STACK)[2].split(" ")[0]
     )
     stack = state["stacks"].setdefault(project, {})
+    others = state.setdefault("others", {}).setdefault(project, [])
 
     if words[0] == "build":
         label = "".join(re.findall(r"--label=eoa\.inputs=(\S+)", line))
@@ -118,15 +123,21 @@ def main(words):
         up(words, state, stack)
     elif words[0] == "compose" and "down" in words:
         stack.clear()
+        others.clear()
     elif line.startswith("ps -a "):
         print(os.environ.get("STUB_LEFT", ""))
     elif line.startswith("ps --all "):
-        print(*(each["id"] for each in stack.values()), sep="\n")
+        print(*(each["id"] for each in (*stack.values(), *others)), sep="\n")
     elif line.startswith("inspect --format {{index .Config.Labels"):
-        for each in state["stacks"].values():
-            for service, held in each.items():
-                if held["id"] in words:
-                    print(service, held["state"], held["name"], held["image"])
+        stacks = state["stacks"].values()
+        found = [{"service": key, **each} for one in stacks for key, each in one.items()]
+        found += [each for one in state["others"].values() for each in one]
+        fields = ["service", "state", "name", "image"]
+        # A program that asks which are of `docker compose run` is told; Docker names it so.
+        fields += ["oneoff"] if "com.docker.compose.oneoff" in line else []
+        for each in found:
+            if each["id"] in words:
+                print(*({"oneoff": "False", **each}[field] for field in fields))
     elif line == "version --format {{.Server.Version}}":
         print(os.environ.get("STUB_ENGINE", "29.1.3"))
     elif words[0] == "info":
