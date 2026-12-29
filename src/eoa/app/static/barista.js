@@ -20,14 +20,58 @@ const MOST_WORDS = 15; // of a sentence that the barista says
 const EXAMPLES = [
   "Something warm, not too strong, under $5",
   "Iced, no caffeine",
-  "A sweet treat",
+  "Something sweet",
 ];
 const THINKING = "The barista is thinking.";
 const LONGEST = "It takes a few seconds, and up to three minutes on a slow machine.";
-const STOPPED = "You stopped this one. My next answer can take longer.";
-const BY_HAND = "You can still add products by hand, from the menu.";
-const MISSING = "Did I miss something? Tell me what else you would like.";
-const UNSURE = "Which highest price did you mean? I have used none.";
+
+// The ways to say what can come up in one answer after the other. `freshest` takes the first that
+// neither the answer before nor the one after has, so each needs three.
+const WAYS = {
+  stopped: [
+    "You stopped this one. My next answer can take longer.",
+    "This one is stopped too. The next may need more time.",
+    "Stopped again. It can be a while until the next answer.",
+  ],
+  byHand: [
+    "You can still add products by hand, from the menu.",
+    "The menu is there to add products by hand.",
+    "Until I can help, add products by hand.",
+  ],
+  missing: [
+    "Did I miss something? Tell me what else you would like.",
+    "Is anything left out? Write it to me again.",
+    "Was there something more? I may not have caught it.",
+  ],
+  price: [
+    "Which highest price did you mean? I have used none.",
+    "What is the most it may cost? I set no limit.",
+    "How much at most? I did not catch that.",
+  ],
+  nothing: [
+    "I have nothing like that. Take something off, or look at the menu.",
+    "Nothing on the menu is all of that. What can we leave out?",
+    "That is one we do not have. Try it with less.",
+  ],
+  nearest: ["Nothing is quite that. Closest", "Not quite on the menu. Close", "No exact match. The nearest"],
+  // The longer one first. Of the others, each has room beside whatever is said of a wish.
+  one: ["I’d go for this one.", "Try this.", "How about this?", "Maybe this?"],
+  some: ["I’d go for one of these.", "Try these.", "How about these?", "Maybe these?"],
+  open: ["Then what would you like?", "So what can I look for?", "What else comes to mind?"],
+  withIt: ["Anything with it?", "Anything else?", "What else can I get you?"],
+  more: ["Anything else?", "What else can I get you?", "Will that be all?"],
+  back: ["Taken back:", "Also taken back:", "Taken back again:"],
+  instead: ["What would you like instead?", "What can I get you instead?", "What shall it be, then?"],
+  unchanged: ["Nothing was added to your basket.", "Your basket is as it was.", "Nothing new went into your basket."],
+  basket: ["Here is your basket.", "This is what you have.", "This is all you have so far."],
+  empty: [
+    "Your basket is still empty. What would you like?",
+    "There is nothing in it yet. What can I get you?",
+    "It has nothing to pay for so far. What shall it be?",
+  ],
+  unclear: ["I did not get that.", "Sorry, I could not follow.", "That one was too hard for me."],
+  closest: ["Which of these comes closest?", "Is it one of these?", "Would one of these do?"],
+};
 
 // What ends an order at a counter. Whatever says more than that is for the barista to read.
 const THAT_IS_ALL = /^(?:(?:no,? )?that(?:['’]s| is) (?:all|it)|nothing else|no|no,? thank(?:s| you)|check ?out)(?:,? (?:thanks|thank you|please))?[.!]*$/i;
@@ -96,14 +140,26 @@ function leavingOut(field, value) {
   return field === "sweetness" && value === "no" ? `may be ${sweetness.sweet}` : `need not be ${spoken(field, value)}`;
 }
 
+// What the answers on either side of a turn say. It is what the talk has there, and no chance is in
+// it, so the same talk always has the same words.
+function saidBeside(turn) {
+  const at = talk.turns.indexOf(turn);
+  return [talk.turns[at - 1], talk.turns[at + 1]].filter(Boolean).map(({ answer }) => answer.textContent).join("\n");
+}
+
+function freshest(ways, said) {
+  return ways.find((each) => !said.includes(each)) || ways[0];
+}
+
 // The answer to a wish: what was understood, and that the products below are for it. The nearest
 // ones are not said to be what was asked for. What does not fit into a sentence is on the labels.
-function wishWords({ wish, left_out: left, products }) {
+// `said` is what the answers beside it say.
+function wishWords({ wish, left_out: left, products }, said = "") {
   if (!products.length) {
-    return "I have nothing like that. Take something off, or look at the menu.";
+    return freshest(WAYS.nothing, said);
   }
   if (left) {
-    return `Nothing is quite that. Closest, if it ${leavingOut(left, wish[left])}:`;
+    return `${freshest(WAYS.nearest, said)}, if it ${leavingOut(left, wish[left])}:`;
   }
   const { group, max_cents: most } = wish;
   const like = FIELDS.filter((field) => field in wish && field !== "group" && field !== "max_cents")
@@ -111,13 +167,14 @@ function wishWords({ wish, left_out: left, products }) {
   if (most) {
     like.push(`${products.some(({ price_cents: cents }) => cents === most) ? "up to" : "under"} ${dollars(most)}`);
   }
-  const ends = products.length === 1 ? ["I’d go for this one.", "Try this."] : ["I’d go for one of these.", "Try these."];
+  const ends = WAYS[products.length === 1 ? "one" : "some"].filter((end) => !said.includes(end));
   const first = group ? [spoken("group", group)] : [];
   // As much of it as there is room for, with the longer end where that fits.
   return like.map((_, less) => like.length - less).concat(0).flatMap((count) => {
     const told = count < like.length ? [...like.slice(0, count), "more"] : like;
-    const asked = capital([...first, joined(told)].filter(Boolean).join(", "));
-    return ends.map((end) => `${asked}. ${end}`);
+    const asked = [...first, joined(told)].filter(Boolean).join(", ");
+    const start = freshest([`${capital(asked)}.`, `Still ${asked}.`], said);
+    return ends.map((end) => `${start} ${end}`);
   }).find((words) => countWords(words) <= MOST_WORDS);
 }
 
@@ -161,9 +218,13 @@ function partsOf(lines, added) {
   return added.map(({ name, quantity }) => countOf(lines.find((line) => named(line) === name), quantity));
 }
 
-function addedWords(parts, added) {
+function addedWords(parts, added, said) {
   const isOne = added.length === 1 && added[0].quantity === 1;
-  return `${inSentences(parts)} ${isOne ? "Anything with it?" : "Anything else?"}`;
+  // The same once more is said so, and not in the very words of the answer before.
+  const again = isOne
+    ? ["one more ", "another "].map((more) => inSentences([parts[0].replace(/^one /, more)]))
+    : ["Once more:", "And again:"].map((lead) => inSentences(parts, lead));
+  return `${freshest([inSentences(parts), ...again], said)} ${freshest(isOne ? WAYS.withIt : WAYS.more, said)}`;
 }
 
 // --- the barista: the talk --------------------------------------------------------------------------------
@@ -178,6 +239,7 @@ function showTalk() {
   $("assistant-talk-region").hidden = !begun;
   $("assistant-examples").hidden = begun;
   $("assistant-art").hidden = begun;
+  $("assistant-never").hidden = !begun; // before there is anything to pay for, it is a word too many
 }
 
 // A message of the customer's, or a press, which has no text, with the place for its answer. The
@@ -229,6 +291,11 @@ function answerWith(turn, words, ...rest) {
 function answerNot(turn, why) {
   answerWith(turn, why);
   tell(why);
+}
+
+// The same for what the server or the network has refused: the menu is the way without the barista.
+function answerFailed(turn, why) {
+  answerNot(turn, `${why} ${freshest(WAYS.byHand, saidBeside(turn))}`);
 }
 
 // Give the customer a text back that led to nothing, unless they have begun another.
@@ -324,7 +391,7 @@ function stopWaiting() {
   waitFor(null);
   release($("assistant-button"));
   giveBack(turn.text);
-  answerNot(turn, STOPPED);
+  answerNot(turn, freshest(WAYS.stopped, saidBeside(turn)));
   $("assistant-text").focus(); // the button is gone
 }
 
@@ -335,10 +402,10 @@ function stopWaiting() {
 function checkWords(line, mark) {
   const { name, quantity } = line;
   if (mark === "product") {
-    return `Is ${name} what you meant?`;
+    return `${name}: is that what you meant?`; // which also goes with a name such as "Paper Filters"
   }
   if (mark === "quantity") {
-    return `${name}: is ${quantity} the right number?`;
+    return `${named(line)}: is ${quantity} the right number?`;
   }
   if (mark === "which") {
     return `Did you mean ${name}, or something else?`;
@@ -348,7 +415,16 @@ function checkWords(line, mark) {
   }
   // The text spoke of a milk, and this product gives no choice of any.
   const { facts = {} } = shop.products.get(line.product_id) || {};
-  return facts.milk === "yes" ? `${name} is made with milk. Keep it?` : `${name} comes without milk. Is that right?`;
+  return facts.milk === "yes" ? `${name} is made with milk. Keep it?` : `No milk comes with ${name}. Is that right?`;
+}
+
+// What the row says once the customer has chosen. The answer above names the whole line again.
+function chosenWords(line, mark) {
+  const { name, quantity, option_name: option } = line;
+  if (mark === "quantity") {
+    return `${named(line)}: ${NUMBERS[quantity - 1] || quantity} it is.`;
+  }
+  return mark === "milk" ? `${name}: ${option} it is.` : `${name} it is.`;
 }
 
 // What changes that: the quantity, the milk, the other product, or that the line goes.
@@ -381,7 +457,7 @@ function checkRow(words, controls) {
 // What a row says: what is to be checked, or that the customer has said it, and can say it again.
 function writeCheck({ mark, done, note }, line) {
   note.className = done ? "checked" : "check-note";
-  note.textContent = done ? `${capital(countOf(line))}. Thank you.` : checkWords(line, mark);
+  note.textContent = done ? chosenWords(line, mark) : checkWords(line, mark);
 }
 
 // One row for each mark of each line that was added, in the order of `MARKS`. A product that was
@@ -403,9 +479,9 @@ function checksOf(turn, added) {
 }
 
 // The text may name a product that is in no line. Only the customer can say which.
-function missingRow(lines) {
+function missingRow(turn, lines) {
   return lines.some(({ marks }) => marks.includes("missing"))
-    ? [checkRow(MISSING, [chip("Write it", () => $("assistant-text").focus())])]
+    ? [checkRow(freshest(WAYS.missing, saidBeside(turn)), [chip("Write it", () => $("assistant-text").focus())])]
     : [];
 }
 
@@ -441,9 +517,9 @@ function showAdded(turn, lines, added, cut = "") {
   });
   turn.cut.hidden = !cut;
   turn.checks = checksOf(turn, added);
-  const missing = missingRow(lines);
+  const missing = missingRow(turn, lines);
   const rows = [...turn.checks, ...missing];
-  answerWith(turn, addedWords(turn.parts, added), turn.cut, ...rows.map(({ node }) => node), turn.look, turn.offers);
+  answerWith(turn, addedWords(turn.parts, added, saidBeside(turn)), turn.cut, ...rows.map(({ node }) => node), turn.look, turn.offers);
   showChange(turn);
   said(turn.words.textContent, cut, ...notesOf(rows).map(({ textContent }) => textContent));
 }
@@ -456,8 +532,8 @@ function fill(turn, lines) {
     showAdded(turn, lines, added, cut);
     return;
   }
-  const missing = missingRow(lines);
-  const words = "Nothing was added to your basket.";
+  const missing = missingRow(turn, lines);
+  const words = freshest(WAYS.unchanged, saidBeside(turn));
   Object.assign(turn, { before: null, last: [], checks: [], look: null });
   answerWith(turn, words, ...(cut ? [make("p", "check-note", cut)] : []), ...missing.map(({ node }) => node));
   said(words, cut, ...missing.map(({ note }) => note.textContent));
@@ -491,7 +567,7 @@ function choose(turn, check, changes) {
   }
   turn.before = shop.before;
   turn.parts = partsOf(turn.lines, added);
-  turn.words.textContent = addedWords(turn.parts, added);
+  turn.words.textContent = addedWords(turn.parts, added, saidBeside(turn));
   turn.cut.textContent = cut;
   turn.cut.hidden = !cut;
   showChange(turn);
@@ -536,7 +612,9 @@ function takeOther(turn, at, id) {
 }
 
 function takenBack(turn) {
-  answerWith(turn, `${inSentences(turn.parts, "Taken back:")} What would you like instead?`);
+  const said = saidBeside(turn);
+  const back = freshest(WAYS.back.map((lead) => inSentences(turn.parts, lead)), said);
+  answerWith(turn, `${back} ${freshest(WAYS.instead, said)}`);
   Object.assign(turn, { before: null, last: [], checks: [], look: null, offers: null });
 }
 
@@ -646,6 +724,7 @@ function showLabels(turn) {
     words.textContent = next ? next.words : "";
   }
   price.node.hidden = none || !unsure || "max_cents" in wish;
+  price.note.textContent = price.node.hidden ? "" : freshest(WAYS.price, saidBeside(turn));
   price.words.textContent = `Under ${dollars(lowPrice(wish))}`;
 }
 
@@ -697,7 +776,8 @@ function showProducts(turn, trouble = "") {
   const none = !Object.keys(turn.wish).length;
   const answer = none ? { products: [], more: 0 } : turn.kept;
   const { products } = answer;
-  const words = none ? "Then what would you like?" : wishWords(answer);
+  const said = saidBeside(turn);
+  const words = none ? freshest(WAYS.open, said) : wishWords(answer, said);
   const more = moreOf(answer);
   turn.words.textContent = words;
   turn.dots.hidden = true;
@@ -712,7 +792,7 @@ function showProducts(turn, trouble = "") {
   showChange(turn);
   talk.shown = turn.cards.map(({ chosen }) => chosen);
   const names = products.length ? `${listed(talk.shown.map(named))}.` : "";
-  tell([words, names, more, turn.price.node.hidden ? "" : UNSURE, trouble].filter(Boolean).join(" "));
+  tell([words, names, more, turn.price.note.textContent, trouble].filter(Boolean).join(" "));
 }
 
 // The elements of an answer to a wish. They are made once, a label for every field there is, so
@@ -731,7 +811,7 @@ function makeWish(turn) {
     return { field, words: button.children[0], item: make("li", "", button) };
   });
   const cheap = chip("", () => refine(turn, "max_cents", lowPrice(turn.wish)).catch(explain));
-  turn.price = { ...checkRow(UNSURE, [cheap]), words: cheap.children[0] };
+  turn.price = { ...checkRow("", [cheap]), words: cheap.children[0] };
   turn.trouble = make("p", "check-note", "");
   turn.list = make("ul", "picks");
   turn.more = make("p", "hint more", "");
@@ -818,7 +898,7 @@ async function askWish(text, wish) {
       removeTurn(turn);
       throw error;
     }
-    answerNot(turn, `${messageOf(error)} ${BY_HAND}`);
+    answerFailed(turn, messageOf(error));
   }
 }
 
@@ -843,7 +923,8 @@ function answersToPress() {
 // long one is a manual, and the question alone does better.
 function askBack(turn, reason) {
   const why = countWords(reason) <= MOST_WORDS ? reason : "";
-  const question = `${why ? "" : "I did not get that. "}Which of these comes closest?`;
+  const said = saidBeside(turn);
+  const question = [...(why ? [] : [freshest(WAYS.unclear, said)]), freshest(WAYS.closest, said)].join(" ");
   answerWith(turn, why, make("p", "question", question), make("div", "chips", ...answersToPress()));
   tell([why, question].filter(Boolean).join(" "));
 }
@@ -851,7 +932,8 @@ function askBack(turn, reason) {
 // The customer wants nothing more. The basket shows what there is: to order and to pay is theirs.
 function endOrder(text) {
   const isEmpty = !shop.basket.length;
-  answerNot(addTurn(text), isEmpty ? "Your basket is still empty. What would you like?" : "Here is your basket.");
+  const turn = addTurn(text);
+  answerNot(turn, freshest(isEmpty ? WAYS.empty : WAYS.basket, saidBeside(turn)));
   if (!isEmpty) {
     openBasket();
   }
@@ -877,7 +959,7 @@ function showAnswer(turn, answer, shown) {
   if (answer.refusal) {
     giveBack(turn.text);
     if (answer.refusal.startsWith("model_")) { // the barista's failure, not the text's
-      answerNot(turn, `${answer.reason} ${BY_HAND}`);
+      answerFailed(turn, answer.reason);
     } else {
       askBack(turn, answer.reason);
     }
@@ -917,7 +999,7 @@ async function askBarista(text) {
       removeTurn(turn); // it was not read
       throw error;
     }
-    answerNot(turn, `${messageOf(error)} ${BY_HAND}`);
+    answerFailed(turn, messageOf(error));
     return;
   }
   if (isAwaited()) {
