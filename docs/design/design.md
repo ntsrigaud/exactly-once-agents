@@ -18,7 +18,7 @@ There are two documents. The project report describes the experiment: how often 
 
 **How to read the references.** The program and its documents are in one repository. A name such as `src/eoa/app/web.py` is a file in it. An *ADR* (architectural decision record) is a numbered document in `docs/adr/` that holds one decision with its reasons. "ADR 0012, Section 5" is a section of the record 0012. The statements below rest on the ADRs, on the code, or on what was recorded of runs and tests, and each section names its sources. A test, `docker/tests/test_design.py`, checks that what is named here exists.
 
-**What will change.** This document describes version 0.3.0. Sections \ref{sec:path} and \ref{sec:ai}, on the path of an order and on the use of AI, belong to that version alone. The other sections describe parts that do not depend on what the shop sells.
+**What will change.** This document describes version 0.3.0. Sections \ref{sec:path} and \ref{sec:ai}, on the path of an order and on the use of AI, belong to that version alone. The other sections describe parts that depend little on what the shop sells. What they list is of version 0.3.0 too: the columns of the tables, the text of the consent, the one measurement of the assistant, and the decision records.
 
 These words are used throughout:
 
@@ -459,7 +459,7 @@ The application runs on one computer for one demonstration. Some protections tha
 
 ## The records
 
-The decisions that would be hard to reverse are recorded in `docs/adr/`. Table \ref{tab:decisions} gives all the records. They also hold the alternatives that were rejected.
+The decisions that would be hard to reverse are recorded in `docs/adr/`. Table \ref{tab:decisions} gives all the records of version 0.3.0. They also hold the alternatives that were rejected.
 
 | Record | Decision | Main reason |
 |----------|------------------------------------|----------------------------------------------|
