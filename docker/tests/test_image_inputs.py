@@ -222,6 +222,75 @@ class Fingerprints(Tree):
         with self.assertRaisesRegex(image_inputs.StopError, "does not read"):
             image_inputs.rules(ignore)
 
+    def test_a_source_that_is_a_link_or_lies_below_one_is_refused(self) -> None:
+        # Docker copies what such a link points to, whose changes the link's text does not show.
+        for number, name in enumerate(("pyproject.toml", "src", "experiments", "scripts")):
+            with self.subTest(name):
+                root = self.copy(f"linked-{number}")
+                (root / name).rename(root / "elsewhere")
+                (root / name).symlink_to("elsewhere")
+                with self.assertRaisesRegex(image_inputs.StopError, f"{name} is a link"):
+                    self.prints(root)
+
+    def test_no_source_is_a_link_today(self) -> None:
+        for name, image in image_inputs.IMAGES.items():
+            with self.subTest(name):
+                self.assertGreater(len(image_inputs.inputs(image)), 0)
+
+
+class TheCommit(Tree):
+    """`image_inputs.py commit`, which `experiments/model/record_run.py` asks (#246)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.git("init", "-q")
+        self.git("add", "--all")
+        self.git("commit", "-q", "-m", "test")
+
+    def git(self, *words: str) -> None:
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        who = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"]
+        subprocess.run(["git", "-C", str(self.root), *who, *words], check=True, env=env)
+
+    def commit(self) -> subprocess.CompletedProcess[str]:
+        command = [sys.executable, str(self.root / "docker/image_inputs.py"), "commit"]
+        return subprocess.run(command, capture_output=True, text=True, check=False)
+
+    def test_it_prints_the_label_that_an_image_of_these_files_has(self) -> None:
+        self.append("docs/testing.md", "What no image holds is not its business.\n")
+        (self.root / "docs/new.md").write_text("Nor is this.\n", encoding="utf-8")
+        said = self.commit()
+        self.assertEqual(said.returncode, 0, said.stderr)
+        self.built()
+        labels = [
+            word.removeprefix("--label=eoa.inputs=")
+            for call in self.read("")
+            for word in call.split()
+            if word.startswith("--label=eoa.inputs=")
+        ]
+        self.assertEqual(said.stdout, "eoa-app {}\neoa-llm {}\n".format(*labels))
+
+    def test_an_input_that_git_does_not_have_is_refused_also_when_git_ignores_it(self) -> None:
+        exclude = self.root / ".git/info/exclude"
+        exclude.write_text("ignored.py\n", encoding="utf-8")
+        for name in ("src/eoa/app/new.py", "src/eoa/app/ignored.py", "tests/empty/"):
+            with self.subTest(name):
+                path = self.root / name
+                if name.endswith("/"):
+                    path.mkdir(parents=True)
+                else:
+                    path.write_text("", encoding="utf-8")
+                said = self.commit()
+                self.assertEqual((said.returncode, said.stdout), (1, ""))
+                self.assertIn(name.strip("/"), said.stderr)
+                if name.endswith("/"):
+                    path.rmdir()
+                    path.parent.rmdir()
+                else:
+                    path.unlink()
+                self.assertEqual(self.commit().returncode, 0)
+
 
 class Builds(Tree):
     BOTH = ("eoa-app:stub", "eoa-llm:stub")
