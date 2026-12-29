@@ -37,13 +37,22 @@ class Element {
       this.content = { cloneNode: () => new Element("svg") }; // a drawing: its look is for a person
     }
   }
-  // A dialog.
+  // A dialog. As in a browser, closing it gives the focus back to what had it before, also with the
+  // Escape key, and the page hears of it a little later.
   showModal() {
     assert.equal(this.open, false, "a browser refuses to open an open dialog");
     this.open = true;
+    this.back = focused;
   }
   close() {
-    this.open = false;
+    if (this.open) {
+      this.open = false;
+      focused = this.back;
+      setImmediate(() => this.listeners.close && this.fire("close"));
+    }
+  }
+  get parentNode() {
+    return this.parent;
   }
   // As in a browser: nothing stands between the texts of two elements that is not in one of them.
   get textContent() {
@@ -64,6 +73,9 @@ class Element {
   append(...given) {
     for (const each of given) {
       assert.ok(each instanceof Element, "a value is written with textContent alone");
+      if (each.parent) {
+        each.remove(); // an element is at one place
+      }
       each.parent = this;
     }
     this.children.push(...given);
@@ -329,22 +341,33 @@ const ticked = (id) => all($(id), "label").filter((each) => all(each, "input")[0
 const menu = () => $("products").children.filter(({ hidden }) => !hidden).map((each) => all(each, "h3")[0].textContent);
 const steps = () => $("result-steps").children.map((each) => all(each, "strong")[0].textContent);
 
-// The basket's lines on the page: each its name, its quantity, its total and its marks.
+// The field `kind` of the basket's line at `at`: its "quantity", or the "milk" of a drink.
+function fieldOf(kind, at) {
+  return all($("basket-lines").children[at], "select").find(({ className }) => className === kind);
+}
+
+// The basket's lines on the page: each its name with its milk, its quantity, its total and its marks.
 function basket() {
-  return $("basket-lines").children.map((each) => [
-    all(each, "strong")[0].textContent,
-    Number(all(each, "select")[0].value),
-    all(each, "span").find(({ className }) => className === "line-total").textContent,
-    all(each, "p").filter(({ className }) => className === "mark").map(({ textContent }) => textContent),
-  ]);
+  return $("basket-lines").children.map((each, at) => {
+    const milk = fieldOf("milk", at);
+    const chosen = milk && all(milk, "option").find(({ value }) => value === milk.value);
+    const [{ textContent: name }] = all(each, "strong");
+    return [
+      chosen ? `${name} with ${chosen.textContent}` : name,
+      Number(fieldOf("quantity", at).value),
+      all(each, "span").find(({ className }) => className === "line-total").textContent,
+      all(each, "p").filter(({ className }) => className === "mark").map(({ textContent }) => textContent),
+    ];
+  });
 }
 const quantities = () => Object.fromEntries(basket().map(([name, quantity]) => [name, quantity]));
 
-function setsQuantity(at, quantity) {
-  const select = all($("basket-lines").children[at], "select")[0];
-  select.value = String(quantity);
+function sets(kind, at, value) {
+  const select = fieldOf(kind, at);
+  select.value = String(value);
   select.fire("change");
 }
+const setsQuantity = (at, quantity) => sets("quantity", at, quantity);
 const removes = (at) => all($("basket-lines").children[at], "button")[0].fire("click");
 
 async function types(text) {
@@ -353,15 +376,23 @@ async function types(text) {
   await settled();
 }
 
-// The user asks for an order of what is in the basket, or of one bag of ground coffee.
-async function orders() {
+// The user opens the basket and presses Pay once, for what is in it or for one bag of ground coffee.
+// With this address and an order that has the same lines, prices and total, the press pays it.
+async function pays(recipient = "ada@example.org") {
   if (!$("basket-lines").children.length) {
     adds("ground");
   }
-  $("recipient").value = "ada@example.org";
+  if (!$("basket").open) {
+    $("basket-link").fire("click");
+  }
+  $("recipient").value = recipient;
   await $("order-form").fire("submit");
   await settled();
 }
+
+// The same press, but the order that the server has stored is for another address than the one that
+// was typed. So nothing is confirmed by it, and the order is shown for a second press: `confirms`.
+const orders = () => pays("typed@example.org");
 
 async function confirms() {
   await $("confirm-form").fire("submit");
@@ -414,6 +445,13 @@ const wished = (more = {}) => [200, {
   wish: WARM, marks: [], products: [found("flat", "whole"), found("siesta", "whole"), found("mint")], more: 0, left_out: null, ...more,
 }];
 const statement = () => $("statement").children.map((each) => all(each, "td").map((cell) => cell.textContent));
+
+// What the sheet of the basket shows below its notices: "basket", "paying", "order" or "result".
+function face() {
+  const shown = ["basket", "paying", "order", "result"].filter((each) => !$(`${each}-face`).hidden);
+  assert.equal(shown.length, 1, `the sheet shows ${shown.join(" and ") || "nothing"}`);
+  return shown[0];
+}
 
 // What the page says of the confirmations that were not answered; nothing when it says nothing.
 const warned = () => ($("unanswered").hidden ? "" : $("unanswered-text").textContent);
