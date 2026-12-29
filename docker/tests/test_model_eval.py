@@ -552,7 +552,7 @@ class TheRecording(unittest.TestCase):
             status, out, err = self.record(stack)
         self.assertEqual(status, 2)
         self.assertIn("the account was not deleted", err)
-        self.assertIn("make app-down", err)
+        self.assertIn("make down", err)
         self.assertEqual(record_run.problems(record_run.read(out)), [], "the page is not lost")
 
     def test_the_page_holds_no_address_but_the_made_up_one_and_no_name_of_an_account(self):
