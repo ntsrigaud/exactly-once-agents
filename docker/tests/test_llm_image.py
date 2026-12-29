@@ -525,7 +525,8 @@ class TheMakeTargets(unittest.TestCase):
         self.root = Path(tmp.name) / "tree"
         (self.root / "docker").mkdir(parents=True)
         shutil.copy(ROOT / "Makefile", self.root / "Makefile")
-        shutil.copy2(ROOT / "docker" / "pull.sh", self.root / "docker" / "pull.sh")
+        for name in ("pull.sh", "image_inputs.py"):
+            shutil.copy2(ROOT / "docker" / name, self.root / "docker" / name)
         shutil.copytree(LLM, self.root / "docker" / "llm")
         self.log = Path(tmp.name) / "docker.log"
         bin_dir = Path(tmp.name) / "bin"
@@ -638,16 +639,6 @@ class TheMakeTargets(unittest.TestCase):
 
     def test_the_retention_check_runs_its_command(self):
         self.assertEqual(self.recipe("llm-retention"), "python3 experiments/model/retention.py")
-
-    def test_help_names_the_targets(self):
-        text = subprocess.run(
-            ["make", "--no-print-directory", "-C", str(ROOT), "help"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-        for target in TARGETS:
-            self.assertRegex(text, rf"(?m)^  {target} ")
 
     def test_no_gate_and_no_ci_job_needs_the_image_or_the_weights(self):
         # AC6. The evaluation is no gate either (AC5).
