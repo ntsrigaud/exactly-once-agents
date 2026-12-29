@@ -118,6 +118,29 @@ def test_the_words_of_a_text_say_what_is_wished(text: str, said: dict[str, str])
     assert words.read(text) == {field: {value} for field, value in said.items()}
 
 
+@pytest.mark.parametrize("word", ["caffeine", "milk"])
+@pytest.mark.parametrize(
+    "form",
+    [
+        *("please leave out the {}", "leave the {} out", "leave out any {}, and warm"),
+        *("I stopped drinking {}", "I had to stop all {}", "I gave up {}", "I'm giving up {}"),
+        *("my doctor forbids {}", "{} is forbidden for me", "{} is banned at home"),
+        *("I stay away from {}", "I cut out {} last year", "please omit the {}", "remove the {}"),
+        *("I refuse {}", "excluding {}", "with the {} removed", "I am done with {}"),
+    ],
+)
+def test_other_words_for_a_denial_are_never_read_as_a_wish(form: str, word: str) -> None:
+    assert words.read(f"a hot drink, {form.format(word)}")[word] == {"no"}
+    assert words.wished(f"a tea, {form.format(word)}", [word])[word] == "no"
+
+
+def test_words_that_only_look_like_a_denial_are_none() -> None:
+    assert words.read("I can't give up milk") == {"milk": {"yes"}}
+    assert words.read("please leave the milk in") == {"milk": {"yes"}}
+    assert words.read("a drop of milk") == {"milk": {"yes"}}
+    assert words.read("milkless and uncaffeinated") == {"milk": {"no"}, "caffeine": {"no"}}
+
+
 def test_two_values_of_a_field_are_both_given() -> None:
     assert words.read("hot or iced") == {"served": {"hot", "iced"}}
     assert words.read("a tea or a coffee") == {"group": {"tea", "coffee"}}
