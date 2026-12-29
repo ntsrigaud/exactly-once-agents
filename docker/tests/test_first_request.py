@@ -170,7 +170,8 @@ class FirstRequest(unittest.TestCase):
     def test_the_applications_rules_take_a_right_reply_without_a_mark(self):
         for text, lines in first_request.ORDERS:
             with self.subTest(text=text):
-                found = {"lines": [{"id": key, "qty": count} for key, count in lines.items()]}
+                named = [(order.NAMES[key], count) for key, count in lines.items()]
+                found = {"lines": [{"product": name, "qty": count} for name, count in named]}
                 call = {"function": {"name": "fill_basket", "arguments": json.dumps(found)}}
                 body = {"choices": [{"message": {"tool_calls": [call]}}]}
                 decided = order.decide(text, body)
