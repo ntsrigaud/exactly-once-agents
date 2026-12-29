@@ -15,22 +15,34 @@ async function searched() {
   }
 }
 
+// Pay o1, and go back to the basket before the server has answered: what is given holds that answer.
+async function leavesPaying() {
+  replies[ORDER] = [201, order()];
+  await orders();
+  const start = later(CONFIRM);
+  $("confirm-form").fire("submit");
+  await settled();
+  await $("cancel").fire("click");
+  assert.equal(face(), "basket");
+  return start;
+}
+
 scenarios({
   // --- the basket -------------------------------------------------------------------------------------
 
   async a_basket_is_filled_changed_and_emptied_by_hand() {
     adds("dark");
-    assert.match($("basket-status").textContent, /Dark Roast.*\$14\.50/, "the change is announced");
+    assert.match(textOf("basket-status"), /Dark Roast.*\$14\.50/, "the change is announced");
     adds("dark");
     adds("mug");
     assert.deepEqual(basket(), [["Dark Roast", 2, "$29.00", []], ["Stoneware Mug", 1, "$12.00", []]]);
-    assert.equal($("basket-total").textContent, "$41.00");
-    assert.equal($("basket-link").textContent, "Basket $41.00, 3 items");
+    assert.equal(textOf("basket-link"), "Basket $41.00, 3 items");
     assert.equal($("basket").open, false, "adding goes on in the menu");
     $("basket-link").fire("click");
     assert.equal($("basket").open, true);
+    assert.equal(textOf("basket-total"), "$41.00");
     assert.equal(face(), "basket");
-    assert.equal($("order-button").textContent, "Pay $41.00");
+    assert.equal(textOf("order-button"), "Pay $41.00");
     assert.equal(all($("basket-lines"), "svg").length, 2, "each line has its drawing");
     assert.equal($("basket-empty").hidden, true);
     assert.equal($("order-form").hidden, false);
@@ -41,12 +53,12 @@ scenarios({
       assert.match(label, words, `the ${control} is labelled with its product`);
     }
     setsQuantity(0, 3);
-    assert.match($("basket-status").textContent, /Dark Roast.*3.*\$55\.50/);
-    assert.equal($("basket-total").textContent, "$55.50");
+    assert.match(textOf("basket-status"), /Dark Roast.*3.*\$55\.50/);
+    assert.equal(textOf("basket-total"), "$55.50");
     const [, second] = $("basket-lines").children;
     removes(0);
     assert.deepEqual(basket(), [["Stoneware Mug", 1, "$12.00", []]]);
-    assert.match($("basket-status").textContent, /Dark Roast.*removed.*\$12\.00/);
+    assert.match(textOf("basket-status"), /Dark Roast.*removed.*\$12\.00/);
     assert.equal(focused, all(second, "button")[0], "the focus is not lost with the line");
     removes(0);
     assert.equal(focused, $("basket-title"));
@@ -63,14 +75,14 @@ scenarios({
     adds("dark");
     assert.deepEqual(quantities(), { "Dark Roast": 10 });
     // The limit holds for a product with one milk, and is said so.
-    assert.match($("message").textContent, /at most 10 of each product, .*each milk/);
+    assert.match(message(), /at most 10 of each product, .*each milk/);
     for (const each of ["medium", "decaf", "ground", "filters"]) {
       adds(each);
     }
     assert.equal($("message").hidden, true, "it was about another product");
     adds("mug");
     assert.equal(basket().length, 5);
-    assert.match($("message").textContent, /at most 5 different products/);
+    assert.match(message(), /at most 5 different products/);
     // The quantities to choose from are those an order can have.
     const offered = all($("basket-lines").children[0], "option").map(({ value }) => value);
     assert.deepEqual(offered, ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]);
@@ -116,8 +128,8 @@ scenarios({
     assert.deepEqual(basket(), []);
     assert.equal($("undo").hidden, true, "one change is kept, the last");
     assert.equal(focused, $("basket-link"), "the focus is not lost with the button");
-    assert.match($("basket-status").textContent, /undone/);
-    assert.match($("basket-link").textContent, /empty/);
+    assert.match(textOf("basket-status"), /undone/);
+    assert.match(textOf("basket-link"), /empty/);
     // A quantity, a line that was removed, and all that the assistant added at once.
     adds("mug");
     adds("dark");
@@ -132,11 +144,11 @@ scenarios({
     assert.equal(quantities()["Dark Roast"], 3);
     undo();
     assert.deepEqual(basket(), [["Stoneware Mug", 1, "$12.00", []], ["Dark Roast", 1, "$14.50", []]]);
-    assert.equal($("basket-total").textContent, "$26.50");
+    assert.match(textOf("basket-link"), /^Basket \$26\.50/);
     // What was refused is no change: the one before it can still be undone.
     setsQuantity(0, 10);
     adds("mug");
-    assert.match($("message").textContent, /at most 10/);
+    assert.match(message(), /at most 10/);
     undo();
     assert.equal(quantities()["Stoneware Mug"], 1);
     // What was paid does not come back, and nothing of it is left for the next user.
@@ -172,9 +184,9 @@ scenarios({
     adds("dark");
     await again(1);
     assert.deepEqual(basket(), [["Dark Roast", 3, "$43.50", []], ["Flat White with oat milk", 1, "$4.60", []]]);
-    assert.match($("basket-status").textContent, /today's prices: 2 × Dark Roast, 1 × Flat White with oat milk/);
+    assert.match(textOf("basket-status"), /today's prices: 2 × Dark Roast, 1 × Flat White with oat milk/);
     assert.equal($("basket-left").hidden, false);
-    assert.match($("basket-left").textContent, /Not sold any more.*Old Kettle and Decaf Latte with soy milk/);
+    assert.match(textOf("basket-left"), /Not sold any more.*Old Kettle and Decaf Latte with soy milk/);
     assert.deepEqual([$("orders-sheet").open, $("basket").open, face()], [false, true, "basket"]);
     assert.equal(focused, $("basket-title"), "for the customer to check");
     assert.equal(asked(ORDER).length, 0, "nothing is ordered by it");
@@ -186,16 +198,16 @@ scenarios({
     // Nothing of the order is sold any more: the basket stays as it was.
     await again(0);
     assert.deepEqual(quantities(), { "Dark Roast": 1 });
-    assert.match($("basket-status").textContent, /Nothing was added/);
-    assert.match($("basket-left").textContent, /Old Kettle/);
+    assert.match(textOf("basket-status"), /Nothing was added/);
+    assert.match(textOf("basket-left"), /Old Kettle/);
     // The limits hold here too, and what did not fit is said.
     setsQuantity(0, 9);
     await again(1);
     assert.equal(quantities()["Dark Roast"], 10);
-    assert.match($("basket-left").textContent, /at most 10 of each product.*Dark Roast/);
+    assert.match(textOf("basket-left"), /at most 10 of each product.*Dark Roast/);
     await logsOut();
     assert.equal($("basket-left").hidden, true);
-    assert.equal($("basket-left").textContent, "");
+    assert.equal($("basket-left").text, "");
   },
 
   // --- the order ----------------------------------------------------------------------------------------
@@ -219,9 +231,9 @@ scenarios({
     assert.equal($("order").hidden, false);
     const shown = $("order-lines").children.map((each) => all(each, "td").map((cell) => cell.textContent));
     assert.deepEqual(shown, [["Dark Roast", "2", "$15.50", "$31.00"], ["Stoneware Mug", "1", "$12.00", "$12.00"]]);
-    assert.equal($("order-total").textContent, "$43.00");
-    assert.equal($("order-recipient").textContent, "stored@example.org");
-    assert.match($("confirm-button").textContent, /\$43\.00/);
+    assert.equal(textOf("order-total"), "$43.00");
+    assert.equal(textOf("order-recipient"), "stored@example.org");
+    assert.match(textOf("confirm-button"), /\$43\.00/);
     assert.equal(focused, $("order-title"));
     assert.equal(asked(CONFIRM).length, 0, "nothing is confirmed by showing it");
     servePaid(paid({ total_cents: 4300, recipient: stored.recipient, lines: stored.lines }));
@@ -256,7 +268,7 @@ scenarios({
     // Within the limits of an order, and what is refused changes nothing.
     setsQuantity(2, 10);
     sets("milk", 0, "whole");
-    assert.match($("message").textContent, /at most 10 of each product/);
+    assert.match(message(), /at most 10 of each product/);
     assert.deepEqual(quantities(), { "Flat White with no milk": 1, "Stoneware Mug": 1, "Flat White with whole milk": 10 });
     removes(2);
     // A milk that was to be checked has been chosen now, and the order has it.
@@ -282,10 +294,10 @@ scenarios({
     const answer = replies[CONFIRM];
     const start = later(CONFIRM);
     $("basket-link").fire("click");
-    assert.equal($("order-button").textContent, "Pay $21.20");
+    assert.equal(textOf("order-button"), "Pay $21.20");
     await pays();
     assert.equal(face(), "paying");
-    assert.equal($("paying-text").textContent, "Paying $21.20");
+    assert.equal(textOf("paying-text"), "Paying $21.20");
     assert.equal(asked(CONFIRM).length, 0, "the server's order is not known yet");
     made.answer([201, order(stored)]);
     await settled();
@@ -328,12 +340,12 @@ scenarios({
       assert.equal(face(), "order");
       assert.equal(focused, $("order-title"));
       assert.equal($("order-why").hidden, false);
-      assert.match($("order-why").textContent, why);
-      whys.add($("order-why").textContent);
+      assert.match(textOf("order-why"), why);
+      whys.add(textOf("order-why"));
       assert.equal($("order-uncharged").hidden, false);
       assert.equal($("order-lines").children.length, held.lines.length);
-      assert.equal($("order-recipient").textContent, held.recipient || "ada@example.org");
-      assert.equal($("confirm-button").textContent, held.total_cents === 510 ? "Pay $5.10" : "Pay $4.60");
+      assert.equal(textOf("order-recipient"), held.recipient || "ada@example.org");
+      assert.equal(textOf("confirm-button"), held.total_cents === 510 ? "Pay $5.10" : "Pay $4.60");
       assert.equal(basket().length, 1);
       servePaid(paid(held));
       await confirms();
@@ -346,10 +358,10 @@ scenarios({
 
   async a_basket_that_changes_before_the_answer_is_a_difference() {
     // By hand in the menu, with the sheet closed, or by an answer of the barista's.
-    for (const change of [
-      () => adds("mug"),
-      () => { adds("mug"); removes(1); }, // as it was, and still not left alone
-      () => types("a mug"),
+    for (const [change, says] of [
+      [() => adds("mug"), "order-changed"],
+      [() => { adds("mug"); removes(1); }, "order-why"], // as it was, and still not left alone
+      [() => types("a mug"), "order-changed"],
     ]) {
       await logsIn("alice");
       adds("ground");
@@ -361,12 +373,14 @@ scenarios({
       made.answer([201, order()]);
       await settled();
       assert.equal(asked(CONFIRM).length, 0);
-      assert.match($("basket-link").textContent, /^Check your order · Basket/, "it does not look paid");
+      assert.match(textOf("basket-link"), /^Check your order · Basket/, "it does not look paid");
       $("basket-link").fire("click");
       assert.equal(face(), "order");
       const said = ["order-why", "order-changed"].filter((id) => !$(id).hidden);
-      assert.equal(said.length, 1, "it is said once");
-      assert.equal($("order-why").textContent, "Your basket was changed after you pressed Pay.");
+      assert.deepEqual(said, [says], "it is said once");
+      if (says === "order-why") {
+        assert.equal(textOf(says), "Your basket was changed after you pressed Pay.");
+      }
       await logsOut();
     }
   },
@@ -418,12 +432,12 @@ scenarios({
     assert.match(warned(), /may have started: this page is looking for it/);
     assert.equal($("confirm-button").disabled, true, "nothing is paid while the page looks");
     assert.equal($("order-uncharged").hidden, true);
-    assert.match($("basket-link").textContent, /^Payment not known · Basket \$12\.50/);
+    assert.match(textOf("basket-link"), /^Payment not known · Basket \$12\.50/);
     answersWith(paid());
     list.answer(replies[LIST]);
     await settled();
     assert.equal(face(), "result");
-    assert.match($("message").textContent, /did start/);
+    assert.match(message(), /did start/);
     assert.deepEqual(basket(), []);
     assert.equal(asked(CONFIRM).length, 1);
     await logsOut();
@@ -457,13 +471,17 @@ scenarios({
     await pays();
     assert.equal(asked("POST /api/orders/o2/confirm").length, 0);
     assert.equal(face(), "order");
-    assert.match($("order-why").textContent, /not known yet whether an earlier payment/);
+    assert.match(textOf("order-earlier-text"), /not known yet whether an earlier payment/);
+    assert.equal($("order-why").hidden, true, "nothing differs");
     assert.match(warned(), /look at your orders before you pay again/);
     // Once the user has looked, one press is enough again.
     await $("unanswered-orders").fire("click");
     assert.equal($("orders-sheet").open, true);
     await $("unanswered-seen").fire("click");
     assert.equal(warned(), "");
+    $("basket-link").fire("click");
+    assert.equal(face(), "order");
+    assert.equal($("order-earlier").hidden, true, "the user has looked");
     await $("cancel").fire("click");
     answersWith(paid({ order_id: "o2" }));
     await pays();
@@ -477,7 +495,7 @@ scenarios({
     replies[CONFIRM] = [503, { error: "busy" }];
     await pays();
     assert.equal(face(), "order");
-    assert.match($("message").textContent, /Nothing was started.*Try again/);
+    assert.match(message(), /Nothing was started.*Try again/);
     assert.equal(warned(), "");
     assert.equal($("order-uncharged").hidden, false);
     // Too old: the basket is there to be paid anew.
@@ -485,13 +503,13 @@ scenarios({
     await confirms();
     assert.equal(face(), "basket");
     assert.equal(focused, $("basket-title"));
-    assert.match($("message").textContent, /too old, so nothing was started.*Look at your orders/);
+    assert.match(message(), /too old, so nothing was started.*Look at your orders/);
     assert.equal(basket().length, 1);
     // No order was made.
     replies[ORDER] = LOST;
     await pays();
     assert.equal(face(), "basket");
-    assert.match($("message").textContent, /Nothing was charged/);
+    assert.match(message(), /Nothing was charged/);
     replies[ORDER] = [201, order()];
     servePaid(paid());
     await pays();
@@ -504,7 +522,7 @@ scenarios({
     answersWith(paid());
     replies[CONFIRM] = [409, { error: "not_confirmable" }];
     await pays();
-    assert.match(warned(), /\$12\.50, but that payment did start: it is among your orders/);
+    assert.equal(warned(), "Your payment of $12.50 went through.");
     assert.deepEqual(basket(), [], "its basket cannot be paid a second time");
     await logsOut();
     // The list cannot be read: that nothing has started is not known.
@@ -537,9 +555,216 @@ scenarios({
       assert.equal(face(), "basket");
       assert.equal(asked(CONFIRM).length - before, name === ORDER ? 0 : 1, "bob's page confirms nothing");
       assert.deepEqual(quantities(), { "Stoneware Mug": 1 });
-      assert.equal($("basket-link").textContent, "Basket $12.00, 1 item");
+      assert.equal(textOf("basket-link"), "Basket $12.00, 1 item");
       await logsOut();
     }
+  },
+
+  // --- what the sheet says while a payment before this order becomes known ---------------------------------
+
+  async a_slow_answer_of_an_earlier_payment_is_said_beside_the_next_pay() {
+    for (const [first, words] of [
+      [paid(), "Your earlier payment of $12.50 went through."],
+      [paid({}, 2), "Your earlier payment of $12.50 was charged twice: you paid $25.00 instead of $12.50."],
+      [paid(GOING, 0, 0), "Your earlier payment of $12.50 has started."],
+      [paid({ status: "interrupted" }, 1, 0), "Your earlier payment of $12.50 has started, and it is not known yet how it ends."],
+      [paid({ status: "run_failed" }, 0, 0), "Your earlier payment of $12.50 failed, and your card was not charged."],
+      [paid({ status: "run_failed" }, 1, 0), "Your earlier payment of $12.50 failed, but your card was charged."],
+    ]) {
+      await logsIn("alice");
+      const start = await leavesPaying();
+      await ordersAnother();
+      assert.match(textOf("order-earlier-text"), /^It is not known yet whether an earlier payment/);
+      assert.equal($("confirm-button").disabled, true, "the page waits for the answer");
+      answersWith(first);
+      start.answer([202, { run_id: "app-o1" }]);
+      await settled();
+      assert.equal(face(), "order", "the order that waits is not pushed aside");
+      assert.equal(textOf("order-earlier-text"), words);
+      assert.equal(warned(), "", "it is said once");
+      assert.equal($("order-uncharged").hidden, false, "that is of the new order alone");
+      assert.equal($("confirm-button").disabled, false);
+      assert.equal(asked("POST /api/orders/o2/confirm").length, 0, "nothing is paid without a press beside it");
+      // What became of it is one press away, and the order is still there after it.
+      await $("order-earlier-orders").fire("click");
+      await settled();
+      assert.equal($("orders-sheet").open, true);
+      assert.match(warned(), /^Your earlier payment of \$12\.50/, "it is said there too");
+      await shows(0);
+      assert.equal(face(), "result");
+      assert.equal($("result-earlier").hidden, false);
+      assert.equal(warned(), "");
+      $("result-back").fire("click");
+      assert.equal(face(), "order");
+      assert.equal($("order-earlier").hidden, true, "the user has seen it");
+      assert.equal(textOf("order-total"), "$20.00");
+      replies[LIST] = NO_ORDERS;
+      replies["GET /api/statement"] = statementOf([]);
+      await logsOut();
+    }
+  },
+
+  async an_earlier_payment_that_the_list_has_is_known_before_its_answer() {
+    const start = await leavesPaying();
+    answersWith(paid());
+    await ordersAnother(); // the list is read beside it
+    assert.equal(textOf("order-earlier-text"), "Your earlier payment of $12.50 went through.");
+    assert.equal($("confirm-button").disabled, true, "its answer is still on the way");
+    assert.deepEqual(basket(), [], "it was paid");
+    start.answer(LOST);
+    await settled();
+    assert.equal(textOf("order-earlier-text"), "Your earlier payment of $12.50 went through.");
+    assert.equal($("confirm-button").disabled, false);
+  },
+
+  async a_late_refusal_of_an_earlier_payment_is_said_of_that_one() {
+    for (const [answer, words] of [
+      [[503, { error: "busy" }], /^Your earlier order of \$12\.50: Nothing was started/],
+      [[409, { error: "not_confirmable" }], /^Your earlier order of \$12\.50: This order .* too old/],
+    ]) {
+      await logsIn("alice");
+      const start = await leavesPaying();
+      await ordersAnother();
+      assert.match(textOf("order-why"), /The total is \$20\.00 now/, "what differs is said too");
+      start.answer(answer);
+      await settled();
+      assert.equal(face(), "order");
+      assert.match(message(), words);
+      assert.equal($("order-earlier").hidden, true, "it is known now that nothing has started");
+      assert.match(textOf("order-why"), /The total is \$20\.00 now/, "that is still so");
+      assert.equal(warned(), "");
+      await logsOut();
+    }
+  },
+
+  async an_earlier_payment_that_is_answered_while_the_next_order_is_made_comes_first() {
+    const start = await leavesPaying();
+    const made = later(ORDER);
+    await pays();
+    assert.equal(face(), "paying");
+    answersWith(paid());
+    start.answer([202, { run_id: "app-o1" }]);
+    await settled();
+    made.answer([201, order({ order_id: "o2" })]);
+    await settled();
+    assert.equal(asked("POST /api/orders/o2/confirm").length, 0);
+    assert.equal(face(), "result");
+    assert.equal(outcome()[0], "Paid");
+    assert.equal($("result-earlier").hidden, false);
+    $("result-back").fire("click");
+    assert.equal(face(), "order");
+    assert.equal(textOf("confirm-button"), "Pay $12.50");
+  },
+
+  async a_payment_that_was_found_holds_the_next_press_until_the_user_has_seen_it() {
+    await losesConfirmation();
+    await $("cancel").fire("click");
+    answersWith(paid());
+    await $("orders-link").fire("click");
+    assert.match(warned(), /did start/);
+    const same = { order_id: "o2", total_cents: 1200, lines: [line("mug", 1)] };
+    replies[ORDER] = [201, order(same)]; // in everything what the sheet shows
+    replies["POST /api/orders/o2/confirm"] = [202, { run_id: "app-o2" }];
+    adds("mug");
+    await pays();
+    assert.equal(asked("POST /api/orders/o2/confirm").length, 0);
+    assert.equal(face(), "order");
+    assert.equal(textOf("order-earlier-text"), "Your earlier payment of $12.50 went through.");
+    assert.equal($("order-why").hidden, true, "nothing differs");
+    answersWith(paid(), paid(same));
+    await confirms();
+    assert.equal(asked("POST /api/orders/o2/confirm").length, 1);
+    assert.match(outcome()[1], /\$12\.00/);
+    assert.match(warned(), /\$12\.50/, "the other one has not been looked at");
+  },
+
+  async how_a_payment_ended_is_said_in_a_sheet_that_shows_something_else() {
+    await orders();
+    servePaid(paid(GOING, 0, 0));
+    adds("mug");
+    await confirms();
+    assert.equal(outcome()[0], "Paying");
+    $("result-back").fire("click");
+    assert.equal(face(), "basket");
+    assert.equal(warned(), "", "the user has seen that it goes on");
+    answersWith(paid({}, 2));
+    await settled();
+    assert.equal(face(), "basket", "the user is not taken away from it");
+    assert.equal(warned(), "Your payment of $12.50 was charged twice: you paid $25.00 instead of $12.50.");
+    await ordersAnother();
+    assert.equal(textOf("order-earlier-text"), "Your earlier payment of $12.50 was charged twice: you paid $25.00 instead of $12.50.");
+    assert.equal(warned(), "");
+  },
+
+  async what_the_order_holds_is_compared_with_the_basket_as_it_is_now() {
+    replies[ORDER] = [201, order({ lines: [line("ground", 2)], total_cents: 2500 })];
+    await pays();
+    assert.match(textOf("order-why"), /other products or quantities/);
+    $("basket").close();
+    setsQuantity(0, 2);
+    $("basket-link").fire("click");
+    assert.equal(face(), "order");
+    assert.equal($("order-why").hidden, true, "it has the same by now");
+    assert.equal($("order-changed").hidden, true);
+  },
+
+  async a_later_list_settles_an_order_that_was_too_old() {
+    await lists(paid({ order_id: "o0" }));
+    await orders();
+    replies[CONFIRM] = [409, { error: "not_confirmable" }];
+    const old = later(LIST);
+    const over = $("confirm-form").fire("submit");
+    await settled();
+    // Another read overtakes the one for this order, whose answer is dropped.
+    const next = later(LIST);
+    $("orders-link").fire("click");
+    await settled();
+    old.answer(NO_ORDERS);
+    await over;
+    next.answer(NO_ORDERS);
+    await settled();
+    assert.equal(warned(), "", "it started nothing, and can start nothing any more");
+    // So does the next list after one that could not be read.
+    await orders();
+    replies[LIST] = LOST;
+    await confirms();
+    assert.match(warned(), /may have started/);
+    replies[LIST] = NO_ORDERS;
+    await $("orders-link").fire("click");
+    assert.equal(warned(), "");
+  },
+
+  async what_was_read_before_a_payment_is_not_said_after_it() {
+    await $("orders-link").fire("click");
+    assert.equal(textOf("orders-none"), "");
+    assert.equal(textOf("statement-none"), "");
+    await orders();
+    servePaid(paid());
+    replies[LIST] = LOST;
+    await confirms();
+    await $("orders-link").fire("click");
+    assert.equal($("orders-none").hidden, true, "there is one, which could not be read yet");
+    assert.equal($("statement-none").hidden, true, "it may be charged by now");
+  },
+
+  async a_payment_that_the_page_reads_again_is_not_said_to_be_given_up() {
+    await lists(paid({ status: "interrupted" }, 1, 0));
+    const waitsLong = async () => {
+      for (let times = 0; times < 40; times += 1) {
+        await settled();
+      }
+    };
+    await waitsLong();
+    assert.equal($("reading-ended").hidden, false);
+    await $("orders-link").fire("click");
+    assert.equal($("reading-ended").hidden, true, "it is read again for this press");
+    await waitsLong();
+    assert.equal($("reading-ended").hidden, false);
+    answersWith(paid());
+    await $("orders-link").fire("click");
+    await settled();
+    assert.match(ordersSay(), /12\.50paid/);
+    assert.equal($("reading-ended").hidden, true, "it is known how it ended");
   },
 
   // --- the sheets -----------------------------------------------------------------------------------------
@@ -553,10 +778,10 @@ scenarios({
     $("basket").close(); // as the Escape key does
     await settled();
     const elsewhere = focused;
-    assert.match($("basket-link").textContent, /^Paying · Basket \$12\.50/);
+    assert.match(textOf("basket-link"), /^Paying · Basket \$12\.50/);
     start.answer(answer);
     await settled();
-    assert.equal($("basket-link").textContent, "Paying, empty");
+    assert.equal(textOf("basket-link"), "Paying, empty");
     $("basket-link").fire("click");
     assert.equal(face(), "result");
     assert.equal(outcome()[0], "Paying");
@@ -565,12 +790,12 @@ scenarios({
     await settled();
     assert.equal(focused, elsewhere, "the focus is not taken from the user");
     assert.equal($("basket").open, false);
-    assert.equal($("basket-link").textContent, "You paid twice, empty");
+    assert.equal(textOf("basket-link"), "You paid twice, empty");
     assert.equal($("basket-link").className, "basket-link bad");
-    assert.equal($("basket-status").textContent, "You paid twice.", "it is said on the page");
+    assert.equal(textOf("basket-status"), "You paid twice.", "it is said on the page");
     assert.equal($("notices").parent, $("page-notices"));
     adds("mug");
-    assert.equal($("basket-link").textContent, "You paid twice · Basket $12.00, 1 item");
+    assert.equal(textOf("basket-link"), "You paid twice · Basket $12.00, 1 item");
     $("basket-link").fire("click");
     assert.equal(face(), "result", "the result comes first");
     assert.equal($("result-back").hidden, false);
@@ -578,8 +803,8 @@ scenarios({
     // It was seen: the basket is the basket again, and the orders keep the rest.
     $("basket-link").fire("click");
     assert.equal(face(), "basket");
-    assert.equal($("basket-link").textContent, "Basket $12.00, 1 item");
-    assert.match($("orders").textContent, /paid twice/);
+    assert.equal(textOf("basket-link"), "Basket $12.00, 1 item");
+    assert.match(ordersSay(), /paid twice/);
   },
 
   async a_lost_answer_is_said_when_the_sheet_is_closed_too() {
@@ -591,7 +816,7 @@ scenarios({
     await settled();
     assert.equal($("notices").parent, $("page-notices"));
     assert.match(warned(), /may have started/);
-    assert.match($("basket-link").textContent, /^Payment not known/);
+    assert.match(textOf("basket-link"), /^Payment not known/);
     // The orders are one press away, and are read again for it.
     answersWith(paid());
     await $("unanswered-orders").fire("click");
@@ -601,7 +826,7 @@ scenarios({
     assert.equal(focused, $("orders-title"));
     assert.match(warned(), /did start/);
     assert.deepEqual(basket(), []);
-    assert.doesNotMatch($("basket-link").textContent, /not known/);
+    assert.doesNotMatch(textOf("basket-link"), /not known/);
   },
 
   async the_focus_goes_into_a_sheet_and_back() {
@@ -669,8 +894,9 @@ scenarios({
     servePaid(paid(stored));
     await confirms();
     const lines = /1 × Flat White with whole milk, 1 × Flat White with oat milk, 1 × Stoneware Mug/;
-    assert.match($("result-details").textContent, lines);
-    assert.match($("orders").textContent, lines);
+    $("result-more").open = true;
+    assert.match(textOf("result-details"), lines);
+    assert.match(ordersSay(), lines);
   },
 
   // Order made, paid, receipt sent, or stopped (ADR 0014, Section 7): what is recorded and no more.
@@ -680,7 +906,9 @@ scenarios({
     const answers = [paid(GOING, 0, 0), paid(GOING, 1, 0), paid()];
     const shown = [];
     replies[READ] = () => {
-      shown.push(steps());
+      if (!$("result").hidden) {
+        shown.push(steps());
+      }
       return [200, answers.length > 1 ? answers.shift() : answers[0]];
     };
     await confirms();
@@ -702,7 +930,7 @@ scenarios({
     await shows(0);
     assert.deepEqual(steps(), ["Order made", "Stopped"]);
     await logsOut();
-    assert.deepEqual(steps(), []);
+    assert.equal($("result-steps").children.length, 0);
   },
 
   async a_refused_order_says_why_and_shows_nothing_to_pay() {
@@ -720,8 +948,8 @@ scenarios({
     ]) {
       replies[ORDER] = [422, { error: code }];
       await orders();
-      assert.match($("message").textContent, words, code);
-      said.add($("message").textContent);
+      assert.match(message(), words, code);
+      said.add(message());
       assert.equal($("order").hidden, true, "an older order is not left on the screen");
       assert.equal(basket().length, 1, "the basket stays");
     }
@@ -734,7 +962,7 @@ scenarios({
     for (const answer of [LOST, DOWN, [500, { error: "internal" }]]) {
       replies[ORDER] = answer;
       await orders();
-      assert.match($("message").textContent, /Nothing was charged/);
+      assert.match(message(), /Nothing was charged/);
       assert.equal($("order").hidden, true);
       assert.equal($("order-button").disabled, false);
       assert.equal(basket().length, 1);
@@ -804,16 +1032,20 @@ scenarios({
     assert.match(outcome()[1], /charged twice for this one order.*\$25\.00 instead of \$12\.50/);
     // One order, and two lines of the statement for it.
     assert.equal($("orders").children.length, 1);
-    assert.match($("orders").textContent, /paid twice/);
+    assert.match(ordersSay(), /paid twice/);
     assert.equal(statement().length, 2);
     assert.deepEqual(statement().map((cells) => cells[2]), ["$12.50", "$12.50"]);
     assert.match(statement()[1][1], /charged again for the same order/i);
-    assert.equal($("statement-total").textContent, "$25.00");
+    assert.equal(ordersSay("statement-total"), "$25.00");
     assert.equal($("statement-double").hidden, false);
-    assert.match($("statement-double").textContent, /You paid twice for one order.*\$25\.00 instead of \$12\.50/);
+    assert.match(ordersSay("statement-double"), /You paid twice for one order.*\$25\.00 instead of \$12\.50/);
     // The customer reads what happened to their money, and nothing of how the shop is built.
-    for (const id of ["outcome-title", "outcome-text", "result-details", "orders", "statement", "statement-double"]) {
-      assert.doesNotMatch($(id).textContent, /\b(?:fix|fault|crash|key|agent|ledger|run)\b/i, id);
+    $("result-more").open = true;
+    for (const [read, ids] of [
+      [textOf, ["outcome-title", "outcome-text", "result-details"]],
+      [ordersSay, ["orders", "statement", "statement-double"]],
+    ]) {
+      ids.forEach((id) => assert.doesNotMatch(read(id), /\b(?:fix|fault|crash|key|agent|ledger|run)\b/i, id));
     }
     // It is still said after the page is loaded again, when no result is on the screen.
     await logsOut();
@@ -830,7 +1062,7 @@ scenarios({
     assert.equal(outcome()[0], "Paid");
     assert.match(outcome()[1], /charged once, \$12\.50/);
     assert.equal($("orders").children.length, 1);
-    assert.doesNotMatch($("orders").textContent, /twice/);
+    assert.doesNotMatch(ordersSay(), /twice/);
     assert.equal(statement().length, 1);
     assert.equal($("statement-double").hidden, true);
   },
@@ -841,18 +1073,18 @@ scenarios({
     const start = later(CONFIRM);
     $("confirm-form").fire("submit");
     assert.equal($("order-uncharged").hidden, true, "the payment may start before the answer comes");
-    assert.equal($("confirm-button").textContent, "Paying $12.50");
+    assert.equal(textOf("confirm-button"), "Paying $12.50");
     await settled();
     assert.equal($("order-uncharged").hidden, true);
     assert.equal(warned(), "", "the answer may still come");
     start.answer([503, { error: "busy" }]);
     await settled();
     assert.equal($("order-uncharged").hidden, false, "the server said that nothing was started");
-    assert.match($("message").textContent, /Nothing was started/);
+    assert.match(message(), /Nothing was started/);
     assert.equal($("message").hidden, false);
     assert.equal($("order").hidden, false);
     assert.equal($("confirm-button").disabled, false);
-    assert.equal($("confirm-button").textContent, "Pay $12.50");
+    assert.equal(textOf("confirm-button"), "Pay $12.50");
     assert.equal(warned(), "", "the server said that nothing was started");
     assert.equal(basket().length, 1, "nothing was paid");
   },
@@ -861,7 +1093,7 @@ scenarios({
     await orders();
     replies[CONFIRM] = [409, { error: "not_confirmable" }];
     await confirms();
-    assert.match($("message").textContent, /already paid or is too old/);
+    assert.match(message(), /already paid or is too old/);
     assert.equal($("order").hidden, true);
     assert.equal(basket().length, 1, "it can be ordered again");
   },
@@ -896,7 +1128,9 @@ scenarios({
     ];
     const titles = [];
     replies[READ] = () => {
-      titles.push(...outcome());
+      if (!$("result").hidden) {
+        titles.push(...outcome());
+      }
       return answers.length ? answers.shift() : [200, paid()];
     };
     await confirms();
@@ -938,24 +1172,24 @@ scenarios({
       const one = { ...line("ground", 1), price_cents: cents, line_cents: cents };
       replies[ORDER] = [201, order({ total_cents: cents, lines: [one] })];
       await orders();
-      assert.equal($("order-total").textContent, words);
-      assert.equal($("confirm-button").textContent, `Pay ${words}`);
+      assert.equal(textOf("order-total"), words);
+      assert.equal(textOf("confirm-button"), `Pay ${words}`);
       await lists(paid({ total_cents: cents, lines: [one] }));
-      assert.equal($("statement-total").textContent, words);
+      assert.equal(ordersSay("statement-total"), words);
       assert.equal(statement()[0][2], words);
     }
   },
 
   async a_payment_that_was_going_when_the_page_was_loaded_is_read_until_it_has_ended() {
     // What `BEFORE` set: the page was opened while o1 was being paid, and nobody touches it.
-    assert.match($("orders").textContent, /being paid/);
+    assert.match(ordersSay(), /being paid/);
     const [item] = $("orders").children;
     replies[LIST] = LOST;
     await settled();
     assert.equal($("message").hidden, true, "a try that fails is made again");
     answersWith(paid({}, 2));
     await settled();
-    assert.match($("orders").textContent, /paid twice/);
+    assert.match(ordersSay(), /paid twice/);
     assert.equal($("statement-double").hidden, false, "the statement is read with it");
     assert.equal($("orders").children[0], item, "a line that changes keeps the focus in it");
     const reads = asked(LIST).length;
@@ -996,7 +1230,7 @@ scenarios({
     second.answer([404, { error: "not_found" }]);
     await settled();
     assert.equal($("result").hidden, true);
-    assert.match($("message").textContent, /not there any more/);
+    assert.match(message(), /not there any more/);
     await shows(1);
     assert.equal($("result").hidden, false);
     assert.equal($("message").hidden, true, "the message was about the other order");
@@ -1031,10 +1265,10 @@ scenarios({
       start.answer(late);
       await settled();
       assert.equal($("order").hidden, false, "bob's order was taken off the screen");
-      assert.equal($("order-total").textContent, "$20.00");
+      assert.equal(textOf("order-total"), "$20.00");
       assert.equal(basket().length, 1, "bob's basket was emptied");
       assert.equal($("result").hidden, true);
-      assert.equal($("message").hidden, true, $("message").textContent);
+      assert.equal($("message").hidden, true, message());
       assert.equal(asked(READ).length, reads, "alice's order is read for bob");
       await logsOut();
     }
@@ -1051,8 +1285,9 @@ scenarios({
     start.answer([202, { run_id: "app-o1" }]);
     await settled();
     assert.equal($("order").hidden, false);
-    assert.equal($("order-total").textContent, "$20.00");
-    assert.match(outcome()[1], /\$12\.50/);
+    assert.equal(face(), "order");
+    assert.equal(textOf("order-total"), "$20.00");
+    assert.equal(textOf("order-earlier-text"), "Your earlier payment of $12.50 went through.");
   },
 
   async a_late_list_is_not_shown_to_the_next_user() {
@@ -1074,7 +1309,7 @@ scenarios({
     assert.deepEqual([...new Set(lines)], [0]);
     assert.equal($("orders").children.length, 0);
     assert.equal($("orders-none").hidden, false);
-    assert.equal($("message").hidden, true, $("message").textContent);
+    assert.equal($("message").hidden, true, message());
   },
 
   async an_older_list_does_not_replace_a_newer_one() {
@@ -1138,6 +1373,10 @@ scenarios({
     await ordersAnother();
     start.answer([202, { run_id: "app-o1" }]);
     await settled();
+    assert.equal(face(), "order");
+    assert.equal(textOf("order-earlier-text"), "Your earlier payment of $12.50 went through.");
+    await $("order-earlier-orders").fire("click");
+    await shows(0);
     assert.match(outcome()[1], /\$12\.50/);
     assert.equal($("result-earlier").hidden, false);
   },
@@ -1219,7 +1458,8 @@ scenarios({
     await confirms();
     assert.equal(answers.length, 0, "the page gave up");
     assert.match(said[0], /may have started.*looking for it/);
-    assert.match($("message").textContent, /did start/);
+    // It may stay there when the user leaves the result, so it does not say what is seen beside it.
+    assert.equal(message(), "The shop did not answer, but your payment did start.");
     assert.equal(warned(), "", "its result is on the screen");
     assert.equal(outcome()[0], "Paid");
     assert.equal($("result-earlier").hidden, true, "it is the result of the latest order");
@@ -1266,7 +1506,7 @@ scenarios({
     assert.equal($("order").hidden, false, "this one can still be confirmed");
     answersWith(paid(), twin); // the other tab's is the newer one
     await confirms();
-    assert.match($("message").textContent, /did start/);
+    assert.match(message(), /did start/);
     assert.equal($("order").hidden, true);
     assert.equal(asked(READ).length > 0, true);
     assert.equal(asked("GET /api/orders/o9").length, 0);
@@ -1278,7 +1518,7 @@ scenarios({
     answersWith(paid());
     await confirms();
     assert.equal(asked(CONFIRM).length, 2);
-    assert.match($("message").textContent, /did start/);
+    assert.match(message(), /did start/);
     assert.equal(outcome()[0], "Paid");
     assert.equal(warned(), "");
   },
@@ -1302,7 +1542,7 @@ scenarios({
     const after = asked(LIST).length;
     assert.ok(after > reads, "the list was not read again");
     assert.ok(after - reads < 5, "the search goes on");
-    assert.equal($("order-total").textContent, "$20.00");
+    assert.equal(textOf("order-total"), "$20.00");
     assert.equal($("order").hidden, false);
     assert.equal($("confirm-button").disabled, false);
     assert.match(warned(), words, "said beside the new order");
@@ -1402,13 +1642,13 @@ scenarios({
           late.answer(LOST);
           await settled();
         }
-        assert.match($("message").textContent, words, moment);
-        assert.doesNotMatch($("message").textContent, /12\.50|ada/, "the next user reads it");
+        assert.match(message(), words, moment);
+        assert.doesNotMatch(message(), /12\.50|ada/, "the next user reads it");
         assert.equal(warned(), "");
       }
       replies[LIST] = NO_ORDERS;
       await logsIn("bob");
-      assert.equal($("message").hidden, true, $("message").textContent);
+      assert.equal($("message").hidden, true, message());
       assert.equal(warned(), "");
       await logsOut();
       assert.equal($("message").hidden, true, "bob confirmed nothing");
@@ -1419,8 +1659,8 @@ scenarios({
     replies[ORDER] = [401, { error: "unauthenticated" }];
     await orders();
     assert.equal($("signed-in").hidden, true);
-    assert.match($("message").textContent, /session has ended/);
-    assert.match($("message").textContent, words);
+    assert.match(message(), /session has ended/);
+    assert.match(message(), words);
   },
 
   async a_list_that_another_read_replaced_is_not_said_to_have_been_read() {
@@ -1490,8 +1730,10 @@ scenarios({
     start.answer(LOST);
     await settled();
     // The list that was read for it has the payment.
-    assert.match(warned(), /\$12\.50 earlier, but that payment did start/);
-    assert.equal($("order-total").textContent, "$20.00");
+    assert.equal(face(), "order");
+    assert.equal(textOf("order-earlier-text"), "Your earlier payment of $12.50 went through.");
+    assert.equal(warned(), "", "it is said once, beside the button that pays");
+    assert.equal(textOf("order-total"), "$20.00");
     assert.equal($("order").hidden, false);
     assert.equal($("result").hidden, true);
     await shows(0);
@@ -1534,10 +1776,10 @@ scenarios({
       return [202, { run_id: "app-o1" }];
     };
     await confirms();
-    assert.match($("message").textContent, /another tab/);
-    assert.doesNotMatch($("message").textContent, /Nothing was/);
-    assert.match($("message").textContent, /look at your orders before you pay again/);
-    assert.match($("orders").textContent, /being paid/, "they were read again since");
+    assert.match(message(), /another tab/);
+    assert.doesNotMatch(message(), /Nothing was/);
+    assert.match(message(), /look at your orders before you pay again/);
+    assert.match(ordersSay(), /being paid/, "they were read again since");
   },
 
   async the_result_follows_the_list_when_it_says_the_payment_has_ended() {
@@ -1550,7 +1792,7 @@ scenarios({
     focused = null;
     await settled();
     await settled();
-    assert.match($("orders").textContent, /12\.50paid/);
+    assert.match(ordersSay(), /12\.50paid/);
     assert.equal(outcome()[0], "Paid");
     assert.equal(focused, null, "the focus is not taken from the user");
     const reads = asked(READ).length;
