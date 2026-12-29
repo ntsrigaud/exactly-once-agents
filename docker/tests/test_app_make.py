@@ -343,6 +343,119 @@ class AppTargets(AppStub):
         self.app("down")
         self.assertEqual(self.app("up")[0].returncode, 0)
 
+    def test_restart_builds_the_application_alone_and_says_the_model_goes_on(self) -> None:
+        self.app("up")
+        state = Path(f"{self.log}.state")
+        text = state.read_text(encoding="utf-8")
+        for service in ("web", "llm"):
+            label = self.stack()[service]["image"].removeprefix("sha256:")
+            text = text.replace(label, f"an-older-{service}")
+        state.write_text(text, encoding="utf-8")
+        before = self.stack()
+        self.log.unlink()
+        result, calls = self.app("restart")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        builds = [call for call in calls if call.startswith("build ")]
+        self.assertEqual(len(builds), 1, builds)
+        self.assertIn("-t eoa-app:stub .", builds[0])
+        self.assertEqual(self.replaced(before), [*APP_SERVICES])
+        said = "the model service and Postgres go on as they are (`make up` replaces the model"
+        self.assertIn(said, result.stdout)
+
+    @NOT_AS_ROOT
+    def test_restart_of_a_shop_that_sudo_started_names_the_command_with_sudo(self) -> None:
+        for name, mode in ((".", 0o000), ("eoa-app-stub.env", 0o000)):
+            with self.subTest(name):
+                self.app("up")
+                before = self.stack()
+                self.close(self.secrets / name, mode)
+                self.log.unlink()
+                result, calls = self.app("restart")
+                self.assertNotEqual(result.returncode, 0)
+                command = f'sudo make restart IT_ID=stub APP_SECRETS="{self.secrets}"'
+                self.assertIn(f"`{command}`", result.stderr)
+                self.assertIn(f"this user cannot read {self.env_file}", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertNotIn("is gone", result.stderr)
+                self.assertEqual([call for call in calls if call.startswith("build ")], [])
+                self.assertEqual(self.replaced(before), [])
+                (self.secrets / name).chmod(0o700)
+
+    # --- a Postgres that is not simply running (#246) ---------------------------------------------
+
+    def edit(self, service: str, **values: str) -> None:
+        """Change what the stand-in holds of a service's container."""
+        path = Path(f"{self.log}.state")
+        state = json.loads(path.read_text(encoding="utf-8"))
+        state["stacks"]["eoa-app-stub"][service].update(values)
+        path.write_text(json.dumps(state), encoding="utf-8")
+
+    def beside(self, **values: str) -> None:
+        """One more container of Postgres, listed after the stack's own."""
+        path = Path(f"{self.log}.state")
+        state = json.loads(path.read_text(encoding="utf-8"))
+        held = {"service": "postgres", "id": "another", "name": "eoa-app:stub", "image": "sha256:x"}
+        state["others"]["eoa-app-stub"] = [{**held, **values}]
+        path.write_text(json.dumps(state), encoding="utf-8")
+
+    def test_another_container_of_postgres_does_not_hide_the_one_that_runs(self) -> None:
+        for values in (
+            {"state": "exited", "oneoff": "True"},
+            {"state": "exited"},
+            {"state": "created"},
+        ):
+            with self.subTest(values):
+                self.app("up")
+                self.beside(**values)
+                self.change()
+                before = self.stack()
+                result, _ = self.app("up")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.replaced(before), [*APP_SERVICES])
+                self.assertEqual(self.app("restart")[0].returncode, 0)
+
+    def test_a_postgres_of_compose_run_is_not_the_shop_s(self) -> None:
+        self.app("up")
+        self.beside(state="running", oneoff="True")
+        self.edit("postgres", state="exited")
+        result, _ = self.app("restart")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("runs no postgres", result.stderr)
+
+    def test_a_paused_or_restarting_postgres_is_never_replaced(self) -> None:
+        for state, words in (
+            ("paused", "`docker compose -p eoa-app-stub unpause`"),
+            ("restarting", "wait"),
+            ("removing", "wait"),
+        ):
+            for target in ("up", "restart"):
+                with self.subTest(state=state, target=target):
+                    self.app("up")
+                    self.edit("postgres", state=state)
+                    before = self.stack()
+                    self.log.unlink()
+                    result, calls = self.app(target)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"Postgres of eoa-app-stub is {state}", result.stderr)
+                    self.assertIn(words, result.stderr)
+                    self.assertEqual([call for call in calls if " up " in call], [])
+                    self.assertEqual(self.replaced(before), [])
+                    self.edit("postgres", state="running")
+
+    def test_a_start_after_postgres_stopped_says_that_the_accounts_are_gone(self) -> None:
+        # Its cluster is on a tmpfs of the container (deploy/compose.app.yaml): no volume keeps it.
+        text = (ROOT / "deploy" / "compose.app.yaml").read_text(encoding="utf-8")
+        stack = yaml.safe_load(text)
+        self.assertNotIn("volumes", stack)
+        self.assertNotIn("volumes", stack["services"]["postgres"])
+        self.app("up")
+        self.edit("postgres", state="exited")
+        result, calls = self.app("up")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("up: Postgres of eoa-app-stub had stopped, and starts empty", result.stderr)
+        self.assertTrue(calls[-1].endswith(" --wait-timeout 900"), calls[-1])
+        self.assertEqual({each["state"] for each in self.stack().values()}, {"running"})
+
     # --- status and logs (#246, AC5) --------------------------------------------------------------
 
     def test_status_lists_the_containers_and_says_whether_the_images_are_current(self) -> None:
