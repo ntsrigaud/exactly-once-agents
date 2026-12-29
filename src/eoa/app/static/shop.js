@@ -9,8 +9,8 @@
 // - The parts use from here: `shop`, `MARKS`, `listed` and the sentences of `ORDER_MESSAGES`.
 // - This file uses from each part what the part holds in `shop`, and what takes the user off it:
 //   `menuState` and `forgetMenu`, `forgetTalk`, `checkoutState` and `forgetCheckout`. To show the
-//   shop it uses `readProducts` and `readOrders`, and at the end of a session `maybeStarted` and
-//   `ENDED_UNANSWERED`.
+//   shop it uses `readProducts` and `readOrders`, beside the account's form `drawing`, and at the
+//   end of a session `maybeStarted` and `ENDED_UNANSWERED`.
 //
 // The page decides nothing about money. The basket and its total are the page's own, for the
 // customer to look at; an order is made by the server, which prices it, and what is shown to be
@@ -56,8 +56,11 @@ Object.assign(MESSAGES, ORDER_MESSAGES);
 const shop = {
   ...menuState,
   ...checkoutState,
-  consentVersion: "", // of the text that is shown beside the registration
+  consentVersion: "", // of the text that is shown with the registration, or "" while there is none
+  hasAccount: false, // whether somebody was logged in on this page, and did not delete the account
 };
+
+const READ_FIRST = "The text about what is stored is here only now. Please read it and tick the box again.";
 
 // The names in the middle of a sentence: "A, B and C".
 function listed(names) {
@@ -66,13 +69,59 @@ function listed(names) {
 
 // --- the account ------------------------------------------------------------------------------------
 
+// The text and its version come together. A box that was ticked before this text was there goes
+// back: it cannot have been read.
 async function showConsent() {
-  const consent = await api("GET", "/api/consent");
-  shop.consentVersion = consent.version;
-  $("consent-text").textContent = consent.text;
+  try {
+    const { version, text } = await api("GET", "/api/consent");
+    if (version !== shop.consentVersion) {
+      $("register-consent").checked = false;
+    }
+    shop.consentVersion = version;
+    $("consent-text").textContent = text;
+  } finally {
+    $("consent-none").hidden = shop.consentVersion !== "";
+  }
+}
+
+// Show one of the two forms, by the first word of its ids. The button offers the other one.
+function showForm(name) {
+  $("login-part").hidden = name !== "login";
+  $("register-part").hidden = name !== "register";
+  $("account-swap").textContent = name === "login" ? "Create an account" : "I have an account";
+}
+
+function forgetPasswords() {
+  for (const id of ["login-password", "register-password"]) {
+    $(id).value = "";
+  }
+}
+
+function changeForm() {
+  const [from, to] = $("login-part").hidden ? ["register", "login"] : ["login", "register"];
+  $(`${to}-username`).value = $(`${from}-username`).value;
+  forgetPasswords();
+  say(""); // what was refused was the other form's
+  showForm(to);
+  $(`${to}-title`).focus();
+}
+
+$("consent-again").addEventListener("click", () => during($("consent-again"), showConsent));
+$("account-swap").addEventListener("click", changeForm);
+$("sign-art").append(drawing({ product_id: "flat" }));
+
+// Who had a session here has an account.
+function welcome() {
+  showForm(shop.hasAccount ? "login" : "register");
+  return showConsent();
 }
 
 onSubmit($("register-form"), $("register-button"), async () => {
+  if (!shop.consentVersion) {
+    await showConsent();
+    say(READ_FIRST);
+    return;
+  }
   const username = $("register-username").value;
   const password = $("register-password").value;
   // The box is `required`; without it no version is sent, and the server refuses.
@@ -86,6 +135,7 @@ onSubmit($("delete-form"), $("delete-button"), async () => {
   $("delete-password").value = "";
   await api("DELETE", "/api/account", { password });
   $("who-name").textContent = "";
+  shop.hasAccount = false;
   const shown = signedOut();
   $("deleted").hidden = false;
   window.scrollTo(0, 0);
@@ -99,14 +149,14 @@ function forgetShop() {
   forgetTalk();
   forgetCheckout();
   $("deleted").hidden = true;
-  for (const id of ["register-password", "delete-password"]) {
-    $(id).value = "";
-  }
+  forgetPasswords();
+  $("delete-password").value = "";
   $("register-consent").checked = false;
 }
 
 // The orders are shown whether or not the products can be read, and the other way round.
 async function showShop() {
+  shop.hasAccount = true;
   const reads = await Promise.allSettled([readProducts(), readOrders()]);
   const failed = reads.find(({ status }) => status === "rejected");
   if (failed) {
@@ -115,8 +165,9 @@ async function showShop() {
 }
 
 start({
-  welcome: showConsent,
+  welcome,
   forget: forgetShop,
   show: showShop,
+  loginRefused: forgetPasswords,
   unsettled: () => (maybeStarted() ? ENDED_UNANSWERED : ""),
 });
