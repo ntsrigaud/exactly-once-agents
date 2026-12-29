@@ -11,16 +11,19 @@ include-in-header:
   - ${.}/header.tex
 variables:
   documentclass: scrartcl
+  # The title stands above the text and not on a page of its own: the course allows 14 pages.
   classoption:
-    - titlepage
+    - titlepage=false
     - headings=small
   papersize: a4
   fontsize: 10pt
-  # 25 mm: the text column is then 160 mm, the width the figures are drawn at.
+  # 25 mm at the sides: the text column is then 160 mm, the width the figures are drawn at.
   geometry:
     - margin=25mm
     - top=20mm
-  linestretch: 1.03
+    - bottom=20mm
+    - footskip=10mm
+  linestretch: 1.0
   colorlinks: true
   linkcolor: black
   citecolor: black
