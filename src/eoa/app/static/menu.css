@@ -1,13 +1,27 @@
 /* The menu of the shop's page: what narrows it, its cards, and the question for the milk. `app.css`,
    loaded before it, has the colours, the buttons and where the menu stands on the page. */
 
-.menu { margin-bottom: 1.5rem; }
-.menu h2 { font-size: clamp(1.6rem, 1.2rem + 1.6vw, 2.25rem); line-height: 1.1; letter-spacing: -0.025em; }
+.menu { margin: 0.5rem 0 1.5rem; }
+.menu h2 { margin-bottom: 0.5rem; font-size: clamp(1.6rem, 1.2rem + 1.6vw, 2.25rem); line-height: 1.1; letter-spacing: -0.025em; }
+
+/* The parts of the menu, and what is hot, iced or without caffeine, in one row. Where there is no
+   room for all of it, the row scrolls by itself: the page does not. `position` keeps in it what
+   only a screen reader needs, and the padding the ring around what has the focus. */
+.filters {
+  position: relative;
+  display: flex;
+  gap: 1.25rem;
+  margin: 0 -0.35rem 0.75rem;
+  padding: 0.35rem;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.filters fieldset { flex: none; margin: 0; padding: 0; border: 0; }
+.filters fieldset + fieldset { padding-left: 1.25rem; border-left: 1px solid var(--line); border-radius: 0; }
 
 /* A choice of the menu or of a milk: a radio or a box under a label that is pressed. What is ticked
    has a mark too, so it does not rest on the colour. */
-.filters fieldset { margin: 0 0 0.6rem; padding: 0; border: 0; }
-.pills { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.pills { display: flex; gap: 0.5rem; }
 .pill {
   position: relative;
   display: inline-flex;
@@ -20,6 +34,7 @@
   background: var(--card);
   color: var(--action);
   font-size: 0.95rem;
+  white-space: nowrap;
   cursor: pointer;
 }
 .pill:hover { background: var(--tint); }
@@ -32,28 +47,34 @@
 
 /* --- the menu's cards --- */
 
-.products { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr)); gap: 1rem; margin: 0; padding: 0; list-style: none; }
-.product { display: flex; flex-direction: column; overflow: hidden; background: var(--card); border: 1px solid var(--line); border-radius: 1.1rem; }
-.art { display: flex; align-items: center; justify-content: center; padding: 1rem 0 0.75rem; background: var(--tint); }
-.art svg { display: block; width: 6.5rem; height: 6.5rem; }
+/* As many beside each other as there is room for: two on a phone, one where the text is large. */
+.products { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(13rem, 100%), 1fr)); gap: 1rem; margin: 0; padding: 0; list-style: none; }
+.product { position: relative; display: flex; flex-direction: column; min-width: 0; overflow: hidden; background: var(--card); border: 1px solid var(--line); border-radius: 1.4rem; }
+.art { display: flex; align-items: center; justify-content: center; background: var(--tint); }
+.art svg { display: block; }
+.product .art { padding: 1.25rem 1rem 1rem; }
+.product .art svg { width: min(100%, 9rem); height: auto; aspect-ratio: 1; }
+/* How many of it are in the basket, on the corner of the drawing. */
+.held { position: absolute; top: 0.6rem; right: 0.6rem; margin: 0; padding: 0.15rem 0.7rem; border-radius: 1rem; background: var(--action); color: var(--on-action); font-size: 0.875rem; font-weight: 600; white-space: nowrap; }
+.held:empty { display: none; }
 .product-what { flex: 1; display: flex; flex-direction: column; min-width: 0; padding: 0.9rem 1rem 1rem; }
-.product h3 { margin: 0; font: 700 1.1rem/1.25 var(--display); }
-.product .hint { margin: 0.25rem 0; }
-.product .hint::first-letter, .told::first-letter { text-transform: uppercase; }
-.told { margin: 0 0 0.5rem; font-size: 0.9rem; font-weight: 600; color: var(--action); }
-.product-foot { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-top: auto; }
+.product h3 { margin: 0; font: 700 1.1rem/1.25 var(--display); overflow-wrap: anywhere; }
+.product .hint { margin: 0.25rem 0 0.5rem; }
+.product .hint::first-letter { text-transform: uppercase; }
+.milk { margin: 0 0 0.5rem; font-weight: 400; }
+.milk select { min-height: 2.75rem; padding: 0.3rem 0.5rem; }
+.product-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.35rem 0.5rem; margin-top: auto; }
 .product-foot button { margin: 0; }
 .price { font-size: 1.1rem; }
-/* On a phone a card is low, with the drawing at its side, so the menu is not a long way to go. */
 @media (max-width: 36rem) {
-  .products { gap: 0.75rem; }
-  .product { flex-direction: row; }
-  .art { flex: none; width: 6rem; padding: 0; }
-  .art svg { width: 5rem; height: 5rem; }
-  .product-what { padding: 0.75rem 0.9rem; }
+  .products { grid-template-columns: repeat(auto-fill, minmax(min(9rem, 100%), 1fr)); gap: 0.6rem; }
+  .product-what { padding: 0.7rem; }
+  .product .hint { font-size: 0.875rem; }
+  .product-foot button { padding: 0.35rem 0.7rem; }
 }
 
 dialog.card { width: min(27rem, 100vw - 2rem); max-height: calc(100vh - 2rem); margin: auto; overflow: auto; color: inherit; }
 dialog::backdrop { background: rgb(22 36 29 / 0.55); }
 dialog fieldset { padding: 0; border: 0; }
 dialog legend { padding: 0 0 0.6rem; }
+dialog .pills { flex-wrap: wrap; }
