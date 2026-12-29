@@ -11,7 +11,7 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from test_testing_guide import RULE, cited_targets, makefile_targets
+from test_testing_guide import RULE, makefile_targets
 
 ROOT = Path(__file__).resolve().parents[2]
 GROUPS = ["The shop", "Checks", "The experiment", "Maintenance"]
@@ -19,7 +19,7 @@ GROUPS = ["The shop", "Checks", "The experiment", "Maintenance"]
 BEFORE = (
     "gate-lint gate-test coverage lint test docker-test lock image image-check unit check it-up it"
     " it-down matrix cell bench llm-pins llm-image llm-eval-orders llm-retention app-up app-down"
-).split()
+)
 
 
 def make(*words: str) -> str:
@@ -69,7 +69,7 @@ class TheHelp(unittest.TestCase):
         self.assertEqual(internal, len(targets) - len(self.shown) - 1)
 
     def test_every_target_of_the_old_list_is_still_there(self) -> None:
-        self.assertEqual({*BEFORE} - makefile_targets(self.makefile), set())
+        self.assertEqual({*BEFORE.split()} - makefile_targets(self.makefile), set())
 
 
 class TheNames(unittest.TestCase):
@@ -88,7 +88,7 @@ class TheNames(unittest.TestCase):
 
     def test_the_readme_cites_only_targets_that_exist(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        cited = cited_targets(readme) | {*re.findall(r"(?m)^make ([a-z-]+)", readme)}
+        cited = {*re.findall(r"(?m)(?:^|`|sudo )make ([a-z][a-z-]*)", readme)}
         self.assertLessEqual({"up", "restart", "down"}, cited)
         targets = makefile_targets((ROOT / "Makefile").read_text(encoding="utf-8"))
         self.assertEqual(cited - targets, set())
