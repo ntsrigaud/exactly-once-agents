@@ -770,6 +770,21 @@ const SCENARIOS = {
       "Tea and other drinks", "iced", "medium strength", "no caffeine", "no milk", "a little sweet", "up to $10.00",
     ]);
     assert.equal(turns().length, 2, "what was said before stays");
+    // And so has every value of ADR 0014, Table 7: the server may read any of them from the text.
+    for (const [field, values] of Object.entries({
+      group: { coffee: "Coffee", tea: "Tea and other drinks", bakery: "Bakery", beans: "Beans and gear" },
+      served: { hot: "hot", iced: "iced" },
+      strength: { mild: "mild", medium: "medium strength", strong: "strong" },
+      caffeine: { yes: "with caffeine", no: "no caffeine" },
+      milk: { yes: "with milk", no: "no milk", oat: "oat milk" },
+      sweetness: { no: "not sweet", little: "a little sweet", sweet: "sweet" },
+    })) {
+      for (const [value, words] of Object.entries(values)) {
+        replies[ASSISTANT] = wished({ wish: { [field]: value } });
+        await types("something");
+        assert.deepEqual(labels(), [`Remove ${words}`], `${field} ${value}`);
+      }
+    }
     assert.equal(asked(ORDER).length, 0);
   },
 
