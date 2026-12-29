@@ -779,6 +779,62 @@ class TheGuide(unittest.TestCase):
         ):
             self.assertIn(wanted, self.section)
 
+    def test_the_record_holds_the_figures_of_the_two_measured_tables(self):
+        record = ADR.read_text(encoding="utf-8")
+        for start, commit, stamp in (
+            ("**The first round, 2026-12-29: the bar was not met.**", "b95a511", "011352"),
+            ("**The second round, 2026-12-29: the bar was not met,", "c7040c2", "051018"),
+        ):
+            with self.subTest(start):
+                said = record.partition(f"\n{start}")[2].partition("\n**")[0]
+                (path,) = re.findall(r"`(experiments/model/results/orders-[^`]+\.md)`", said)
+                self.assertTrue(path.endswith(f"-arm64-20261229T{stamp}Z.md"), path)
+                self.assertIn(f"measured commit `{commit}`", said)
+                table = (ROOT / path).read_text(encoding="utf-8")
+                self.assertIn("\n**The bar is not met.**\n", table)
+                row = r"^\| [^|]+ \| (\d+(?: of \d+)?) \| [^|]+ \| (?:NOT MET|met) \|$"
+                found = re.findall(row, table, re.M)
+                rows = [line.split(" | ")[1:] for line in said.split("\n\n")[1].splitlines()[2:]]
+                self.assertEqual([row[0] for row in rows], found)
+                self.assertEqual(
+                    [row[1].rstrip(" |") for row in rows], ["27", "0", "10", "20", "8", "0"]
+                )
+                (prompt,) = re.findall(r"^- \*\*Prompt\*\*: (\d+) tokens", table, re.M)
+                (median,) = re.findall(r"median ([\d.]+),", table)
+                self.assertIn(f"The prompt had {prompt} tokens", said)
+                self.assertIn(f"the median time of a text was {median} s", said)
+
+    def test_the_record_names_every_text_that_the_second_round_missed(self):
+        said = ADR.read_text(encoding="utf-8").partition("\n**The second round, ")[2]
+        said = said.partition("\n**The decision, ")[0]
+        (path,) = re.findall(r"`(experiments/model/results/orders-[^`]+\.md)`", said)
+        table = (ROOT / path).read_text(encoding="utf-8")
+        missed = [
+            (number, text)
+            for number, kind, text, verdict in re.findall(
+                r"^\| (\d+) \| ([^|]+) \| `([^|]+)`[^|]* \|.* \| ([^|]+) \| [\d.]+ \|$", table, re.M
+            )
+            if kind in ("order", "wish", "follow-up") and verdict not in ("exact", "understood")
+        ]
+        self.assertEqual(len(missed), 7)
+        self.assertEqual(re.findall(r"^\| (\d+) \| `([^`]+)` \|", said, re.M), missed)
+        for alone in ("the words of the text alone", "the model's keywords alone"):
+            (count,) = re.findall(rf"(?i)that {alone} read right.*\*\*: (\d+ of 25)$", table, re.M)
+            self.assertRegex(said, rf"(?i){alone}[^.]* {count}")
+
+    def test_the_guide_gives_the_second_round_as_its_table_does(self):
+        said = self.section.partition("**Round 2**")[2].partition("\n")[0]
+        (path,) = re.findall(r"commit `c7040c2` \(`(experiments/model/results/[^`]+)`\)", said)
+        table = (ROOT / path).read_text(encoding="utf-8")
+        for row, form in (
+            ("Orders read exactly", "{} of the {} orders exact"),
+            ("Wishes understood", "{} of {} wishes understood"),
+            ("Follow-ups read exactly", "{} of {} follow-ups exact"),
+        ):
+            ((found, of),) = re.findall(rf"^\| {row} \| (\d+) of (\d+) \|", table, re.M)
+            self.assertIn(form.format(found, of), said)
+        self.assertIn("The recorded results of the café: the bar is not met.", self.section)
+
     def test_the_tiers_table_has_a_row_for_the_command(self):
         self.assertRegex(self.guide, r"(?m)^\| Assistant evaluation, no gate \|.*make llm-eval-ord")
 
