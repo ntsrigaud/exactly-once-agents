@@ -35,6 +35,7 @@ class Element {
     this.writes = 0; // how often its text was written: a live region is read out each time
     this.said = []; // every text it was given, but the empty one
     this.listeners = {};
+    this.watchers = []; // what a MutationObserver does once the text was written
     if (tag === "template") {
       this.content = { cloneNode: () => new Element("svg") }; // a drawing: its look is for a person
     }
@@ -64,6 +65,7 @@ class Element {
     this.children = [];
     this.text = String(value).replaceAll("\u00a0", " "); // which space it is, is a matter of looks
     this.writes += 1;
+    this.watchers.forEach((work) => queueMicrotask(work));
     if (this.text) {
       this.said.push(this.text);
     }
@@ -104,6 +106,17 @@ class Element {
   }
   requestSubmit() {
     this.fire("submit");
+  }
+}
+
+// It tells of the text of the element alone, not of what is below it.
+class MutationObserver {
+  constructor(work) {
+    this.work = work;
+  }
+  observe(element, { childList }) {
+    assert.ok(childList);
+    element.watchers.push(this.work);
   }
 }
 
@@ -335,14 +348,14 @@ async function logsOut() {
   assert.equal($("signed-in").hidden, true);
 }
 
-// Press the button of a product's card, and for a drink with milk choose `milk` on the way.
+const cardOf = (product_id) => $("products").children[PRODUCTS.findIndex((each) => each.product_id === product_id)];
+
+// Press the button of a product's card, and for a drink with milk choose `milk` there before.
 function adds(product_id, milk) {
-  const at = PRODUCTS.findIndex((each) => each.product_id === product_id);
-  all($("products").children[at], "button")[0].fire("click");
   if (milk) {
-    ticks("choice-options", milk);
-    $("choice-form").fire("submit");
+    all(cardOf(product_id), "select")[0].value = MILKS.find(({ option_name }) => option_name === milk).option_id;
   }
+  all(cardOf(product_id), "button")[0].fire("click");
 }
 
 // Tick the radio or the box in `id` whose label says `words`, as a browser does before the page
@@ -572,6 +585,7 @@ async function main() {
     document: browser,
     window: { scrollTo: (...to) => scrolled.push(to) },
     fetch,
+    MutationObserver,
     performance: { now: () => clockMs },
     // Every wait of the page is over soon, a longer one after a shorter one.
     setTimeout: waits,
