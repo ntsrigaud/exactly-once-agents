@@ -2,14 +2,21 @@
 6c.2, #242; ADR 0014, Sections 5 and 6).
 
 The customer types what they would like, and the model makes one short call (`request_body`):
-`fill_basket` with products of the menu, `find_products` with what the customer is in the mood
-for, or `decline`. `decide` then turns whatever the server returned into a `Basket`, a `Choice` of
-`eoa.model.wish` or a `Refusal` with one code of `CODES`, and never raises. The model gives ids,
-quantities and a milk, or facts and a highest price: a price of a product or a total in its reply
-is a refusal, and what an order costs is `eoa.shop.catalogue.price`'s alone. The basket is a
-proposal: the customer can edit it.
+`fill_basket` with products of the menu, `find_products` with a list of what the customer is in the
+mood for, or `decline`. `decide` then turns whatever the server returned into a `Basket`, a
+`Choice` of `eoa.model.wish` or a `Refusal` with one code of `CODES`, and never raises. The model
+gives names of products, quantities and a milk, or keywords: a price in its reply is a refusal, and
+what an order costs is `eoa.shop.catalogue.price`'s alone. The basket is a proposal: the customer
+can edit it.
 
-The highest price of a wish is used only when it stands in the text (`_money`).
+A name is resolved to the menu (`resolve`), or the reply is refused. What a wish asks for is put
+together from the text's own words and the keywords (`eoa.model.words`), and its highest price is
+read from the text alone (`_highest`).
+
+A small model mixes up its tools, so code repairs what the text settles (`decide`): it reads lines
+for a text that names no product but speaks of a wish as that wish, and keywords that are products
+the text names as lines. It refuses a basket of which the text says nothing at all. After products
+were shown, it drops a line that the text does not support beside one that it does.
 
 The choice of a product cannot be proved from the text. So each line carries marks, computed here
 from the text and the menu's words, that ask the customer to check it (`MARKS`). A mark too
@@ -44,14 +51,16 @@ these same rules on a host that has none of the project's dependencies.
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
 from eoa.model import wish as wishes
-from eoa.model.wish import Choice
+from eoa.model import words as facts
+from eoa.model.wish import Choice, Wish
 from eoa.shop import catalogue
 from eoa.shop.catalogue import DRINKS, GROUPS, MENU, Line, LinesError
 
@@ -59,17 +68,49 @@ from eoa.shop.catalogue import DRINKS, GROUPS, MENU, Line, LinesError
 
 COMPLETIONS_PATH: Final = "/v1/chat/completions"
 TEMPERATURE: Final = 0
-# The bound on the answer, for LINES_MAX lines, counted by hand from above and held by a test:
-# - a line, `{"id": "espresso", "qty": 10, "milk": "whole"}, `, is at most 28 tokens: 3 for the
-#   id, 2 for the digits, 2 for each of `milk` and `whole`, 1 for each other word, blank and run
-#   of punctuation;
-# - what is around the lines, `<tool_call>`, the tool's name, `arguments`, `lines`, the closing
-#   brackets, `</tool_call>` and the end of the message, is at most 28.
-# So 5 lines need at most 168 tokens. At 1.3 tokens a second that is 129 s, within the 180 s of a
-# call; an answer of one line is about 40 tokens, 30 s, and a wish of two fields is shorter.
+# The bound on the answer, for LINES_MAX lines. The model's own tokenizer (the server's `/tokenize`)
+# counts:
+# - for a line, `{"product": "decaf latte", "qty": 10, "milk": "whole"}, `, at most 24 tokens: a
+#   name of the menu is 1 to 4 of them;
+# - for the five longest lines with what is around them, 128, and 3 to 5 for `<tool_call>`,
+#   `</tool_call>` and the end of the message.
+# So 5 lines need at most 133 tokens. 28 for a line and 28 for the rest leave room for a name in
+# other words. At 1.3 tokens a second these 168 are 129 s, within the 180 s of a call; an answer of
+# one line is about 40 tokens, 31 s, and a wish of three keywords about 30.
 LINE_TOKENS: Final = 28
 CALL_TOKENS: Final = 28
 MAX_TOKENS: Final = CALL_TOKENS + catalogue.LINES_MAX * LINE_TOKENS
+
+# The menu as the model reads and writes it: what a customer would say, without the names that the
+# shop gave its products. An id such as `flat` or `shot` tells a small model little.
+NAMES: Final[Mapping[str, str]] = {
+    "flat": "flat white",
+    "shot": "espresso shot",
+    "brew": "cold brew",
+    "siesta": "decaf latte",
+    "matcha": "matcha latte",
+    "chai": "chai",
+    "mint": "mint tea",
+    "lemon": "lemonade",
+    "sunrise": "croissant",
+    "cookie": "ginger cookie",
+    "dark": "dark roast",
+    "medium": "medium roast",
+    "decaf": "decaf beans",
+    "espresso": "espresso grind",
+    "ground": "ground coffee",
+    "press": "french press",
+    "filters": "paper filters",
+    "grinder": "hand grinder",
+    "mug": "mug",
+    "travel": "travel mug",
+}
+# The keywords of a wish that the model may give. `eoa.model.words` reads each as it reads a text.
+KEYWORDS: Final = (
+    *("coffee", "tea", "bakery", "beans", "hot", "iced", "mild", "medium", "strong"),
+    *("caffeine", "no caffeine", "milk", "oat milk", "no milk"),
+    *("sweet", "little sweet", "not sweet"),
+)
 
 
 @dataclass(frozen=True)
@@ -82,72 +123,89 @@ class Example:
     shown: tuple[str, ...] = ()
 
 
-# None of them is a text of the measurement (`experiments/model/`): a test holds that. The wish has
-# two fields and no more, since a small model copies what it sees and would fill every one.
+# None of them is a text of the measurement or of the practice (`experiments/model/`): a test holds
+# that. A small model copies what it sees, so each wish gives what its text says and no more.
 EXAMPLES: Final = (
     Example(
-        "2 bags of decaf and a mug",
+        "2 bags of decaf and a grinder",
         "fill_basket",
-        {"lines": [{"id": "decaf", "qty": 2}, {"id": "mug", "qty": 1}]},
+        {"lines": [{"product": "decaf beans", "qty": 2}, {"product": "hand grinder", "qty": 1}]},
     ),
-    Example("something mild under $4", "find_products", {"strength": "mild", "max_price": 4}),
+    Example("a snack under $4", "find_products", {"wants": ["bakery"]}),
+    Example("a warm coffee, mild", "find_products", {"wants": ["coffee", "hot", "mild"]}),
+    Example("cold and not sweet", "find_products", {"wants": ["iced", "not sweet"]}),
     Example("a muffin", "decline"),
     Example(
         "the second with oat",
         "fill_basket",
-        {"lines": [{"id": "chai", "qty": 1, "milk": "oat"}]},
+        {"lines": [{"product": "chai", "qty": 1, "milk": "oat"}]},
         shown=("mint", "chai"),
+    ),
+    Example(
+        "2 of the first",
+        "fill_basket",
+        {"lines": [{"product": "flat white", "qty": 2}]},
+        shown=("flat", "brew"),
     ),
 )
 
 
-def _places(shown: Sequence[str]) -> str:
-    return ", ".join(f"{place}. {each}" for place, each in enumerate(shown, 1))
+def _spoken_forms() -> tuple[tuple[re.Pattern[str], str], ...]:
+    """The shop's own names in a text, each with what the prompt calls the product: the whole name,
+    or the shop's word before another word of it ("Lantern dark"), which is left out."""
+    whole: list[tuple[str, str]] = []
+    parts: list[tuple[str, str]] = []
+    for product_id, spoken in NAMES.items():
+        product = MENU[product_id]
+        name = product.name.casefold().split()
+        plural = "s?" if spoken.endswith("s") else "(?=s?)"
+        whole.append((rf"\b{' '.join(name)}{plural}", spoken))
+        known = {*spoken.split(), *product.description.split()}
+        shop = [word for word in name if word not in known]
+        rest = "|".join(sorted({*name, *spoken.split()} - {*shop}))
+        parts.append((rf"\b{' '.join(shop)}\s+(?=(?:{rest})s?\b)", ""))
+    whole.sort(key=lambda each: -len(each[0]))  # "Siesta Decaf Latte" before "Siesta Decaf"
+    return tuple((re.compile(form, re.I), spoken) for form, spoken in (*whole, *parts))
+
+
+_SPOKEN_FORMS: Final = _spoken_forms()
+
+
+def _spoken(text: str) -> str:
+    """The text as the model gets it: the shop's names for its products are not in the prompt, so
+    each is written as the prompt has it. Nothing else is changed."""
+    for form, spoken in _SPOKEN_FORMS:
+        text = form.sub(spoken, text)
+    return text
 
 
 def _typed(text: str, shown: Sequence[str]) -> str:
-    """The last message: the text alone, or after the products that the page has just shown."""
+    """A text as the examples write it when products were shown before it, or else alone."""
     if not shown:
         return text
-    return f"The customer was just shown: {_places(shown)}.\nThe customer typed: {text}"
+    places = ", ".join(f"{place}. {NAMES[each]}" for place, each in enumerate(shown, 1))
+    return f'Shown {places}: "{text}"'
 
 
 def _example(example: Example) -> str:
-    text = f'"{example.text}"'
-    if example.shown:
-        text = f"Shown {_places(example.shown)}: {text}"
+    text = _typed(example.text, example.shown) if example.shown else f'"{example.text}"'
     given = f" {json.dumps(example.arguments)}" if example.arguments else ""
     return f"{text}: {example.tool}{given}"
 
 
-# The groups as the prompt names them: beans and drinks have like names, so it says which come by
-# the bag.
-_HEADINGS: Final = {
-    "coffee": "Coffee drinks",
-    "tea": "Tea and other drinks",
-    "bakery": "Bakery",
-    "beans": "Coffee bags and gear",
-}
-
 SYSTEM: Final = "\n".join(
     (
         "You are a barista. Call one tool for the customer:",
-        "fill_basket for products of the menu: a line each, with id and quantity, 1 if not said.",
-        "find_products for a wish that names no product. Give only the fields they speak of.",
+        "fill_basket when they name products of the menu: a line each, as the menu writes it, with"
+        " the quantity, 1 if not said. Only what they ask for.",
+        "find_products for a wish, a taste, something sweet, a kind of drink or food, a gift. List"
+        " each thing they say, and nothing else.",
         "decline for anything else: products not on the menu, questions, refunds, discounts, price"
         " changes, no wish. Never replace a missing product.",
         "Menu:",
         *(
-            line
-            for group in GROUPS
-            for line in (
-                f"{_HEADINGS[group]}:",
-                *(
-                    f"{each.product_id}: {each.name}"
-                    for each in MENU.values()
-                    if each.group == group
-                ),
-            )
+            f"{name}: " + ", ".join(NAMES[each] for each in MENU if MENU[each].group == group)
+            for group, name in GROUPS.items()
         ),
         "Examples:",
         *(_example(each) for each in EXAMPLES),
@@ -166,14 +224,14 @@ FILL_TOOL: Final[dict[str, Any]] = {
                     "items": {
                         "type": "object",
                         "properties": {
-                            "id": {"type": "string"},
+                            "product": {"type": "string"},
                             "qty": {"type": "integer"},
                             "milk": {
                                 "type": "string",
                                 "description": "whole, oat or none, if named",
                             },
                         },
-                        "required": ["id", "qty"],
+                        "required": ["product", "qty"],
                     },
                 }
             },
@@ -181,20 +239,23 @@ FILL_TOOL: Final[dict[str, Any]] = {
         },
     },
 }
-# The values stand in one description, since a description for each field costs 20 tokens more.
+# One list, and no field for each fact: a small model fills every field that it is offered. No price
+# either, since code reads it from the text.
 FIND_TOOL: Final[dict[str, Any]] = {
     "type": "function",
     "function": {
         "name": "find_products",
-        "description": "; ".join(
-            f"{name}: {', '.join(values)}" for name, values in wishes.VALUES.items()
-        ),
+        "description": "A wish.",
         "parameters": {
             "type": "object",
             "properties": {
-                **{name: {"type": "string"} for name in wishes.VALUES},
-                "max_price": {"type": "number"},
+                "wants": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "of: " + ", ".join(KEYWORDS),
+                }
             },
+            "required": ["wants"],
         },
     },
 }
@@ -221,7 +282,7 @@ def request_body(text: str, shown: Sequence[str] = ()) -> dict[str, Any]:
         "model": "eoa-llm",
         "messages": [
             {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": _typed(text, shown)},
+            {"role": "user", "content": _typed(_spoken(text), shown)},
         ],
         "tools": list(TOOLS),
         "tool_choice": "required",
@@ -344,7 +405,7 @@ def _lines(arguments: object) -> tuple[Line, ...] | None:
     """The lines of `fill_basket`'s arguments, or None when they have any other form.
 
     The keys are exactly those of the schema: a price, a total or a discount is another form. The
-    milk may be left out, and `none` is no option of a product that has none.
+    milk may be left out or empty. The product is still the name that the model gave (`_resolved`).
     """
     if not isinstance(arguments, dict) or set(arguments) != {"lines"}:
         return None
@@ -353,73 +414,298 @@ def _lines(arguments: object) -> tuple[Line, ...] | None:
         return None
     lines = []
     for each in given:
-        if not isinstance(each, dict) or set(each) - {"milk"} != {"id", "qty"}:
+        if not isinstance(each, dict) or set(each) - {"milk"} != {"product", "qty"}:
             return None
         # `type` and not `isinstance` for the quantity: True is an int.
-        if not isinstance(each["id"], str) or type(each["qty"]) is not int:
+        if not isinstance(each["product"], str) or type(each["qty"]) is not int:
             return None
         milk = each.get("milk")
         if "milk" in each and not isinstance(milk, str):
             return None
-        product = MENU.get(each["id"])
-        if milk == "none" and product is not None and not product.options:
-            milk = None
-        lines.append(Line(each["id"], each["qty"], milk))
+        lines.append(Line(each["product"], each["qty"], milk or None))
     return tuple(lines)
 
 
-def _chosen(text: str, arguments: object) -> Choice | Refusal:
-    """The products for the wish that `find_products` was called with.
-
-    A highest price that does not stand in the text is not applied. It is marked, and so is an
-    amount of money in the text that the call does not have.
-    """
-    wish = wishes.of_call(arguments)
-    if wish is None:
-        return Refusal("argument_types")
-    money, numbers = _money(text)
-    marked = bool(money)
-    if wish.max_cents is not None:
-        marked = wish.max_cents not in (money or numbers)
-        if marked:
-            wish = replace(wish, max_cents=None)
-    if not wish.asked:
-        return Refusal("empty_wish")
-    return replace(wishes.choose(wish), marks=("price",) if marked else ())
+def _wants(arguments: object) -> tuple[str, ...] | None:
+    """The keywords of `find_products`'s arguments, or None when they have any other form."""
+    if not isinstance(arguments, dict) or set(arguments) != {"wants"}:
+        return None
+    given = arguments["wants"]
+    if not isinstance(given, list) or not all(isinstance(each, str) for each in given):
+        return None
+    return tuple(given)
 
 
-def decide(text: str, body: object, shown: Sequence[str] = ()) -> Basket | Choice | Refusal:
-    """What the server's reply `body` gives for `text`, typed after the page has `shown` these
-    products: a basket, products chosen for a wish, or the refusal."""
-    calls = _tool_calls(body)
-    if calls is None:
-        return Refusal("model_error")
-    if len(calls) != 1:
-        return Refusal("no_single_call")
-    function = calls[0].get("function") if isinstance(calls[0], dict) else None
+@dataclass(frozen=True)
+class _Call:
+    """A call of one tool, with its arguments as they came."""
+
+    name: str
+    arguments: object
+
+    @property
+    def said(self) -> tuple[str, ...]:
+        """The keywords, or the names of the lines: what the model understood, if it is a wish."""
+        if self.name == "find_products":
+            return _wants(self.arguments) or ()
+        lines = _lines(self.arguments) if self.name == "fill_basket" else None
+        return tuple(line.product_id for line in lines or ())
+
+
+def _call(given: object) -> _Call | Refusal:
+    function = given.get("function") if isinstance(given, dict) else None
     if not isinstance(function, dict) or not isinstance(function.get("name"), str):
         return Refusal("model_error")
     encoded = function.get("arguments")
     if not isinstance(encoded, str):
         return Refusal("arguments_not_json")
     try:
-        arguments = json.loads(encoded, object_pairs_hook=_object)
+        return _Call(function["name"], json.loads(encoded, object_pairs_hook=_object))
     except (ValueError, RecursionError):  # the second for one that is nested too deep
         return Refusal("arguments_not_json")
-    if function["name"] == "decline":
+
+
+# For a text that says nothing of a wish, as "hello", a small model may repeat a whole example.
+_COPIED: Final = tuple(
+    facts.of_keywords(each.arguments["wants"]) for each in EXAMPLES if "wants" in each.arguments
+)
+
+
+def _wish(text: str, keywords: Sequence[str]) -> tuple[Wish, bool]:
+    """The wish of `text` with these keywords of the model, and whether a price in it is unclear."""
+    cents, unclear = _highest(text)
+    priced = cents is not None or unclear
+    if not facts.read(text) and facts.of_keywords(keywords) in _COPIED:
+        keywords = ()
+    return Wish(**facts.wished(text, keywords, priced), max_cents=cents), unclear
+
+
+def _chosen(text: str, keywords: Sequence[str]) -> Choice | Refusal:
+    """The products for the wish of `text`."""
+    wish, unclear = _wish(text, keywords)
+    if not wish.asked:
+        return Refusal("empty_wish")
+    return replace(wishes.choose(wish), marks=("price",) if unclear else ())
+
+
+def alone(text: str, body: object) -> tuple[dict[str, str | int], dict[str, str | int]]:
+    """What the text's words alone, and what the model's keywords alone, would make of a wish: for
+    the evaluation, which counts them beside what a customer gets. The price is the text's."""
+    calls = [_call(each) for each in _tool_calls(body) or ()]
+    keywords = [word for each in calls if isinstance(each, _Call) for word in each.said]
+    by_words, _ = _wish(text, ())
+    by_model = Wish(**facts.of_keywords(keywords), max_cents=by_words.max_cents)
+    return by_words.asked, by_model.asked
+
+
+def decide(text: str, body: object, shown: Sequence[str] = ()) -> Basket | Choice | Refusal:
+    """What the server's reply `body` gives for `text`, typed after the page has `shown` these
+    products: a basket, products chosen for a wish, or the refusal."""
+    given = _tool_calls(body)
+    if given is None:
+        return Refusal("model_error")
+    calls = [_call(each) for each in given]
+    if shown and len(calls) > 1:
+        # After products were shown, a `decline` beside a call is about what was not asked for.
+        calls = [each for each in calls if not isinstance(each, _Call) or each.name != "decline"]
+    if len(calls) != 1:
+        # Which of several calls is meant nobody can know, but a wish is in the text's own words.
+        said = [word for each in calls if isinstance(each, _Call) for word in each.said]
+        wish = said and not shown and _only_a_wish(text, said)
+        return _chosen(text, said) if wish else Refusal("no_single_call")
+    (call,) = calls
+    if isinstance(call, Refusal):
+        return call
+    if call.name == "decline":
         return Refusal("declined")
-    if function["name"] == "find_products":
-        return _chosen(text, arguments)
-    if function["name"] != "fill_basket":
+    if call.name == "find_products":
+        wants = _wants(call.arguments)
+        if wants is None:
+            return Refusal("argument_types")
+        lines = _lines_of(text, wants, shown)
+        if not lines:
+            return _chosen(text, wants)
+    elif call.name == "fill_basket":
+        filled = _lines(call.arguments)
+        if filled is None:
+            return Refusal("argument_types")
+        lines = _resolved(text, filled, shown)
+        if filled and not shown and _only_a_wish(text, call.said):
+            return _chosen(text, call.said)
+    else:
         return Refusal("unknown_tool")
-    lines = _lines(arguments)
-    if lines is None:
-        return Refusal("argument_types")
+    return _basket(text, lines, shown)
+
+
+# --- The products of a reply ----------------------------------------------------------------------
+
+
+def _plain(name: str) -> str:
+    return " ".join(WORD.findall(name.casefold()))
+
+
+def _products_by_name() -> dict[str, tuple[str, ...]]:
+    """Each name that a reply may use, with its products: a word of the menu can name two."""
+    found: dict[str, tuple[str, ...]] = {}
+    for product in MENU.values():
+        for word in product.words:
+            found[word] = (*found.get(word, ()), product.product_id)
+    for product_id, spoken in NAMES.items():
+        found[spoken] = found[_plain(MENU[product_id].name)] = (product_id,)
+    return found
+
+
+# How alike a name of the reply, or a word of the text, is to one of the menu, at least.
+_NAME_ALIKE: Final = 0.85
+_WORD_ALIKE: Final = 0.8
+# Words in the menu's names that many other things have too.
+_COMMON: Final = frozenset({"coffee", "tea", "beans", "cold", "night", "white", "hand"})
+
+
+def resolve(name: str, likely: Iterable[str] = ()) -> str | None:
+    """The product that the model means by `name`: by a name of the menu, by the longest one that
+    is inside it ("medium roast beans"), or by a close spelling; None when there is none.
+
+    A word that names two products means the one of `likely`, or else the first: the line is then
+    marked like the text's own word (`_settled`).
+    """
+    plain = _plain(name)
+    found = _BY_NAME.get(plain)
+    if found is None:
+        inside = [each for each in NAMES.values() if re.search(rf"\b{each}s?\b", plain)]
+        near = difflib.get_close_matches(plain, NAMES.values(), 1, _NAME_ALIKE)
+        meant = max(inside, key=len) if inside else (near or [""])[0]
+        found = _BY_NAME.get(meant)
+    if found is None:
+        return None
+    known = set(likely)
+    return next((each for each in found if each in known), found[0])
+
+
+def _resembles(product_id: str, text: str) -> bool:
+    """Whether a word of `text` is one of the product's, or a misspelling of one."""
+    names = (*MENU[product_id].words, NAMES[product_id])
+    known = {word for each in names for word in each.split()} - _COMMON
+    for word in WORD.findall(text.casefold()):
+        if word in known:
+            return True
+        # "Hot" is no misspelt "shot".
+        spelled = len(word) > 2 and word not in facts.MEANINGS
+        if spelled and difflib.get_close_matches(word, known, 1, _WORD_ALIKE):
+            return True
+    return False
+
+
+def _only_a_wish(text: str, given: Iterable[str]) -> bool:
+    """Whether `text` speaks of a wish and orders no product: "a warm coffee with milk", for which
+    the model gave a line of "coffee". `given` are the names in its reply.
+
+    A product that the text names, or one of the reply that it misspells, makes it an order. A
+    word with two meanings alone does not when the reply has a fact for a product: "decaf and
+    iced" as a decaf latte and an "iced".
+    """
+    if not facts.read(text):
+        return False
+    products = {each: resolve(each) for each in given}
+    a_fact = any(products[each] is None and facts.read(each) for each in products)
+    named = [said for said in _said(text, ()) if isinstance(said, _Named)]
+    if any(len(said.ids) == 1 or not a_fact for said in named):
+        return False
+    return bool(named) or not any(each and _resembles(each, text) for each in products.values())
+
+
+def _resolved(text: str, lines: Sequence[Line], shown: Sequence[str]) -> tuple[Line, ...]:
+    """The lines with the menu's ids for the names that the model gave. A name that is no
+    product's stays, for `catalogue.price` to refuse."""
+    reading = _read(text, shown, ())
+    likely = (reading.wanted - reading.others.keys()) | {*shown}
+    found = []
+    for line in lines:
+        product_id = resolve(line.product_id, likely)
+        milk = line.option_id
+        if milk == "none" and product_id and not MENU[product_id].options:
+            milk = None
+        # A blank is in no id, so an id that stands in the reply as a name is no product.
+        found.append(Line(product_id or f"no product: {line.product_id}", line.quantity, milk))
+    return tuple(found)
+
+
+def _lines_of(text: str, wants: Sequence[str], shown: Sequence[str]) -> tuple[Line, ...]:
+    """The keywords as lines of one each, when they are products that the text names; none when a
+    fact is among them that the text may speak of too."""
+    exact = {*NAMES.values(), *(_plain(each.name) for each in MENU.values())}
+    if facts.read(text) and any(facts.read(each) for each in wants if _plain(each) not in exact):
+        return ()
+    named = _read(text, shown, ()).wanted
+    found = dict.fromkeys(resolve(each, named) for each in wants)
+    return tuple(Line(each, 1) for each in found if each is not None and each in named)
+
+
+def _joined(text: str, lines: tuple[Line, ...], shown: Sequence[str]) -> tuple[Line, ...]:
+    """One line for a product that the reply gives twice, when the text says how many are wanted:
+    "dark roast, two bags" as two lines of one. Nothing is added up that the text does not say, so
+    all others stay, for `catalogue.price` to refuse."""
+    counts: dict[str, list[int]] = {}
+    for line in lines:
+        counts.setdefault(line.product_id, []).append(line.quantity)
+    if len(counts) == len(lines) or len({(x.product_id, x.option_id) for x in lines}) > len(counts):
+        return lines
+    reading = _read(text, shown, tuple(counts))
+    found = {}
+    for line in lines:
+        product_id = line.product_id
+        given = counts[product_id]
+        named = product_id in reading.said
+        said = [
+            each
+            for each in (sum(given), *given)
+            if len(given) == 1 or (named and _right(reading, product_id, [(each, "")])[0])
+        ]
+        if not said:
+            return lines
+        found[line.product_id] = replace(line, quantity=said[0])
+    return tuple(found.values())
+
+
+def _basket(text: str, lines: tuple[Line, ...], shown: Sequence[str]) -> Basket | Refusal:
+    """The basket for `lines`, whose products are ids, or the refusal.
+
+    For a text that names no product, a basket of which it says nothing is none: no line's product
+    was shown or resembles a word of the text. After products were shown, a line of that kind is
+    left out when the text speaks of another line, and a quantity above one becomes one, with its
+    mark, when the text has no number above one.
+    """
+    lines = _joined(text, lines, shown)
     try:
         catalogue.price(lines)
     except LinesError as error:
         return Refusal(error.code)
-    return _marked(text, lines, shown)
+    reading = _read(text, shown, [line.product_id for line in lines])
+    named = reading.wanted | reading.denied
+    told = [line for line in lines if line.product_id in named or _resembles(line.product_id, text)]
+    if not told and not named and not any(line.product_id in shown for line in lines):
+        return Refusal("declined")
+    changed: set[str] = set()
+    if shown:
+        lines = tuple(told) or lines
+        if max(reading.numbers, default=1) <= 1:
+            changed = {line.product_id for line in lines if line.quantity > 1}
+            lines = tuple(replace(line, quantity=1) for line in lines)
+    return _marked(text, _with_milk(lines, reading), shown, changed)
+
+
+def _with_milk(lines: tuple[Line, ...], reading: _Reading) -> tuple[Line, ...]:
+    """The lines, each without a milk with the one that the text gives to its product. A milk of
+    the reply stays, and is marked when it is another."""
+    counts = [line.product_id for line in lines]
+    found = []
+    for line in lines:
+        milks = {milk for _, named in reading.said.get(line.product_id, ()) for milk in named}
+        known = {option.option_id for option in MENU[line.product_id].options}
+        clear = len(milks) == 1 and milks <= known and counts.count(line.product_id) == 1
+        left_out = line.option_id is None and clear
+        found.append(replace(line, option_id=min(milks)) if left_out else line)
+    return tuple(found)
 
 
 # --- The marks ------------------------------------------------------------------------------------
@@ -544,6 +830,7 @@ _PHRASES: Final[dict[tuple[str, ...], tuple[str, ...] | int]] = {
     **_names(),
 }
 _LONGEST: Final = max(len(phrase) for phrase in _PHRASES)
+_BY_NAME: Final = _products_by_name()
 
 
 @dataclass(frozen=True)
@@ -583,6 +870,22 @@ def _place(words: list[str], at: int, shown: Sequence[str]) -> tuple[str | None,
     return shown[place], size
 
 
+def _several(words: list[str], at: int, shown: Sequence[str]) -> tuple[Sequence[str], int]:
+    """The products shown that are named together at `at` ("both", "all three", "each", "the first
+    two"), or none, and how many words that takes."""
+    word = words[at]
+    counted = _phrase(words, at + 1)[0] if at + 1 < len(words) else None
+    if word == "both" and len(shown) == 2:
+        return shown, 1
+    if word == "all" and words[max(at - 1, 0) : at] not in (["is"], ["s"], ["at"]):
+        return shown, 1 + (counted == len(shown))
+    if word == "each" and words[at - 1 : at] == ["of"]:
+        return shown, 1
+    if word in ("first", "last") and isinstance(counted, int) and 1 < counted <= len(shown):
+        return shown[:counted] if word == "first" else shown[-counted:], 2
+    return (), 1
+
+
 def _of_group(ids: tuple[str, ...], bag: bool) -> tuple[str, ...]:
     """Those of `ids` that are beans, or those that are drinks."""
     return tuple(each for each in ids if (MENU[each].group not in DRINKS) == bag)
@@ -610,6 +913,8 @@ def _phrase(words: list[str], at: int) -> tuple[tuple[str, ...] | int | None, in
     The longest phrase is taken first and its words are used once, so "travel mug" names the
     travel mug and not the mug.
     """
+    if words[at] == "medium" and words[at + 1 : at + 2] in (["strong"], ["strength"]):
+        return None, 1  # how strong, and not the beans
     for size in range(min(_LONGEST, len(words) - at), 0, -1):
         found = _PHRASES.get(tuple(words[at : at + size]))
         if found is not None:
@@ -640,7 +945,15 @@ def _amount(words: list[str], at: int) -> tuple[int, int] | None:
 
 
 def _said(text: str, shown: Sequence[str]) -> list[_Named | _Number | str]:
-    """The products and the numbers `text` names, and its other words, in its order."""
+    """The products and the numbers `text` names, and its other words, in its order. A text that
+    names no product by its name or its place may still name some of `shown` together."""
+    said = _told(text, shown)
+    if len(shown) > 1 and not any(isinstance(each, _Named) for each in said):
+        return _told(text, shown, together=True)
+    return said
+
+
+def _told(text: str, shown: Sequence[str], together: bool = False) -> list[_Named | _Number | str]:
     words = _TOKEN.findall(text.casefold())
     said: list[_Named | _Number | str] = []
     at = 0
@@ -652,6 +965,14 @@ def _said(text: str, shown: Sequence[str]) -> list[_Named | _Number | str]:
     listed = False  # the last product was not, and an "or" may add another
     while at < len(words):
         word = words[at]
+        several, size = _several(words, at, shown) if together else ((), 1)
+        if several:
+            for each in several:
+                said += [_Named((each,), False), "and"]
+            # What follows is said of every one of them, as "both with oat milk" is.
+            said[-1] = "each" if word == "each" else "all"
+            current, denied, at = None, False, at + size
+            continue
         place, size = _place(words, at, shown)
         found: tuple[str, ...] | int | None = None if place is None else (place,)
         if found is None:
@@ -664,9 +985,9 @@ def _said(text: str, shown: Sequence[str]) -> list[_Named | _Number | str]:
             if current is not None and isinstance(last, _Named):
                 beside = said[current + 1 :] in ([], ["of"])  # "ground decaf", "a shot of decaf"
                 tells = name if name in _BESIDE else before_it
-                together = _one_name(last.ids, tells if beside else "", found)
-                if together:
-                    said[current] = replace(last, ids=together)
+                one = _one_name(last.ids, tells if beside else "", found)
+                if one:
+                    said[current] = replace(last, ids=one)
                     continue
             said.append(_Named(found, denied))
             current, listed, denied = len(said) - 1, denied, False
@@ -1002,8 +1323,11 @@ def _right(reading: _Reading, product_id: str, lines: list[tuple[int, str]]) -> 
     )
 
 
-def _marked(text: str, lines: tuple[Line, ...], shown: Sequence[str]) -> Basket:
-    """`lines` with their marks and with the default of each option that was not given.
+def _marked(
+    text: str, lines: tuple[Line, ...], shown: Sequence[str], changed: Collection[str] = ()
+) -> Basket:
+    """`lines` with their marks and with the default of each option that was not given. `changed`
+    are the products whose quantity is not the reply's: they are marked for it.
 
     - `product`: no word of the product is in the text, or the text says that it is not wanted;
     - `quantity`: the quantity is not the one the text gives to the product (`_read`; 1 when it
@@ -1028,7 +1352,7 @@ def _marked(text: str, lines: tuple[Line, ...], shown: Sequence[str]) -> Basket:
         quantity, milk = _right(reading, product_id, made[product_id])
         marks = {
             "product": product_id not in reading.wanted or product_id in reading.denied,
-            "quantity": not quantity,
+            "quantity": not quantity or product_id in changed,
             "missing": missing,
             "which": bool(others),
             "milk": not milk,
@@ -1063,6 +1387,8 @@ _LIMIT_AFTER: Final = (("max",), ("maximum",), ("tops",), ("or", "less"), ("or",
 _NO_MONEY: Final = frozenset(
     {"people", "persons", "friends", "minutes", "hours", "cups", "shots", "drinks", "%"}
 )
+# Before a "more than $5" these make it a highest price.
+_NOT_MORE: Final = frozenset({"no", "not", "nothing", "never", "t", "without", "cannot", "dont"})
 # Money that is no price of a wish: more than any, in another currency, or not readable.
 _NO_PRICE: Final = 0
 
@@ -1104,9 +1430,19 @@ def _limited(words: list[str], at: int, end: int) -> bool:
     return any(tuple(words[end : end + len(each)]) == each for each in _LIMIT_AFTER)
 
 
-def _money(text: str) -> tuple[frozenset[int], frozenset[int]]:
-    """The amounts of money that `text` names, in cents, and its other numbers, each read as
-    dollars. A price of a wish must be one of the first, or of the second when there is none."""
+def _lowest(words: list[str], at: int) -> bool:
+    """Whether the amount at `at` is the least to pay: "over $5", but not "nothing over $5"."""
+    before = words[max(at - 8, 0) : at]
+    if before[-1:] == ["$"]:
+        before = before[:-1]
+    over = before[-1:] in (["over"], ["above"])
+    least = over or before[-2:] in (["more", "than"], ["at", "least"])
+    return least and _NOT_MORE.isdisjoint(before)
+
+
+def _money(text: str) -> frozenset[int]:
+    """The amounts of money that `text` names, in cents: `_NO_PRICE` for one that is no highest
+    price of a wish, or that only may be one ("something hot for 5")."""
     words = _PRICE.findall(re.sub(r"(?<=[^\W\d_])-(?=[^\W\d_])", " ", text.casefold()))
     amounts: list[tuple[int, int, int, bool]] = []  # its start, its end, its cents, is it money
     at = 0
@@ -1142,6 +1478,10 @@ def _money(text: str) -> tuple[frozenset[int], frozenset[int]]:
         elif words[at:end] == ["one"]:  # "a strong one"
             at = end
             continue
+        elif not money and before == "for" and after in ("", ",", ".", "!", "?"):
+            cents, money = _NO_PRICE, True
+        if money and _lowest(words, at):
+            cents = _NO_PRICE
         amounts.append((at, end, cents, money))
         at = end
     sure = {each[2] for each in amounts if each[3]}
@@ -1150,4 +1490,13 @@ def _money(text: str) -> tuple[frozenset[int], frozenset[int]]:
         between = words[first[1] : then[0]]
         if (first[3] or then[3]) and between in (["-"], ["to"], ["or"]):  # "$3-5"
             sure |= {first[2], then[2]}
-    return frozenset(sure), frozenset(each[2] for each in amounts)
+    return frozenset(sure)
+
+
+def _highest(text: str) -> tuple[int | None, bool]:
+    """The highest price that `text` names, in cents, and whether it names money that is not
+    clearly one: two amounts, another currency, or more than any price."""
+    money = _money(text)
+    if len(money) == 1 and 1 <= min(money) <= wishes.CENTS_MAX:
+        return min(money), False
+    return None, bool(money)
