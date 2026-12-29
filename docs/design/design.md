@@ -228,7 +228,7 @@ The page at `GET /operations` shows the same orders as the operator of the shop 
 
 Three steps of the timeline are concluded and not read, because no record says them: that an answer was lost, that a stored result was used, and that an earlier payment was found. The page says of each that it is worked out from the other steps.
 
-Table \ref{tab:failures} is one recorded trial with the real model (`docs/app/recorded-run.md`): one order of \$64.50, made four times on one arm64 computer. The four orders cost \$258.00 together, and \$387.00 was charged.
+Table \ref{tab:failures} is one recorded trial of version 0.3.0 with the real model: one order of \$64.50, made four times on one arm64 computer. The four orders cost \$258.00 together, and \$387.00 was charged. The trial ran the program of commit `44287e6`, and its page is `docs/app/recorded-run.md` as commit `ff01f91` of the repository holds it. The page there now is of the version after it, which repeated the same order with the same charges and sums.
 
 | Failure | Fix | Charges | Receipts | What the agent did after the failure |
 |------------------------------|-----|---------|----------|--------------------------------------|

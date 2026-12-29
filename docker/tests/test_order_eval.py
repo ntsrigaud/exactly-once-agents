@@ -634,6 +634,7 @@ class Evaluation(unittest.TestCase):
                 status, out, err, table = self.measure(changed({TEXTS[-1]: broken}))
                 self.assertEqual(status, 2)
                 self.assertIn("1 of 75 texts got no reply of the model", err)
+                self.assertIn("this table is no evidence of the barista", err)
                 self.assertNotIn("the bar is", out)
                 self.assertIn("- **No reply of the model**: 1 of 75", table)
                 self.assertIn("**No evidence**", table)
@@ -727,7 +728,7 @@ class TheGuide(unittest.TestCase):
     def setUp(self):
         guide = (ROOT / "docs" / "testing.md").read_text(encoding="utf-8")
         self.guide = guide
-        section = guide.split("### Measuring the Ordering Assistant\n")[1].split("\n### ")[0]
+        section = guide.split("### Measuring the Barista\n")[1].split("\n### ")[0]
         self.section = section
         self.blocks = re.findall(r"^```sh\n(.*?)^```$", section, re.M | re.S)
 
@@ -838,7 +839,7 @@ class TheGuide(unittest.TestCase):
         self.assertIn("The recorded results of the café: the bar is not met.", self.section)
 
     def test_the_tiers_table_has_a_row_for_the_command(self):
-        self.assertRegex(self.guide, r"(?m)^\| Assistant evaluation, no gate \|.*make llm-eval-ord")
+        self.assertRegex(self.guide, r"(?m)^\| Barista evaluation, no gate \|.*make llm-eval-ord")
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ With `--practice` it sends the texts of `practice.json` instead, on which the pr
 were tried: it prints what came out right, set by set, holds no bar and writes no file.
 
 It is no gate and no CI job: it needs the weights. It runs against the `eoa-llm` image
-(docs/testing.md, Measuring the Ordering Assistant), the maintainer decides who runs it, and it
+(docs/testing.md, Measuring the Barista), the maintainer decides who runs it, and it
 needs the standard library alone. `retention.py` uses its transport.
 
 Environment: `EOA_LLM_URL`, required, the server's base URL; `EOA_LLM_MODEL`, the model's name
@@ -143,7 +143,7 @@ def architecture() -> str:
 
 
 def ask(url: str, text: str, shown: Sequence[str] = ()) -> tuple[Outcome, float]:
-    """The assistant's request for `text`, typed after the products `shown`, and its rules on the
+    """The barista's request for `text`, typed after the products `shown`, and its rules on the
     reply, with the time taken."""
     return answered(url, text, shown)[:2]
 
@@ -528,7 +528,7 @@ def main(argv: list[str] | None = None) -> int:
     if no_reply(rows):
         print(
             f"evaluation: {no_reply(rows)} of {len(rows)} texts got no reply of the model: this"
-            " table is no evidence of the assistant",
+            " table is no evidence of the barista",
             file=sys.stderr,
         )
         return 2

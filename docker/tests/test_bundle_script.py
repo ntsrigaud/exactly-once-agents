@@ -322,7 +322,8 @@ class TheImages(Bundle):
             tag = f"{prefix}eoa-app:{self.commit[:12]}"
             self.archive(f"eoa-app-{each}.tar.gz", tag, each)
         # Their layers are not searched, and the maintainer is told so.
-        self.assertRegex(self.built(), r"not searched[^\n]*:\n  images/eoa-app-amd64\.tar\.gz")
+        named = r"not searched[^\n]*:\n(?:  .*\n)*  images/eoa-app-amd64\.tar\.gz"
+        self.assertRegex(self.built(), named)
         self.assertEqual(
             {path.name for path in (self.out / "images").iterdir()},
             {"eoa-app-arm64.tar.gz", "eoa-app-amd64.tar.gz"},
@@ -613,11 +614,14 @@ class TheContentCheck(Bundle):
         self.refused(self.build(tree=tree), "docs/a.png")
 
     def test_ac7_the_video_and_the_images_are_named_as_not_searched(self) -> None:
-        self.assertNotIn("not searched", self.built())
+        # Without them, the screenshots of the application are all that is named (#245).
+        shots = sorted(f"docs/app/{path.name}" for path in (ROOT / "docs/app").glob("*.png"))
+        self.assertEqual(re.findall(r"^  (\S+)$", self.built(), re.M), shots)
         shutil.rmtree(self.here / "out")
         (self.given / "take.mp4").write_bytes(b"\0\0\0\x18ftyp")
         self.options["--video"] = str(self.given / "take.mp4")
-        self.assertRegex(self.built(), r"not searched[^\n]*:\n  video/demonstration\.mp4")
+        named = r"not searched[^\n]*:\n(?:  .*\n)*  video/demonstration\.mp4"
+        self.assertRegex(self.built(), named)
 
     def test_ac7_without_the_list_or_the_reader_of_pdfs_nothing_is_built(self) -> None:
         (self.given / "private").write_text("# nothing yet\n", encoding="utf-8")

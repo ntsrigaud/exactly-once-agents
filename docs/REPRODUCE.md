@@ -175,7 +175,7 @@ app: stop and remove it with: sh scripts/reproduce.sh app stop
 
 It needs more than the experiment does: Docker Engine 25 or later with the Buildx plugin, 4 CPUs, about 8 GB of memory and 15 GB of free disk. It uses the project's image that is there, or else loads or builds it. Then it builds the model service, which downloads a language model of 2.1 GB: [README.md](../README.md) says how long a first start took. The model is Qwen2.5-3B-Instruct, whose licence, the Qwen RESEARCH LICENSE AGREEMENT, allows research and evaluation only. The archive holds neither the model nor the model service.
 
-What to do in the shop is in [README.md](../README.md), from "Order With the Assistant" on. When another program uses port 8000, start it with `EOA_APP_PORT=9000 sh scripts/reproduce.sh app`. When you are done:
+What to do in the shop is in [README.md](../README.md), from "Ask the Barista, Then Order" on. When another program uses port 8000, start it with `EOA_APP_PORT=9000 sh scripts/reproduce.sh app`. When you are done:
 
 ```sh
 sh scripts/reproduce.sh app stop
