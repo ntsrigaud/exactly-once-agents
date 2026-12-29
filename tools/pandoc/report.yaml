@@ -1,5 +1,5 @@
-# Pandoc's options for the report (docs/report/Dockerfile): `pandoc --defaults report.yaml`.
-# `${.}` is this file's directory.
+# Pandoc's options for the report (docs/report/Dockerfile) and for the design documentation
+# (docs/design/Dockerfile): `pandoc --defaults report.yaml`. `${.}` is this file's directory.
 from: markdown
 pdf-engine: tectonic
 number-sections: true
@@ -7,24 +7,29 @@ number-sections: true
 # warning of pandoc's: here it fails the build.
 fail-if-warnings: true
 citeproc: true
+csl: ${.}/numeric.csl
+filters:
+  - ${.}/title-block.lua
+  - ${.}/keep-tables.lua
 include-in-header:
   - ${.}/header.tex
 variables:
-  documentclass: scrartcl
-  # The title stands above the text and not on a page of its own: the course allows 14 pages.
-  classoption:
-    - titlepage=false
-    - headings=small
+  documentclass: article
   papersize: a4
   fontsize: 10pt
-  # 25 mm at the sides: the text column is then 160 mm, the width the figures are drawn at.
+  # A Times face, as in most proceedings. Tectonic has it in its bundle, by the names of its files.
+  mainfont: texgyretermes
+  mainfontoptions:
+    - Extension=.otf
+    - UprightFont=*-regular
+    - BoldFont=*-bold
+    - ItalicFont=*-italic
+    - BoldItalicFont=*-bolditalic
   geometry:
-    - margin=25mm
-    - top=20mm
-    - bottom=20mm
-    - footskip=10mm
-  linestretch: 1.0
+    - margin=22mm
+    - headheight=14pt
+  linestretch: 1.04
   colorlinks: true
   linkcolor: black
   citecolor: black
-  urlcolor: MidnightBlue
+  urlcolor: blue
