@@ -40,9 +40,9 @@ _WORDS: Final[Mapping[_Fact, str]] = {
     ("strength", "medium"): "medium",
     ("strength", "strong"): "strong stronger strongest intense powerful kick",
     ("caffeine", "yes"): "caffeine caffeinated",
-    ("caffeine", "no"): "decaf decaffeinated",
+    ("caffeine", "no"): "decaf decaffeinated uncaffeinated noncaffeinated",
     ("milk", "yes"): "milk milky dairy lactose cream creamy",
-    ("milk", "no"): "vegan",
+    ("milk", "no"): "vegan milkless nondairy",
     ("milk", "oat"): "oat oats oatmilk",
     ("sweetness", "sweet"): "sweet sweeter sweetest sweetness sweetened sugar sugary",
     ("sweetness", "no"): "unsweetened sugarless",
@@ -67,7 +67,8 @@ _NEGATORS: Final = frozenset(
         *("no", "not", "non", "nothing", "none", "neither", "never", "without", "cannot"),
         *("cant", "dont", "doesnt", "isnt", "wont", "shouldnt", "avoid", "avoiding", "hate"),
         *("dislike", "quit", "skip", "hold", "minus", "zero", "except", "off", "free"),
-        *("allergic", "intolerant", "sensitive", "less", "low", "lower"),
+        *("allergic", "intolerant", "sensitive", "less", "low", "lower", "stop", "stopped"),
+        *("forbid", "forbids", "omit", "remove", "exclude", "excluding", "refuse", "leave"),
     }
 )
 # These say how something is, "not strong", and what follows that is not denied with it.
@@ -83,7 +84,7 @@ _NO_DENIAL_BEFORE: Final = frozenset(
 _BEHIND: Final = frozenset(
     {
         *("allergy", "allergic", "intolerant", "intolerance", "sensitive", "makes", "keeps"),
-        *("upsets", "gives", "hurts", "bad"),
+        *("upsets", "gives", "hurts", "bad", "forbidden", "banned", "removed", "excluded"),
     }
 )
 _DEGREES: Final = frozenset({"too", "so", "very", "that", "much", "overly", "super", "really"})
@@ -145,6 +146,8 @@ _WRITTEN: Final = (
     (re.compile(r"(?<=\w)-(?=\w)"), " "),
     (re.compile(r"\b(?:instead of|rather than|(?:any|every)thing but)\b"), "not"),
     (re.compile(r"\bnothing but\b"), "with"),
+    (re.compile(r"\b(?:g[ai]ven?|giving) up\b|\b(?:cut|cutting|leave|leaving) out\b"), "without"),
+    (re.compile(r"\baway from\b|\bdone with\b"), "without"),
 )
 _TOKEN: Final = re.compile(r"[^\W\d_]+(?:'[^\W\d_]+)?|\d+|[^\w\s]|\n")
 
@@ -256,6 +259,8 @@ def _negates(words: Sequence[str], at: int) -> bool:
         return bool(after) and (after[0] in MEANINGS)
     if word not in _NEGATORS or (after and after[0] in _NO_DENIAL_BEFORE):
         return False
+    if word == "leave":  # "leave the milk out", but not "leave the milk in"
+        return "out" in words[at + 1 : at + 6]
     if word == "hold":
         return words[at + 1 : at + 2] == ["the"]
     if word == "free":  # what follows "free of"; what stands before it is `_from_behind`'s
