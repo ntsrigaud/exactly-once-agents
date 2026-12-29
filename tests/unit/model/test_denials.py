@@ -199,3 +199,16 @@ def test_oat_milk_stays_beside_a_denial_of_milk() -> None:
         assert words.read(text)["milk"] == {"oat"}
         (line,) = lines(text, ("chai", None)).lines
         assert (line.option_id, line.marks) == ("oat", ()), text
+    assert words.read("allergic to milk and want oat milk")["milk"] == {"oat"}
+    # But not when the oat milk is one more thing in the list.
+    for text in ("no milk or oat milk", "allergic to milk and oat milk", "no milk, nuts, oat milk"):
+        assert words.read(text)["milk"] == {"no"}, text
+
+
+def test_a_milk_in_a_list_after_another_denial_is_not_whole_milk_without_a_mark() -> None:
+    for denial in ("no sugar, milk", "not too sweet, creamy", "no sugar or milk"):
+        text = f"a chai, {denial}"
+        (line,) = lines(text, ("chai", None)).lines
+        assert line.option_id == "none", text
+        (line,) = lines(text, ("chai", "whole")).lines
+        assert line.marks == ("milk",), text
