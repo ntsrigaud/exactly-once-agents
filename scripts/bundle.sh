@@ -583,7 +583,10 @@ build() {
   private=
   number=
   while [ $# -gt 0 ]; do
-    [ $# -ge 2 ] || refuse "$1 needs a value"
+    # What was typed behind a `=` may be the student number, so it is not repeated.
+    if [ $# -lt 2 ] || [ "${1%%=*}" != "$1" ]; then
+      refuse "${1%%=*} needs a value, as a word of its own"
+    fi
     case $1 in
       --commit) wanted=$2 ;;
       --image) image=$2 ;;
