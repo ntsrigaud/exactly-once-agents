@@ -6,6 +6,7 @@ Run: make docker-test
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import unittest
@@ -92,6 +93,84 @@ class TheNames(unittest.TestCase):
         self.assertLessEqual({"up", "restart", "down"}, cited)
         targets = makefile_targets((ROOT / "Makefile").read_text(encoding="utf-8"))
         self.assertEqual(cited - targets, set())
+
+
+class TheSettings(unittest.TestCase):
+    """AC9: a target takes its settings from the command line alone, and the Makefile's table says
+    which it reads."""
+
+    # What the Makefile reads from the environment on purpose, or takes no setting from: the
+    # template's switches, which its CI exports; where the gates run; the commit, whose own rule
+    # refuses another one than the checkout's; and what the shell or `sudo` says of the machine.
+    KNOWN = {
+        *("POLICY_TESTS", "AGENT_POLICY_TESTS_RAN", "AGENT_POLICY_TESTS_SKIPPED"),
+        *("GITHUB_ACTIONS", "EOA_GIT_SHA", "EOA_TAG", "MAKECMDGOALS", "TMPDIR", "SUDO_USER"),
+    }
+    # What the Makefile gives to every Compose command that needs it.
+    GIVEN = {"EOA_GIT_SHA", "EOA_TAG", "EOA_IMAGE_ID", "EOA_PG_PASSWORD"}
+    # Refused for each of these together, also where one does not read it.
+    SHOP = {"build", "up", "restart", "status", "logs", "down", "app-up", "app-down"}
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        text = (ROOT / "Makefile").read_text(encoding="utf-8")
+        cls.code = "\n".join(line for line in text.splitlines() if not line.startswith("#"))
+        cls.targets = sorted(makefile_targets(text))
+        cls.table = {*re.findall(r"(?m)^USES_(\w+) :=", text)}
+
+    def run_make(self, *words: str, **env: str) -> subprocess.CompletedProcess[str]:
+        kept = {key: value for key, value in os.environ.items() if key not in self.table}
+        for name in ("GITHUB_ACTIONS", "MAKEFLAGS", "MAKELEVEL"):
+            kept.pop(name, None)
+        command = ["make", "--no-print-directory", "-C", str(ROOT), "-n", *words]
+        return subprocess.run(
+            command, env={**kept, **env}, capture_output=True, text=True, check=False
+        )
+
+    def test_each_target_refuses_what_it_reads_from_the_environment(self) -> None:
+        marks = {name: f"marked-{name.lower().replace('_', '-')}" for name in self.table}
+        self.assertGreater(len(marks), 10)
+        for target in self.targets:
+            with self.subTest(target):
+                given = self.run_make(target, *(f"{key}={mark}" for key, mark in marks.items()))
+                self.assertEqual(given.returncode, 0, given.stderr)
+                read = {key for key, mark in marks.items() if re.search(rf"{mark}\b", given.stdout)}
+                if target.startswith("llm-") and "experiments/model/" in given.stdout:
+                    read |= {"EOA_LLM_URL", "EOA_LLM_MODEL", "EOA_LLM_ARCH"}
+                exported = self.run_make(target, **marks)
+                (said,) = re.findall(r"\*\*\* (.*?) comes from the env", exported.stderr) or [""]
+                self.assertEqual(exported.returncode, 2 if said else 0, exported.stderr)
+                if target in self.SHOP:
+                    self.assertLessEqual(read, {*said.split()})
+                else:
+                    self.assertEqual(read, {*said.split()})
+
+    def test_an_exported_setting_that_is_empty_is_refused_too(self) -> None:
+        result = self.run_make("matrix", SHARD="")
+        self.assertEqual((result.returncode, result.stdout), (2, ""))
+        self.assertIn("SHARD comes from the environment: unset it", result.stderr)
+        self.assertIn("`make matrix SHARD=<value>`", result.stderr)
+
+    def test_every_setting_is_in_the_table(self) -> None:
+        # One that the Makefile gives a default, or reads and never sets, is the shell's to change.
+        assigned = {*re.findall(r"(?m)^(?:[a-z][a-z ]*: |override )?([A-Z]\w*) *:?=", self.code)}
+        settable = {*re.findall(r"(?m)^([A-Z]\w*) *\?=", self.code)}
+        read = {*re.findall(r"(?<!\$)\$\((?:value )?([A-Z]\w*)", self.code)}
+        by_the_shell = {*re.findall(r"\$\$\{?([A-Z]\w+)", self.code)}
+        found = (settable | (read - assigned) | by_the_shell) - self.KNOWN
+        self.assertLessEqual({"IT_ID", "PYTEST_ARGS", "RUN_PREFIX"}, found)
+        self.assertEqual(found - self.table, set())
+
+    def test_the_variables_of_the_compose_files_and_of_the_scripts_are_known(self) -> None:
+        for name in ("deploy/compose.yaml", "deploy/compose.app.yaml"):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            read = {*re.findall(r"\$\{(\w+)", re.sub(r"(?m)#.*$", "", text))}
+            self.assertTrue(read, name)
+            self.assertEqual(read - self.table - self.GIVEN, set(), name)
+        for name in ("evaluate_orders", "retention"):
+            text = (ROOT / f"experiments/model/{name}.py").read_text(encoding="utf-8")
+            read = {*re.findall(r'environ(?:\.get\(|\[)"(\w+)"', text)}
+            self.assertEqual(read - self.table, set(), name)
 
 
 class TheExperiment(unittest.TestCase):
