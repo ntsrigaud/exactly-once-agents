@@ -290,6 +290,8 @@ class StandInStack:
         self.requests, self.commands, self.orders, self.reads = [], [], {}, {}
         self.password, self.deleted = None, False
         self.dirty, self.tag, self.weights = "", SHA[:12], record_run.pinned("MODEL_SHA256")
+        # The label of a container's image, by service, where it is not that of the files here.
+        self.labels = {}
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -432,8 +434,10 @@ class StandInStack:
         return 202, {"run_id": f"app-{order_id}"}
 
     def command(self, *words):
-        """What `git` or `docker` would print."""
+        """What `git`, `docker` or docker/image_inputs.py would print."""
         self.commands.append(words)
+        if words == (sys.executable, "docker/image_inputs.py", "commit"):
+            return "eoa-app print-of-eoa-app\neoa-llm print-of-eoa-llm\n"
         if words[:2] == ("git", "rev-parse"):
             return SHA
         if words[:2] == ("git", "status"):
@@ -442,9 +446,12 @@ class StandInStack:
             return "Docker Desktop, linux/aarch64, 12 CPUs, 8322834432 bytes of memory"
         assert words[:3] == ("docker", "inspect", "--format"), words
         name = "eoa-llm" if words[-1] == "eoa-app-local-llm-1" else "eoa-app"
-        if "Labels" in words[3]:
+        if "eoa.llm.model" in words[3]:
             return self.weights if "sha256" in words[3] else "qwen.gguf"
-        return f"{name}:{self.tag} {IMAGES[name]}"
+        assert words[3].endswith('{{index .Config.Labels "eoa.inputs"}}'), words
+        service = words[-1].removeprefix("eoa-app-local-").removesuffix("-1")
+        label = self.labels.get(service, f"print-of-{name}")
+        return f"{name}:{self.tag} {IMAGES[name]} {label}\n"
 
 
 class TheRecording(unittest.TestCase):
@@ -632,7 +639,11 @@ class TheRecording(unittest.TestCase):
 
     def test_another_commit_s_images_or_a_changed_tree_are_not_recorded(self):
         for change, words in (
-            ({"tag": "ffffffffffff"}, "eoa-app:ffffffffffff"),
+            # Also under this commit's name, which a build of a changed tree has too (#246).
+            ({"labels": {"web": "other"}}, "web runs eoa-app:0123456789ab, which is not built"),
+            ({"labels": {"postgres": "other"}}, "`make down`, its accounts too, then start it"),
+            ({"labels": {"llm": "other"}}, "llm runs eoa-llm:0123456789ab, which is not built"),
+            ({"labels": {"web": ""}}, "web runs eoa-app:0123456789ab, which is not built"),
             ({"dirty": " M src/eoa/app/web.py"}, "src/eoa/app/web.py"),
         ):
             with self.subTest(change), StandInStack() as stack:
@@ -640,6 +651,14 @@ class TheRecording(unittest.TestCase):
                 status, out, err = self.record(stack)
                 self.assertEqual((status, out, stack.requests), (2, "", []))
                 self.assertIn(words, err)
+
+    def test_images_of_the_commit_s_files_are_recorded_whatever_commit_they_are_named_for(self):
+        # A commit that changes no input of an image leaves the shop's containers as they are.
+        with StandInStack() as stack:
+            stack.tag = "ffffffffffff"
+            status, out, err = self.record(stack)
+        self.assertEqual(status, 0, err)
+        self.assertEqual(record_run.read(out)["commit"], SHA)
 
     def test_an_application_that_does_not_answer_is_no_recording(self):
         with StandInStack() as stack:
