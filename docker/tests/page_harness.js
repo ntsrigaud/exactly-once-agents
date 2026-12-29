@@ -462,7 +462,7 @@ const SCENARIOS = {
       const [button] = all(shown, "button");
       assert.equal(button.textContent, PRODUCTS[at].options.length ? `Choose the milk of ${name}` : `Add ${name}`);
     }
-    assert.equal(all($("assistant-examples"), "button").length, 3);
+    assert.equal(all($("examples"), "button").length, 3);
     assert.equal(asked(ASSISTANT).length, 0, "nothing is asked before the customer does");
     assert.equal($("basket-empty").hidden, false);
     assert.equal($("order-form").hidden, true, "there is nothing to order yet");
@@ -843,6 +843,9 @@ const SCENARIOS = {
     assert.equal(focused, second, "the focus is on the next label");
     assert.match($("assistant-said").textContent, /Cold Brew.*2 more/);
     assert.equal(thinks(), false);
+    // The next label moves to the place of the one that went: a double click does not take it too.
+    presses(turns()[0], "Remove hot", { detail: 2 });
+    assert.deepEqual(labels(), ["Remove hot", "Remove up to $5.00"]);
     // Two labels removed one after the other: an earlier answer does not replace the later one.
     replies[ASSISTANT] = wished({ wish: { served: "hot", caffeine: "no", max_cents: 500 } });
     await types("something warm without caffeine");
@@ -911,10 +914,10 @@ const SCENARIOS = {
     replies[ASSISTANT] = [200, { lines: [line("flat", 2, [], "oat")] }];
     await types("two flat whites with oat milk");
     assert.match(told(), /Added to your basket: 2 × Flat White with oat milk\./);
-    assert.deepEqual(now(), ["1 × Stoneware Mug$12.00", "2 × Flat White with oat milk$9.20", "Total$21.20"]);
+    assert.deepEqual(now(), ["1 × Stoneware Mug $12.00", "2 × Flat White with oat milk $9.20", "Total $21.20"]);
     // It is the basket as it is, also after a change by hand, which its Undo would not undo.
     adds("mug");
-    assert.deepEqual(now(), ["2 × Stoneware Mug$24.00", "2 × Flat White with oat milk$9.20", "Total$33.20"]);
+    assert.deepEqual(now(), ["2 × Stoneware Mug $24.00", "2 × Flat White with oat milk $9.20", "Total $33.20"]);
     assert.equal(all(turns()[0], "button").some(({ hidden, textContent }) => !hidden && /^Undo/.test(textContent)), false);
     replies[ASSISTANT] = [200, { lines: [line("cookie", 1, [])] }];
     await types("a cookie");
@@ -973,7 +976,7 @@ const SCENARIOS = {
   async an_example_starts_the_talk() {
     $("assistant-text").value = "not sent yet";
     replies[ASSISTANT] = wished();
-    const [example] = all($("assistant-examples"), "button");
+    const [example] = all($("examples"), "button");
     example.fire("click");
     await settled();
     assert.deepEqual(asked(ASSISTANT)[0].body, { text: example.textContent });
