@@ -16,16 +16,23 @@
 # skips it too (#1462). Never set either by hand.
 # =============================================================================
 
-.PHONY: help lint test docker-test lock image image-check unit check it-up it-down it \
+.PHONY: help build up restart status logs down app-up app-down \
+	lint test docker-test lock image image-check unit check it-up it-down it \
 	matrix cell bench \
 	gate-lint gate-test coverage coverage-threshold gate-check gate-unit \
 	native-check-elsewhere native-unit-elsewhere \
-	llm-pins llm-image llm-eval-orders llm-retention \
-	app-compose app-machine app-up app-down
+	llm-pins llm-image llm-eval-orders llm-retention
+
+# Targets, and the prerequisites of one, run in the order they are written, also under `make -j`:
+# `make down up` would otherwise start what it is still removing (#246).
+.NOTPARALLEL:
+
+# `make help` shows the targets a person types, at most 16, one short line each. The comment above
+# every other target starts with "Internal:" and says who calls it (docker/tests/test_targets.py).
 
 # eoa-app and its Compose stack (ADR 0009). Every Compose command names an `eoa-` project and
-# deploy/compose.yaml, the one form the command policy exempts (ADR 0003), but for the two
-# targets of the application at the end, which the maintainer runs. The image is tagged
+# deploy/compose.yaml, the one form the command policy exempts (ADR 0003), but for the targets
+# of the application at the end, which the maintainer runs. The image is tagged
 # with the commit; IT_ID names the stack, so stacks of several sessions run side by side.
 # EOA_GIT_SHA, the whole commit, goes to the stack's runner, where the harness records it in
 # each run's versions.json (ticket 3.2). IT_PROJECT is the stack of the target that runs:
@@ -57,7 +64,7 @@
 # no checkout would take that repository's commit (#98). So the tree is judged by what it
 # holds, a refusal names the variables that were there and not read (GIT_NOT_READ), and a
 # checkout reads its own commit whatever they name.
-COMMIT_TARGETS := image image-check unit check it-up it matrix cell bench llm-image app-up
+COMMIT_TARGETS := image image-check unit check it-up it matrix cell bench llm-image build up restart app-up
 GIT := env -u GIT_DIR -u GIT_WORK_TREE git
 GIT_NAMED := $(strip $(foreach name,GIT_DIR GIT_WORK_TREE,$(if $(findstring environment,$(origin $(name))),$(name))))
 GIT_NOT_READ :=
@@ -116,6 +123,17 @@ $(error $(COMMIT_REFUSED))
 endif
 endif
 IT_ID ?= local
+# The shop's targets take their settings from the command line alone (#246). One that a shell still
+# exports is refused, with make's status 2 and before anything runs: with it, `make down` would
+# remove another shop than the one that is meant.
+SHOP_TARGETS := build up restart status logs down app-up app-down
+SHOP_SETTINGS := IT_ID EOA_APP_PORT APP_SECRETS PULL_TRIES PULL_WAIT $(if $(filter logs,$(MAKECMDGOALS)),SERVICE)
+ifneq ($(filter $(SHOP_TARGETS),$(MAKECMDGOALS)),)
+SHOP_EXPORTED := $(strip $(foreach name,$(SHOP_SETTINGS),$(if $(findstring environment,$(origin $(name))),$(name))))
+ifneq ($(SHOP_EXPORTED),)
+$(error $(SHOP_EXPORTED) comes from the environment: unset it, and give the value on the command line, as in `make up EOA_APP_PORT=9000`)
+endif
+endif
 IT_PROJECT = eoa-it-$(IT_ID)
 COMPOSE = EOA_GIT_SHA=$(EOA_GIT_SHA) EOA_TAG=$(EOA_TAG) docker compose -p $(IT_PROJECT) -f deploy/compose.yaml
 LOCK_CONTAINER := eoa-lock-$(IT_ID)
@@ -153,36 +171,38 @@ IT_DOWN = $(COMPOSE) down --volumes --remove-orphans && \
 	echo "it-down: no container, network or volume of $(IT_PROJECT) remains"
 
 help:
-	@echo "Available targets:"
-	@echo "  gate-lint    lint, then the check role in the gate-check stage, no image (in GitHub Actions: names eoa CI's native job)"
-	@echo "  gate-test    test, then the unit role in the gate-unit stage, no image (in GitHub Actions: names eoa CI's native job)"
-	@echo "  coverage     Check fail_under against coverage_threshold, then the unit role, which enforces it"
-	@echo "  lint         Validate agent configuration, policy sources, and the Claude skill mirror"
-	@echo "  test         Run the agent policy test suite (POLICY_TESTS=<pattern> runs only those modules)"
-	@echo "  docker-test  Static checks of the image, lock, Compose stack, Makefile and CI workflow"
-	@echo "  lock         Resolve uv.lock from pyproject.toml in the image's lock stage (no host uv)"
-	@echo "  image        Pull the base images that are not here yet, then build eoa-app:<commit> (EOA_TAG) from docker/Dockerfile"
-	@echo "  image-check  Build the image, print versions.json and run the all-in-one hello-world in it"
-	@echo "  unit         Build the image, then pytest tests/unit and tests/property inside it"
-	@echo "  check        Build the image, then ruff on src, tests and docker and mypy on src/eoa, docker/hello.py and docker/versions.py inside it"
-	@echo "  it-up        Build the image, start the stack eoa-it-<IT_ID> and wait until it is healthy"
-	@echo "  it           it-up, the integration run in the runner (PYTEST_ARGS=<args> to pytest), then it-down"
-	@echo "  it-down      Remove the stack with its volumes, then fail on any leftover"
-	@echo "  matrix       Run shard SHARD=i/n (default 1/1) of the matrix MATRIX=<name> (default baseline) of experiments/matrix.yaml on a stack of its own; its runs and aggregate land in experiments/runs/<prefix>/ (RUN_PREFIX, default the UTC time); a prefix is used once: what is under it already is never overwritten, and a shard that meets one of its names there ends with status 3 and keeps its copy in experiments/runs/<prefix>.unplaced-<i>of<n>.*; a project that already has containers, or a network or a volume, of a run still going or stopped, is refused before a stack starts with status 3 and the command that removes them, make it-down IT_PROJECT=<project>, and so is a prefix whose experiments/runs/<prefix>.lock a stopped run left; SIGHUP, SIGINT or SIGTERM take the stack down and end the recipe with status 129, 130 or 143"
-	@echo "  cell         Run one cell of the baseline matrix, CELL=<durability>/<fix>/<fault>, the same way, and print its aggregate row"
-	@echo "  bench        Measure the fix's per-call overhead on a stack of its own: 5 repetitions of 200 payments.charge calls for each fix value none, client, server and both, with no fault, through the tools the worker binds; bench.csv (a row per fix value and architecture: count, p50 and p99 in ms), times.csv (the raw times), method.json and versions.json land in experiments/bench/<prefix>/ (RUN_PREFIX, default the UTC time); a prefix is used once: one whose directory is there is refused with status 2 before a stack starts, and nothing under it is ever overwritten; a benchmark that fails ends with its status (1: a call failed, or the ledger lacks a charge) and nothing is copied; a project that already has containers, or a network or a volume, is refused before a stack starts with status 3 and the command that removes them, make it-down IT_PROJECT=<project>; SIGHUP, SIGINT or SIGTERM take the stack down and end the recipe with status 129, 130 or 143"
-	@echo "  llm-pins     Check that every pin of the model service (docker/llm/pins.env) is recorded; names each that is not, and the command that gives it"
-	@echo "  llm-image    Build eoa-llm:<commit> (EOA_TAG), the model service with its weights, from docker/llm/ and its pins; needs the network"
-	@echo "  llm-eval-orders  Send the 40 texts of the ordering assistant to the model service at EOA_LLM_URL, write the result table under experiments/model/results/ and say whether the bar is met; no gate"
-	@echo "  llm-retention  Report what the model service at EOA_LLM_URL serves of a past request, under experiments/model/results/; no gate"
-	@echo "  app-up       Check that Docker, its CPUs, its memory and the port allow a start, build both images and start the web application, stack eoa-app-<IT_ID>, on http://127.0.0.1:<EOA_APP_PORT> (default 8000); makes the password of its Postgres at the first start"
-	@echo "  app-down     Remove the application's stack with its accounts, its payments and its password, then fail on any leftover"
+	@echo "The shop"
+	@echo "  build            Build only the images whose files changed"
+	@echo "  up               Build what changed, then start the shop on 127.0.0.1:8000"
+	@echo "  restart          Build what changed, then replace the app; accounts stay"
+	@echo "  status           List the containers; say whether the images are current"
+	@echo "  logs             Print the latest logs (SERVICE=<name> for one service)"
+	@echo "  down             Remove the shop and its data: accounts, payments, password"
+	@echo ""
+	@echo "Checks"
+	@echo "  gate-lint        Check the format, the lint and the types"
+	@echo "  gate-unit        Run the unit and property tests, with the coverage"
+	@echo "  docker-test      Test the images, the stacks, this Makefile and the CI"
+	@echo "  it               Run the integration tests on a stack of their own"
+	@echo ""
+	@echo "The experiment"
+	@echo "  matrix           Run a matrix, or a part of it (MATRIX=<name> SHARD=<i>/<n>)"
+	@echo "  cell             Run one cell (CELL=<durability>/<fix>/<fault>)"
+	@echo "  bench            Measure what the fix adds to each call"
+	@echo "  llm-eval-orders  Test the ordering assistant on 40 texts (EOA_LLM_URL)"
+	@echo ""
+	@echo "Maintenance"
+	@echo "  lock             Resolve uv.lock again from pyproject.toml"
+	@echo "  it-down          Remove a test stack that a stopped run left (IT_PROJECT=)"
 
+# The agent configuration, the policy's sources and the skills' mirror.
+# Internal: called by gate-lint.
 lint:
 	python3 -m json.tool .agents/config.json > /dev/null
 	python3 -m py_compile .agents/policy/*.py .agents/policy/tests/*.py
 	./scripts/sync-claude-skills.sh --check
 
+# Internal: called by gate-test and the Quality Gate.
 test:
 ifeq ($(AGENT_POLICY_TESTS_RAN),1)
 	@echo "Policy tests skipped: AGENT_POLICY_TESTS_RAN=1, Gate 1b of the Quality Gate ran them."
@@ -215,11 +235,15 @@ PULL_TRIES ?= 5
 PULL_WAIT ?= 10
 PULL_BASES = sh docker/pull.sh "$(PULL_TRIES)" "$(PULL_WAIT)"
 
+# It builds at each run, unlike `build`: no image of the experiment is taken for the tree's.
+# Internal: called by it, it-up, matrix, cell, bench, image-check, unit and check.
 image:
 	@$(call NEED_BUILDX,image: the image build needs,$(README_START),3)
 	@$(PULL_BASES) docker/Dockerfile
 	DOCKER_BUILDKIT=1 docker build -f docker/Dockerfile -t eoa-app:$(EOA_TAG) .
 
+# Prints versions.json and runs the all-in-one hello-world in the image.
+# Internal: typed to check the image alone (docs/testing.md, the Image tier).
 image-check: image
 	docker run --rm --read-only --tmpfs /tmp --cap-drop ALL eoa-app:$(EOA_TAG) versions
 	docker run --rm --read-only --tmpfs /tmp --cap-drop ALL eoa-app:$(EOA_TAG) allinone hello
@@ -230,12 +254,15 @@ image-check: image
 # and the run has no network and no host mount.
 NATIVE_RUN := docker run --rm --read-only --tmpfs /tmp --cap-drop ALL --network none
 
+# Internal: typed to run the unit tests in the image itself (docs/testing.md).
 unit: image
 	$(NATIVE_RUN) eoa-app:$(EOA_TAG) unit
 
+# Internal: typed to run ruff and mypy in the image itself (docs/testing.md).
 check: image
 	$(NATIVE_RUN) eoa-app:$(EOA_TAG) check
 
+# Internal: typed to keep the integration stack up while working on a test (docs/testing.md).
 it-up: image
 	$(IT_UP) && $(IT_SAME_IMAGE)
 
@@ -444,7 +471,8 @@ cell: image
 
 # The benchmark of the fix's per-call overhead on the Compose stack (ticket 4c.1, #16;
 # `python -m eoa.harness.bench`, the entrypoint's `bench` role): 5 repetitions of 200
-# payments.charge calls for each fix value, with no fault. The recipe names no count: the
+# payments.charge calls for each fix value none, client, server and both, with no fault, through
+# the tools the worker binds. The recipe names no count: the
 # counts are the benchmark's own, so `make bench` is always the whole benchmark. It follows
 # the rules of `matrix` above.
 # A stack of its own, eoa-bench-<IT_ID>, built from this tree and removed whatever the
@@ -586,6 +614,7 @@ THE_TIERS := docs/testing.md, The Tiers
 README_START := README.md, Start the Application
 GATE_BUILDKIT = $(call NEED_BUILDX,gate-$(1): the host gates need,$(THE_TIERS),1)
 
+# Internal: called by gate-lint.
 gate-check:
 	@$(call GATE_BUILDKIT,check)
 	$(call GATE_BUILD,check)
@@ -596,10 +625,12 @@ gate-unit:
 
 gate-lint: lint $(GATE_CHECK)
 
+# Internal: called by test_command of .agents/config.json (the Quality Gate and the stop gate).
 gate-test: test $(GATE_UNIT)
 
 # The unit role enforces the threshold (pyproject.toml's fail_under); coverage-threshold first
 # fails when fail_under is not coverage_threshold of .agents/config.json, the one it must equal.
+# Internal: called by coverage_command of .agents/config.json (the Quality Gate).
 coverage: coverage-threshold $(GATE_UNIT)
 
 COVERAGE_PIN := import json, sys, tomllib; \
@@ -609,12 +640,15 @@ COVERAGE_PIN := import json, sys, tomllib; \
 	print(f'coverage: pyproject.toml fail_under {fail_under} {verdict} coverage_threshold {threshold} (.agents/config.json)'); \
 	sys.exit(fail_under != threshold)
 
+# Internal: called by coverage.
 coverage-threshold:
 	python3 -c "$(COVERAGE_PIN)"
 
+# Internal: called by gate-lint in GitHub Actions.
 native-check-elsewhere:
 	@echo "::notice title=Project lint (ADR 0010)::not run here: GITHUB_ACTIONS is set and this job has no Docker; eoa CI job native runs it on the three runner classes: bash docker/entrypoint.sh check"
 
+# Internal: called by gate-test and coverage in GitHub Actions.
 native-unit-elsewhere:
 	@echo "::notice title=Project tests and coverage (ADR 0010)::not run here: GITHUB_ACTIONS is set and this job has no Docker; eoa CI job native runs them on the three runner classes: bash docker/entrypoint.sh unit"
 
@@ -624,87 +658,118 @@ native-unit-elsewhere:
 # is not recorded, by its name and with the command that gives its value, before docker runs.
 # The tag is the commit's, as eoa-app's. The two others speak to a server that is running
 # already, at EOA_LLM_URL, and write under experiments/model/results/.
+# Internal: typed after a change of a pin (docs/testing.md); names each that is not recorded.
 llm-pins:
 	python3 docker/llm/pins.py check --all
 
+# Internal: typed for the model service alone (docs/testing.md); `build` makes both images.
 llm-image:
 	@python3 docker/llm/pins.py build-args > /dev/null
 	@$(call NEED_BUILDX,llm-image: the image build needs,$(README_START),3)
-	arguments="$$(python3 docker/llm/pins.py build-args)" && \
-	$(PULL_BASES) docker/llm/Dockerfile $$arguments && \
-	DOCKER_BUILDKIT=1 docker build $$arguments -f docker/llm/Dockerfile -t eoa-llm:$(EOA_TAG) docker/llm
+	@python3 docker/image_inputs.py build "$(EOA_TAG)" "$(PULL_TRIES)" "$(PULL_WAIT)" llm
 
+# The 40 texts of the ordering assistant, sent to the model service: the result table under
+# experiments/model/results/ and whether the bar is met; no gate.
 llm-eval-orders:
 	python3 experiments/model/evaluate_orders.py
 
+# What the model service serves of a past request, under experiments/model/results/; no gate.
+# Internal: typed once per model image, for ADR 0012's evidence (docs/testing.md).
 llm-retention:
 	python3 experiments/model/retention.py
 
 # --- The application (ADR 0012) --------------------------------------------------------------
-# `make app-up` builds both images and starts the application's stack, deploy/compose.app.yaml,
-# as project eoa-app-<IT_ID>; the page is then at http://127.0.0.1:<EOA_APP_PORT>. `make app-down`
-# removes it. The maintainer decides who runs them: no CI job does (ADR 0011), and no agent on
-# its own.
+# The shop: the application's stack, deploy/compose.app.yaml, as project eoa-app-<IT_ID>; its page
+# is at http://127.0.0.1:<EOA_APP_PORT>. The maintainer decides who runs these targets: no CI job
+# does (ADR 0011), and no agent on its own.
+# `build` makes an image only when what it is built from has changed, and `up` and `restart` build
+# the same way first (docker/image_inputs.py, #246). While Postgres runs, no start replaces it, so
+# the accounts, which it keeps in memory, stay: `up` replaces the services whose image has changed,
+# and `restart` the four of the application, always. `down` removes everything.
 # The password of the stack's Postgres is made at the first start from /dev/urandom, 64
 # hexadecimal digits, and written to APP_ENV, which its owner alone can read, in a directory that
 # holds a .gitignore of `*`, written before the password. It is never printed and is no argument
 # of a command: Compose reads it with --env-file, and one the caller's shell exports is taken
 # out, as Compose would prefer it. A second start keeps it, so a running stack and its accounts
 # are kept too; it goes with the stack, which holds nothing without its containers.
-# A start that fails is left as it is, for its logs. app-down needs neither the password's file
+# A start that fails is left as it is, for its logs. `down` needs neither the password's file
 # nor a tag: Compose only asks that both be set.
 APP_SECRETS ?= .eoa-app
 EOA_APP_PORT ?= 8000
 APP_ENV = $(APP_SECRETS)/$(IT_PROJECT).env
-# For a command that a message prints, inside double quotes: sudo does not pass on what the shell
-# exports, so a directory of the caller's own is named in it.
+# For a command that a message prints, inside double quotes: a directory of the caller's own is
+# named in it.
 APP_SECRETS_NAMED = $(if $(filter-out .eoa-app,$(APP_SECRETS)), APP_SECRETS=\"$(APP_SECRETS)\")
 APP_COMPOSE = docker compose -p $(IT_PROJECT)
 APP_FILE = -f deploy/compose.app.yaml
-app-up app-down: IT_PROJECT = eoa-app-$(IT_ID)
-app-down: COMPOSE = EOA_PG_PASSWORD=unused EOA_TAG=$(or $(EOA_TAG),unused) $(APP_COMPOSE) $(APP_FILE)
+up restart status logs down: IT_PROJECT = eoa-app-$(IT_ID)
+down: COMPOSE = EOA_PG_PASSWORD=unused EOA_TAG=$(or $(EOA_TAG),unused) $(APP_COMPOSE) $(APP_FILE)
 
 # Asked before anything is built: Docker without its Compose plugin fails here, not after the
 # builds. The project's name in it changes nothing; every Compose command is written one way.
-app-compose:
-	@$(APP_COMPOSE) version > /dev/null || { \
-	echo "app-up: the application needs Docker's Compose plugin (v2), and \`$(APP_COMPOSE) version\` failed: install or enable it ($(README_START))" >&2; \
+APP_NEEDS_COMPOSE = $(APP_COMPOSE) version > /dev/null || { \
+	echo "$@: the application needs Docker's Compose plugin (v2), and \`$(APP_COMPOSE) version\` failed: install or enable it ($(README_START))" >&2; \
 	exit 1; }
-
-# Then what else a start needs and a build does not show, or only at its end (#189): both plugins,
-# a Docker that answers and is recent, enough CPUs and memory, a free port, and a directory for the
-# password that is not another user's, as `sudo make app-up` leaves one (#198). docker/machine.sh
-# asks, and says what is missing. app-machine names the project itself, since an image target
-# named before app-up runs it without app-up's variables; and the image targets wait for it when
-# app-up is asked for, which the order of app-up's prerequisites does not say to `make -j`.
-app-compose app-machine: IT_PROJECT = eoa-app-$(IT_ID)
-app-machine: app-compose
-	@$(call NEED_BUILDX,app-up: the image builds need,$(README_START),3)
-	@sh docker/machine.sh "$(IT_PROJECT)" "$(EOA_APP_PORT)" "$(IT_ID)" "$(APP_SECRETS)" "$(APP_ENV)"
-
-ifneq ($(filter app-up,$(MAKECMDGOALS)),)
-image llm-image: | app-machine
-endif
-
-app-up: app-machine image llm-image
-	@umask 077 && mkdir -p "$(APP_SECRETS)" && printf '*\n' > "$(APP_SECRETS)/.gitignore" && \
-	if [ ! -s "$(APP_ENV)" ]; then \
-	password="$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"; \
-	if [ "$${#password}" -ne 64 ]; then \
-	echo "app-up: no password could be made from /dev/urandom: nothing is started" >&2; exit 1; fi; \
-	new="$$(mktemp "$(APP_SECRETS)/new.XXXXXX")" && \
-	printf 'EOA_PG_PASSWORD=%s\n' "$$password" > "$$new" && mv "$$new" "$(APP_ENV)"; fi
-	@echo "app-up: starting; the first start can take several minutes on a slow disk"
+APP_BUILD = python3 docker/image_inputs.py build "$(EOA_TAG)" "$(PULL_TRIES)" "$(PULL_WAIT)"
+APP_PLAN = python3 docker/image_inputs.py plan $@ "$(EOA_TAG)" "$(EOA_APP_PORT)" "$(IT_PROJECT)" "$(APP_ENV)"
+# Starts what `plan` names: the images' tag, the port, then the options and the services.
 # The 900 s bound each wait of Compose, not the whole start. Keep them above the time in which
 # Docker calls a service unhealthy (its start period and its checks, deploy/compose.app.yaml): a
 # wait that reaches its limit may end without an error, and the address would then be printed for
 # a stack that is not healthy. docker/tests/test_app_compose.py holds this (ADR 0012, Section 11).
-	@env -u EOA_PG_PASSWORD EOA_TAG=$(EOA_TAG) EOA_APP_PORT=$(EOA_APP_PORT) \
-	$(APP_COMPOSE) --env-file "$(APP_ENV)" $(APP_FILE) up --detach --wait --wait-timeout 900 || { \
-	echo "app-up: $(IT_PROJECT) did not become healthy, and is left as it is. Read why with: $(APP_COMPOSE) logs" >&2; \
-	echo "app-up: then remove it with: make app-down IT_ID=$(IT_ID)" >&2; exit 1; }
-	@echo "app: open http://127.0.0.1:$(EOA_APP_PORT) in a browser"
-	@echo "app: stop and remove it with: make app-down IT_ID=$(IT_ID)"
+APP_START = set -- $$plan; tag="$$1"; port="$$2"; shift 2; \
+	env -u EOA_PG_PASSWORD -u DOCKER_DEFAULT_PLATFORM EOA_TAG="$$tag" EOA_APP_PORT="$$port" \
+	$(APP_COMPOSE) --env-file "$(APP_ENV)" $(APP_FILE) up --detach --wait --wait-timeout 900 "$$@" || { \
+	echo "$@: $(IT_PROJECT) did not become healthy, and is left as it is. Read why with: make logs IT_ID=$(IT_ID)" >&2; \
+	echo "$@: then remove it with: make down IT_ID=$(IT_ID)" >&2; exit 1; }; \
+	echo "app: open http://127.0.0.1:$$port in a browser"; \
+	echo "app: stop and remove it with: make down IT_ID=$(IT_ID)"
+
+build:
+	@$(call NEED_BUILDX,build: the image builds need,$(README_START),3)
+	@$(APP_BUILD)
+
+# Before the builds, what else a start needs and a build does not show, or only at its end (#189):
+# both plugins, a Docker that answers and is recent, enough CPUs and memory, a free port, and a
+# directory for the password that is not another user's, as `sudo make up` leaves one (#198).
+# docker/machine.sh asks, and says what is missing.
+up:
+	@$(APP_NEEDS_COMPOSE)
+	@$(call NEED_BUILDX,up: the image builds need,$(README_START),3)
+	@sh docker/machine.sh "$(IT_PROJECT)" "$(EOA_APP_PORT)" "$(IT_ID)" "$(APP_SECRETS)" "$(APP_ENV)"
+	@$(APP_BUILD)
+	@plan="$$($(APP_PLAN))" || exit 1; \
+	( umask 077 && mkdir -p "$(APP_SECRETS)" && printf '*\n' > "$(APP_SECRETS)/.gitignore" && \
+	if [ ! -s "$(APP_ENV)" ]; then \
+	password="$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"; \
+	if [ "$${#password}" -ne 64 ]; then \
+	echo "up: no password could be made from /dev/urandom: nothing is started" >&2; exit 1; fi; \
+	new="$$(mktemp "$(APP_SECRETS)/new.XXXXXX")" && \
+	printf 'EOA_PG_PASSWORD=%s\n' "$$password" > "$$new" && mv "$$new" "$(APP_ENV)"; fi ) || exit 1; \
+	echo "up: starting; the first start can take several minutes on a slow disk"; \
+	$(APP_START)
+
+# The plan comes first here: a shop that does not run is refused before anything is built.
+restart:
+	@$(APP_NEEDS_COMPOSE)
+	@$(call NEED_BUILDX,restart: the image builds need,$(README_START),3)
+	@plan="$$($(APP_PLAN))" || exit 1; \
+	$(APP_BUILD) || exit 1; \
+	echo "restart: the application's services are replaced; the model service and Postgres go on"; \
+	$(APP_START)
+
+status:
+	@$(APP_COMPOSE) ps --all
+	@$(if $(EOA_TAG),python3 docker/image_inputs.py status "$(EOA_TAG)")
+
+logs:
+	@$(APP_COMPOSE) logs --tail 200$(if $(SERVICE), "$(SERVICE)")
+
+# Internal: the old name of `up`, typed from ADR 0012 and earlier notes.
+app-up: up
+
+# Internal: the old name of `down`, typed from ADR 0012 and earlier notes.
+app-down: down
 
 # The password's directory goes with the last password (#198): one that a start with sudo made
 # would stop every later start without it. Only what a start makes is removed, the password's
@@ -714,33 +779,33 @@ app-up: app-machine image llm-image
 # that it stays is no failure: it is a link, whose target is not this project's, or rmdir may not
 # remove it, for example from a parent of another user. A new.XXXXXX of a start that was cut short
 # is kept and named as any other file: the start of another IT_ID may be writing it now.
-app-down:
-	$(IT_DOWN)
+down:
+	@$(IT_DOWN)
 	@dir="$(APP_SECRETS)"; \
 	if { [ -d "$$dir" ] && ! { [ -w "$$dir" ] && [ -x "$$dir" ]; }; } || \
 	! rm -f "$(APP_ENV)"; then \
-	echo "app-down: $(IT_PROJECT) is removed, with its accounts and its payments, but not its password: this user cannot open $$dir and write to it, and an earlier start with sudo most likely made it. Remove that too with: sudo make app-down IT_ID=$(IT_ID)$(APP_SECRETS_NAMED)" >&2; \
+	echo "down: $(IT_PROJECT) is removed, with its accounts and its payments, but not its password: this user cannot open $$dir and write to it, and an earlier start with sudo most likely made it. Remove that too with: sudo make down IT_ID=$(IT_ID)$(APP_SECRETS_NAMED)" >&2; \
 	exit 1; fi
-	@echo "app-down: $(IT_PROJECT) is removed, with its accounts, its payments and its password"
+	@echo "down: $(IT_PROJECT) is removed, with its accounts, its payments and its password"
 	@dir="$(APP_SECRETS)"; dir="$${dir%"$${dir##*[!/]}"}"; kept=""; other=""; \
 	[ -d "$$dir" ] || exit 0; \
 	if [ ! -r "$$dir" ]; then \
-	echo "app-down: $$dir is kept: this user cannot list what is in it. If the directory is to go too, make it readable and run the same command again"; exit 0; fi; \
+	echo "down: $$dir is kept: this user cannot list what is in it. If the directory is to go too, make it readable and run the same command again"; exit 0; fi; \
 	for each in "$$dir"/* "$$dir"/.[!.]* "$$dir"/..?*; do \
 	[ -e "$$each" ] || [ -L "$$each" ] || continue; \
 	name="$${each##*/}"; \
 	case "$$name" in \
 	.gitignore) [ "$$(cat "$$each")" = "*" ] || other="$${other:+$$other, }$$each" ;; \
 	eoa-app-*.env) kept=yes; name="$${name%.env}"; \
-	echo "app-down: $$dir is kept: it still holds the password of $$name, which this removes with its application: $${SUDO_USER:+sudo }make app-down IT_ID=$${name#eoa-app-}$(APP_SECRETS_NAMED)" ;; \
+	echo "down: $$dir is kept: it still holds the password of $$name, which this removes with its application: $${SUDO_USER:+sudo }make down IT_ID=$${name#eoa-app-}$(APP_SECRETS_NAMED)" ;; \
 	*) other="$${other:+$$other, }$$each" ;; \
 	esac; \
 	done; \
 	if [ -n "$$other" ]; then kept=yes; \
-	echo "app-down: $$dir is kept: it still holds $$other, which app-down does not remove. If the directory is to go too, move that away and run the same command again"; fi; \
+	echo "down: $$dir is kept: it still holds $$other, which \`make down\` does not remove. If the directory is to go too, move that away and run the same command again"; fi; \
 	[ -z "$$kept" ] || exit 0; \
 	rm -f "$$dir/.gitignore" || exit 1; \
 	if [ -L "$$dir" ]; then why="it is a link"; else why="$$(rmdir "$$dir" 2>&1)" && exit 0; fi; \
 	left="$$(ls -A "$$dir/")" && [ -z "$$left" ] || { echo "$$why" >&2; exit 1; }; \
-	echo "app-down: $$dir is left, empty: $$why. If a start cannot use it, name another directory with APP_SECRETS=<directory>"
+	echo "down: $$dir is left, empty: $$why. If a start cannot use it, name another directory with APP_SECRETS=<directory>"
 # --- End of the application ------------------------------------------------------------------
