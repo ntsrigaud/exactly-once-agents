@@ -549,6 +549,30 @@ def test_the_page_says_of_the_barista_what_it_is(shop: Page) -> None:
         assert words in part, words
 
 
+def test_the_barista_s_notes_and_the_registration_share_no_look() -> None:
+    # The notes stand on a ground that warns. The box for the consent must not.
+    form = text_of("index.html").partition('id="register-form"')[2].partition("</form>")[0]
+    of_form = {name for names in re.findall(r'class="([^"]+)"', form) for name in names.split()}
+    script = text_of("shop.js")
+    notes = set(re.findall(r'make\("p", "([\w-]+)", (?:each|MARKS\[mark\])\)', script))
+    assert "check" in of_form and len(notes) == 2 and "mark" in notes
+    assert not notes & of_form
+    rules = re.findall(r"^([^@{}\n]+) \{([^}]*)\}", text_of("app.css"), re.M)
+    warning = [names for names, look in rules if "background: var(--wait-ground)" in look]
+    warned = {name for names in warning for name in re.findall(r"\.([\w-]+)", names)}
+    assert notes <= warned
+    assert not warned & of_form
+
+
+def test_a_sign_with_no_words_is_also_there_for_a_browser_that_does_not_know_them() -> None:
+    # A browser that does not know `content: "x" / ""` passes over the whole declaration.
+    css = text_of("app.css")
+    silent = re.findall(r'content: ("[^"]*") / "";', css)
+    assert len(silent) == 2
+    for sign in silent:
+        assert f'content: {sign}; content: {sign} / "";' in css, sign
+
+
 def test_what_moves_stands_still_for_a_reader_who_asks_for_it() -> None:
     css = text_of("app.css")
     still = css.partition("@media (prefers-reduced-motion: reduce) {")[2].partition("\n}\n")[0]
