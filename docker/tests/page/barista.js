@@ -233,9 +233,9 @@ scenarios({
     assert.deepEqual(basket(), []);
     assert.equal(told(), "Taken back: one Flat White with oat milk. What would you like instead?");
     assert.deepEqual(offered(), []);
-    replies[ASSISTANT] = [200, { lines: [line("dark", 2, []), line("flat", 1, [], "whole"), line("cookie", 3, [])] }];
+    replies[ASSISTANT] = [200, { lines: [line("dark", 2, []), line("flat", 1, [], "oat"), line("cookie", 3, [])] }];
     await types("two dark roasts, a flat white and three cookies");
-    assert.equal(told(), "Two Dark Roasts, one Flat White with whole milk and three Ginger Cookies. Anything else?");
+    assert.equal(told(), "Two Dark Roasts, one Flat White with oat milk and three Ginger Cookies. Anything else?");
     assert.deepEqual(offered(), OFFERS);
     // What comes next is offered once, at the last answer.
     press("Add Mint Tea", turns()[0]);
@@ -247,6 +247,7 @@ scenarios({
     for (const each of ["mug", "dark"]) {
       adds(each);
     }
+    picks(turns()[0], "Milk of Flat White", "no milk");
     press("Add Flat White", turns()[0]);
     assert.equal(turns().length, before);
     assert.match($("message").textContent, /at most 5 different products/);
@@ -310,6 +311,7 @@ scenarios({
       await logsIn("alice");
       replies[ASSISTANT] = [200, { lines: [line("siesta", 1, [], option)] }];
       await types(text);
+      replies[ASSISTANT] = wished();
       await refines("Something sweet");
       assert.deepEqual(sweet(), { milk: "no", sweetness: "sweet" }, text);
     }
@@ -317,6 +319,7 @@ scenarios({
     await logsIn("alice");
     replies[ASSISTANT] = [200, { lines: [line("siesta", 1, [], "whole")] }];
     await types("a decaf latte with milk");
+    replies[ASSISTANT] = wished();
     await refines("Something sweet");
     assert.deepEqual(sweet(), { group: "bakery" });
   },
@@ -946,7 +949,7 @@ scenarios({
   async an_example_starts_the_talk() {
     $("assistant-text").value = "not sent yet";
     replies[ASSISTANT] = wished();
-    const [example] = all($("assistant-examples"), "button");
+    const [example] = all($("examples"), "button");
     example.fire("click");
     await settled();
     assert.deepEqual(asked(ASSISTANT)[0].body, { text: example.textContent });
