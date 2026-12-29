@@ -254,7 +254,7 @@ def _negates(words: Sequence[str], at: int) -> bool:
     after = [each for each in words[at + 1 : at + 4] if each not in _DEGREES | {"a", "be", "have"}]
     if word == "too":  # "too sweet for me", but not "a hot one too"
         return bool(after) and (after[0] in MEANINGS)
-    if word not in _NEGATORS or after[:1] and after[0] in _NO_DENIAL_BEFORE:
+    if word not in _NEGATORS or (after and after[0] in _NO_DENIAL_BEFORE):
         return False
     if word == "hold":
         return words[at + 1 : at + 2] == ["the"]
