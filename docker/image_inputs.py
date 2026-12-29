@@ -61,7 +61,7 @@ IMAGES = {
 }
 
 
-class Stop(Exception):
+class StopError(Exception):
     """The command cannot go on; its text is the reason."""
 
 
@@ -81,12 +81,16 @@ def copied(dockerfile: str) -> list[str]:
         name = words[0].upper() if words else ""
         options = [word for word in words[1:] if word.startswith("--")]
         if name == "ADD" or (name == "RUN" and any(o.startswith("--mount") for o in options)):
-            raise Stop(f"docker/image_inputs.py does not read this instruction: {' '.join(words)}")
+            raise StopError(
+                f"docker/image_inputs.py does not read this instruction: {' '.join(words)}"
+            )
         if name != "COPY" or any(option.startswith("--from=") for option in options):
             continue
         paths = [word for word in words[1:] if word not in options][:-1]
         if not paths or any(set(path) & set('$["<') for path in paths):
-            raise Stop(f"docker/image_inputs.py does not read this instruction: {' '.join(words)}")
+            raise StopError(
+                f"docker/image_inputs.py does not read this instruction: {' '.join(words)}"
+            )
         sources += paths
     return sources
 
@@ -100,7 +104,9 @@ def rules(ignore_file: Path) -> list[tuple[bool, re.Pattern[str]]]:
         if not line or line.startswith("#"):
             continue
         if set(line) & set("[]\\"):
-            raise Stop(f"docker/image_inputs.py does not read this line of {ignore_file}: {line}")
+            raise StopError(
+                f"docker/image_inputs.py does not read this line of {ignore_file}: {line}"
+            )
         forms = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
         parts = re.split(r"(\*\*/|\*\*|\*|\?)", line.lstrip("!").strip("/"))
         form = "".join(forms.get(part, re.escape(part)) for part in parts)
@@ -133,7 +139,7 @@ def fingerprint(image: Image, arguments: list[str], root: Path = ROOT) -> str:
         elif stat.S_ISREG(mode):
             entry = ("file", stat.S_IMODE(mode), path.read_bytes())
         elif not stat.S_ISDIR(mode):
-            raise Stop(f"{path} is no file, link or directory: nothing can be built from it")
+            raise StopError(f"{path} is no file, link or directory: nothing can be built from it")
         seen[name] = entry
     whole = hashlib.sha256()
     fields = [image.name.encode(), dockerfile, json.dumps(arguments).encode()]
@@ -149,10 +155,10 @@ def build_arguments(image: Image) -> list[str]:
     """The pins of eoa-llm, which docker/llm/pins.py refuses to give while one is missing."""
     if image.name != "eoa-llm":
         return []
-    command = [sys.executable, "docker/llm/pins.py", "build-args"]
+    command = [sys.executable, "-I", "docker/llm/pins.py", "build-args"]
     done = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, text=True, check=False)
     if done.returncode != 0:
-        raise Stop("eoa-llm cannot be built: the reason is above")
+        raise StopError("eoa-llm cannot be built: the reason is above")
     return done.stdout.split()
 
 
@@ -162,11 +168,13 @@ def build_arguments(image: Image) -> list[str]:
 def docker(*words: str) -> str:
     """What a short docker command printed."""
     try:
-        done = subprocess.run(("docker", *words), env=ENV, capture_output=True, text=True, check=False)
+        done = subprocess.run(
+            ("docker", *words), env=ENV, capture_output=True, text=True, check=False
+        )
     except OSError as error:
-        raise Stop(f"docker could not be run: {error}") from None
+        raise StopError(f"docker could not be run: {error}") from None
     if done.returncode != 0:
-        raise Stop(f"`docker {' '.join(words[:2])}` failed: {done.stderr.strip()}")
+        raise StopError(f"`docker {' '.join(words[:2])}` failed: {done.stderr.strip()}")
     return done.stdout
 
 
@@ -174,7 +182,7 @@ def held(reference: str) -> tuple[str, str]:
     """The id of a local image and its fingerprint, each empty when there is none."""
     try:
         said = docker("image", "inspect", "--format", "{{.Id}} {{json .Config.Labels}}", reference)
-    except Stop as stop:
+    except StopError as stop:
         if "no such image" in str(stop).lower():
             return "", ""
         raise
@@ -205,7 +213,7 @@ def why_build(image: Image, tag: str, wanted: str) -> str:
 
 def run(*words: str) -> None:
     if subprocess.run(words, cwd=ROOT, env=ENV, check=False).returncode != 0:
-        raise Stop(f"`{' '.join(words[:2])}` failed: the reason is above")
+        raise StopError(f"`{' '.join(words[:2])}` failed: the reason is above")
 
 
 def build(image: Image, tag: str, tries: str, wait: str) -> None:
@@ -230,7 +238,9 @@ def build(image: Image, tag: str, tries: str, wait: str) -> None:
         if built == wanted:
             return
         why = "its files changed during the build"
-    raise Stop(f"the files of {reference} changed during each of {BUILDS} builds: run it again")
+    raise StopError(
+        f"the files of {reference} changed during each of {BUILDS} builds: run it again"
+    )
 
 
 def status(tag: str) -> None:
@@ -255,11 +265,13 @@ def plan(command: str, tag: str, port: str, project: str, password: Path) -> lis
     running = [service for service, rest in stack.items() if rest[0] == "running"]
     missing = [service for service in ("postgres", "llm") if service not in running]
     if command == "restart" and missing:
-        raise Stop(f"{project} runs no {' and no '.join(missing)}: start the shop with `make up`")
+        raise StopError(
+            f"{project} runs no {' and no '.join(missing)}: start the shop with `make up`"
+        )
     if "postgres" not in running:
         return [tag, port]
     if not (password.exists() and password.stat().st_size):
-        raise Stop(
+        raise StopError(
             f"{password} is gone, and Postgres of {project} runs with the password it held: remove"
             " the shop with `make down`, its accounts too, then start it with `make up`"
         )
@@ -289,8 +301,8 @@ def main(words: list[str]) -> int:
             what, tag, port, project, password = rest
             print(*plan(what, tag, port, project, Path(password)))
         else:
-            raise Stop(f"no command {command}")
-    except Stop as stop:
+            raise StopError(f"no command {command}")
+    except StopError as stop:
         say(f"{rest[0] if command == 'plan' else command}: {stop}")
         return 1
     return 0
