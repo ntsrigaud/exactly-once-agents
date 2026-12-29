@@ -2,6 +2,17 @@
 // deletion, and that a session that ends or changes leaves nothing of a user on any part of the page.
 // `../page_harness.js` runs this file, and all that is declared there can be used here.
 
+const nobody = () => {
+  replies["GET /api/session"] = [401, { error: "unauthenticated" }];
+};
+before({
+  a_visitor_is_shown_one_form_and_can_change_to_the_other: nobody,
+  without_the_text_on_what_is_stored_no_account_is_made() {
+    nobody();
+    replies["GET /api/consent"] = DOWN;
+  },
+});
+
 scenarios({
   async an_account_of_an_earlier_consent_text_is_told_what_to_do() {
     replies[ORDER] = [422, { error: "consent_required" }];
@@ -66,6 +77,65 @@ scenarios({
     assert.equal(asked("POST /api/register")[1].body.consent_version, "2");
     assert.equal($("signed-in").hidden, false);
     assert.equal($("register-password").value, "", "no password is left in the page");
+  },
+
+  async a_visitor_is_shown_one_form_and_can_change_to_the_other() {
+    const shown = () => ["login", "register"].filter((name) => !$(`${name}-part`).hidden);
+    assert.deepEqual(shown(), ["register"], "nobody has logged in here before");
+    assert.equal(all($("sign-art"), "svg").length, 1, "beside one drawing");
+    assert.equal($("account-swap").textContent, "I have an account");
+    $("register-username").value = "ada";
+    $("register-password").value = "a long password";
+    $("account-swap").fire("click");
+    assert.deepEqual(shown(), ["login"]);
+    assert.equal($("account-swap").textContent, "Create an account");
+    assert.equal(focused, $("login-title"));
+    assert.equal($("login-username").value, "ada", "what was typed is kept");
+    assert.deepEqual([$("login-password").value, $("register-password").value], ["", ""], "but no password");
+    // A refusal says why, and is gone with the form that it was about.
+    replies["POST /api/login"] = [401, { error: "invalid_credentials" }];
+    $("login-password").value = "another password";
+    await $("login-form").fire("submit");
+    assert.match($("message").textContent, /username or the password is wrong/);
+    assert.deepEqual([$("login-username").value, $("login-password").value], ["ada", ""]);
+    assert.deepEqual(shown(), ["login"]);
+    $("account-swap").fire("click");
+    assert.deepEqual(shown(), ["register"]);
+    assert.equal($("register-username").value, "ada");
+    assert.equal($("message").hidden, true);
+    assert.equal(asked("POST /api/register").length, 0);
+    // Who has an account is asked for its password, and who has deleted it can make another.
+    await logsIn("alice");
+    await logsOut();
+    assert.deepEqual(shown(), ["login"]);
+    await logsIn("alice");
+    replies["DELETE /api/account"] = [204, null];
+    await $("delete-form").fire("submit");
+    await settled();
+    assert.deepEqual(shown(), ["register"]);
+  },
+
+  async without_the_text_on_what_is_stored_no_account_is_made() {
+    assert.equal($("consent-none").hidden, false, "it is said beside the form");
+    $("register-username").value = "ada";
+    $("register-password").value = "a long password";
+    $("register-consent").checked = true;
+    await $("register-form").fire("submit");
+    assert.match($("message").textContent, /database/);
+    assert.equal(asked("POST /api/register").length, 0);
+    // The text comes with the next try. The box was ticked without it, so it is to be read first.
+    replies["GET /api/consent"] = [200, { version: "2", text: "the text" }];
+    await $("register-form").fire("submit");
+    assert.equal(asked("POST /api/register").length, 0);
+    assert.equal($("consent-text").textContent, "the text");
+    assert.equal($("consent-none").hidden, true);
+    assert.equal($("register-consent").checked, false);
+    assert.match($("message").textContent, /read/);
+    replies["POST /api/register"] = [201, { status: "registered" }];
+    replies["POST /api/login"] = [200, { username: "ada", csrf: "c5rf", expires_at: EXPIRES }];
+    $("register-consent").checked = true;
+    await $("register-form").fire("submit");
+    assert.equal(asked("POST /api/register")[0].body.consent_version, "2");
   },
 
   async an_account_is_deleted_with_its_password() {
@@ -137,7 +207,7 @@ scenarios({
     $("assistant-text").value = "a text not sent";
     await orders();
     $("delete-password").value = "a long password";
-    adds("flat"); // the page still asks for the milk when the session ends
+    page.askMilk(priced("flat")); // the page still asks for the milk when the session ends
     await logsOut();
     assert.equal($("choice").open, false);
     // The next user's list does not come.
