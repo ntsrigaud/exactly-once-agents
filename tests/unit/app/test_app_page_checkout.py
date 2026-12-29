@@ -57,6 +57,11 @@ def test_the_basket_its_payment_and_the_result_are_in_one_sheet() -> None:
     for form in ("order-form", "confirm-form"):
         after = held.partition(f'id="{form}"')[2].partition("</form>")[0].partition("Pay</button>")
         assert after[2].strip().startswith('<p class="hint demo">Demo shop: no real card'), form
+    # What is known of an earlier payment stands just above the button that pays the next one.
+    earlier = held.partition('id="order-earlier"')[2].partition('id="confirm-button"')[0]
+    assert '<p id="order-earlier-text" role="status"></p>' in earlier
+    assert 'id="order-earlier-orders">See my orders</button>' in earlier
+    assert "</section>" not in earlier and "<table>" not in earlier
     # The steps are one press away, and so is the operations page after a second charge.
     steps = held.partition('<details id="result-more">')[2].partition("</details>")[0]
     assert "<summary>" in steps and 'id="result-steps"' in steps
