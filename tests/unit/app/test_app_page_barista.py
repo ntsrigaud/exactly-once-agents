@@ -12,6 +12,7 @@ from app_page import ADR, Page, scripts_of, sentences, styles_of, text_of
 
 from eoa.app import web
 from eoa.model import order, wish
+from eoa.shop import catalogue
 
 
 def test_the_marks_are_the_assistants_word_for_word() -> None:
@@ -33,25 +34,23 @@ def test_each_of_the_three_examples_has_an_answer_without_a_mark() -> None:
     examples = re.findall(r'^  "(.*)",$', block, re.M)
     calls = (
         ("find_products", {"wants": ["hot", "mild"]}),
-        (
-            "fill_basket",
-            {"lines": [{"product": "dark roast", "qty": 2}, {"product": "mug", "qty": 1}]},
-        ),
         ("find_products", {"wants": ["iced", "no caffeine"]}),
+        ("find_products", {"wants": ["sweet"]}),
     )
     # What the labels say of each: the price is the text's own, and the model gives none.
-    understood = [{"served": "hot", "strength": "mild", "max_cents": 500}]
-    understood += [{}, {"served": "iced", "caffeine": "no"}]
+    understood = (
+        {"served": "hot", "strength": "mild", "max_cents": 500},
+        {"served": "iced", "caffeine": "no"},
+        {"sweetness": "sweet"},
+    )
     assert len(examples) == len(calls) == 3
+    assert sum(len(each.split()) for each in examples) <= 15, "they are read at one glance"
     for example, (tool, arguments), asked in zip(examples, calls, understood, strict=True):
         call = {"function": {"name": tool, "arguments": json.dumps(arguments)}}
         decided = order.decide(example, {"choices": [{"message": {"tool_calls": [call]}}]})
-        if isinstance(decided, order.Choice):
-            assert decided.wish.asked == asked, example
-            assert decided.products and not decided.marks and decided.left_out is None, example
-        else:
-            assert isinstance(decided, order.Basket), example
-            assert not decided.marked, example
+        assert isinstance(decided, order.Choice), example
+        assert decided.wish.asked == asked, example
+        assert decided.products and not decided.marks and decided.left_out is None, example
 
 
 def test_the_menu_has_words_for_every_value_that_a_label_can_show() -> None:
@@ -65,14 +64,65 @@ def test_the_menu_has_words_for_every_value_that_a_label_can_show() -> None:
             assert words[field].get(value) or milks.get(value), (field, value)
 
 
-def test_every_field_of_a_wish_that_can_be_left_out_has_words() -> None:
-    assert set(sentences("barista.js", "LEFT_OUT")) == {
-        "sweetness",
-        "strength",
-        "served",
-        "group",
-        "max_cents",
+def test_the_barista_s_own_words_for_a_wish_are_for_values_that_it_can_have() -> None:
+    # The scenario `an_answer_is_one_short_sentence_whatever_was_asked` has all the sentences.
+    script = text_of("barista.js")
+    fields = re.search(r"^const FIELDS = \[(.*)\];$", script, re.M)
+    assert fields and json.loads(f"[{fields[1]}]") == [*wish.VALUES, "max_cents"]
+    block = script.partition("\nconst SPOKEN = {\n")[2].partition("\n};\n")[0]
+    own = {
+        field: re.findall(r'(\w+): "', values)
+        for field, values in re.findall(r"^  (\w+): \{ (.*) \},$", block, re.M)
     }
+    assert own["group"] == list(wish.VALUES["group"]), "its name on the menu is a heading's"
+    for field, values in own.items():
+        assert set(values) <= set(wish.VALUES[field]), field
+
+
+def test_a_bag_and_a_pack_of_the_menu_are_said_so() -> None:
+    # The page finds the word in the description: "two bags of Lantern Dark Roast".
+    assert r"/\b(?:bag|pack)\b/" in text_of("barista.js")
+    packed = {
+        product_id: re.findall(r"\b(?:bag|pack)\b", product.description)
+        for product_id, product in catalogue.MENU.items()
+    }
+    bags = dict.fromkeys(("dark", "medium", "decaf", "espresso", "ground"), ["bag"])
+    assert {each: words for each, words in packed.items() if words} == {**bags, "filters": ["pack"]}
+
+
+def test_something_sweet_is_found_whatever_was_refused() -> None:
+    # What the page asks for behind "Something sweet": the bakery, or without milk what is sweet.
+    assert {each.facts.milk for each in catalogue.MENU.values() if each.group == "bakery"} == {
+        "yes"
+    }
+    for asked in (
+        {"group": "bakery"},
+        {"group": "bakery", "caffeine": "no"},
+        {"sweetness": "sweet", "milk": "no"},
+        {"sweetness": "sweet", "milk": "no", "caffeine": "no"},
+    ):
+        read = wish.read(asked)
+        assert read is not None
+        found = wish.choose(read)
+        assert found.products and found.left_out is None, asked
+
+
+def test_the_talk_is_a_part_of_the_page_and_scrolls_with_it() -> None:
+    css = text_of("barista.css")
+    assert not re.search(r"\b(?:overflow(?:-[xy])?|max-height|overscroll-behavior): ", css)
+
+
+def test_the_dots_move_by_the_style_sheet_alone_and_stand_still_for_who_asks() -> None:
+    css = text_of("barista.css")
+    assert re.search(r"^\.dots span \{[^}]*animation: ", css, re.M)
+    assert "@keyframes" in css
+    script = text_of("barista.js")
+    assert "requestAnimationFrame" not in script and ".animate(" not in script
+    # `app.css` ends every animation for a reader who asks for less motion, and no rule of the
+    # barista's says otherwise, so the dots are then dots that can be seen.
+    assert "!important" not in css
+    dot = re.search(r"^\.dots span \{([^}]*)\}", css, re.M)
+    assert dot and "opacity" not in dot[1] and "background: var(--action)" in dot[1]
 
 
 def test_nothing_that_was_typed_to_the_barista_comes_back_with_the_page(shop: Page) -> None:
@@ -81,9 +131,22 @@ def test_nothing_that_was_typed_to_the_barista_comes_back_with_the_page(shop: Pa
 
 
 def test_the_page_says_of_the_barista_what_it_is(shop: Page) -> None:
-    part = text_of("index.html").partition('id="assistant-title"')[2].partition("<form")[0]
-    for words in ("an AI", "runs on this computer", "can be wrong", "never pays"):
-        assert words in part, words
+    # Beside the field, so it is in sight whenever something can be typed.
+    form = text_of("index.html").partition('id="assistant-form"')[2].partition("</form>")[0]
+    about = form.partition('id="assistant-about">')[2].partition("<")[0]
+    for words in ("An AI", "on this computer", "can be wrong", "never pays"):
+        assert words in about, words
+    assert len(about.split()) <= 12
+    assert shop.by_id()["assistant-text"].get("aria-describedby") == "assistant-about"
+
+
+def test_the_talk_begins_with_one_question(shop: Page) -> None:
+    part = text_of("index.html").partition('class="card assistant"')[2].partition("</section>")[0]
+    assert '<h2 id="assistant-title">What are you in the mood for?</h2>' in part
+    # Before anything is said there is little else to read: the examples are the script's.
+    said = re.sub(r"<!--.*?-->|<[^>]+>", " ", part.partition(">")[2], flags=re.S)
+    assert len(said.split()) <= 28, said
+    assert "hidden" in shop.by_id()["assistant-waiting"]
 
 
 def test_the_barista_s_notes_and_the_registration_share_no_look() -> None:
