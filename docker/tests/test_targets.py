@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -54,6 +55,9 @@ class TheHelp(unittest.TestCase):
         self.assertRegex(down, r"accounts|data")
         (logs,) = [line for line in self.help if line.startswith("  logs ")]
         self.assertIn("SERVICE=", logs)
+        # `restart` builds the application alone: a changed model is `up`'s.
+        (restart,) = [line for line in self.help if line.startswith("  restart ")]
+        self.assertIn("Build the app if it changed", restart)
 
     def test_what_it_shows_exists_and_every_other_target_says_who_calls_it(self) -> None:
         targets = makefile_targets(self.makefile)
@@ -82,6 +86,9 @@ class TheNames(unittest.TestCase):
             "docker/image_inputs.py",
             "experiments/model/record_run.py",
             "experiments/model/first_request.py",
+            "docs/design/design.md",
+            "docs/guide-traceability.md",
+            "scripts/reproduce.sh",
         ):
             with self.subTest(name):
                 text = (ROOT / name).read_text(encoding="utf-8")
@@ -151,6 +158,30 @@ class TheSettings(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout), (2, ""))
         self.assertIn("SHARD comes from the environment: unset it", result.stderr)
         self.assertIn("`make matrix SHARD=<value>`", result.stderr)
+
+    def test_the_tests_do_not_depend_on_what_the_caller_exports(self) -> None:
+        # One test of each module that runs `make` itself or through test_makefile's class.
+        tests = (
+            "test_targets.TheExperiment",
+            "test_make.MakeTargets",
+            "test_makefile.StubDockerRuns.test_it_down_passes_when_nothing_remains",
+            "test_app_make.AppTargets.test_status_lists_the_containers_and_says_whether_the_images"
+            "_are_current",
+            "test_llm_image.TheMakeTargets.test_without_buildx_nothing_is_built_and_the_plugin_is"
+            "_named",
+            "test_order_eval.TheCommand",
+        )
+        for test in tests:
+            with self.subTest(test):
+                done = subprocess.run(
+                    [sys.executable, "-m", "unittest", test],
+                    cwd=ROOT / "docker" / "tests",
+                    env={**os.environ, **dict.fromkeys(self.table, "exported")},
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_every_setting_is_in_the_table(self) -> None:
         # One that the Makefile gives a default, or reads and never sets, is the shell's to change.
