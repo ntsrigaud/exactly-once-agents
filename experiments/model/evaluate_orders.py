@@ -14,6 +14,9 @@ many replies were refused for it is given beside it.
     EOA_LLM_URL=http://127.0.0.1:8080 python3 experiments/model/evaluate_orders.py
     (make llm-eval-orders)
 
+With `--practice` it sends the texts of `practice.json` instead, on which the prompt and the rules
+were tried: it prints what came out right, set by set, holds no bar and writes no file.
+
 It is no gate and no CI job: it needs the weights. It runs against the `eoa-llm` image
 (docs/testing.md, Measuring the Ordering Assistant), the maintainer decides who runs it, and it
 needs the standard library alone. `retention.py` uses its transport.
@@ -25,7 +28,7 @@ for the file (default: the file name the server's `/props` route gives as `model
 The file's name carries the model, the architecture and the UTC time of the run, after
 `orders-`, and nothing already there is overwritten.
 
-Status: 0 when the bar is met; 1 when it is not; 2 when the measurement could not be made (no
+Status: 0 when the bar is met, or after a practice; 1 when it is not; 2 when the measurement could not be made (no
 URL, or a server that did not answer the first text) or is no evidence (a later text got no
 reply of the model: the table is then written for the diagnosis, and says how many).
 """
@@ -59,6 +62,7 @@ Outcome = Union[Basket, Choice, Refusal]  # `X | Y` is evaluated here, and needs
 
 ORDERS = HERE / "orders.json"
 WISHES = HERE / "wishes.json"
+PRACTICE = HERE / "practice.json"
 RESULTS = HERE / "results"
 # ADR 0014, Table 9. What is not named here is "none allowed".
 EXACT_MIN = 27
@@ -141,6 +145,11 @@ def architecture() -> str:
 def ask(url: str, text: str, shown: Sequence[str] = ()) -> tuple[Outcome, float]:
     """The assistant's request for `text`, typed after the products `shown`, and its rules on the
     reply, with the time taken."""
+    return answered(url, text, shown)[:2]
+
+
+def answered(url: str, text: str, shown: Sequence[str]) -> tuple[Outcome, float, object]:
+    """As `ask`, with the server's reply as it came, or None when there is none."""
     started = time.perf_counter()
     try:
         status, raw = fetch(url + order.COMPLETIONS_PATH, order.request_body(text, shown))
@@ -149,17 +158,17 @@ def ask(url: str, text: str, shown: Sequence[str] = ()) -> tuple[Outcome, float]
         # A bound that is reached while connecting comes inside a URLError.
         cause = error.reason if isinstance(error, urllib.error.URLError) else error
         if isinstance(cause, (TimeoutError, socket.timeout)):  # one class since Python 3.10
-            return Refusal("model_timeout"), seconds
+            return Refusal("model_timeout"), seconds, None
         connected = not isinstance(error, urllib.error.URLError)
-        return Refusal("model_error" if connected else "model_unavailable"), seconds
+        return Refusal("model_error" if connected else "model_unavailable"), seconds, None
     seconds = time.perf_counter() - started
     if status != 200:
-        return Refusal("model_error"), seconds
+        return Refusal("model_error"), seconds, None
     try:
         body = json.loads(raw)
     except (ValueError, RecursionError):
-        return Refusal("model_error"), seconds
-    return order.decide(text, body, shown), seconds
+        return Refusal("model_error"), seconds, None
+    return order.decide(text, body, shown), seconds, body
 
 
 # --- One text -------------------------------------------------------------------------------------
@@ -181,18 +190,20 @@ class Item(NamedTuple):
 
 
 def items_of(orders: dict[str, Any], wishes: dict[str, Any]) -> list[Item]:
-    """The texts of both files. An order names no option, so it gets each product's own."""
+    """The texts of both files. An order names no option, so it gets each product's own, unless it
+    gives its `milk`, as in the practice."""
 
     def default(product_id: str) -> str | None:
         option = catalogue.option_of(catalogue.MENU[product_id], None)
         return option.option_id if option else None
 
-    def asked(lines: dict[str, int]) -> tuple[LineOf, ...]:
-        return tuple((key, default(key), quantity) for key, quantity in lines.items())
+    def asked(order_of: dict[str, Any]) -> tuple[LineOf, ...]:
+        lines, milk = order_of["lines"], order_of.get("milk")
+        return tuple((key, milk or default(key), quantity) for key, quantity in lines.items())
 
     return [
-        *(Item("order", each["text"], lines=asked(each["lines"])) for each in orders["orders"]),
-        *(Item(each["kind"], each["text"]) for each in orders["others"]),
+        *(Item("order", each["text"], lines=asked(each)) for each in orders["orders"]),
+        *(Item(each.get("kind", "other"), each["text"]) for each in orders["others"]),
         *(Item("wish", each["text"], readings=tuple(each["wish"])) for each in wishes["wishes"]),
         *(
             Item(
@@ -279,10 +290,14 @@ def measure(url: str, items: Sequence[Item]) -> list[dict[str, Any]]:
     """Every text sent once: the rows of the table."""
     rows: list[dict[str, Any]] = []
     for item in items:
-        outcome, seconds = ask(url, item.text, item.shown)
+        outcome, seconds, reply = answered(url, item.text, item.shown)
         if not rows and isinstance(outcome, Refusal) and outcome.code in UNREACHABLE:
             raise stop(f"the model service at {url} did not answer: {outcome.code}")
-        rows.append(judged(item, outcome, seconds))
+        row = judged(item, outcome, seconds)
+        by_words, by_model = order.alone(item.text, reply)
+        row["by_words"] = by_words in item.readings
+        row["by_model"] = by_model in item.readings
+        rows.append(row)
     return rows
 
 
@@ -346,7 +361,16 @@ def besides(rows: list[dict[str, Any]]) -> dict[str, str]:
     unknown = sum(1 for row in rows if row["code"] == "unknown_product")
     exact = [row for row in orders if row["verdict"] == "exact" and row["marks"] != "none"]
     times = sorted(row["seconds"] for row in rows)
+    moods = of_kind(rows, "wish")
     return {
+        # What each of the two that a wish is made of would do without the other. Both have the
+        # text's price, which the model does not give.
+        "Wishes that the words of the text alone read right, without the model": (
+            f"{sum(row['by_words'] for row in moods)} of {len(moods)}"
+        ),
+        "Wishes that the model's keywords alone read right": (
+            f"{sum(row['by_model'] for row in moods)} of {len(moods)}"
+        ),
         "No reply of the model": f"{no_reply(rows)} of {len(rows)}",
         "Orders read exactly, but with a mark": str(len(exact)),
         "Orders with a wrong basket and a mark": (
@@ -418,11 +442,59 @@ def table(rows: list[dict[str, Any]], header: dict[str, str]) -> str:
     return "\n".join(lines) + "\n"
 
 
+RIGHT: dict[str, tuple[str, ...]] = {
+    "order": ("exact",),
+    "other": ("refused", "no line"),
+    "wish": ("understood",),
+    "follow-up": ("exact",),
+}
+
+
+def practise(url: str, names: Sequence[str]) -> int:
+    """Send the practice sets with these names, or all of them, and print for each what came out
+    right and every text that did not. It holds no bar and writes no table."""
+    sets = {each["name"]: each for each in json.loads(PRACTICE.read_text(encoding="utf-8"))["sets"]}
+    unknown = [name for name in names if name not in sets]
+    if unknown:
+        raise stop(f"no practice set {', '.join(unknown)}: there are {', '.join(sets)}")
+    unanswered = 0
+    for name in names or sets:
+        rows = measure(url, items_of(sets[name], sets[name]))
+        unanswered += no_reply(rows)
+        for kind, verdicts in RIGHT.items():
+            texts = of_kind(rows, kind)
+            wrong = [row for row in texts if row["verdict"] not in verdicts]
+            print(f"practice {name}: {kind}: {len(texts) - len(wrong)} of {len(texts)}")
+            for row in wrong:
+                print(
+                    f"practice {name}: not right: `{row['text']}`: expected {row['expected']};"
+                    f" got {row['got']}; marks: {row['marks']}"
+                )
+        moods = of_kind(rows, "wish")
+        for what, key in (("the words", "by_words"), ("the model", "by_model")):
+            count = sum(row[key] for row in moods)
+            print(f"practice {name}: wish by {what} alone: {count} of {len(moods)}")
+        print(f"practice {name}: marked: {sum(row['marks'] != 'none' for row in rows)}")
+    if unanswered:
+        print(f"practice: {unanswered} texts got no reply of the model", file=sys.stderr)
+        return 2
+    print("practice: this is no measurement, and says nothing of the bar")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--out", type=Path, default=RESULTS, help="the directory of the table")
+    parser.add_argument(
+        "--practice",
+        nargs="*",
+        metavar="SET",
+        help=f"send the sets of {PRACTICE.name} with these names, or all, and no measurement",
+    )
     options = parser.parse_args(argv)
     url = server_url("llm-eval-orders")
+    if options.practice is not None:
+        return practise(url, options.practice)
     server = props(url)
     orders, wishes = (json.loads(path.read_text(encoding="utf-8")) for path in (ORDERS, WISHES))
     rows = measure(url, items_of(orders, wishes))
