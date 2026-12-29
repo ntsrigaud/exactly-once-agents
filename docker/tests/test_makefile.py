@@ -24,7 +24,7 @@ from pathlib import Path
 
 import clean_environment  # noqa: F401
 
-ROOT =Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[2]
 
 # The stub also plays the image store and the engine's containers: `image inspect` prints the
 # id of the image that carries the tag, a stack has the two containers c1 and c2, and `inspect`
