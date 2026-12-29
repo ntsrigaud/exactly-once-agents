@@ -2,6 +2,7 @@
 
     python3 docker/image_inputs.py build <tag> <tries> <wait> [app] [llm]
     python3 docker/image_inputs.py status <tag>
+    python3 docker/image_inputs.py commit
     python3 docker/image_inputs.py plan up|restart <tag> <port> <project> <password's file>
 
 The Makefile's `build`, `up`, `restart`, `status` and `llm-image` run it. The experiment's targets
@@ -11,12 +12,18 @@ An image is up to date when its label `eoa.inputs` is the fingerprint of the tre
 the Dockerfile, the build's arguments (for eoa-llm, the pins) and each path its COPY instructions
 take that the ignore file lets in, with its content and its mode, committed or not. The commit and
 a file's time are not in it. An image of an earlier commit with the same fingerprint is given this
-commit's tag, so `eoa-app:<commit>` always names an image of that commit's files.
+commit's tag.
+
+`commit` prints each image's name and fingerprint, and refuses an input that git does not have. For
+`experiments/model/record_run.py`, which asks git itself that no file is changed: a container whose
+image has that label then runs the commit's files. A tag does not show it, since a build of a
+changed tree has the commit's tag too.
 
 `plan` prints a tag, a port, then the arguments of `docker compose up`. Postgres keeps the accounts
 in memory, so while it runs neither command names it: `up` names the application's services, and
 the model service when its image has changed; `restart` names the application's services alone,
-replaces them even when nothing has changed, and keeps the port.
+replaces them even when nothing has changed, and keeps the port. A paused Postgres still holds the
+accounts, so nothing is started then. One that has stopped has lost them, and `up` says so.
 
 Ends with 0, or with 1 and the reason. Standard library only, Python 3.9 or later, on the host.
 """
@@ -39,7 +46,10 @@ APP_SERVICES = ("payments", "email", "agent-host", "web")
 CONTAINER = (
     '{{index .Config.Labels "com.docker.compose.service"}}'
     " {{.State.Status}} {{.Config.Image}} {{.Image}}"
+    ' {{index .Config.Labels "com.docker.compose.oneoff"}}'
 )
+# What counts first when a service has several containers; any other state is a stopped one.
+STATES = ("running", "paused", "restarting", "removing")
 # An image is built again while its files change under the build, at most this often.
 BUILDS = 3
 # What a shell may export that would build for another platform, or with a builder that leaves the
@@ -114,16 +124,26 @@ def rules(ignore_file: Path) -> list[tuple[bool, re.Pattern[str]]]:
     return found
 
 
-def fingerprint(image: Image, arguments: list[str], root: Path = ROOT) -> str:
+def inputs(image: Image, root: Path = ROOT) -> dict[str, tuple[str, int, bytes]]:
+    """What the COPY instructions take, by its path in the context: kind, mode and content."""
     context = root / image.context
-    dockerfile = (root / image.dockerfile).read_bytes()
     own = root / f"{image.dockerfile}.dockerignore"
     ignore = rules(own if own.exists() else context / ".dockerignore")
     # By name, since two COPY instructions may take the same file.
     seen: dict[str, tuple[str, int, bytes]] = {}
     todo: list[Path] = []
-    for source in copied(dockerfile.decode()):
-        todo += context.glob(source.strip("/"))
+    for source in copied((root / image.dockerfile).read_text(encoding="utf-8")):
+        for path in context.glob(source.strip("/")):
+            # Docker follows a link here, and keeps one that it meets inside a directory.
+            for each in (path, *path.parents):
+                if each == context:
+                    break
+                if each.is_symlink():
+                    raise StopError(
+                        f"{each} is a link, and COPY would take what it points to:"
+                        " docker/image_inputs.py does not read this"
+                    )
+            todo.append(path)
     while todo:
         path = todo.pop()
         name, mode = path.relative_to(context).as_posix(), path.lstat().st_mode
@@ -141,7 +161,13 @@ def fingerprint(image: Image, arguments: list[str], root: Path = ROOT) -> str:
         elif not stat.S_ISDIR(mode):
             raise StopError(f"{path} is no file, link or directory: nothing can be built from it")
         seen[name] = entry
+    return seen
+
+
+def fingerprint(image: Image, arguments: list[str], root: Path = ROOT) -> str:
+    seen = inputs(image, root)
     whole = hashlib.sha256()
+    dockerfile = (root / image.dockerfile).read_bytes()
     fields = [image.name.encode(), dockerfile, json.dumps(arguments).encode()]
     for name in sorted(seen):
         kind, permissions, content = seen[name]
@@ -249,6 +275,21 @@ def status(tag: str) -> None:
         print(f"{image.name}: {'to be built: ' + why if why else 'up to date with the files here'}")
 
 
+def commit() -> None:
+    listed = ("git", "ls-files", "-z")
+    done = subprocess.run(listed, cwd=ROOT, stdout=subprocess.PIPE, text=True, check=False)
+    if done.returncode != 0:
+        raise StopError("`git ls-files` failed: the reason is above")
+    files = {Path(name) for name in done.stdout.split("\0") if name}
+    known = files.union(*(name.parents for name in files))
+    for image in IMAGES.values():
+        paths = {Path(image.context, name) for name in inputs(image)}
+        if paths - known:
+            names = ", ".join(sorted(map(str, paths - known)))
+            raise StopError(f"{image.name} is built from what git does not have: {names}")
+        print(image.name, fingerprint(image, build_arguments(image)))
+
+
 def published(mine: str, port: str) -> str:
     """The port at which the running application is open, or `port` when it is not."""
     web = ("--filter", "label=com.docker.compose.service=web", "--format", "{{.Ports}}")
@@ -256,25 +297,67 @@ def published(mine: str, port: str) -> str:
     return found.group(1) if found else port
 
 
+def containers(mine: str) -> dict[str, list[str]]:
+    """The container of each service: its state, and the name and the id of its image. One of
+    `docker compose run` is none of them."""
+    found = docker("ps", "--all", "--quiet", "--no-trunc", "--filter", mine).split()
+    lines = docker("inspect", "--format", CONTAINER, *found).splitlines() if found else []
+    held = [line.split() for line in lines]
+    # The one that counts most comes last, and stays.
+    held.sort(key=lambda each: -(STATES.index(each[1]) if each[1] in STATES else len(STATES)))
+    return {service: rest[:3] for service, *rest in held if rest[3:] != ["True"]}
+
+
+def check_password(command: str, project: str, password: Path) -> None:
+    """That this user can read the password with which the running Postgres was started."""
+    try:
+        with password.open("rb") as file:
+            there = bool(file.read(1))
+    except (FileNotFoundError, NotADirectoryError):
+        there = False
+    except OSError as error:
+        it_id, directory = project[len("eoa-app-") :], str(password.parent)
+        given = "" if it_id == "local" else f" IT_ID={it_id}"
+        given += "" if directory == ".eoa-app" else f' APP_SECRETS="{directory}"'
+        raise StopError(
+            f"this user cannot read {password} ({error.strerror}), the password of the running"
+            " Postgres: an earlier start with sudo most likely made it. Use sudo here too:"
+            f" `sudo make {command}{given}`"
+        ) from None
+    if not there:
+        raise StopError(
+            f"{password} is gone, and Postgres of {project} runs with the password it held: remove"
+            " the shop with `make down`, its accounts too, then start it with `make up`"
+        )
+
+
 def plan(command: str, tag: str, port: str, project: str, password: Path) -> list[str]:
     """The tag and the port for the Compose file, then the arguments of `docker compose up`."""
     mine = f"label=com.docker.compose.project={project}"
-    found = docker("ps", "--all", "--quiet", "--no-trunc", "--filter", mine).split()
-    lines = docker("inspect", "--format", CONTAINER, *found).splitlines() if found else []
-    stack = {service: rest for service, *rest in (line.split() for line in lines)}
+    stack = containers(mine)
     running = [service for service, rest in stack.items() if rest[0] == "running"]
+    postgres = stack.get("postgres", [""])[0]
+    if postgres in STATES and postgres != "running":
+        way = ": wait until `make status` shows that it runs or has stopped"
+        if postgres == "paused":
+            unpause = f"docker compose -p {project} unpause"
+            way = f" and still holds the accounts: let it go on with `{unpause}`"
+        raise StopError(
+            f"Postgres of {project} is {postgres}{way}, then run the same command again"
+        )
     missing = [service for service in ("postgres", "llm") if service not in running]
     if command == "restart" and missing:
         raise StopError(
             f"{project} runs no {' and no '.join(missing)}: start the shop with `make up`"
         )
     if "postgres" not in running:
+        if postgres in ("exited", "dead"):
+            say(
+                f"up: Postgres of {project} had stopped, and starts empty: the accounts, orders and"
+                " payments were in its memory, and are gone"
+            )
         return [tag, port]
-    if not (password.exists() and password.stat().st_size):
-        raise StopError(
-            f"{password} is gone, and Postgres of {project} runs with the password it held: remove"
-            " the shop with `make down`, its accounts too, then start it with `make up`"
-        )
+    check_password(command, project, password)
     if command == "restart":
         return [tag, published(mine, port), "--no-deps", "--force-recreate", *APP_SERVICES]
     say("up: Postgres is running and is left alone, with its accounts")
@@ -297,6 +380,8 @@ def main(words: list[str]) -> int:
                 build(IMAGES[name], tag, tries, wait)
         elif command == "status":
             status(*rest)
+        elif command == "commit":
+            commit()
         elif command == "plan":
             what, tag, port, project, password = rest
             print(*plan(what, tag, port, project, Path(password)))
