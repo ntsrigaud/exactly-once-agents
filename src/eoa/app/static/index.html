@@ -14,18 +14,15 @@
   <script src="/checkout.js" defer></script>
   <script src="/shop.js" defer></script>
 </head>
-<body>
+<body class="cafe">
   <header class="top">
     <div class="top-inner">
       <h1>Exactly-Once Café</h1>
       <div class="top-user" id="who" hidden>
         <nav class="top-nav" aria-label="Main">
           <a class="top-link" id="nav-menu" href="#products-title">Menu</a>
-          <a class="top-link" id="nav-beans" href="#products-title">Beans and gear</a>
           <button type="button" class="top-link" id="orders-link">Orders</button>
-          <a class="top-link" href="/operations#top" target="eoa-operations">Operations<span class="unseen"> page, opens in another tab</span></a>
         </nav>
-        <span class="top-name"><span class="unseen">Signed in as</span> <strong id="who-name"></strong></span>
         <div class="bar">
           <button type="button" class="plain small" id="undo" hidden>Undo<span class="unseen"> the last change of your basket</span></button>
           <button type="button" class="basket-link" id="basket-link">Basket</button>
@@ -54,43 +51,64 @@
   </div>
 
   <main>
-    <p class="intro">Drinks, baking, beans and gear, with a barista to ask when you cannot decide. This shop is a demonstration: no real card is charged, nothing is delivered and no real email is sent.</p>
-
     <div id="deleted-region" role="status">
       <p class="notice notice-good" id="deleted" hidden>Your account was deleted, with your orders and everything recorded for them.</p>
     </div>
 
     <div id="signed-out" hidden>
-      <div class="columns">
-        <section class="card" aria-labelledby="login-title">
-          <h2 id="login-title">Log in</h2>
-          <form id="login-form">
-            <label for="login-username">Username</label>
-            <input id="login-username" name="username" autocomplete="username" autocapitalize="none" required>
-            <label for="login-password">Password</label>
-            <input id="login-password" name="password" type="password" autocomplete="current-password" required>
-            <button type="submit" id="login-button">Log in</button>
-          </form>
-        </section>
+      <div class="sign">
+        <div class="sign-art" id="sign-art">
+          <p>Coffee, the way you say it.</p>
+        </div>
+        <div class="sign-form">
+          <!-- One of the two is shown, and the button below them changes between them. -->
+          <section id="login-part" aria-labelledby="login-title" hidden>
+            <h2 id="login-title" tabindex="-1">Welcome back</h2>
+            <form id="login-form">
+              <label for="login-username">Username</label>
+              <input id="login-username" name="username" autocomplete="username" autocapitalize="none" required>
+              <label for="login-password">Password</label>
+              <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+              <button type="submit" class="wide" id="login-button">Log in</button>
+            </form>
+          </section>
 
-        <section class="card" aria-labelledby="register-title">
-          <h2 id="register-title">Create an account</h2>
-          <form id="register-form">
-            <label for="register-username">Username</label>
-            <input id="register-username" name="username" autocomplete="username" autocapitalize="none" aria-describedby="username-rule" required>
-            <p class="hint" id="username-rule">3 to 32 characters: lower-case letters, digits, hyphens and underscores. The first is a letter or a digit.</p>
-            <label for="register-password">Password</label>
-            <input id="register-password" name="password" type="password" autocomplete="new-password" aria-describedby="password-rule" required>
-            <p class="hint" id="password-rule">12 to 128 characters. It cannot be recovered.</p>
-            <h3 id="consent-title">What is stored</h3>
-            <div class="consent" id="consent-text" tabindex="0" role="region" aria-labelledby="consent-title"></div>
-            <p class="check">
-              <input id="register-consent" name="consent" type="checkbox" required>
-              <label for="register-consent">I have read this and I agree</label>
-            </p>
-            <button type="submit" id="register-button">Create the account</button>
-          </form>
-        </section>
+          <section id="register-part" aria-labelledby="register-title">
+            <h2 id="register-title" tabindex="-1">Create an account</h2>
+            <form id="register-form">
+              <label for="register-username">Username</label>
+              <input id="register-username" name="username" autocomplete="username" autocapitalize="none" aria-describedby="username-rule" required>
+              <p class="hint" id="username-rule">3 to 32 lower-case letters, digits, hyphens or underscores.</p>
+              <label for="register-password">Password</label>
+              <input id="register-password" name="password" type="password" autocomplete="new-password" aria-describedby="password-rule" required>
+              <p class="hint" id="password-rule">12 to 128 characters. It cannot be recovered.</p>
+              <!-- The summary is of version 3 of the text (`eoa.app.consent`), which `shop.js` puts below it. -->
+              <div class="store">
+                <h3>What is stored</h3>
+                <ul>
+                  <li>On this computer only: your account, orders, their payment records, the receipt's email address and your settings.</li>
+                  <li>What you type to the barista is not stored.</li>
+                  <li>You can delete all of it, but not during a payment.</li>
+                </ul>
+                <details>
+                  <summary>Read the full text</summary>
+                  <p class="consent" id="consent-text"></p>
+                </details>
+                <div class="notice notice-bad" id="consent-none" hidden>
+                  <p>The full text could not be read, so no account can be made yet.</p>
+                  <button type="button" class="plain small" id="consent-again">Try again</button>
+                </div>
+                <p class="check">
+                  <input id="register-consent" name="consent" type="checkbox" required>
+                  <label for="register-consent">I have read this and I agree</label>
+                </p>
+              </div>
+              <button type="submit" class="wide" id="register-button">Create the account</button>
+            </form>
+          </section>
+
+          <button type="button" class="plain wide" id="account-swap">I have an account</button>
+        </div>
       </div>
     </div>
 
@@ -127,8 +145,7 @@
         </section>
 
         <section class="menu" aria-labelledby="products-title">
-          <h2 id="products-title" tabindex="-1">Our products</h2>
-          <p class="hint">What are you in the mood for?</p>
+          <h2 id="products-title" tabindex="-1">Menu</h2>
           <div class="filters">
             <fieldset>
               <legend class="unseen">Which part of the menu</legend>
@@ -139,7 +156,7 @@
               <div class="pills" id="filter-facts"></div>
             </fieldset>
           </div>
-          <p class="hint" id="products-count" role="status"></p>
+          <p class="unseen" id="products-count" role="status"></p>
           <p class="notice notice-wait" id="products-none" hidden>The products could not be read. Reload the page to try again.</p>
           <div class="notice notice-wait" id="nothing-fits" hidden>
             <p>Nothing on the menu is all of this.</p>
@@ -284,6 +301,11 @@
           </div>
         </div>
       </dialog>
+
+      <footer class="foot">
+        <span class="foot-name"><span class="unseen">Signed in as </span><strong id="who-name"></strong></span>
+        <a class="top-link" href="/operations#top" target="eoa-operations">Operations<span class="unseen"> page, opens in another tab</span></a>
+      </footer>
     </div>
 
     <noscript><p class="notice notice-bad">This page needs JavaScript.</p></noscript>
