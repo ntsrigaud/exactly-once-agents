@@ -190,9 +190,7 @@ def test_a_follow_up_gives_lines_with_a_milk_and_no_table_holds_the_conversation
         for line in reply.json()["lines"]
     ]
     assert lines == [("flat", "whole", 2, [], []), ("mint", None, 1, [], [])]
-    assert app.model.texts[-1] == (
-        f"The customer was just shown: 1. flat, 2. mint.\nThe customer typed: {body['text']}"
-    )
+    assert app.model.texts[-1] == f'Shown 1. flat white, 2. mint tea: "{body["text"]}"'
     assert tables_holding(app.dsn, marker) == {}
     assert query(app.dsn, PROPOSALS_OF, (user_id_of(app.dsn, user),)) == [(0,)]
 
