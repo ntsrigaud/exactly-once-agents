@@ -366,6 +366,7 @@ scenarios({
       assert.equal(face(), "order");
       const said = ["order-why", "order-changed"].filter((id) => !$(id).hidden);
       assert.equal(said.length, 1, "it is said once");
+      assert.equal($("order-why").textContent, "Your basket was changed after you pressed Pay.");
       await logsOut();
     }
   },
