@@ -68,7 +68,14 @@ def up(words, state, stack):
 def main(words):
     line = " ".join(words)
     note("", line + "\n")
-    seen = (os.environ.get(name, "unset") for name in ("EOA_PG_PASSWORD", "EOA_TAG", "EOA_APP_PORT"))
+    if "{{.Os}}/{{.Arch" in line:
+        # docker/pull.sh: the base images are here (test_make.py has the pulls), so each start of
+        # a test takes fewer calls.
+        print("linux/arm64")
+        return
+    seen = (
+        os.environ.get(name, "unset") for name in ("EOA_PG_PASSWORD", "EOA_TAG", "EOA_APP_PORT")
+    )
     note(".seen", "|".join(seen) + "\n")
     if "--env-file" in words:
         note(".env", Path(after(words, "--env-file")).read_text(encoding="utf-8"))
@@ -84,7 +91,9 @@ def main(words):
     empty = {"images": {}, "stacks": {}, "made": 0, "edits": 0}
     state = json.loads(file.read_text()) if file.exists() else empty
     images = state["images"]
-    project = after(words, "-p") if words[0] == "compose" else line.partition(STACK)[2].split(" ")[0]
+    project = (
+        after(words, "-p") if words[0] == "compose" else line.partition(STACK)[2].split(" ")[0]
+    )
     stack = state["stacks"].setdefault(project, {})
 
     if words[0] == "build":
