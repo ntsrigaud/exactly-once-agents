@@ -5,7 +5,7 @@
 #   sh scripts/bundle.sh tests
 #   sh scripts/bundle.sh <tag> --image <name>@sha256:<digest> --report <pdf> --design <pdf>
 #      --results <directory> --video <file or https address> --private <file>
-#      [--images <directory>] [--commit <commit>]
+#      --student-number <file> [--images <directory>] [--commit <commit>]
 #
 # `tests` runs the project's suites at the commit that is checked out, and writes what they printed,
 # with the commit, the date and the machine, to ./out/test-results-<commit>/.
@@ -20,9 +20,14 @@
 # Nothing is built when an item of the guide is missing: each one is named. Nothing is built either
 # when the files hold what may not be handed in: model weights, a key, a token, a password, an
 # address, a home directory, or a line of the file --private. That file lists, one on each line,
-# what only its owner knows to be private: a student number, the names of the machines. It is not
-# copied, and no message repeats a line of it. Case makes no difference, but only for the letters A
-# to Z: list a word with other letters in each form it can have.
+# what only its owner knows to be private, such as the names of the machines. It is not copied, and
+# no message repeats a line of it. Case makes no difference, but only for the letters A to Z: list a
+# word with other letters in each form it can have.
+#
+# The student number has a setting of its own, since both PDFs must show it: --student-number names a
+# file that holds the number alone, so it is not among the commands the shell remembers. The number
+# is allowed in the two PDFs and nowhere else: any other file that holds it is named, and nothing is
+# built. No message repeats it, and its file is not copied.
 #
 # Every file is searched as bytes, whatever it holds, and a file that cannot be searched ends the
 # script with its name. Five kinds of files have a rule of their own:
@@ -76,7 +81,8 @@ experiments/results/SHA256SUMS|the frozen results' checksums; the results are be
 experiments/results/matrix-cells-arm64.csv|the results of the 72 cells on arm64
 experiments/results/matrix-cells-amd64.csv|the results of the 72 cells on x86_64
 experiments/matrix.yaml|the definition of the experiment's matrix
-experiments/model/orders.json|the requests of the model's evaluation
+experiments/model/orders.json|the orders of the model's evaluation, and the texts that are none
+experiments/model/wishes.json|the wishes and the follow-ups of the model's evaluation
 experiments/model/results|the tables of the model's evaluations
 experiments/figures|the figures and the programs that draw them
 RESULTS.md|what the results say
@@ -248,6 +254,39 @@ take_pdf() { # <file> <name>
     fail "$1 has no text that pdftotext can read, as when its pages are pictures, so it cannot be searched"
   pdfinfo "$1" >> "$work/text/documents/$2.pdf" ||
     fail "the author and the title of $1 could not be read with pdfinfo, which comes with pdftotext"
+}
+
+# The lines of a list, without its comments and without what an editor may add unseen, which no file
+# would match: the mark at the start of a UTF-8 file, the line ends of Windows, and blanks around a
+# word.
+lines_of() { # <file>
+  LC_ALL=C awk '
+    { sub(/^\357\273\277/, ""); gsub(/\r/, ""); sub(/^[ \t]+/, ""); sub(/[ \t]+$/, "") }
+    /^[^#]/
+  ' "$1"
+}
+
+take_private() {
+  [ -f "$private" ] || fail 'give --private <file>, which lists what may not be handed in, one on each line, such as the names of the machines'
+  lines_of "$private" > "$work/words" || fail "$private, the file --private, could not be read"
+  [ -s "$work/words" ] || fail "$private, the file --private, lists nothing"
+}
+
+# No message here says what was given: it may be the number itself, in place of its file.
+take_number() {
+  [ -f "$number" ] || fail 'give --student-number <file>, a file that holds the student number alone, which the title pages of the two PDFs show'
+  lines_of "$number" > "$work/number" || fail 'the file --student-number could not be read'
+  [ "$(wc -l < "$work/number")" -eq 1 ] || fail 'the file --student-number must hold one line, the number'
+  ! LC_ALL=C grep -qiF -f "$work/words" "$work/number" ||
+    fail 'the file --private lists the student number or a part of it, so the two PDFs would be refused: take the student number out of it, since --student-number looks for it'
+}
+
+# With a wrong digit in the file, the right number would be found nowhere.
+number_is_shown() {
+  for each in report design; do
+    LC_ALL=C grep -aqiF -f "$work/number" "$work/text/documents/$each.pdf" ||
+      fail "documents/$each.pdf does not show the student number that the file --student-number holds: one of the two is wrong"
+  done
 }
 
 head_of() { # <line's name> <file>
@@ -433,10 +472,31 @@ sort_out() {
   done < "$work/all"
 }
 
+# Note each name and each file that holds a line of a list. No message repeats such a line, of this
+# list or of the other.
+note_held() { # <list> <what its lines are> <file or directory>...
+  list=$1
+  kind=$2
+  shift 2
+  find "$@" > "$work/all"
+  search -iF -f "$list" "$work/all"
+  while IFS= read -r file; do
+    # The name itself is private: only its directory is said, unless that holds the word too.
+    place=${file%/*}/
+    ! printf '%s\n' "$place" | grep -qiF -f "$work/unsaid" || place='a directory'
+    printf '%s\n' "$place" | note "has a file or directory whose name holds $kind"
+  done < "$work/hits"
+  search -rliF -f "$list" "$@"
+  search -viF -f "$work/unsaid" "$work/hits"
+  mv "$work/hits" "$work/names"
+  note "holds $kind" < "$work/names"
+}
+
 # In a subshell, for its directory and its locale: in this one, each byte is a letter and none is
 # invalid.
 search_all() (
   export LC_ALL=C
+  cat "$work/words" "$work/number" > "$work/unsaid"
   : > "$work/found"
   : > "$work/unsearched"
   cd "$stage"
@@ -483,20 +543,12 @@ search_all() (
   cut -d : -f 1 "$work/hits" | sort -u > "$work/names"
   note 'names the home directory of a user' < "$work/names"
 
-  find "$@" > "$work/all"
-  search -iF -f "$work/words" "$work/all"
-  while IFS= read -r file; do
-    # The name itself is private: only its directory is said, unless that holds the word too.
-    place=${file%/*}/
-    ! printf '%s\n' "$place" | grep -qiF -f "$work/words" || place='a directory'
-    printf '%s\n' "$place" | note 'has a file or directory whose name holds a private word'
-  done < "$work/hits"
-  search -rliF -f "$work/words" "$@"
-  search -viF -f "$work/words" "$work/hits"
-  mv "$work/hits" "$work/names"
-  note 'holds a private word' < "$work/names"
+  note_held "$work/words" 'a private word' "$@"
+  # The one place where the student number may be: the text of the two PDFs.
+  mv "$work/text/documents" "$work/documents"
+  note_held "$work/number" 'the student number' "$@"
   if [ -s "$work/found" ]; then
-    search -viF -f "$work/words" "$work/found"
+    search -viF -f "$work/unsaid" "$work/found"
     sort -u "$work/hits" >&2
     fail 'the above may not be handed in, and nothing was built'
   fi
@@ -529,6 +581,7 @@ build() {
   given_results=
   video=
   private=
+  number=
   while [ $# -gt 0 ]; do
     [ $# -ge 2 ] || refuse "$1 needs a value"
     case $1 in
@@ -540,6 +593,7 @@ build() {
       --results) given_results=${2%/} ;;
       --video) video=$2 ;;
       --private) private=$2 ;;
+      --student-number) number=$2 ;;
       *) refuse "there is no option $1" ;;
     esac
     shift 2
@@ -548,14 +602,8 @@ build() {
   for each in "$bundle" "$bundle.tar.gz"; do
     [ ! -e "$out/$each" ] || fail "$out/$each is there already: move it away first"
   done
-  [ -f "$private" ] || fail 'give --private <file>, which lists what may not be handed in, one on each line: the student number, the names of the machines'
-  # Without what an editor may add unseen, which no file would match: the mark at the start of a
-  # UTF-8 file, the line ends of Windows, and blanks around a word.
-  LC_ALL=C awk '
-    { sub(/^\357\273\277/, ""); gsub(/\r/, ""); sub(/^[ \t]+/, ""); sub(/[ \t]+$/, "") }
-    /^[^#]/
-  ' "$private" > "$work/words" || fail "$private, the file --private, could not be read"
-  [ -s "$work/words" ] || fail "$private, the file --private, lists nothing"
+  take_private
+  take_number
 
   make_out
   mkdir "$work/text"
@@ -573,6 +621,7 @@ build() {
   take_video
   take_images
   all_there
+  number_is_shown
   contents > "$stage/CONTENTS.md"
   chmod -R go-w,a+rX "$stage"
   search_all
