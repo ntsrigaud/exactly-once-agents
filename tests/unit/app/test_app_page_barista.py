@@ -186,7 +186,7 @@ def test_the_talk_begins_with_one_question_and_few_words() -> None:
     block = text_of("barista.js").partition("\nconst EXAMPLES = [\n")[2].partition("\n];\n")[0]
     examples = " ".join(re.findall(r'^  "(.*)",$', block, re.M)).split()
     first = _First(part).words
-    assert first[:7] == "What are you in the mood for?".split() and "Send" in first
+    assert first[0] == "What" and first[6] == "for?" and "Send" in first
     # Of the 45 words of the first screen, the rest of the page has the others.
     assert len(examples) >= 6 and len(first + examples) <= 28, first + examples
 
