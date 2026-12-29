@@ -143,7 +143,7 @@ def architecture() -> str:
 
 
 def ask(url: str, text: str, shown: Sequence[str] = ()) -> tuple[Outcome, float]:
-    """The assistant's request for `text`, typed after the products `shown`, and its rules on the
+    """The barista's request for `text`, typed after the products `shown`, and its rules on the
     reply, with the time taken."""
     return answered(url, text, shown)[:2]
 
@@ -528,7 +528,7 @@ def main(argv: list[str] | None = None) -> int:
     if no_reply(rows):
         print(
             f"evaluation: {no_reply(rows)} of {len(rows)} texts got no reply of the model: this"
-            " table is no evidence of the assistant",
+            " table is no evidence of the barista",
             file=sys.stderr,
         )
         return 2
