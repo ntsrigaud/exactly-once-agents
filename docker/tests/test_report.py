@@ -578,7 +578,7 @@ class ApplicationTest(unittest.TestCase):
                 self.assertIn(asked.strip('"'), guide[number][1])
                 # `table` strips the outer backticks of a cell, so a path is known by its form.
                 paths = re.findall(r"[\w./-]*(?:/|\.md)[\w./-]*", met)
-                self.assertEqual(bool(paths), number in ("S1", "S2", "S3", "S4", "S5", "S6"))
+                self.assertEqual(bool(paths), number in ("S1", "S2", "S3", "S4", "S5"))
                 for path in paths:
                     self.assertTrue((ROOT / path).exists(), path)
                     self.assertIn(path, " ".join(guide[number]))
