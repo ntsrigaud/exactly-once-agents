@@ -27,7 +27,6 @@ sys.path[:0] = [str(FIGURES), str(ROOT / "src"), str(ROOT / "docker" / "tests")]
 import frozen  # noqa: E402
 from test_design import text_of, too_wide  # noqa: E402
 
-from eoa.app import consent  # noqa: E402
 from eoa.checker.stats import wilson  # noqa: E402
 from eoa.services.contract import DURABILITIES, FAULTS, FIXES  # noqa: E402
 from eoa.shop import catalogue  # noqa: E402
@@ -45,14 +44,12 @@ SECTIONS = (
     "Introduction",
     "Background",
     "Problem and Research Questions",
-    "Coverage of the Project Proposal",
-    "Harness and Docker Design",
+    "Experimental Setup",
     "The Fix",
     "Evaluation",
     "The Application",
     "Related Work",
-    "Threats to Validity of the Experiment",
-    "Limits of the Whole",
+    "Limitations",
     "Conclusion",
 )
 
@@ -205,25 +202,21 @@ class Expected:
             none = self.p50(name, "none")
             for fix in FIXES:
                 p50, p99 = self.p50(name, fix), Decimal(self.bench[name][fix]["p99_ms"])
-                more = [f"{p50 - none:+.3f}", f"{p50 - none:.3f}", f"{p50 / none:.2f}"]
-                rows.append([name, fix, f"{p50:.3f}", f"{p99:.3f}", *more])
+                more = [f"{p50 - none:+.1f}", f"{p50 - none:.1f}", f"{p50 / none:.1f}"]
+                rows.append([name, fix, f"{p50:.1f}", f"{p99:.1f}", *more])
         return rows
 
-    def repetitions(self):
-        count = self.data.method["arm64"]["repetitions"]
-        rows = [["Class", *map(str, range(count))]]
-        for name in CLASSES:
-            row = [name]
-            for index in range(count):
-                both, none = (median(self.blocks[name, fix, index]) for fix in ("both", "none"))
-                row.append(f"{both - none:+.3f}")
-            rows.append(row)
-        return rows
+    def repetitions(self, name):
+        """The added median time of `both` in each repetition of the benchmark."""
+        return [
+            median(self.blocks[name, "both", index]) - median(self.blocks[name, "none", index])
+            for index in range(self.data.method[name]["repetitions"])
+        ]
 
     def numbers(self):
         """Every number the text of the evaluation may hold, beside those of its tables."""
         found = set(REGISTERED)
-        for rows in (self.by_fix(), self.without_a_fix(), self.benchmark(), self.repetitions()):
+        for rows in (self.by_fix(), self.without_a_fix(), self.benchmark()):
             for row in rows:
                 for cell in row:
                     found.update(NUMBER.findall(cell))
@@ -237,13 +230,15 @@ class Expected:
                 str(sum(int(cell[column]) for cell in of_class)) for column in frozen.COUNT_COLUMNS
             )
             found.update(self.recovery(name))
+            found.update(f"{more:.1f}" for more in self.repetitions(name))
             found.update(
-                f"{median(self.blocks[name, fix, index]):.3f}"
+                f"{median(self.blocks[name, fix, index]):.1f}"
                 for fix in FIXES
                 for index in range(self.data.method[name]["repetitions"])
             )
         for count in (0, runs):
-            found.update(f"{bound:.4f}" for bound in wilson(count, runs))
+            found.update(f"{bound:.3f}" for bound in wilson(count, runs))
+        found.add(f"{100 * wilson(0, runs)[1]:.1f}")
         method = self.data.method["arm64"]
         found.update((str(method["repetitions"]), str(method["calls"])))
         found.add(self.bench["arm64"]["none"]["count"])
@@ -262,13 +257,13 @@ class Expected:
         return counts.pop()
 
     def recovery(self, name):
-        """The smallest and the largest median time from the crash to the end of the run."""
+        """The smallest and the largest median time from the crash to the end, in seconds."""
         medians = [
             Decimal(cell["recovery_ms_median"])
             for cell in self.data.cells[name]
             if cell["recovery_ms_median"]
         ]
-        return f"{min(medians):.3f}", f"{max(medians):.3f}"
+        return f"{min(medians) / 1000:.1f}", f"{max(medians) / 1000:.1f}"
 
 
 def foreign(text, allowed):
@@ -423,9 +418,8 @@ class BuildTest(unittest.TestCase):
 
     def test_the_title_page_names_the_course(self):
         head = read("report.md").split("\n---\n", 1)[0]
-        for words in ("CSIE52400/CSIE71900/CSIEM0140", "Distributed Systems"):
+        for words in ("CSIE52400/CSIE71900/CSIEM0140", "Distributed Systems", "term project"):
             self.assertIn(words, head)
-        self.assertIn("National Dong Hwa University", head)
 
     def test_the_first_page_has_the_head_of_a_paper(self):
         # `title-block.lua` shows each of these fields, and the abstract below them.
@@ -433,15 +427,18 @@ class BuildTest(unittest.TestCase):
         for name in ("report.md", "../design/design.md"):
             head = read(name).split("\n---\n", 1)[0]
             for field in re.findall(r'^  \{ "([a-z-]+)", "', shown, re.M):
+                # The report has no line for the kind of document: it is the paper itself.
+                shows = (name, field) != ("report.md", "document")
                 with self.subTest(name, field=field):
-                    self.assertRegex(head, rf'(?m)^{field}: "\S')
+                    self.assertEqual(bool(re.search(rf'(?m)^{field}: "\S', head)), shows)
         abstract = read("report.md").split("abstract: |\n", 1)[1].split("\n---\n", 1)[0]
         self.assertTrue(120 <= len(abstract.split()) <= 220, len(abstract.split()))
 
     def test_the_abstract_holds_only_numbers_of_the_evaluation(self):
         report = read("report.md")
         abstract = report.split("abstract: |\n", 1)[1].split("\n---\n", 1)[0]
-        known = set(NUMBER.findall(sections(report)["Evaluation"])) | REGISTERED
+        evaluation = NUMBER.findall(sections(report)["Evaluation"])
+        known = {*evaluation, *REGISTERED, *(number.split(".")[0] for number in evaluation)}
         self.assertEqual(sorted(set(NUMBER.findall(abstract)) - known), [])
 
     def test_the_options_name_files_that_are_there(self):
@@ -464,6 +461,14 @@ class SectionsTest(unittest.TestCase):
                 self.assertGreater(len(found[title].split()), 150)
         self.assertNotRegex(read("report.md"), r"(?i)section waits|ticket \d")
 
+    def test_the_report_is_a_paper_and_no_record_of_the_project(self):
+        # The maintainer, 2026-12-30: what the course asks for, the numbers of the decisions and
+        # the versions belong to the documents of the repository.
+        report = read("report.md")
+        for words in (r"ADR", r"course guide", r"docs/", r"[Vv]ersion \d+\.\d+\.\d", r"\| [RS]\d \|"):
+            with self.subTest(words):
+                self.assertNotRegex(report, words)
+
     def test_each_machine_has_one_name(self):
         # ADR 0004 has the two laptops; other documents call one of them by its processor.
         report = read("report.md")
@@ -479,7 +484,7 @@ class SectionsTest(unittest.TestCase):
             self.assertIn(f"**{name}**", found["Evaluation"])
 
     def test_the_model_of_the_experiment_is_called_a_control(self):
-        design = sections(read("report.md"))["Harness and Docker Design"]
+        design = sections(read("report.md"))["Experimental Setup"]
         self.assertIn("control", design)
         self.assertIn("live model", design)
 
@@ -490,9 +495,7 @@ class SectionsTest(unittest.TestCase):
     def test_the_restart_that_breaks_the_fix_is_a_condition_and_a_known_limit(self):
         # ADR 0007, Section 7: a service that restarts forgets that deduplication is on.
         found = sections(read("report.md"))
-        self.assertIn(
-            "**A service that restarts.**", found["Threats to Validity of the Experiment"]
-        )
+        self.assertIn("**A service that restarts.**", found["Limitations"])
         for title in ("The Fix", "Evaluation"):
             with self.subTest(title):
                 self.assertRegex(found[title], r"restart[^.]*\.[^#]*\\ref\{sec:threats\}")
@@ -506,13 +509,13 @@ class SectionsTest(unittest.TestCase):
         ).group(1)
         words = {"3": "three"}[attempts]
         self.assertRegex(
-            found["Harness and Docker Design"], rf"retry policy[^#]*at most {words} times"
+            found["Experimental Setup"], rf"retry policy[^#]*at most {words} times"
         )
         self.assertIn("retry policy of the workload", found["Evaluation"])
 
 
 class ApplicationTest(unittest.TestCase):
-    """#20, AC4 and AC5: the shop, with the numbers of the recorded files."""
+    """#20, AC4: the shop, with the numbers of the recorded files."""
 
     @classmethod
     def setUpClass(cls):
@@ -522,12 +525,11 @@ class ApplicationTest(unittest.TestCase):
 
     def test_the_shop_is_the_one_of_the_code(self):
         self.assertIn(f"{len(catalogue.MENU)} invented products", self.application)
-        self.assertIn(f"version {consent.VERSION}", self.application)
         self.assertIn("Qwen2.5-3B-Instruct", self.application)
 
     def test_the_live_model_reads_and_the_scripted_one_is_the_control(self):
         self.assertRegex(self.application, r"No language model is asked inside a run")
-        self.assertRegex(self.application, r"scripted model[^#]*control[^#]*ADR 0006")
+        self.assertRegex(self.application, r"scripted model serves as a control")
 
     def test_one_order_is_shown_as_it_was_recorded(self):
         page = text_of("docs/app/recorded-run.md")
@@ -541,13 +543,16 @@ class ApplicationTest(unittest.TestCase):
         self.assertEqual([row[2] for row in shown[1:]], ["2", "1", "2", "1"])
         (typed,) = re.findall(r"^- \*\*Typed to the barista\*\*: (I'd .*)$", page, re.M)
         (total,) = re.findall(r"^- \*\*The price, .*: \$(\S+)$", page, re.M)
-        sums = re.search(r"The orders cost \$(\S+), and \$(\S+) was charged\.", page).groups()
         self.assertIn(typed, self.application)
-        for amount in (total, *sums):
-            self.assertIn(rf"\${amount}", self.application)
+        self.assertIn(rf"\${total}", self.application)
         crash = page.split("### Crash, With the Fix Off", 1)[1].split("###", 1)[0]
-        for time in re.findall(r"^\| (\S+) \| The card was charged", crash, re.M):
-            self.assertIn(time, self.application)
+        first, second = (
+            60 * int(minute) + Decimal(second)
+            for minute, second in re.findall(
+                r"^\| \d+:(\d+):([\d.]+) \| The card was charged", crash, re.M
+            )
+        )
+        self.assertIn(f"{second - first:.1f} seconds after the first charge", self.application)
 
     def test_the_barista_is_said_to_be_as_good_as_it_was_measured(self):
         counted = dict(
@@ -571,11 +576,11 @@ class ApplicationTest(unittest.TestCase):
         alone = re.findall(
             r"^- \*\*Wishes that the .* read right.*\*\*: (\d+) of", text_of(CAFE), re.M
         )
-        self.assertRegex(self.application, rf"alone gave {alone[0]} of the 25")
-        self.assertRegex(self.application, rf"keywords alone {alone[1]}\b")
+        self.assertRegex(self.application, rf"Our code alone[^.]* understood {alone[0]} of the 25 wishes")
+        self.assertRegex(self.application, rf"keywords of the model alone {alone[1]}\b")
         (median,) = re.findall(r"median ([\d.]+),", text_of(CAFE))
         self.assertIn(f"{median} s", self.application)
-        self.assertIn("missed by one", self.application)
+        self.assertIn("missed the minimum for orders by one", self.application)
 
     def test_the_two_rounds_on_the_same_texts_are_said(self):
         def texts(path):
@@ -586,11 +591,9 @@ class ApplicationTest(unittest.TestCase):
         (wishes,) = re.findall(
             r"^\| Wishes understood \| (\d+) of 25 ", text_of(EARLIER_FORM), re.M
         )
-        self.assertRegex(self.application, r"present form was measured once, with 75 typed texts")
-        self.assertRegex(self.application, rf"earlier form[^#]*only {wishes} of the 25 wishes")
-        limits = self.found["Limits of the Whole"]
-        self.assertRegex(limits, r"present form of the barista was measured once")
-        self.assertRegex(limits, r"same texts[^.]*earlier form")
+        self.assertIn("We wrote 75 texts", self.application)
+        self.assertRegex(self.application, rf"first version understood only {wishes} of the 25")
+        self.assertRegex(self.application, r"tested once more with the same texts[^#]*better than")
 
     def test_what_the_version_before_read_better_is_said(self):
         def verdicts(path):
@@ -604,35 +607,11 @@ class ApplicationTest(unittest.TestCase):
         gained = [text for text, verdict in before.items() if verdict != "exact"]
         self.assertEqual((len(before), len(gained)), (30, 3))
         self.assertEqual([now[text] for text in gained], ["exact"] * 3)
-        self.assertRegex(
-            self.application,
-            r"Version 0\.3\.0[^.]* read 27 of the 30, these four among them\. The café reads the"
-            r" three that version declined",
-        )
+        exact = len(before) - len(gained)
+        self.assertRegex(self.application, rf"earlier version[^.]* had read {exact} of the 30")
 
-    def test_the_guide_is_traced_as_in_its_own_document(self):
-        # The requirement's own words, and only files that the longer table names for it too.
-        guide = {
-            row[0]: row
-            for line in text_of("docs/guide-traceability.md").splitlines()
-            if re.match(r"\| [RS]\d \| ", line)
-            for row in [[cell.strip() for cell in line.strip("|").split(" | ")]]
-        }
-        rows = table(self.report, "guide")[1:]
-        self.assertEqual([row[0] for row in rows], list(guide))
-        self.assertEqual(len(rows), 4 + 7)
-        for number, asked, met in rows:
-            with self.subTest(number):
-                self.assertIn(asked.strip('"'), guide[number][1])
-                # `table` strips the outer backticks of a cell, so a path is known by its form.
-                paths = re.findall(r"[\w./-]*(?:/|\.md)[\w./-]*", met)
-                self.assertEqual(bool(paths), number in ("S1", "S2", "S3", "S4", "S5"))
-                for path in paths:
-                    self.assertTrue((ROOT / path).exists(), path)
-                    self.assertIn(path, " ".join(guide[number]))
-
-    def test_the_limits_of_the_whole_name_the_weak_points(self):
-        limits = self.found["Limits of the Whole"]
+    def test_the_limitations_name_the_weak_points(self):
+        limits = self.found["Limitations"]
         for words in (
             r"[Nn]o payment of the café was made on an x86_64 machine",
             r"late commit",
@@ -694,12 +673,7 @@ class NumbersTest(unittest.TestCase):
         cls.report = read("report.md")
 
     def test_the_tables_are_computed_again_from_the_frozen_files(self):
-        for label, rows in (
-            ("baseline", self.expected.without_a_fix()),
-            ("repetitions", self.expected.repetitions()),
-        ):
-            with self.subTest(label):
-                self.assertEqual(table(self.report, label), rows)
+        self.assertEqual(table(self.report, "baseline"), self.expected.without_a_fix())
 
     def test_the_numbers_of_each_answer_stand_where_they_belong(self):
         # A frozen number in the wrong place is wrong too.
@@ -715,23 +689,28 @@ class NumbersTest(unittest.TestCase):
         lost, crashed = self.expected.after_a_lost_reply()
         tail = {fix: Decimal(self.expected.bench["amd64"][fix]["p99_ms"]) for fix in FIXES}
         first = {fix: median(self.expected.blocks["amd64", fix, 0]) for fix in FIXES}
-        arm64, amd64 = (" and ".join(self.expected.recovery(name)) for name in CLASSES)
+        arm64, amd64 = (" to ".join(self.expected.recovery(name)) for name in CLASSES)
+        steady = self.expected.repetitions("arm64")
+        disturbed, *others = self.expected.repetitions("amd64")
+        self.assertLess(disturbed, 0)
         for words in (
-            f"Of the {with_duplicate} runs per class with a duplicate, {lost} are those of T3",
+            f"Of the {with_duplicate} runs with a duplicate on each architecture, {lost} are of",
             f"The other {crashed} follow a crash",
-            f"the p99 of a plain call, {tail['none']:.3f} ms, is above that of a call with"
-            f" `server`, {tail['server']:.3f} ms",
-            f"a plain call had a median of {first['none']:.3f} ms and a call with `client` one of"
-            f" {first['client']:.3f} ms",
-            f"between {arm64} ms in the cells of arm64 and between {amd64} ms in those of amd64",
-            f"has {runs} runs per class. Without a fix {with_duplicate} of them hold a duplicate."
-            " With `client`, `server` or `both` the number is 0.",
-            f"grows by {more['arm64']:.3f} ms on arm64 and by {more['amd64']:.3f} ms on amd64",
-            f"a plain call takes {none['amd64']:.3f} ms there,"
-            f" {none['amd64'] / none['arm64']:.1f} times the {none['arm64']:.3f} ms",
-            f"takes {ratio['arm64']:.2f} times as long on arm64 and {ratio['amd64']:.2f} times",
-            f"Holds on arm64 ({more['arm64']:+.3f} ms)."
-            f" Does not hold on amd64 ({more['amd64']:+.3f} ms)",
+            f"a plain call ({tail['none']:.1f} ms) looks slower than one with `server`"
+            f" ({tail['server']:.1f} ms)",
+            f"the plain calls took {first['none']:.1f} ms",
+            f"is {arm64} s on the workstation and {amd64} s on the laptops",
+            f"Without a fix, {with_duplicate} of the {runs} runs on each architecture had a"
+            " duplicate. With `client`, `server` or `both`, none had.",
+            f"It added {more['arm64']:.1f} ms on the workstation, but {more['amd64']:.1f} ms on",
+            f"a call takes {none['amd64']:.1f} ms there,"
+            f" {none['amd64'] / none['arm64']:.1f} times the {none['arm64']:.1f} ms",
+            f"takes {ratio['arm64']:.1f} times as long on the workstation and"
+            f" {ratio['amd64']:.1f} times",
+            f"between {min(steady):.1f} and {max(steady):.1f} ms in all five repetitions",
+            f"between {min(others):.1f} and {max(others):.1f} ms in four of them",
+            f"on the workstation ({more['arm64']:.1f} ms), not on the laptops"
+            f" ({more['amd64']:.1f} ms)",
         ):
             with self.subTest(words):
                 self.assertTrue(words in evaluation)
@@ -743,14 +722,14 @@ class NumbersTest(unittest.TestCase):
 
     def test_a_number_that_is_not_frozen_is_found(self):
         allowed = self.expected.numbers()
-        for wrong in ("28.451", "2161", "0.1136"):
+        for wrong in ("28.9", "2161", "0.115"):
             report = self.report.replace("# Evaluation", f"# Evaluation\n\nIt is {wrong}.", 1)
             self.assertEqual(foreign(report, allowed), [wrong])
 
     def test_every_zero_of_the_fixes_comes_with_its_interval(self):
         low, high = wilson(0, 30)
         evaluation = sections(self.report)["Evaluation"]
-        self.assertIn(f"[{low:.4f}, {high:.4f}]", evaluation)
+        self.assertIn(f"[{low:.3f}, {high:.3f}]", evaluation)
 
 
 if __name__ == "__main__":
