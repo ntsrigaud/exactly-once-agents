@@ -14,6 +14,7 @@ Run every command from the top of this directory, as your normal user and withou
 | 2 | `smoke` | 24 new runs of 8 cells, compared with the published results | CI: 45 to 55 s on arm64; calculated: 75 to 95 s on x86_64 |
 | 2 | `cell sync/none/T4` | 30 new runs of one cell, compared the same way | calculated, the runs alone: about 50 s on arm64, 110 s on x86_64 |
 | 3 | `full` | all 2160 runs of the 72 cells, compared the same way | CI: about 53 minutes on arm64, 2 hours and 5 minutes on x86_64 |
+| | `app` | the web application, in your browser | see The Application |
 | | `clean` | what a stopped command left, removed | not known yet |
 
 **No time here was measured with this script on a grader's machine.** The clean-room check of the release (#22) will replace each by a measured one. Until then:
@@ -157,9 +158,34 @@ The runs are in out/<time>
 full: as published
 ```
 
+## The Application
+
+The web application, a small coffee shop, is no part of the experiment and is not needed for it. One command starts it, also from the submitted archive, which has no Git history: the commit comes from the file `COMMIT`.
+
+```sh
+sh scripts/reproduce.sh app
+```
+
+The output ends with:
+
+```text
+app: open http://127.0.0.1:8000 in a browser
+app: stop and remove it with: sh scripts/reproduce.sh app stop
+```
+
+It needs more than the experiment does: Docker Engine 25 or later with the Buildx plugin, 4 CPUs, about 8 GB of memory and 15 GB of free disk. It uses the project's image that is there, or else loads or builds it. Then it builds the model service, which downloads a language model of 2.1 GB: [README.md](../README.md) says how long a first start took. The model is Qwen2.5-3B-Instruct, whose licence, the Qwen RESEARCH LICENSE AGREEMENT, allows research and evaluation only. The archive holds neither the model nor the model service.
+
+What to do in the shop is in [README.md](../README.md), from "Order With the Assistant" on. When another program uses port 8000, start it with `EOA_APP_PORT=9000 sh scripts/reproduce.sh app`. When you are done:
+
+```sh
+sh scripts/reproduce.sh app stop
+```
+
+This removes the containers with every account, order and payment, and the password of the application's database. The images stay until `clean --images`.
+
 ## Clean Up
 
-Each command removes its containers itself, also after an error or Ctrl-C. After a power cut, or to be sure, and only when no other command of the script is running, because `clean` would end it:
+Each command but `app` removes its containers itself, also after an error or Ctrl-C. After a power cut, or to be sure, and only when no other command of the script is running, because `clean` would end it:
 
 ```sh
 sh scripts/reproduce.sh clean
@@ -171,13 +197,13 @@ clean: the image stays: `clean --images` removes it too
 clean: the runs in ./out stay: they are yours
 ```
 
-`clean` names each thing it removes: the containers and networks of the Compose project `eoa-grader`, and the containers `eoa-grader-files` and `eoa-grader-lock`. It needs Compose only when that project is there; without Compose it still removes the two containers, then says that the project is there and ends with 2. `sh scripts/reproduce.sh clean --images` also removes the image `eoa-app:<commit>` and, when there is a file `IMAGE`, the released image it names by its digest. After a `build`, Docker keeps its build cache, which the script does not touch. Nothing else of your Docker is touched. The runs are in `./out`, belong to your user, and are removed with `rm -r out`.
+`clean` names each thing it removes: the containers and networks of the Compose project `eoa-grader`, and the containers `eoa-grader-files` and `eoa-grader-lock`. It needs Compose only when that project is there; without Compose it still removes the two containers, then says that the project is there and ends with 2. `sh scripts/reproduce.sh clean --images` also removes the image `eoa-app:<commit>`, the application's `eoa-llm:<commit>` and, when there is a file `IMAGE`, the released image it names by its digest. After a `build`, Docker keeps its build cache, which the script does not touch. Nothing else of your Docker is touched. The runs are in `./out`, belong to your user, and are removed with `rm -r out`.
 
 ## What the Script Touches
 
-- **Files**: it writes only to `./out`, in the directory it is called from, and to a temporary directory it removes. `./out` is the one directory it shares with a container, with Docker's `:z` option, so that it also works where SELinux is on. A `.gitignore` in it keeps the runs out of `git status` in a checkout.
-- **One command at a time**: `demo`, `verify`, `smoke`, `cell` and `full` first make the container `eoa-grader-lock`, which is never started, and remove it at their end. While it is there, a second one ends at once with status 2 and touches nothing.
-- **Network**: only `load`, when it pulls the image, and `build` use it. The stack's network is internal, and no port is opened.
+- **Files**: it writes only to `./out`, in the directory it is called from, and to a temporary directory it removes. `app` also keeps the password of its database in `.eoa-app`, in this directory, until `app stop`. `./out` is the one directory it shares with a container, with Docker's `:z` option, so that it also works where SELinux is on. A `.gitignore` in it keeps the runs out of `git status` in a checkout.
+- **One command at a time**: `demo`, `verify`, `smoke`, `cell`, `full` and `app` first make the container `eoa-grader-lock`, which is never started, and remove it at their end. While it is there, a second one ends at once with status 2 and touches nothing.
+- **Network**: only `load`, when it pulls the image, `build` and `app` use it. The network of the experiment's stack is internal, and no port is opened. `app` opens one port, on `127.0.0.1` alone.
 - **The commit**: it names the image, and every run records it. It comes from the file `COMMIT` at the top of this directory (40 hexadecimal digits), or from Git in a checkout. When neither says it, the script stops.
 
 The exit status is 0 when all went well, 1 when a result is not as published, and 2 when a command could not be carried out, with the reason on the last lines. A command that is stopped ends with more than 128: 130 after Ctrl-C. When its output is cut short before the command has finished writing, as by `| head -1`, the status is not 0, and its containers are removed all the same.

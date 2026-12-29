@@ -47,6 +47,23 @@ def test_only_the_script_has_the_stand_in_on_its_path(module: ModuleType, tmp_pa
     assert os.environ["PATH"] == before
 
 
+def test_a_program_that_a_test_s_own_body_writes_fails_that_test(
+    module: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #222: the fixture looks at what the whole test left, not only at what `Grader` wrote.
+    monkeypatch.setenv("EOA_PG_DSN", "postgresql://unused.example.test/")
+    body = module.graders(tmp_path / "clean")
+    next(body)
+    assert list(body) == []
+    body = module.graders(tmp_path / "written")
+    grader = next(body)
+    program = grader.here / "program"
+    program.write_text("#!/bin/sh\n", encoding="utf-8")
+    program.chmod(0o755)
+    with pytest.raises(AssertionError, match="program"):
+        next(body)
+
+
 def test_the_module_starts_nothing_it_wrote(module: ModuleType, tmp_path: Path) -> None:
     grader = module.Grader(tmp_path)
     assert executable(tmp_path) == []

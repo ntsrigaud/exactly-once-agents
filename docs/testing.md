@@ -115,6 +115,14 @@ The rules that follow:
 
 Every result comes from the built image: the native tier proves the code without containers, and the integration tier runs only in `eoa-app`. There is no developer override with a source mount: `deploy/compose.dev.yaml` is dropped (ADR 0009, amended by ticket 2b.4, #80). It would bind-mount the source, and ADR 0003 denies agents every bind mount on the command line (`docker-mount-source`), while a bind mount written in `deploy/compose*.yaml` is one the policy does not read (ADR 0003, Known limits); a run from the mounted tree would also test other bits than the image. After a change, rebuild the image (`make it`, `make check` and `make unit` do it) instead of mounting the tree.
 
+## The Submission and the Released Image
+
+Two scripts and a workflow make and start the submitted archive (#19). `make docker-test` runs them against stand-ins for Docker, buildah and the PDF tools. On 2026-12-29 none of the three had been run for real: that is the maintainer's to do at the release.
+
+- **`scripts/bundle.sh`**: `sh scripts/bundle.sh <tag>`, with the options its head explains, builds the archive. `sh scripts/bundle.sh tests` runs `make gate-unit`, `make it` and `make docker-test` at a clean commit and writes what each printed to a file, with the commit, the date and the machine. Its tests: `docker/tests/test_bundle_script.py`.
+- **`sh scripts/reproduce.sh app`** starts the application from the archive, without Git, make or python3, as the same Compose project as `make app-up`; `app stop` removes it. Its tests: `docker/tests/test_reproduce_script.py`.
+- **`.github/workflows/release-image.yml`** builds `eoa-app` for arm64 and x86_64 and pushes both with their manifest list, on a version's tag or a dispatch, never on a pull request. Its tests: `docker/tests/test_release_image.py`.
+
 ## The Model Service
 
 `eoa-llm` is the application's model service (ADR 0012, Section 9): llama.cpp's server with one file of weights, built from `docker/llm/`. It is not part of any tier above. The tests of the adapter (`tests/unit/model/`) and of the commands (`docker/tests/test_order_eval.py`, `docker/tests/test_model_eval.py`) use a stub of its HTTP interface; the image itself is built and tried on the maintainer's machines, since it needs the network at build time: no CI job builds it, and no agent does on its own. The maintainer decides who does.

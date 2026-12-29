@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -68,12 +69,20 @@ class Grader:
         )
 
 
-@pytest.fixture
-def grader(tmp_path: Path) -> Grader:
+def graders(tmp: Path) -> Iterator[Grader]:
+    """The one grader of a test, and after it a look at what the whole test left in `tmp`."""
     if not os.environ.get("EOA_PG_DSN"):
         pytest.skip("EOA_PG_DSN is not set")
     assert not RUNS.exists(), f"{RUNS} is there before the test"
-    return Grader(tmp_path)
+    yield Grader(tmp)
+    # A program written there could not be started under Compose, where /tmp is noexec.
+    programs = [path for path in tmp.rglob("*") if path.is_file() and path.stat().st_mode & 0o111]
+    assert programs == [], "a test wrote a program, which Compose's runner cannot start"
+
+
+@pytest.fixture
+def grader(tmp_path: Path) -> Iterator[Grader]:
+    yield from graders(tmp_path)
 
 
 def test_ac1_check_passes_with_the_tools_of_a_plain_debian(grader: Grader) -> None:

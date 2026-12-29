@@ -5,14 +5,17 @@
 #
 # `sh scripts/reproduce.sh help` lists the commands. The machine needs Linux, Docker Engine 24 or
 # later, Docker's Compose plugin (v2) for the commands that run the experiment, and the tools
-# every Linux system has: sh, tar, df, id, mktemp. It needs no python3, make, jq or uv: whatever
-# is Python runs inside the project's image, eoa-app.
+# every Linux system has: sh, tar, df, id, mktemp, awk, od. It needs no python3, make, jq or uv:
+# whatever is Python runs inside the project's image, eoa-app.
 #
 # What it touches, by exact names: the Compose project eoa-grader (deploy/compose.yaml, no port
 # published), one short-lived container eoa-grader-files, the container eoa-grader-lock, which is
 # never started and is there while a command runs the image, the image eoa-app:<commit> and the
-# released one the file IMAGE names, and the directory ./out of where it is called. It never
-# prunes, and never uses sudo.
+# released one the file IMAGE names, and the directory ./out of where it is called. `app` alone
+# touches the Compose project eoa-app-local (deploy/compose.app.yaml, one port on 127.0.0.1), the
+# image eoa-llm:<commit> and the directory .eoa-app of this tree: they are those of
+# `make app-up`, so either way of starting finds what the other one made. It never prunes, and
+# never uses sudo.
 #
 # The commit names the image and is recorded with every run. It is read from the file COMMIT at
 # the top of this tree (40 hexadecimal digits), which the submitted archive holds, or from Git in
@@ -39,6 +42,15 @@ INSTALL=https://docs.docker.com/engine/install/
 # How a program in a container says that a result is not as published: Docker, which passes the
 # status on, has 1 and 125 to 127 for failures of its own.
 DIFFERENT=10
+
+# The application: the project, its file, and what it needs more than the experiment does, as
+# docker/machine.sh asks it of `make app-up`.
+APP=eoa-app-local
+APP_FILE=deploy/compose.app.yaml
+APP_STOP='sh scripts/reproduce.sh app stop'
+APP_ENGINE=25
+APP_CPUS=4
+APP_MEMORY=8000000000
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 out=$PWD/out
@@ -70,7 +82,8 @@ usage: sh scripts/reproduce.sh <command>
   cell <cell>     one cell of 30 runs, such as sync/none/T4, compared the same way
   full            the whole matrix, 72 cells of 30 runs, compared the same way
   verify          compute the published tables again from the published runs
-  clean           remove what a run left behind; `clean --images` also removes the image
+  app             start the web application; `app stop` removes it with all it stored
+  clean           remove what a run left behind; `clean --images` also removes the images
 
 Start with check, then load (or build), demo and verify. Runs are written to ./out.
 EOF
@@ -400,18 +413,31 @@ take() {
   filing=yes
 }
 
+# Remove the container $1. One started with --rm may have just ended: Docker then refuses a second
+# removal and lists the container until its own is done. What counts is whether it goes, so it is
+# looked for during ten seconds, and Docker's reason is shown when it stays.
+discard() {
+  docker rm -f "$1" > /dev/null 2> "$work/removal"
+  looks=0
+  while left=$(own "$1") || return 1; [ -n "$left" ]; do
+    if [ "$looks" -ge 10 ]; then
+      cat "$work/removal" >&2
+      return 1
+    fi
+    looks=$((looks + 1))
+    sleep 1
+  done
+}
+
 # A `docker run` whose output nobody reads any more can end before its container does.
 unfile() {
   [ "$filing" = yes ] || return 0
-  if left=$(own "$FILES") && [ -n "$left" ]; then
-    # It may end by itself at this moment: what counts is whether it is gone.
-    docker rm -f "$FILES" > /dev/null 2>&1
-    left=$(own "$FILES")
-  fi
-  if [ -n "$left" ]; then
+  left=$(own "$FILES") || return 0
+  [ -n "$left" ] || return 0
+  discard "$FILES" || {
     echo "reproduce: the container $FILES was not removed: run: $CLEAN" >&2
     return 1
-  fi
+  }
 }
 
 release() {
@@ -721,6 +747,137 @@ verify() {
   frozen "$work/in.tar" 'the published results could not be computed again' verify results
 }
 
+# --- The application -----------------------------------------------------------------------------
+
+# Start the application as `make app-up` does, without Git, make or python3. What it lacks is asked
+# for first: the model is a download of 2.1 GB.
+app() {
+  secrets=$root/.eoa-app
+  password_file=$secrets/$APP.env
+  if [ "${1:-}" = stop ]; then
+    app_stop
+    return
+  fi
+  need engine
+  at_least "${engine%%.*}" "$APP_ENGINE" ||
+    fail "Docker Engine $engine is too old: the application needs $APP_ENGINE or later: $INSTALL"
+  need compose commit
+  docker buildx version > /dev/null 2>&1 ||
+    fail 'the application needs the buildx plugin of Docker: install the package docker-buildx (Ubuntu) or docker-buildx-plugin'
+  at_least "$cpus" "$APP_CPUS" || fail "Docker has $cpus CPUs: the application needs $APP_CPUS"
+  at_least "$memory" "$APP_MEMORY" ||
+    echo "app: warning: Docker has $((memory / 1000000)) MB of memory, and about 8 GB are asked for: a little less has been enough" >&2
+  port=${EOA_APP_PORT:-8000}
+  case $port in
+    0* | ??????*) port=0 ;;
+  esac
+  at_least "$port" 1 && [ "$port" -le 65535 ] ||
+    fail "EOA_APP_PORT=$EOA_APP_PORT is no port: give a whole number from 1 to 65535"
+  app_image
+  take
+  app_port
+  app_password
+  app_model
+  echo 'app: starting; the first start can take several minutes on a slow disk'
+  (
+    cd "$root" || exit
+    # Compose would prefer a password the caller's shell exports to the file's.
+    unset EOA_PG_PASSWORD
+    EOA_TAG=${image#eoa-app:} EOA_APP_PORT=$port docker compose -p "$APP" \
+      --env-file "$password_file" -f "$APP_FILE" up --detach --wait --wait-timeout 900
+  ) >&2 ||
+    fail "$APP did not become healthy, and is left as it is. Read why with: docker compose -p $APP logs. Then remove it with: $APP_STOP"
+  echo "app: open http://127.0.0.1:$port in a browser"
+  echo "app: stop and remove it with: $APP_STOP"
+}
+
+# The project's image: the one that is here, else the archive's or the released one, else one built
+# from this tree. A subshell keeps a `load` that fails from ending the script.
+app_image() {
+  if find_image && [ "$image_class" = "$class" ]; then
+    return
+  fi
+  if [ -d "$root/images" ] || [ -d "$root/../images" ] || [ -f "$root/IMAGE" ]; then
+    if (load); then
+      need image
+      return
+    fi
+    echo 'app: no image was loaded (the reason is above): it is built from this tree instead' >&2
+  fi
+  build
+}
+
+# Docker itself says whether it can publish the port, for a container that ends at once. An
+# application that runs on this port already is this one.
+app_port() {
+  published=$(docker ps --filter "label=com.docker.compose.project=$APP" --format '{{.Ports}}') ||
+    fail "the containers of $APP could not be listed"
+  case $published in *"127.0.0.1:$port->"*) return ;; esac
+  docker run --rm --pull never --read-only --cap-drop ALL --name "$FILES" \
+    -p "127.0.0.1:$port:8000" "$image" runner true < /dev/null > /dev/null ||
+    fail "Docker cannot open port $port of 127.0.0.1 (its reason is above). When another program uses it, choose another port: EOA_APP_PORT=9000 sh scripts/reproduce.sh app"
+}
+
+# The password of the application's Postgres, made at the first start and kept until `app stop`, in
+# a file that only its owner can read. It is no argument of a command, and is never printed.
+app_password() {
+  unwritable="$secrets, the directory for the password of the application's Postgres, cannot be used by you: when a start with sudo made it, remove it with: sudo $APP_STOP"
+  (umask 077 && mkdir -p "$secrets" && printf '*\n' > "$secrets/.gitignore") || fail "$unwritable"
+  if [ ! -e "$password_file" ]; then
+    password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+    [ "${#password}" -eq 64 ] || fail 'no password could be made from /dev/urandom'
+    (umask 077 && printf 'EOA_PG_PASSWORD=%s\n' "$password" > "$work/password") &&
+      mv "$work/password" "$password_file" || fail "$unwritable"
+  fi
+  [ -r "$password_file" ] || fail "$unwritable"
+}
+
+# The model service, built here from the pins of docker/llm/pins.env: neither its server nor the
+# model's weights are in the submitted archive (ADR 0012, Section 10).
+app_model() {
+  model=eoa-llm:${image#eoa-app:}
+  docker image inspect "$model" > /dev/null 2>&1 && return
+  echo 'app: building the model service: it downloads Qwen2.5-3B-Instruct, 2.1 GB, which can take an hour and shows no progress'
+  echo 'app: its licence, the Qwen RESEARCH LICENSE AGREEMENT, allows research and evaluation only'
+  # shellcheck disable=SC2086 # the options are words
+  docker run $HARDENED --name "$FILES" "$image" runner \
+    python /app/docker/llm/pins.py build-args --arch "$class" < /dev/null > "$work/pins" ||
+    fail 'the pins of the model service could not be read: the reason is above'
+  set --
+  while IFS= read -r line; do set -- "$@" "$line"; done < "$work/pins"
+  (
+    cd "$root" || exit
+    sh docker/pull.sh 5 10 docker/llm/Dockerfile "$@" &&
+      DOCKER_BUILDKIT=1 docker build --progress plain "$@" -f docker/llm/Dockerfile -t "$model" docker/llm
+  ) >&2 ||
+    fail 'the model service was not built: the reason is above. Check the network, then run the same command again: the steps that were finished are kept'
+}
+
+app_stop() {
+  need engine compose
+  # From here on, the stack that `leftovers` and `stop` speak of is the application's.
+  PROJECT=$APP
+  COMPOSE_FILE_USED=$APP_FILE
+  CLEAN=$APP_STOP
+  commit=
+  image=eoa-app:unused
+  # Compose asks that it be set, also to remove a stack.
+  export EOA_PG_PASSWORD=unused
+  stop || exit 2
+  rm -f "$password_file" || fail "the password's file $password_file was not removed"
+  if [ -d "$secrets" ]; then
+    others=
+    for each in "$secrets"/* "$secrets"/.[!.]*; do
+      [ ! -e "$each" ] || [ "$each" = "$secrets/.gitignore" ] || others=yes
+    done
+    [ -n "$others" ] || { rm -f "$secrets/.gitignore" && rmdir "$secrets"; } ||
+      fail "$secrets was not removed"
+  fi
+  echo 'app: removed, with its accounts, its orders and its password'
+  # shellcheck disable=SC2016 # the command's name, not an expansion
+  echo 'app: the images stay, so the next start is quicker: `clean --images` removes them'
+}
+
 # --- The end -------------------------------------------------------------------------------------
 
 clean() {
@@ -742,7 +899,7 @@ clean() {
   fi
   for each in $containers; do
     echo "clean: removing from the containers $each"
-    docker rm -f "$each" > /dev/null || fail "$each was not removed"
+    discard "$each" || fail "$each was not removed"
   done
   [ -z "$problem" ] ||
     fail "the stack of $PROJECT is still there, and only Compose removes it: $problem"
@@ -753,6 +910,11 @@ clean() {
       docker image rm "$image" > /dev/null || fail "$image was not removed"
     else
       echo "clean: the image $image is not here"
+    fi
+    model=eoa-llm:${image#eoa-app:}
+    if docker image inspect "$model" > /dev/null 2>&1; then
+      echo "clean: removing the image $model"
+      docker image rm "$model" > /dev/null || fail "$model was not removed"
     fi
     # What `load` pulled keeps the name it was pulled by, its digest, and with it its layers.
     if [ -f "$root/IMAGE" ]; then
@@ -784,6 +946,7 @@ case $command in
   '') refuse 'a command is needed' ;;
   cell) [ $# -eq 1 ] || refuse 'cell needs one cell, such as sync/none/T4' ;;
   clean) [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = --images ]; } || refuse 'clean takes only --images' ;;
+  app) [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = stop ]; } || refuse 'app takes only stop' ;;
   check | load | build | demo | smoke | full | verify) [ $# -eq 0 ] || refuse "$command takes no argument" ;;
   *) refuse "there is no command $command" ;;
 esac
