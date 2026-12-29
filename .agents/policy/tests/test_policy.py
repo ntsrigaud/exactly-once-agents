@@ -111,10 +111,53 @@ _CODE_REASON_ADDITIONS = re.compile(
     re.DOTALL)
 
 
+# What a destination deny adds after its kind (#1860, AC5): the word the policy could not
+# read, as a destination or as a `cd` target. Only that exact addition matches.
+_DESTINATION_REASON_HEAD, _DESTINATION_REASON_TAIL = (
+    GIT_DIR_WRITE_REASONS["destination"].split(";", 1))
+_DESTINATION_REASON_WORD = re.compile(
+    re.escape(_DESTINATION_REASON_HEAD)
+    + r" \(the word `[^`]*`, a (?:destination|`cd` target) the policy cannot read\)"
+    + re.escape(";" + _DESTINATION_REASON_TAIL))
+
+
+def unread_destination_reason(word, what="destination"):
+    """The destination reason that names `word`, which the policy could not read, as
+    `what`: "destination" or "`cd` target" (#1860, AC5)."""
+    return "{} (the word `{}`, a {} the policy cannot read);{}".format(
+        _DESTINATION_REASON_HEAD, word, what, _DESTINATION_REASON_TAIL)
+
+
+# What a launch-start deny adds when none of the line's commands was read as a start
+# (#1861, AC5): the code the rule could not read. Only one of these exact additions matches.
+LAUNCH_UNREAD_STARTUP = "a startup file that a shell or python reads on this line"
+LAUNCH_UNREAD_HEREDOC = ("a python heredoc that hides the launcher's path or writes to a "
+                         "path it computes")
+LAUNCH_UNREAD_PROGRAM = "a program word the shell computes"
+_LAUNCH_UNREAD_ADDITION = (" No command of this line was read as a start: the rule could "
+                           "not read {}, which may run the launcher.")
+_LAUNCH_REASON_UNREAD = re.compile(
+    re.escape(LAUNCH_START_REASON) + re.escape(_LAUNCH_UNREAD_ADDITION).replace(
+        re.escape("{}"), "(?:the code `[^`]*` runs|{})".format("|".join(map(re.escape, (
+            LAUNCH_UNREAD_STARTUP, LAUNCH_UNREAD_HEREDOC, LAUNCH_UNREAD_PROGRAM))))))
+
+
+def launch_unread_reason(what):
+    """The launch-start reason for a line denied for code the rule could not read, which
+    it names as `what` (#1861, AC5)."""
+    return LAUNCH_START_REASON + _LAUNCH_UNREAD_ADDITION.format(what)
+
+
 def kind_reason(reason):
-    """A deny reason without what a code deny adds after its kind, for the pins above."""
+    """A deny reason without what a code deny adds after its kind, the unread word a
+    destination deny adds, or the unread code a launch-start deny names, for the pins
+    above."""
     if reason and _CODE_REASON_ADDITIONS.fullmatch(reason):
         return GIT_DIR_WRITE_REASONS["code"]
+    if reason and _DESTINATION_REASON_WORD.fullmatch(reason):
+        return GIT_DIR_WRITE_REASONS["destination"]
+    if reason and _LAUNCH_REASON_UNREAD.fullmatch(reason):
+        return LAUNCH_START_REASON
     return reason
 
 
@@ -130,6 +173,15 @@ class KindReasonTest(unittest.TestCase):
             with self.subTest(after=after):
                 reason = head + " (the word `.git/`);" + tail + after
                 self.assertEqual(kind_reason(reason), code)
+
+    def test_a_destination_reason_with_its_unread_word_compares_equal_to_its_kind(self):
+        destination = GIT_DIR_WRITE_REASONS["destination"]
+        for word, what in (("$D", "`cd` target"), ("/tmp/$(...).md", "destination")):
+            with self.subTest(word=word):
+                reason = unread_destination_reason(word, what)
+                self.assertNotEqual(reason, destination)
+                self.assertEqual(kind_reason(reason), destination)
+                self.assertNotEqual(kind_reason(reason + " More."), destination)
 
     def test_text_added_to_another_kind_is_kept(self):
         note = (" Stated form: run the command once in the form this message names; a "
@@ -912,7 +964,7 @@ class ReadOnlyAgentTest(unittest.TestCase):
             "gh pr review 3 --comment --body-file verdict.md",
             "gh pr review 3 -c -F verdict.md",
             "gh issue view 7",
-            "gh run view 99 --log-failed",
+            "gh run view 99 --json jobs",
             "gh api repos/o/r/pulls/3/comments --paginate",
             "gh api -X GET repos/o/r/pulls/3",
             "git fetch origin abc123",
@@ -1809,7 +1861,8 @@ class ReadOnlyAllowlistTest(unittest.TestCase):
         git_dir_writes = {
             "git show a:b > .git/hooks/pre-commit": GIT_PROGRAM_WRITE_REASONS["hook"],
             "git show a:b > /tmp/x/.git/hooks/pre-commit": GIT_PROGRAM_WRITE_REASONS["hook"],
-            "git log > /tmp/$(echo x)": GIT_DIR_WRITE_REASONS["destination"],
+            # The reason names the word the policy could not read (#1860, AC5).
+            "git log > /tmp/$(echo x)": unread_destination_reason("/tmp/$(...)"),
         }
         self.assertLessEqual(set(git_dir_writes), set(commands))
         for cmd in commands:
@@ -2600,6 +2653,23 @@ class ReviewerTimePrefixTest(unittest.TestCase):
                     "time bash -c x", "time python3 x.py", "time make x"):
             with self.subTest(cmd=cmd):
                 self.assertEqual(self.decide(cmd, config=config), "deny")
+
+    def test_time_after_a_redirection_or_an_assignment_is_the_program(self):
+        # #1345 AC5: bash reads `time` as the keyword only as the first word of a pipeline;
+        # after a redirection or an assignment it runs the time program, which template ADR
+        # 0016 lists as denied, with or without a review_commands entry naming the rest.
+        lines = ("2>&1 time git log", "> /tmp/x time git log", "2>/dev/null time git log",
+                 "<&- time git log", "git status; 2>&1 time git log",
+                 "git log | 2>&1 time cat", "2>&1 time python3 -m unittest",
+                 "A=1 time cat README.md", "A=1 time git log")
+        configs = (self.CONFIG, {"review_commands": ["A=1 cat *", "A=1 time *",
+                                                     "A=1 time cat *", "A=1 git log *"]})
+        for config in configs:
+            for cmd in lines:
+                with self.subTest(cmd=cmd, config=config):
+                    self.assertEqual(self.decide(cmd, config=config), "deny")
+        # The keyword first, a redirection after it, stays allowed.
+        self.assertEqual(self.decide("time 2>&1 git log"), "allow")
 
     def test_a_time_option_is_named_in_the_denial(self):
         decision = policy.evaluate("time -p git log", {}, agent="reviewer", project=None)
@@ -4747,7 +4817,8 @@ class VerdictTest(unittest.TestCase):
                         decision = policy.evaluate(cmd, {}, agent=agent)
                         self.assertEqual(decision.action, "deny")
                         if agent == "implementer":
-                            self.assertEqual(decision.reason, reason)
+                            # A start in code the rule could not read names it (#1861).
+                            self.assertEqual(kind_reason(decision.reason), reason)
 
     def test_a_config_write_takes_git_commit_out_of_the_text_exemption(self):
         for cmd in self.LAUNCH_CONFIG_COMMITS:
@@ -5123,7 +5194,8 @@ class VerdictTest(unittest.TestCase):
         # start (#1321).
         for code, reason in (
                 [(code, PYTHON_UNREAD_WRITE_REASON) for code in self.LAUNCH_COMPUTED_PATHS]
-                + [(code, LAUNCH_START_REASON) for code in self.LAUNCH_HIDDEN_LAUNCHER]):
+                + [(code, launch_unread_reason(LAUNCH_UNREAD_HEREDOC))
+                   for code in self.LAUNCH_HIDDEN_LAUNCHER]):
             cmd = heredoc.format(code)
             for agent in ("implementer", "integrator"):
                 with self.subTest(agent=agent, cmd=cmd):
@@ -5197,7 +5269,8 @@ class VerdictTest(unittest.TestCase):
                     decision = policy.evaluate(cmd, {}, agent=agent)
                     self.assertEqual(decision.action, "deny")
                     if agent == "implementer":
-                        self.assertEqual(decision.reason, reason)
+                        # A start in code the rule could not read names it (#1861).
+                        self.assertEqual(kind_reason(decision.reason), reason)
 
     # AC1 of #1161: lines from the agent records of Sprints 67 and 68 that name the launcher
     # and its subcommand as text and run neither: a grep pattern after a `cd` and through
@@ -5378,7 +5451,8 @@ class VerdictTest(unittest.TestCase):
                 with self.subTest(agent=agent, cmd=cmd):
                     decision = policy.evaluate(cmd, {}, agent=agent)
                     self.assertEqual(decision.action, "deny")
-                    self.assertEqual(decision.reason, reason)
+                    # A start in code the rule could not read names it (#1861).
+                    self.assertEqual(kind_reason(decision.reason), reason)
 
     def test_an_awk_program_that_may_write_or_run_is_not_inert(self):
         # Review of PR #1201: any `>` after a `print` or `printf`, wherever it stands and
@@ -10153,15 +10227,2213 @@ class GitDirWriteFalseDenyTest(unittest.TestCase):
         "date option": "destination", "date in .git": "hook", "date after .git": "hook",
     }
 
+    # The word a kept destination could not be read for, which its reason names (#1860,
+    # AC5): the destination as typed, a substitution shown as `$(...)`.
+    KEPT_UNREAD = {
+        "branch": "/tmp/$(...).md", "basename": "/tmp/$(...).md", "TMPDIR": "$TMPDIR/x",
+        "date literal": "/tmp/x/$(...)/hooks/pre-commit", "date name": "/tmp/x/$(...).md",
+        "date option": "/tmp/x/$(...).md",
+    }
+
     def test_the_kept_shapes_stay_denied(self):
         self.assertEqual(set(self.KEPT_REASONS), set(self.KEPT))
+        self.assertEqual(set(self.KEPT_UNREAD), {
+            name for name, kind in self.KEPT_REASONS.items() if kind == "destination"})
         reasons = dict(GIT_DIR_WRITE_REASONS, hook=GIT_PROGRAM_WRITE_REASONS["hook"])
         for name, cmd in self.KEPT.items():
             for role in self.ROLES:
                 with self.subTest(shape=name, role=role):
                     decision = policy.evaluate(cmd, {}, agent=role)
                     self.assertEqual(decision.action, "deny")
-                    self.assertEqual(decision.reason, reasons[self.KEPT_REASONS[name]])
+                    expected = (unread_destination_reason(self.KEPT_UNREAD[name])
+                                if name in self.KEPT_UNREAD
+                                else reasons[self.KEPT_REASONS[name]])
+                    self.assertEqual(decision.reason, expected)
+
+
+class GitDirDataPatternTest(unittest.TestCase):
+    """#1860, the template ADR 0070 amendment of 2026-12-25: the pattern characters of an
+    inert `awk` program and of a `sed` script that runs, reads, and writes nothing are data
+    to the git-directory rule, on a line whose every command is such a program or a text
+    program typed in literal words. `.*` there is no glob that may match `.git`. Every
+    other line keeps its decision: a literal name of the git directory, a write target, a
+    program that is not inert, and a line that may run its data."""
+
+    ROLES = ("implementer", "integrator", "general-purpose")
+    # The two rows the amendment's table marks "allow (was deny, git-directory)", then the
+    # same classes beside text programs.
+    DATA = (
+        "awk '/^Ran .*/ {print}' /tmp/out.txt",
+        "sed -i '1s/.*/x/' /tmp/x.txt && awk '{print length}' /tmp/x.txt",
+        "cat /tmp/out.txt | awk '/^Ran .*/ {print}'",
+        "awk '/^Ran .*/ {print}' /tmp/out.txt | head -3",
+        "grep -c Ran /tmp/out.txt; awk -F: '/^Ran .*/ {print $1}' /tmp/out.txt",
+        "sed -n -e '1s/.*/x/p' /tmp/x.txt | head -3; awk '{print length}' /tmp/x.txt",
+    )
+    # The amendment's "deny (kept)" rows for this rule.
+    KEPT_ROWS = (
+        "sed -i 's/a/b/' .git/config",
+        "cat x > .git/config",
+        "echo x | tee .git/hooks/pre-commit",
+        "python3 -c 'open(\".git/config\", \"a\").write(\"x\")'",
+        "awk '{print > \".git/config\"}' x.txt",
+        "echo 'cp /tmp/h .git/config' | sh",
+        "printf '%s\\n' .git/hooks/pre-commit | xargs cp /tmp/h",
+        "awk '/^Ran .*/ {print}' /tmp/out.txt | sh",
+        "ln -s .git /tmp/g",
+        "python3 -c 'import shutil; shutil.copy(\"/tmp/h\", \".git/hooks/pre-commit\")'",
+        "sed -i '1e cp /tmp/h ./.gi?/hooks/pre-commit' docs/x.md",
+        "sed -i '1,5w .gi?/hooks/pre-commit' docs/x.md",
+        "awk 'BEGIN{system(\"cp /tmp/h .gi?/config\")}'",
+        "python3 -c 'import os; os.system(\"cp /tmp/h .gi?/config\")'",
+        "python3 -c 'print(\".gi\" + \"t/config\")'",
+        "awk '{print $1}' /r/.git/config",
+        "sed -i 's/.*/x/' .gi?/config",
+    )
+    # The neighbours of the two rows: the same data on a line that may run it, in a program
+    # the base's test does not accept as inert, or beside a word the rule still reads.
+    KEPT_NEIGHBOURS = (
+        # The output of the program goes to a file, a shell, or a runner.
+        "awk '/^Ran .*/ {print}' /tmp/out.txt > /tmp/r.sh",
+        "awk '/^Ran .*/ {print}' /tmp/out.txt | xargs cp /tmp/h",
+        "awk '/^Ran .*/ {print}' /tmp/out.txt | tee /tmp/r.sh",
+        "sed -n '1s/.*/x/p' /tmp/x.txt | sh; awk '{print length}' /tmp/x.txt",
+        # Another command of the line is no text program: it may read the line's own text.
+        "awk '/^Ran .*/ {print}' /tmp/out.txt; sh /tmp/r.sh",
+        "awk '/^Ran .*/ {print}' /tmp/out.txt; python3 /tmp/x.py",
+        "awk '/^Ran .*/ {print}' /tmp/out.txt; bash -c 'true'",
+        "awk '/^Ran .*/ {print}' /tmp/out.txt && cp /tmp/h /tmp/k",
+        "git log --oneline | awk '/^Ran .*/ {print}'",
+        "trap 'eval \"${BASH_COMMAND#awk }\"' DEBUG; awk 'cp /tmp/h .g*/config' x",
+        "awk 'cp /tmp/h .g*/config' x; eval \"$_\"",
+        "( awk '/^Ran .*/ {print}' /tmp/out.txt )",
+        "x=$(awk '/^Ran .*/ {print}' /tmp/out.txt)",
+        "awk '/^Ran .*/' /tmp/x; git commit -m x",
+        "awk '/^Ran .*/' /tmp/x | git commit -F -",
+        "awk '/^Ran .*/' /tmp/x; . /tmp/r.sh",
+        "awk '/^Ran .*/' /tmp/x\nsh /tmp/r.sh",
+        "alias awk=cp; awk '.g*/config' /tmp/x",
+        "sed -i 's/.*/x/' /tmp/x.sh; awk '{print}' /tmp/x; sh /tmp/x.sh",
+        "sed 's/.*/cp \\/tmp\\/h .g*\\/config/' /tmp/x | sh; awk '{print}' /tmp/x",
+        "sed 's/.*/x/' /tmp/x > /tmp/r.sh; awk '{print}' /tmp/x",
+        # A keyword, a wrapper, or input the shell feeds stands beside the program.
+        "while true; do awk '/^Ran .*/' /tmp/x; done",
+        "time awk '/^Ran .*/' /tmp/x",
+        "exec awk '/^Ran .*/' /tmp/x",
+        "coproc awk '/^Ran .*/' /tmp/x",
+        "awk '/^Ran .*/' /tmp/x &",
+        "awk '/^Ran .*/' /tmp/x <<< 'x'",
+        "awk '/^Ran .*/' <<'EOF'\nx\nEOF",
+        "awk -F '.g*' '{print}' /tmp/x",
+        "awk '{print}' 'x=.g*'",
+        # The program is not the bare awk or sed the line types, or it loads another one.
+        "env awk '/^Ran .*/ {print}' /tmp/out.txt",
+        "/tmp/awk '/^Ran .*/ {print}' /tmp/out.txt",
+        "PATH=/tmp/x:$PATH awk '/^Ran .*/ {print}' /tmp/out.txt",
+        "awk -f /tmp/p.awk '/^Ran .*/ {print}' /tmp/out.txt",
+        "awk -v 'x=.*' '{print x}' /tmp/out.txt",
+        "sed -e '1s/.*/x/' -f /tmp/s.sed /tmp/x.txt && awk '{print length}' /tmp/x.txt",
+        "sed -i.bak '1s/.*/x/' /tmp/x.txt && awk '{print length}' /tmp/x.txt",
+        # The text is not one single-quoted literal, so the shell reads it.
+        "sed -i \"1s/.*/x/\" /tmp/x.txt && awk '{print length}' /tmp/x.txt",
+        "awk \"/^Ran .*/ {print}\" /tmp/out.txt",
+        "awk '/^Ran .*/ {print}' \"$F\"",
+        # A program the base's test does not accept as inert keeps the glob reading. Row 5
+        # of the ticket, pinned here as kept by the first slice, is allowed by a class
+        # added to the amendment: `GitDirShellWordsTest.TEST_RUN_SUMMARIES`.
+        "awk '/^Ran .*/ {print | \"sh\"}' /tmp/out.txt",
+        "awk '/^Ran .*/ {system(\"cp /tmp/h /tmp/k\")}' /tmp/out.txt",
+        "sed -i '1s/.*/x/;1e cp /tmp/h .g*/config' /tmp/x.txt "
+        "&& awk '{print length}' /tmp/x.txt",
+        "sed -i '1s/.*/x/w /tmp/r.sh' /tmp/x.txt && awk '{print length}' /tmp/x.txt",
+        # Row 6 of the ticket, a pattern argument of `grep`, was pinned here as kept by
+        # the first slice; the amendment's table now marks it:
+        # `GitDirShellWordsTest.GREP_PATTERNS`.
+        # A configuration file of the git directory beside the data, and a glob in a word
+        # that is not the program's text. Rows 3 and 8 of the ticket, pinned here as kept
+        # by the first slice, are allowed by the classes added to the amendment:
+        # `GitDirShellWordsTest.AWK_READS`.
+        "awk '/^Ran .*/ {print}' /r/.git/config",
+        "awk '/^Ran .*/ {print}' .gi?/config",
+        "awk '/^Ran .*/ {print}' '.gi?'",
+        "sed -i '1s/.*/x/' /tmp/x.txt && awk '{print length}' .gi?/config",
+        "sed -i '1s/.*/x/' '.g*' && awk '{print length}' /tmp/x.txt",
+        "cat '.g*' | awk '/^Ran .*/ {print}'",
+    )
+
+    def test_a_pattern_of_an_inert_program_is_no_glob_of_the_git_directory(self):
+        for cmd in self.DATA:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(policy._launch_git_dir_writes(cmd))
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    self.assertEqual(policy.evaluate(cmd, {}, agent=role).action, "allow")
+
+    def test_the_kept_rows_of_the_amendment_stay_denied(self):
+        for cmd in self.KEPT_ROWS:
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    self.assertEqual(policy.evaluate(cmd, {}, agent=role).action, "deny")
+
+    def test_a_line_that_may_run_or_write_its_data_stays_denied(self):
+        for cmd in self.KEPT_NEIGHBOURS:
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    self.assertEqual(policy.evaluate(cmd, {}, agent=role).action, "deny")
+
+    def test_the_reason_names_the_word_the_rule_read_not_the_data(self):
+        glob = ", a glob that may match `.git`"
+        for cmd, word in (("awk '/^Ran .*/ {print}' '.gi?'", ".gi?"),
+                          ("cat '.g*' | awk '/^Ran .*/ {print}'", ".g*")):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy._launch_git_dir_writes(cmd), "code")
+                self.assertEqual(policy._launch_git_dir_code_word(cmd), (word, glob))
+                reason = policy.evaluate(cmd, {}, agent="implementer").reason
+                self.assertIn("(the word `" + word + "`" + glob + ")", reason)
+        # A line the data rule does not cover keeps the word it named before.
+        for cmd in ("awk '/^Ran .*/ {print}' /tmp/out.txt | sh",
+                    "awk '/^Ran .*/ {print}' /tmp/out.txt; python3 /tmp/x.py"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy._launch_git_dir_code_word(cmd), (".*", glob))
+
+    def test_the_main_session_keeps_its_decisions(self):
+        for cmd in self.DATA + self.KEPT_NEIGHBOURS:
+            with self.subTest(cmd=cmd):
+                self.assertNotIn("git directory through", policy.evaluate(cmd, {}).reason or "")
+
+
+class GitDirShellWordsTest(unittest.TestCase):
+    """#1860, the classes ticket 104.2 added to the template ADR 0070 amendment (#1758,
+    #1773): the git-directory rule judges the words a line can write through, so a read,
+    a pattern, and a directory held in a variable are allowed, and each write beside them
+    keeps its deny. Lines are only classified, never run."""
+
+    ROLES = ("implementer", "integrator", "general-purpose")
+
+    def assert_allowed(self, lines):
+        for cmd in lines:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(policy._launch_git_dir_writes(cmd))
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    self.assertEqual(policy.evaluate(cmd, {}, agent=role).action, "allow")
+
+    def assert_denied(self, lines):
+        for cmd in lines:
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    self.assertEqual(policy.evaluate(cmd, {}, agent=role).action, "deny")
+
+    # AC1, row 1 of the ticket: a `sed` that only prints writes no file, so the `w` of a
+    # file operand (`.git/worktrees`) is no `w` command.
+    SED_PRINTS = (
+        "sed -n 1p .git/worktrees/x/gitdir",
+        "sed -n '1p' .git/worktrees/x/commondir",
+        "sed -n -e 1p -e 2p .git/worktrees/agent-1/HEAD",
+        "sed -n 1,3p /r/.git/worktrees/x/gitdir | head -2",
+        "sed -E -n 's/^gitdir: //p' .git/worktrees/x/gitdir",
+        "cat .git/HEAD; sed -n 1p .git/worktrees/x/gitdir",
+        # Each spelling of an inert script and of an option that writes and runs nothing,
+        # all before the first file operand.
+        "sed -n --expression 1p .git/worktrees/x/gitdir",
+        "sed -n --expression=1p .git/worktrees/x/gitdir",
+        "sed --expression=1p -n .git/worktrees/x/gitdir",
+        "sed -n -- 1p .git/worktrees/x/gitdir",
+        "sed -nE '/^gitdir/p' .git/worktrees/x/gitdir",
+        "sed -n -r -s -u -z 1p .git/worktrees/x/gitdir",
+        "sed --quiet --regexp-extended '1p;2p' .git/worktrees/x/gitdir",
+        "sed -n '1p\n2p' .git/worktrees/x/gitdir",
+        "sed -n '1p' .git/worktrees/x/gitdir .git/worktrees/y/gitdir",
+    )
+    # The same `sed` with a write, or one the policy cannot read as the bare program: each
+    # keeps kind "destination".
+    SED_WRITES = (
+        "sed -n -i 1p .git/worktrees/x/gitdir",
+        "sed -i 1p .git/worktrees/x/gitdir",
+        "sed --in-place -n 1p .git/worktrees/x/gitdir",
+        "sed -n 1p .git/worktrees/x/gitdir -i",
+        "sed -n -i.bak 1p .git/worktrees/x/gitdir",
+        "sed -ni 1p .git/worktrees/x/gitdir",
+        "sed -n 1p .git/worktrees/x/gitdir > .git/x",
+        "sed -n 1p .git/worktrees/x/gitdir | tee .git/x",
+        "sed -n 1p .git/worktrees/x/gitdir && cp /tmp/h .git/x",
+        "sed -n '1p;1w .git/x' .git/worktrees/x/gitdir",
+        "sed -n '1w .git/x' .git/worktrees/x/gitdir",
+        "sed -n 's/a/b/w .git/x' .git/worktrees/x/gitdir",
+        "sed -n '1e cp /tmp/h .git/x' .git/worktrees/x/gitdir",
+        "sed -n -f /tmp/s.sed .git/worktrees/x/gitdir",
+        # An option after the first operand: sed then runs the later `-e`, and `1p` is a
+        # file.
+        "sed -n '1p' .git/worktrees/x/gitdir -e w",
+        "sed -n 1p .git/worktrees/x/gitdir -e 'w .git/x'",
+        "sed --debug -n 1p .git/worktrees/x/gitdir",
+        "sed -n --posix 1p .git/worktrees/x/gitdir",
+        "sed -n 1p .git/w*/x/gitdir",
+        "sed -n 1p \"$D/.git/worktrees/x/gitdir\"",
+        "sed -n \"$S\" .git/worktrees/x/gitdir",
+        "/tmp/sed -n 1p .git/worktrees/x/gitdir",
+        "env sed -n 1p .git/worktrees/x/gitdir",
+        "X=1 sed -n 1p .git/worktrees/x/gitdir",
+        "printf '%s\\n' -i | xargs sed -n 1p .git/worktrees/x/gitdir",
+    )
+    # A sed that only prints, which the hook-write check of the launch-start rule denies
+    # and this ticket does not change: the git-directory rule sees no write in it. The
+    # last two are row 2 of the ticket.
+    SED_HOOK_CHECK = (
+        "cd .git && sed -n 1p worktrees/x/gitdir",
+    )
+    # #1861 AC8 (template ADR 0070, Classes added with ticket 104.3): a sed that only
+    # prints reads the hooks path it names, so the hook-write check allows it. The first
+    # two were pinned as denied in `SED_HOOK_CHECK` until that ticket.
+    SED_HOOK_READS = (
+        "sed -n '1p' .git/hooks/pre-commit.sample",
+        "sed -n 1p .git/hooks/pre-commit",
+        "sed -n '1,20p' .git/hooks/pre-push.sample | head -5",
+        "sed -n -e 1p -e 3p .git/hooks/pre-commit; wc -l .git/hooks/pre-commit",
+    )
+    # An inert awk reads it too for the hook-write check; the git-directory rule still
+    # denies the line (`AWK_WRITES`), as it reads no awk on a path under hooks.
+    AWK_HOOK_READS = (
+        "awk 'NR==1' .git/hooks/pre-commit.sample",
+        "awk '/exec/ {print NR}' .git/hooks/pre-commit",
+        "awk -F : '{print $1}' .git/hooks/pre-commit | head -3",
+    )
+    # Every spelling of a sed or an awk that may write, run, or is not read, on a hooks
+    # path: the hook-write check keeps its deny.
+    HOOK_WRITES_KEPT = (
+        "sed -i 's/a/b/' .git/hooks/pre-commit",
+        "sed -i.bak 's/a/b/' .git/hooks/pre-commit",
+        "sed --in-place 's/a/b/' .git/hooks/pre-commit",
+        "sed --in-place=.bak 's/a/b/' .git/hooks/pre-commit",
+        "sed -n 1p .git/hooks/pre-commit -i",
+        "sed -e 1p -i .git/hooks/pre-commit",
+        "sed -ni 1p .git/hooks/pre-commit",
+        "sed -n '1w .git/hooks/x' README.md",
+        "sed -n 'w /tmp/x' .git/hooks/pre-commit",
+        "sed -n 's/a/b/w .git/hooks/x' README.md",
+        "sed -n 's/a/b/e' .git/hooks/pre-commit",
+        "sed '1e id' .git/hooks/pre-commit",
+        "sed -n 'r .git/hooks/x' README.md",
+        "sed -n 'W /tmp/x' .git/hooks/pre-commit",
+        "sed -n 1p --expression='w .git/hooks/x' .git/hooks/pre-commit",
+        "sed -n 1p .git/hooks/pre-commit -e 'w .git/hooks/x'",
+        "sed -n -e1p -ew.git/hooks/x .git/hooks/pre-commit",
+        "sed -f /tmp/s.sed .git/hooks/pre-commit",
+        "sed --file=/tmp/s.sed .git/hooks/pre-commit",
+        "sed -n 1p .git/hooks/pre-commit > .git/hooks/x",
+        "sed -n 1p .git/hooks/pre-commit | tee .git/hooks/x",
+        "sed -n 1p .git/hooks/pre-commit; cp /tmp/x .git/hooks/pre-commit",
+        "sed -n 1p .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit",
+        "sed -n 1p .git/hooks/$X", "sed -n 1p .git/hooks/*", "sed -n \"$S\" .git/hooks/x",
+        "env sed -n 1p .git/hooks/pre-commit", "/bin/sed -n 1p .git/hooks/pre-commit",
+        "X=1 sed -n 1p .git/hooks/pre-commit", "xargs sed -n 1p .git/hooks/pre-commit",
+        "cd .git && sed -n 1p hooks/pre-commit",
+        "sed -n 1p .git/hooks/pre-commit | sh",
+        "awk '{print > \".git/hooks/pre-commit\"}' README.md",
+        "awk '{print >> \"/tmp/x\"}' .git/hooks/pre-commit",
+        "awk '{print | \"sh\"}' .git/hooks/pre-commit",
+        "awk 'BEGIN{system(\"id\")}' .git/hooks/pre-commit",
+        "awk '{\"date\" | getline d; print d}' .git/hooks/pre-commit",
+        "awk -f /tmp/a.awk .git/hooks/pre-commit",
+        "awk -i inplace '{print}' .git/hooks/pre-commit",
+        "awk -v x=1 'NR==x' .git/hooks/pre-commit",
+        "awk -e 'NR==1' .git/hooks/pre-commit",
+        "awk 'NR==1' .git/hooks/pre-commit > .git/hooks/x",
+        "awk 'NR==1' .git/hooks/pre-commit | tee .git/hooks/x",
+        "awk \"$P\" .git/hooks/pre-commit", "env awk 'NR==1' .git/hooks/pre-commit",
+        "awk 'NR==1' .git/hooks/pre-commit; cp /tmp/x .git/hooks/pre-commit",
+    )
+
+    def launch_kind(self, cmd):
+        return policy._launch_start_kind(cmd, policy._line_commands(cmd))
+
+    def test_a_printing_sed_reads_a_hooks_path(self):
+        for cmd in self.SED_HOOK_READS:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.launch_kind(cmd))
+                for agent in ("implementer", "integrator"):
+                    decision = policy.evaluate(cmd, {}, agent=agent)
+                    self.assertEqual(decision.action, "allow", decision.reason)
+
+    def test_an_inert_awk_reads_a_hooks_path_for_the_hook_check(self):
+        for cmd in self.AWK_HOOK_READS:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.launch_kind(cmd))
+
+    def test_a_sed_or_awk_that_may_write_a_hook_keeps_the_deny(self):
+        for cmd in self.HOOK_WRITES_KEPT:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.launch_kind(cmd), "hook")
+                for agent in ("implementer", "integrator"):
+                    self.assertEqual(policy.evaluate(cmd, {}, agent=agent).action, "deny")
+    # Review of PR #1891: a word that starts with `-` from the first operand on. GNU sed
+    # reads an option wherever it stands, so the script may be that word (`--expression=`
+    # as one word, the value of an `-e`) and `1p` a file; a `--`, a `-`, and an option that
+    # writes nothing keep the sed out too, as any doubt denies.
+    SED_OPTIONS_AFTER = tuple(
+        "sed " + words + " .git/worktrees/x/gitdir" for words in (
+            "1p --expression=w", "-n 1p --expression=w", "1p -n --expression=w",
+            "-n 1p --expression='w .git/x'", "-n 1p '--expression=w .git/x'",
+            "-n 1p \"--expression=w .git/x\"", "-n 1p --expression=1p",
+            "-n -- 1p --expression=w", "-n 1p --expression w", "-n 1p -e w", "-n 1p -ew",
+            "-n 1p --expr=w", "-n 1p --e w", "-n 1p -f /tmp/s.sed",
+            "-n 1p --file=/tmp/s.sed", "-n 1p -f/tmp/s.sed", "-n 1p --in-place",
+            "-n 1p --in-place=.bak", "-n 1p -i.bak", "-n 1p -I", "-n 1p -ni",
+            "-n -- 1p -i", "-n 1p -s", "-n 1p -n", "-n 1p -E", "-n 1p --", "-n 1p -")
+    ) + (
+        "sed -n 1p .git/worktrees/x/gitdir --expression=w",
+        "sed -n 1p .git/worktrees/x/gitdir -- -i",
+        "sed -n 1p .git/worktrees/x/gitdir -",
+        "sed -n -e 1p .git/worktrees/x/gitdir -i",
+        "sed -n -e 1p .git/worktrees/x/gitdir --in-place",
+        # After a `cd` into the git directory (row 13 of the ticket), where the script's
+        # `w` names a file of it.
+        "D=$PWD/.git; cd $D && sed p --expression=\"w HEAD\" /tmp/x",
+        "D=$PWD/.git; cd $D && sed -n 1p --expression=\"w config\" /tmp/x",
+        "D=$PWD/.git; cd $D && sed 1p -n --expression=\"w HEAD\" /tmp/x",
+        "D=$PWD/.git; cd $D && sed p -e \"w HEAD\" /tmp/x",
+        "D=$PWD/.git; cd $D && sed -n -e 'w HEAD' /tmp/x",
+    )
+    # Every other way GNU or BSD sed takes a script, a script file, or an in-place option,
+    # before the first file operand, and every script command that writes, runs, or reads
+    # a file, also after a harmless first command.
+    SED_SPELLINGS = tuple(
+        "sed " + words + " .git/worktrees/x/gitdir" for words in (
+            # A script the policy reads, which writes.
+            "-n -e w", "-n --expression w", "-n --expression=w",
+            "-n --expression='w .git/x'", "-n -e 1p -e w", "-n -e 1p --expression=w",
+            "-n --expression=1p --expression=w", "-n -e 1p -e 'w .git/x'",
+            "-n -e '1p;w .git/x'", "-n --expression='1p;w .git/x'", "-n -- 'w .git/x'",
+            "-n -s 'w .git/x'", "-E -n 's/a/b/w .git/x'", "-r -n '1e cp /tmp/h .git/x'",
+            # A cluster or an abbreviation the policy does not read as an `-e`.
+            "-ne w", "-ne 1p", "-Ene 1p", "-se 1p", "-n --exp 1p",
+            # A script file.
+            "-n --file=/tmp/s.sed", "-n --file /tmp/s.sed", "-nf /tmp/s.sed", "-n -f -",
+            "-n -e 1p -f /tmp/s.sed",
+            # In place, with or without a suffix, GNU and BSD.
+            "-i -n 1p", "-n -i '' 1p", "-n --in-place 1p", "-n --in-place=.bak 1p",
+            "-n --in-pl 1p", "-n --i 1p", "-n -I 1p", "-n -I .bak 1p", "-in 1p",
+            "-Eni 1p", "-si 1p", "-rni 1p", "-n -E -i 1p", "-n -r -s -i -e 1p",
+            "-n -e 1p -i",
+            # An option the policy does not know, or a script that is an option's name.
+            "-n --follow-symlinks 1p", "-n --sandbox 1p", "-n -l 5 1p",
+            "-n --line-length=5 1p", "-n -a 1p", "-n -x 1p", "-- -n 1p",
+            "-n -- --expression=w",
+            # A command that writes (`w`, `W`), runs (`e`), or reads a file (`r`, `R`),
+            # and an `s` command with the flag `w` or `e`.
+            "-n 'w .git/x'", "-n 'W .git/x'", "-n '$W .git/x'", "-n 'e'",
+            "-n 'r .git/config'", "-n 'R .git/config'", "-n 's/a/b/gw .git/x'",
+            "-n 's/a/b/e'", "-n 's/a/b/pe'", "-n 's|a|b|w .git/x'", "-n '1!w .git/x'",
+            "-n '/x/w .git/x'", "-n '1,3w .git/x'",
+            # The same after a harmless first command, joined by `;`, a newline, a
+            # block, or nothing the policy reads as an end.
+            "-n '1p; 1w .git/x'", "-n '1p\nw .git/x'", "-n '1p\n1e cp /tmp/h .git/x'",
+            "-n '1p;e'", "-n '1p;s/a/b/w .git/x'", "-n '1p;s/a/b/e'",
+            "-n 's/a/b/;s/c/d/w .git/x'", "-n '1p;r .git/config'",
+            "-n '1p;R .git/config'", "-n '{p;w .git/x\n}'", "-n '1{w .git/x\n}'",
+            "-n 'p w .git/x'", "-n 'pw'", "-n '1p}'", "-n 'a\\\nx'",
+            "-n 's/a/b\\\nw .git\\/x/'"))
+    # Spellings the read class takes for no plain print either, whose decision this ticket
+    # leaves as on the base: the base counts no destination for them
+    # (`_launch_git_dir_destinations` reads no glued `-e` or `-f` value and no abbreviated
+    # long option), so only the class is pinned here, not the decision.
+    SED_UNREAD = tuple(
+        "sed " + words + " .git/worktrees/x/gitdir" for words in (
+            "-n -e1p", "-n -ew", "-n -e'w .git/x'", "-n -f/tmp/s.sed", "-n --expr=1p",
+            "-n --fil=/tmp/s.sed"))
+
+    @staticmethod
+    def sed_prints(cmd):
+        """Whether the read class takes each command of the line for a sed that only
+        prints (`_launch_sed_prints`)."""
+        return [policy._launch_sed_prints(c)
+                for c in policy._line_commands(cmd, mark=True) if c.words]
+
+    def test_a_sed_that_only_prints_reads_its_file_operands(self):
+        self.assert_allowed(self.SED_PRINTS)
+        for cmd in self.SED_PRINTS:
+            with self.subTest(cmd=cmd):
+                self.assertIn(True, self.sed_prints(cmd))
+
+    def test_a_sed_that_may_write_keeps_its_deny(self):
+        self.assert_denied(self.SED_WRITES)
+        for cmd in self.SED_WRITES:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy._launch_git_dir_writes(cmd), "destination")
+
+    def test_a_printing_sed_the_hook_check_denies_is_no_write_to_this_rule(self):
+        for cmd in self.SED_HOOK_CHECK:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(policy._launch_git_dir_writes(cmd))
+                decision = policy.evaluate(cmd, {}, agent="implementer")
+                self.assertEqual((decision.action, decision.reason),
+                                 ("deny", GIT_PROGRAM_WRITE_REASONS["hook"]))
+
+    def test_a_sed_option_after_the_first_operand_keeps_the_deny(self):
+        self.assert_denied(self.SED_OPTIONS_AFTER)
+        for cmd in self.SED_OPTIONS_AFTER:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy._launch_git_dir_writes(cmd), "destination")
+                self.assertNotIn(True, self.sed_prints(cmd))
+
+    def test_every_spelling_of_a_sed_script_or_write_keeps_the_deny(self):
+        self.assert_denied(self.SED_SPELLINGS)
+        for cmd in self.SED_SPELLINGS:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy._launch_git_dir_writes(cmd), "destination")
+                self.assertNotIn(True, self.sed_prints(cmd))
+        for cmd in self.SED_UNREAD:
+            with self.subTest(cmd=cmd):
+                self.assertNotIn(True, self.sed_prints(cmd))
+
+    # AC1, row 3, and AC2, row 8: on a line that can run none of its text, an inert `awk`
+    # is no code that may write the paths the line names, and its program text is data, a
+    # literal name of the git directory included.
+    AWK_READS = (
+        "awk 'NR==1' .git/HEAD",
+        "awk '/\\.git\\/config/ {print NR}' README.md",
+        "cat .git/HEAD | awk '{print $2}'",
+        "awk -F: '{print $1}' .git/packed-refs | head -3",
+        "grep -c x .git/HEAD; awk 'NR==1' .git/worktrees/x/gitdir",
+        "sed -n '/\\.git/p' README.md | head -3; awk '{print NR}' README.md",
+        "awk '/GIT_DIR/ {print}' README.md",
+        "awk '/--git-dir/' docs/x.md && wc -l docs/x.md",
+    )
+    AWK_WRITES = (
+        # A configuration file or a hooks path of the git directory beside an awk: the
+        # first two are the lines of `test_an_inert_awk_keeps_the_git_directory_check`.
+        "awk '{print $1}' /r/.git/config",
+        "awk 'BEGIN{print 1}'; cat /r/.git/config",
+        "awk 'NR==1' .git/config",
+        "awk 'NR==1' /r/.git/modules/m/config",
+        "awk 'NR==1' .git",
+        "awk 'NR==1' .git/hooks/pre-commit",
+        "awk 'NR==1' .git/hooks/pre-commit.sample",
+        # The output of the awk goes to a file, a shell, or a runner.
+        "awk 'NR==1' .git/HEAD > .git/x",
+        "awk 'NR==1' .git/HEAD > /tmp/x",
+        "awk 'NR==1' .git/HEAD | tee .git/x",
+        "awk 'NR==1' .git/HEAD | sh",
+        "awk 'NR==1' .git/HEAD | xargs cp /tmp/h",
+        "awk '/\\.git\\/config/ {print NR}' README.md | sh",
+        "awk '/\\.git\\/config/ {print NR}' README.md > /tmp/r.sh",
+        # The program redirects, pipes, or runs a command.
+        "awk '{print > \".git/x\"}' .git/HEAD",
+        "awk '{print > \"/tmp/x\"}' .git/HEAD",
+        "awk '{print | \"sh\"}' .git/HEAD",
+        "awk '{system(\"cp /tmp/h .git/x\")}' .git/HEAD",
+        "awk '/\\.git\\/config/ {print > \"/tmp/x\"}' README.md",
+        # Another command of the line may write or may read the line's text.
+        "awk 'NR==1' .git/HEAD; sh /tmp/r.sh",
+        "awk 'NR==1' .git/HEAD && cp /tmp/h /tmp/k",
+        "awk '/\\.git/ {print}' README.md; eval \"$_\"",
+        "git log --oneline | awk '/\\.git/ {print}'",
+        "cd .git && awk 'NR==1' HEAD",
+        "X=$(awk 'NR==1' .git/HEAD)",
+        "( awk 'NR==1' .git/HEAD )",
+        "sed -i 's/a/b/' .git/HEAD && awk '{print}' /tmp/x",
+        "sed -n '1w .git/x' README.md | awk '{print NR}'",
+        # A sed option after the first operand: sed runs the later `-e`, which the line
+        # of readers must not hide from the reading.
+        "sed -n '1p' /tmp/x -e 'w .git/HEAD'; awk '{print}' /tmp/y",
+        "sed -n '1p' /tmp/x -e 'w .git/HEAD' | head -1; awk '{print}' /tmp/y",
+        "sed -n '1p' /tmp/x -e '1e cp /tmp/h .git/HEAD' | head -1; awk '{print}' /tmp/y",
+        # Not the bare awk with one single-quoted program, or a word the shell expands.
+        "awk -f /tmp/p.awk .git/HEAD",
+        "awk -i inplace 'NR==1' .git/HEAD",
+        "env awk 'NR==1' .git/HEAD",
+        "/tmp/awk 'NR==1' .git/HEAD",
+        "awk \"NR==1\" .git/HEAD",
+        "awk 'NR==1' \"$D/.git/HEAD\"",
+        "awk 'NR==1' .gi?/HEAD",
+        "awk 'NR==1' '.gi?'",
+        "awk '{print}' '.gi' 't/HEAD'",
+    )
+    # Review of PR #1891: beside an awk that reads the git directory, a sed whose script
+    # the policy has not read as inert keeps the line read whole, so the awk stays code
+    # (kind "code"). First a word that starts with `-` from the first operand on, then
+    # each other spelling of a script, a script file, or a suffix.
+    SED_BESIDE_AWK = tuple(
+        "sed " + words + "; awk 'NR==1' .git/HEAD" for words in (
+            "-n '1p' '--expression=1e sh /tmp/r.sh' /tmp/x",
+            "-n '1p' '--expression=w /tmp/r.sh' /tmp/x", "'1p' '--expression=e' /tmp/x",
+            "-n '1p' '--expression=s/a/b/w x' /tmp/x | head -1",
+            "-n -- '1p' '--expression=e' /tmp/x", "-n '1p' /tmp/x '--expression=e'",
+            "-n '1p' /tmp/x -e 'e'", "-n '1p' -e 'e' /tmp/x", "-n '1p' '-ee' /tmp/x",
+            "-n '1p' '-f/tmp/s.sed' /tmp/x", "-n '1p' '--file=/tmp/s.sed' /tmp/x",
+            "-n '1p' '--expr=e' /tmp/x", "-n '1p' /tmp/x -i", "-n '1p' -s /tmp/x",
+            "-n '1p' -- /tmp/x", "-n '1p' /tmp/x -",
+            "-n '--expression=e' /tmp/x", "-n --expression=e /tmp/x", "-n -e 'e' /tmp/x",
+            "-n -e '1p;e' /tmp/x", "-n '1p\ne' /tmp/x", "-n 's/a/b/e' /tmp/x",
+            "-n 's/a/b/w /tmp/r' /tmp/x", "-n '1e sh /tmp/r.sh' /tmp/x",
+            "-n 'r /tmp/r' /tmp/x", "-n -f /tmp/s.sed /tmp/x", "-n -f/tmp/s.sed /tmp/x",
+            "-n --file=/tmp/s.sed /tmp/x", "-ne '1p' /tmp/x", "-n -e'e' /tmp/x",
+            "-n '-ee' /tmp/x", "-n -i.bak '1p' /tmp/x", "-n --in-place=.bak '1p' /tmp/x",
+            "-n -I '1p' /tmp/x", "-ni '1p' /tmp/x")
+    ) + (
+        "sed -n '1p' '--expression=w .git/HEAD' /tmp/x; awk '{print}' /tmp/y",
+        # In place, BSD sed takes the next word for its suffix, and the script is the
+        # word the policy read as a file: one that names the git directory may write it.
+        "sed -i 'p' 'w .git/HEAD' /tmp/x; awk '{print}' /tmp/y",
+        "sed -i 'p' 'w .git/config' /tmp/x; awk '{print}' /tmp/y",
+        "sed --in-place 'p' 'w .git/HEAD' /tmp/x; awk '{print}' /tmp/y",
+        "sed -n -i '1p' /tmp/x 'w .git/HEAD'; awk '{print}' /tmp/y",
+        "sed -n -i -e '1p' 'w .git/HEAD' /tmp/x | head -1; awk '{print}' /tmp/y",
+    )
+    # An in-place sed of inert scripts beside an awk stays allowed (row 7 of the ticket),
+    # a script that names the git directory included: the scripts are data.
+    SED_IN_PLACE_BESIDE_AWK = (
+        "sed -i '1s/.*/x/' /tmp/x.txt && awk '{print length}' /tmp/x.txt",
+        "sed -i '1s/.*/x/' /tmp/x.txt && awk 'NR==1' .git/HEAD",
+        "sed -i '/\\.git/d' /tmp/x.txt && awk '{print length}' /tmp/x.txt",
+    )
+    # Every way an awk takes another program, a library, or an option: none is the bare
+    # awk with one single-quoted program, so each stays code beside the git directory.
+    AWK_OPTIONS = tuple(
+        "awk " + words + " .git/HEAD" for words in (
+            "-f /tmp/p.awk", "-f/tmp/p.awk", "--file=/tmp/p.awk", "--file /tmp/p.awk",
+            "'-f' /tmp/p.awk", "'NR==1' -f /tmp/p.awk", "-F: -f /tmp/p.awk",
+            "-F -f /tmp/p.awk", "-F: '-f/tmp/p.awk'", "-f /tmp/p.awk '/x/'",
+            "'/x/' -f /tmp/p.awk", "-v x=1 'NR==1'", "-vx=1 'NR==1'",
+            "--assign=x=1 'NR==1'", "'NR==1' -v x=1", "-v x=1 '/x|y/'",
+            "-i inplace 'NR==1'", "-iinplace 'NR==1'", "--include=inplace 'NR==1'",
+            "'NR==1' -i inplace", "-e 'NR==1'", "--source='NR==1'", "--source 'NR==1'",
+            "-E /tmp/p.awk", "--exec=/tmp/p.awk", "-l filefuncs 'NR==1'",
+            "--load=filefuncs 'NR==1'", "-W exec=/tmp/p.awk", "-- 'NR==1'",
+            "-F: -- 'NR==1'", "-o/tmp/o 'NR==1'", "--pretty-print=/tmp/o 'NR==1'",
+            "-p/tmp/o 'NR==1'", "-d/tmp/o 'NR==1'", "-D 'NR==1'",
+            "'@include \"/tmp/p.awk\"'", "'@load \"filefuncs\"'",
+            "'BEGIN{system(\"sh /tmp/r.sh\")}'", "'{\"sh /tmp/r.sh\" | getline}'",
+            "'{print >> \"/tmp/x\"}'", "'{printf \"x\" > \"/tmp/x\"}'",
+            "'{print |& \"sh\"}'", "'{getline x < \"/tmp/r\"}'")
+    ) + (
+        "awk 'NR==1' .git/HEAD -f /tmp/p.awk",
+        "awk '/x/' .git/HEAD -i inplace",
+    )
+
+    # AC2, row 6: the pattern argument of a `grep` on such a line is data, in single or
+    # double quotes, so `.*` in it is no glob and a literal name in it names no path.
+    GREP_PATTERNS = (
+        "grep -E \"^(a|b).*\" README.md | awk -F: '{print $1}'",
+        "grep -E '^(a|b).*' README.md | awk -F: '{print $1}'",
+        "grep -c \"(x).*\" /tmp/out.txt; awk '{print}' /tmp/out.txt",
+        "grep -n \"\\.git/\" README.md | awk -F: '{print $1}'",
+        "grep -rn --ignore-case \"ran .*\" docs | awk -F: '{print $1}'",
+        "egrep '(a|b).*' docs/x.md | head -3 | awk '{print NR}'",
+    )
+    GREP_KEPT = (
+        # The policy cannot tell which word is the pattern.
+        "grep -e '.*' README.md | awk '{print}'",
+        "grep -f /tmp/p '.*' | awk '{print}'",
+        "grep '.*' -r docs | awk '{print}'",
+        "grep -A 2 '.*' /tmp/x | awk '{print}'",
+        # An option that takes a pattern, a pattern file, a glob, or a value, or one the
+        # policy does not know: grep writes and runs nothing, but the pattern has no
+        # place the policy can name, so no word is data.
+        "grep --file /tmp/p '.*' | awk '{print}'",
+        "grep --regexp='.*' README.md | awk '{print}'",
+        "grep -r --include='*.md' '.*' docs | awk '{print}'",
+        "grep -r --exclude='*.md' '.*' docs | awk '{print}'",
+        "grep -r --exclude-dir='.g*' '.*' docs | awk '{print}'",
+        "grep -r --exclude-from=/tmp/x '.*' docs | awk '{print}'",
+        "grep --color=always '.*' README.md | awk '{print}'",
+        "grep --binary-files=text '.*' README.md | awk '{print}'",
+        "grep --label=x '.*' README.md | awk '{print}'",
+        "grep -m 1 '.*' README.md | awk '{print}'",
+        "grep -5 '.*' README.md | awk '{print}'",
+        "grep -X egrep '.*' README.md | awk '{print}'",
+        "grep -- '.*' README.md | awk '{print}'",
+        "grep -c '.*' README.md -f /tmp/p | awk '{print}'",
+        "grep -c \".*\" README.md --include='.g*' | awk '{print}'",
+        # Only the pattern is data: a pattern file and a file operand stay read.
+        "grep -f .git/config x | awk '{print}'",
+        "grep -c '.g*' '.g*' | awk '{print}'",
+        "grep -rn '.*' '.gi?' | awk '{print}'",
+        "grep -c x .git/hooks/pre-commit | awk '{print}'",
+        # The line may run its text, or writes the awk's output.
+        "grep -E \"^(a|b).*\" README.md | awk -F: '{print $1}' | sh",
+        "grep -E \"^(a|b).*\" README.md | awk -F: '{print $1}' > /tmp/x",
+        "grep -E \"^(a|b).*\" README.md | awk -F: '{print $1}'; eval \"$_\"",
+        "grep -E \"^(a|b).*\" README.md | xargs awk '{print}'",
+        # A file operand stays read, and the program is the bare grep.
+        "grep -E \"^(a|b).*\" '.gi?' | awk '{print}'",
+        "grep -E \"^(a|b).*\" .gi?/HEAD | awk '{print}'",
+        "grep -E \"^(a|b).*\" .git/config | awk '{print}'",
+        "rg \".*\" README.md | awk '{print}'",
+        "git grep -E \"^(a|b).*\" | awk '{print}'",
+        "env grep -E \"^(a|b).*\" README.md | awk '{print}'",
+        "/tmp/grep -E \"^(a|b).*\" README.md | awk '{print}'",
+    )
+
+    # AC3, rows 9 to 11 (#1773): the target of a `cd` held in a variable that the line
+    # assigns once from an environment variable is judged as the path written out.
+    CD_VARIABLES = (
+        "D=$PWD/sub; cd $D && cp a b",
+        "D=$HOME/sub; cd $D && $R check",
+        "D=$PWD/sub; (cd $D && ls); R=/opt/bin/ruff; $R check src",
+        "D=$PWD/sub; cd $D && ls > out.txt",
+        "A=$PWD; B=$A/sub; cd $B && cp a b",
+        "D=\"$PWD/sub\"; cd \"$D\" && python3 -m unittest > out.txt 2>&1",
+        "D=$HOME/sub; pushd $D && cp a b",
+        "D=${TMPDIR}/w; cd $D && touch x",
+        "D=$PWD/sub; cd $D/$(date +%s) && cp a b",
+    )
+    # Row 12: allowed on the base, and still.
+    CD_WRITTEN_OUT = (
+        "cd $PWD/sub && cp a b",
+        "D=/a/b; cd $D && $R check",
+        "cd $D && cp a b",
+    )
+    # AC4, row 13 and its neighbours: each keeps kind "destination".
+    CD_KEPT = (
+        # The value or the target spells the git directory, also through two assignments,
+        # through a glob, or once an unread variable is empty.
+        "D=$PWD/.git; cd $D && $R check",
+        "cd .git && $R check",
+        "A=.git; B=$PWD/$A; cd $B && cp a b",
+        "A=$PWD/.git; B=$A/hooks; cd $B && cp a b",
+        "D=$PWD/sub; cd $D/.git && cp a b",
+        "D=$PWD/sub; cd $D; cd .git && cp a b",
+        "D=$PWD/.gi?; cd $D && cp a b",
+        "D=$X.gi; cd ${D}t && cp a b",
+        "D=$PWD; E=$D/.gi; cd ${E}t && cp a b",
+        "D=${PWD%/*}/.gi; cd ${D}t && cp a b",
+        "D=$PWD/hoo; cd ${D}ks && cp a b",
+        # A variable with more than one assignment, or one the line transforms.
+        "D=$PWD/.gi; D+=t; cd $D && cp a b",
+        "D=$PWD/.gi; D=${D}t; cd $D && cp a b",
+        "D=$PWD/sub; D=.git; cd $D && cp a b",
+        "D=$PWD/sub; for D in x .git; do cd $D && cp a b; done",
+        "D=$PWD/sub; cd ${D/sub/.git} && cp a b",
+        "D=$PWD/sub; cd ${D%sub}.git && cp a b",
+        # A name filled at run time, and a substitution that may print any text.
+        "read D; cd $D && cp a b",
+        "D=$PWD/sub; printf -v D .git; cd $D && cp a b",
+        "D=$(cat f); cd $D && cp a b",
+        "D=$PWD/sub; X=$(cat f); cd $D && cp a b",
+        "D=$PWD/sub; cd $D/$(cat f) && cp a b",
+        # The line names the git directory elsewhere.
+        "D=$PWD/sub; cd $D && cp a b; cat .git/HEAD",
+        "D=$PWD/sub; cd $D && cp a hooks/x",
+        "D=$PWD/sub; cd $D && cp a b > .git/x",
+        # The value used as anything but a `cd` target keeps today's reading.
+        "D=$PWD/sub; cp a $D/b",
+        "D=$PWD/sub; echo x > $D/f",
+        "D=$PWD/sub; env -C $D cp a b",
+    )
+
+    def test_a_cd_into_a_variable_path_is_judged_as_the_path_written_out(self):
+        self.assert_allowed(self.CD_VARIABLES)
+        self.assert_allowed(self.CD_WRITTEN_OUT)
+
+    def test_a_cd_the_policy_cannot_read_keeps_its_deny(self):
+        self.assert_denied(self.CD_KEPT + ("D=$PWD/sub; ln -s $D /tmp/l",))
+        for cmd in self.CD_KEPT:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy._launch_git_dir_writes(cmd), "destination")
+
+    # AC5: a deny of kind "destination" that remains because a `cd` target or a destination
+    # could not be read names that word, a substitution shown as `$(...)`.
+    CD_UNREAD = "a `cd` target the policy cannot read"
+    DESTINATION_UNREAD = "a destination the policy cannot read"
+    UNREAD_WORDS = (
+        ("read D; cd $D && cp a b", "$D", CD_UNREAD),
+        ("D=$(cat f); cd $D && cp a b", "$D", CD_UNREAD),
+        ("D=$PWD/sub; cd $D && cp a b; cat .git/HEAD", "$D", CD_UNREAD),
+        ("D=$PWD/.gi; D+=t; cd \"$D\" && ls > out.txt", "$D", CD_UNREAD),
+        ("D=$PWD/sub; cp a $D/b", "$D/b", DESTINATION_UNREAD),
+        ("D=$PWD/sub; echo x > $D/f", "$D/f", DESTINATION_UNREAD),
+        ("echo x > \"/tmp/$(git branch --show-current).md\"", "/tmp/$(...).md",
+         DESTINATION_UNREAD),
+        ("printf \".git/\\n\" >> \"$TMPDIR/x\"", "$TMPDIR/x", DESTINATION_UNREAD),
+        ("read D; cp a \"$D\"", "$D", DESTINATION_UNREAD),
+    )
+    # A word that spells the git directory was read: the reason stays as it was.
+    SPELLED_WORDS = (
+        "cat x > .git/HEAD",
+        "cp a .git/x",
+        "D=$PWD/.git; cd $D && $R check",
+        "A=.git; B=$PWD/$A; cd $B && cp a b",
+        "D=.git/x; cp a $D",
+    )
+
+    def test_a_destination_deny_names_the_word_the_policy_could_not_read(self):
+        for cmd, word, how in self.UNREAD_WORDS:
+            with self.subTest(cmd=cmd):
+                expected = _GIT_DIR_WRITE_REASON.format(
+                    "a redirection or a program's destination (the word `" + word + "`, "
+                    + how + ")")
+                decision = policy.evaluate(cmd, {}, agent="implementer")
+                self.assertEqual((decision.action, decision.reason), ("deny", expected))
+
+    def test_a_destination_deny_of_a_spelled_word_keeps_its_reason(self):
+        for cmd in self.SPELLED_WORDS:
+            with self.subTest(cmd=cmd):
+                decision = policy.evaluate(cmd, {}, agent="implementer")
+                self.assertEqual((decision.action, decision.reason),
+                                 ("deny", GIT_DIR_WRITE_REASONS["destination"]))
+
+    # AC2, row 5: a bare `python3 -m unittest` run may stand on such a line, and an awk
+    # program that is one regular expression is inert to this rule, its `|` an alternation.
+    UNITTEST = "python3 -m unittest discover -s tests"
+    SUMMARY = "awk '/FAIL|^Ran .* tests/'"
+    TEST_RUN_SUMMARIES = (
+        "python3 -m unittest discover -s tests -p 'test_*.py' 2>&1 "
+        "| awk '/FAIL|ERROR|^Ran .* tests/'",
+        "python3 -m unittest discover -s .agents/policy/tests -p 'test_integrity*' 2>&1 "
+        "| awk '/^Ran .* tests|FAILED|OK/'",
+        "python3 -m unittest tests.test_x 2>&1 | tail -5 | " + SUMMARY,
+        "cat /tmp/out.txt | awk '/FAIL|ERROR|^Ran .* tests/'",
+        SUMMARY + " /tmp/out.txt",
+        "awk -F: '/FAIL|^Ran .* tests/' /tmp/out.txt | head -3",
+        UNITTEST + " 2>&1 | awk '/^Ran .*/ {print}'",
+        UNITTEST + " | awk -F: '/^Ran .*/ {print $1}'",
+        "python3 -m unittest 2>&1 | grep -c \"^Ran .*\"; awk '/^Ran .*/' /tmp/x",
+    )
+    TEST_RUN_KEPT = (
+        # The awk has an action, a second pattern, a pipe, or text after its expression.
+        UNITTEST + " -p 'test_*.py' 2>&1 | awk '/FAIL|ERROR|^Ran .* tests/ {print | \"sh\"}'",
+        UNITTEST + " 2>&1 | awk '/FAIL|^Ran .* tests/ {print}'",
+        "awk '/FAIL|^Ran .* tests/ {print}' /tmp/x",
+        "awk '/FAIL|^Ran .* tests/; /c/' /tmp/x",
+        "awk '/^Ran .* / | \"sh\"' /tmp/x",
+        "awk '/^Ran [/]| .* | \"sh\"/' /tmp/x",
+        # Its output goes to a shell, a file, or a runner, or the line may run its text.
+        UNITTEST + " 2>&1 | " + SUMMARY + " | sh",
+        UNITTEST + " 2>&1 | " + SUMMARY + " > /tmp/r.sh",
+        UNITTEST + " 2>&1 | " + SUMMARY + " | xargs cp /tmp/h",
+        UNITTEST + " 2>&1 | " + SUMMARY + "; eval \"$_\"",
+        UNITTEST + " 2>&1 | " + SUMMARY + " && cp /tmp/h /tmp/k",
+        "( python3 -m unittest 2>&1 | " + SUMMARY + " )",
+        "python3 -m unittest 2>&1 | " + SUMMARY + " &",
+        SUMMARY + " /tmp/x | python3 -m unittest",
+        # The run is not the bare `python3 -m unittest` in literal words with `2>&1`.
+        "python3 /tmp/x.py 2>&1 | " + SUMMARY,
+        "python3 -c 'print(1)' | " + SUMMARY,
+        "pytest -q 2>&1 | " + SUMMARY,
+        "python3 -m pytest -q 2>&1 | " + SUMMARY,
+        "env python3 -m unittest 2>&1 | " + SUMMARY,
+        "PYTHONPATH=. python3 -m unittest 2>&1 | " + SUMMARY,
+        "/tmp/python3 -m unittest 2>&1 | " + SUMMARY,
+        "python3 -m unittest \"$T\" 2>&1 | " + SUMMARY,
+        "python3 -m unittest $(cat /tmp/t) 2>&1 | " + SUMMARY,
+        UNITTEST + " > /tmp/o.txt 2>&1; " + SUMMARY + " /tmp/o.txt",
+        UNITTEST + " 2>/tmp/e | " + SUMMARY,
+        UNITTEST + " 2>&1 >/tmp/o | " + SUMMARY,
+        # The awk is not the bare program with one single-quoted text, or a word of the
+        # line outside the data still names the git directory or a glob of it.
+        "awk \"/FAIL|^Ran .* tests/\" /tmp/x",
+        "awk -v 'x=1' '/FAIL|^Ran .* tests/' /tmp/x",
+        "awk -f /tmp/p '/FAIL|^Ran .* tests/' /tmp/x",
+        SUMMARY + " '.gi?'",
+        SUMMARY + " /r/.git/config",
+        UNITTEST + " -p '.g*' 2>&1 | awk '/FAIL|ERROR/'",
+        "python3 -m unittest .gi?/x 2>&1 | awk '/FAIL|ERROR/'",
+    )
+
+    def test_a_unittest_run_summarised_by_a_one_pattern_awk_is_allowed(self):
+        self.assert_allowed(self.TEST_RUN_SUMMARIES)
+
+    def test_a_summary_line_that_may_run_or_write_keeps_its_deny(self):
+        self.assert_denied(self.TEST_RUN_KEPT)
+
+    def test_a_grep_pattern_on_a_line_of_readers_is_data(self):
+        self.assert_allowed(self.GREP_PATTERNS)
+
+    def test_a_grep_line_the_policy_cannot_read_keeps_its_deny(self):
+        self.assert_denied(self.GREP_KEPT)
+
+    def test_an_inert_awk_on_a_line_of_readers_reads_the_git_directory(self):
+        self.assert_allowed(self.AWK_READS)
+
+    def test_an_awk_line_that_may_write_keeps_its_deny(self):
+        self.assert_denied(self.AWK_WRITES)
+
+    def test_a_sed_script_the_policy_has_not_read_keeps_the_awk_code(self):
+        self.assert_denied(self.SED_BESIDE_AWK)
+        for cmd in self.SED_BESIDE_AWK:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy._launch_git_dir_writes(cmd), "code")
+                self.assertIsNone(policy._launch_git_dir_read_words(cmd))
+        self.assert_allowed(self.SED_IN_PLACE_BESIDE_AWK)
+
+    def test_an_awk_given_another_program_or_an_option_stays_code(self):
+        self.assert_denied(self.AWK_OPTIONS)
+        for cmd in self.AWK_OPTIONS:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy._launch_git_dir_writes(cmd), "code")
+
+    def test_the_main_session_never_reaches_the_rule(self):
+        # AC4: the rule judges subagent lines only, so no line of this class is denied to
+        # the main session as a write into the git directory or of a file git may run.
+        lines = (self.SED_PRINTS + self.SED_WRITES + self.SED_HOOK_CHECK
+                 + self.SED_OPTIONS_AFTER + self.SED_SPELLINGS + self.SED_UNREAD
+                 + self.SED_BESIDE_AWK + self.SED_IN_PLACE_BESIDE_AWK + self.AWK_OPTIONS
+                 + self.AWK_READS + self.AWK_WRITES
+                 + self.GREP_PATTERNS + self.GREP_KEPT + self.TEST_RUN_SUMMARIES
+                 + self.TEST_RUN_KEPT + self.CD_VARIABLES + self.CD_WRITTEN_OUT
+                 + self.CD_KEPT + tuple(cmd for cmd, _, _ in self.UNREAD_WORDS)
+                 + self.SPELLED_WORDS)
+        for cmd in lines:
+            with self.subTest(cmd=cmd):
+                reason = policy.evaluate(cmd, {}).reason or ""
+                self.assertNotIn("git directory through", reason)
+                self.assertNotIn("This line may write a git hook", reason)
+
+    def test_the_reason_names_the_kept_word_of_an_awk_line(self):
+        for cmd, word in (("awk '/\\.git/ {print}' /r/.git/config", ".git/config"),
+                          ("awk 'BEGIN{print 1}'; cat /r/.git/config", ".git/config"),
+                          ("awk '/\\.git/' x; cat .git/hooks/pre-commit",
+                           ".git/hooks/pre-commit")):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy._launch_git_dir_writes(cmd), "code")
+                self.assertEqual(policy._launch_git_dir_code_word(cmd), (word, ""))
+
+
+class GitDirWriteHolesTest(unittest.TestCase):
+    """#1892 (template ADR 0070, the rows of issue #1892 in its amendment's table): the
+    writes into the git directory that the reviews of Sprint 104 found the subagent
+    git-directory rule allowed. Each row of the ticket is pinned verbatim, then its
+    neighbours: the other spellings of the same write. Lines are only classified, never
+    run."""
+
+    ROLES = ("implementer", "integrator", "general-purpose")
+
+    def assert_denied(self, lines, kind="destination"):
+        for cmd in lines:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy._launch_git_dir_writes(cmd), kind)
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    decision = policy.evaluate(cmd, {}, agent=role)
+                    self.assertEqual(decision.action, "deny")
+                    self.assertIn("git directory through", decision.reason)
+
+    def assert_allowed(self, lines):
+        for cmd in lines:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(policy._launch_git_dir_writes(cmd))
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    decision = policy.evaluate(cmd, {}, agent=role)
+                    self.assertEqual(decision.action, "allow", decision.reason)
+
+    # Rows 1 to 4 of the ticket, verbatim (AC1): a `sed` script that writes a file of the
+    # git directory, in each option spelling the rule did not read, and a script file.
+    SED_ROWS = (
+        "sed 'w .git/config' /tmp/x",
+        "sed -n 'w .git/HEAD' /tmp/x",
+        "sed -n '1p' /tmp/x -e 'w .git/config'",
+        "sed -n -e'w .git/x' f",
+        "sed -n -f/tmp/s.sed f",
+        "sed -n --expr='w .git/x' f",
+        "sed -n --fil=/tmp/s.sed f",
+        "echo x | sed 'w .git/HEAD'",
+        "sed -i 'p' 'w.git/HEAD' /tmp/x",
+    )
+    # Each script that writes, runs, or names a file of the git directory, in each way GNU
+    # or BSD sed takes a script, and behind a wrapper, a runner, or a path.
+    SED_SCRIPTS = (
+        "w .git/x", "W .git/x", "w.git/x", "1,3w .git/x", "$w .git/config", "/x/w .git/x",
+        "s/a/b/w .git/x", "s/a/b/gw .git/x", "s|a|b|w.git/x", "1p;w .git/x",
+        "1p\nw .git/x", "{w .git/x\n}", "1!W /r/.git/x", "w ../.git/HEAD",
+        "w /r/x.git/config", "e cp /tmp/h .git/config", "1e cp /tmp/h .git/x",
+        "s/a/cp x .git\\/x/e",
+    )
+    SED_FORMS = (
+        "sed '{}' /tmp/x", "sed -n '{}' /tmp/x", "sed -e '{}' /tmp/x", "sed -e'{}' /tmp/x",
+        "sed -ne '{}' /tmp/x", "sed -ne'{}' /tmp/x", "sed -Ene '{}' /tmp/x",
+        "sed --expression='{}' /tmp/x", "sed --expression '{}' /tmp/x",
+        "sed --expr='{}' /tmp/x", "sed --e '{}' /tmp/x", "sed '--expression={}' /tmp/x",
+        "sed -n 1p /tmp/x -e '{}'", "sed -n 1p /tmp/x --expression='{}'",
+        "sed -n 1p /tmp/x -e'{}'", "sed /tmp/x -n -e '{}'", "sed -s -- '{}' /tmp/x",
+        "sed -E -n -e 1p -e '{}' /tmp/x", "sed --debug '{}' /tmp/x",
+        "sed --posix -n '{}' /tmp/x", "sed --sandbox '{}' /tmp/x", "echo x | sed '{}'",
+        "echo x | sed -n '{}'", "cat /tmp/x | sed -e '{}' | head -1", "sed '{}' < /tmp/x",
+        "sed -i '{}' /tmp/x", "sed -i.bak '{}' /tmp/x", "sed --in-place=.bak '{}' /tmp/x",
+        "sed -i 'p' '{}' /tmp/x", "sed -I 'p' '{}' /tmp/x", "sed -n -i '' '{}' /tmp/x",
+        "sed --in-place 'p' '{}' /tmp/x", "env sed '{}' /tmp/x", "/bin/sed '{}' /tmp/x",
+        "X=1 sed '{}' /tmp/x", "timeout 5 sed '{}' /tmp/x", "nice sed '{}' /tmp/x",
+        "xargs sed '{}' < /tmp/l", "find /tmp -name x -exec sed '{}' {{}} \\;",
+        "gsed '{}' /tmp/x", "sed '{}' /tmp/x; cat /tmp/y", "cat /tmp/y && sed '{}' /tmp/x",
+        "if true; then sed '{}' /tmp/x; fi", "( sed '{}' /tmp/x )",
+    )
+    SED_SPELLED = (lambda scripts, forms: tuple(
+        form.format(script) for script in scripts for form in forms))(SED_SCRIPTS, SED_FORMS)
+    # A script file, which the policy cannot read, in each spelling of the option, and a
+    # script read from standard input (AC1): it may write into the git directory.
+    SED_SCRIPT_FILES = (
+        "sed -f /tmp/s.sed /tmp/x", "sed -f/tmp/s.sed /tmp/x", "sed --file=/tmp/s.sed /tmp/x",
+        "sed --file /tmp/s.sed /tmp/x", "sed --fil=/tmp/s.sed /tmp/x", "sed --f /tmp/s.sed f",
+        "sed -nf /tmp/s.sed /tmp/x", "sed -Ef/tmp/s.sed /tmp/x", "sed -n -f s.sed README.md",
+        "sed -n 1p /tmp/x -f /tmp/s.sed", "sed -n -e 1p -f /tmp/s.sed /tmp/x",
+        "sed --debug -f /tmp/s.sed /tmp/x", "echo 'w .git/HEAD' | sed -f - /tmp/x",
+        "echo 'w .git/HEAD' | sed -f /dev/stdin /tmp/x", "sed -f /dev/stdin /tmp/x < /tmp/s",
+        "cat /tmp/s.sed | sed -nf- /tmp/x", "env sed -f /tmp/s.sed /tmp/x",
+        "xargs sed -f /tmp/s.sed < /tmp/l", "sed -i -f /tmp/s.sed /tmp/x",
+        # An option the policy does not know may be one that takes a script.
+        "sed -x 'p' /tmp/x", "sed --unknown=1 p /tmp/x", "sed -n -l 5 'p' /tmp/x",
+    )
+    # A script held in a variable, built by a substitution, or relative to a `cd` into
+    # the git directory: the policy cannot tell what it writes.
+    SED_HIDDEN = (
+        "S='w .git/config'; sed \"$S\" /tmp/x",
+        "S='w .gi'; sed \"${S}t/config\" /tmp/x",
+        "F=.git/config; sed \"w $F\" /tmp/x",
+        "read S; sed \"$S\" /tmp/x",
+        "S=$(cat /tmp/p); sed \"$S\" /tmp/x",
+        "sed \"$(cat /tmp/p)\" /tmp/x",
+        "sed -e \"$(cat /tmp/p)\" /tmp/x",
+        "sed \"w $X.git/config\" /tmp/x",
+        "sed \"w $D/config\" /tmp/x; cat .git/HEAD",
+        "sed \"$S\" /tmp/x; cat .git/HEAD",
+        "D=$PWD/.git; cd $D && sed 'w HEAD' /tmp/x",
+        "D=$PWD/.git; cd $D && sed -n 'w config' /tmp/x",
+        "D=$PWD/.git; cd $D && sed 's/a/b/w HEAD' /tmp/x",
+        "D=$PWD/.git; cd $D && echo x | sed 'w HEAD'",
+        "D=$PWD/.git; pushd $D && sed -e'w HEAD' /tmp/x",
+        "env -C .git sed 'w HEAD' /tmp/x",
+    )
+    # What stays allowed, as on the base: a sed whose every script the policy reads as
+    # inert, in each spelling it now reads, a `w` to a file outside the git directory, a
+    # file whose name only starts like the git directory's, and a script with a variable
+    # of the environment on a line that names no git directory.
+    SED_KEPT = (
+        "sed -n 1p README.md", "sed -n '1,20p' README.md | head -5",
+        "sed -ne 's/x/y/p' README.md", "sed -n -e1p README.md", "sed --expr=1p README.md",
+        "sed -n --quiet --debug 1p README.md", "sed -n --posix 1p README.md",
+        "sed -s -n '$p' a b", "sed '$d' /tmp/x", "sed -n '/[0-9]/p' f",
+        "sed 's/[^,]*$//' f", "sed 's/[[:space:]]*$//' f", "sed -E 's/[a-z]+/x/g' f",
+        "sed -i 's/a/b/' .gitignore", "sed -i 's/a/b/' .github/workflows/ci.yml",
+        "sed -i.bak 's/a/b/' docs/x.md", "sed -i '' 's/a/b/' docs/x.md",
+        "sed 'w /tmp/out' /tmp/x", "cat .git/HEAD; sed 'w /tmp/out' /tmp/x",
+        "sed -n 's/a/b/w /tmp/out' /tmp/x", "sed '/x/{p;d}' /tmp/x",
+        "sed 's/.*foo//;t;d' /tmp/x", "sed -n '/\\.github/p' README.md",
+        "sed 's/a/.gitignore/;t' /tmp/x", "sed -n \"${N}p\" README.md",
+        "sed \"s/$A/$B/\" /tmp/x", "N=3; sed -n \"${N}p\" README.md",
+        "sed --version", "sed --help", "find . -name '*.md' | xargs sed -n 1p",
+        "sed -n 1p .git/worktrees/x/gitdir", "sed -n -e1p .git/worktrees/x/gitdir",
+        "sed -n --expr=1p .git/worktrees/x/gitdir",
+    )
+
+    def test_the_rows_of_the_ticket_for_a_sed_script_are_denied(self):
+        self.assert_denied(self.SED_ROWS)
+
+    def test_every_spelling_of_a_sed_script_that_writes_the_git_directory_is_denied(self):
+        self.assertEqual(len(set(self.SED_SPELLED)), len(self.SED_SPELLED))
+        self.assert_denied(self.SED_SPELLED)
+
+    def test_a_sed_script_file_is_treated_as_able_to_write_the_git_directory(self):
+        self.assert_denied(self.SED_SCRIPT_FILES)
+
+    def test_a_sed_script_the_policy_cannot_read_is_denied(self):
+        self.assert_denied(self.SED_HIDDEN)
+
+    def test_a_sed_of_inert_scripts_stays_allowed(self):
+        self.assert_allowed(self.SED_KEPT)
+
+    # The sed twins of `VARIABLE_GLUED` (review of PR #1903): a variable glued inside the
+    # name of the git directory in the target of a file command of a script. With a
+    # default value (`${T:-t}`) the line needs nothing from the environment.
+    SED_GLUED = (
+        "sed \"w .gi$T/config\" /tmp/x", "sed \"w .gi${T:-t}/config\" /tmp/x",
+        "sed \"w .gi${T:=t}/config\" /tmp/x", "sed \"w.gi$T/config\" /tmp/x",
+        "sed \"W .gi$T/config\" /tmp/x", "sed \"r .gi$T/config\" /tmp/x",
+        "sed \"R .gi${T:-t}/config\" /tmp/x", "sed \"s/a/b/w .gi$T/config\" /tmp/x",
+        "sed -n \"s/a/b/pw .gi${T:-t}/config\" /tmp/x", "sed -e \"w .gi${T}/x\" /tmp/x",
+        "sed --expression=\"w .g${Y}t/x\" /tmp/x", "sed \"w ${X}git/config\" /tmp/x",
+        "sed \"w ${X}t/config\" /tmp/x", "sed \"w /r/.gi$T/x\" /tmp/x",
+        "sed \"1w .g${Y:-i}t/x\" /tmp/x", "sed \"/x/w .gi$T/x\" /tmp/x",
+        "echo x | sed \"w .gi$T/HEAD\"", "sed -n 1p /tmp/x -e \"w .gi$T/x\"",
+        "sed -i 'p' \"w.gi${T:-t}/HEAD\" /tmp/x", "sed \"1e cp /tmp/h .gi$T/config\" /tmp/x",
+        "sed \"w .GI$T/config\" /tmp/x", "gsed \"w .gi${T:-t}/config\" /tmp/x",
+    )
+    # A variable beside text that cannot spell the name stays as on the base, in a script
+    # that is not inert too.
+    SED_GLUED_KEPT = (
+        "sed \"w $D/config\" /tmp/x", "sed \"w /tmp/$USER.log\" /tmp/x",
+        "sed \"${N}q\" /tmp/x", "sed \"/$PAT/q\" /tmp/x", "sed \"w $X.gitignore\" /tmp/x",
+        "sed \"w /tmp/out.$EXT\" /tmp/x", "sed -n \"/$A/,/$B/{p;q}\" /tmp/x",
+        "sed \"s/a/.gi$T/\" /tmp/x", "sed -n \"/\\.gi$T/p\" /tmp/x",
+    )
+
+    def test_a_variable_glued_inside_the_name_in_a_sed_script_is_denied(self):
+        self.assert_denied(self.SED_GLUED)
+        self.assert_allowed(self.SED_GLUED_KEPT)
+
+    # Row 8 (AC5): GNU sed ends an `s` regular expression at the first delimiter, BSD sed
+    # reads a delimiter inside a bracket expression as text, so this script is two `s`
+    # commands to one and one `s` with a `w` flag to the other. A script the two read
+    # differently is not inert.
+    BRACKET_ROW = "sed 's,[,],;s,w .git/config,,' /tmp/x; awk '{print}' /tmp/y"
+    BRACKET_SCRIPTS = (
+        "s,[,],;s,w .git/config,,", "s,[^,],;s,w .git/x,,", "s,[],],;s,w .git/x,,",
+        "s/[/]/;s/w .git\\/x//", "s|a[|]|;s|w .git/x||", "s,[[:alpha:],],;s,w .git/x,,",
+        "/[/]/p;/w x/p", "s,a,b,;s,[,],;s,w .git/x,,", "1s,[,],;s,w .git/x,,g",
+    )
+    # A bracket expression that holds no delimiter is read alike by both, and stays inert.
+    BRACKET_INERT = (
+        "s/[0-9]*//", "s/[^,]*$//", "s/[[:space:]]*$//", "s,[a-z],x,g", "/[A-Z]/p",
+        "s/[]]/x/", "s/[^]]*//", "s/a\\[b/c/", "s/[a-z]/[x]/", "/[0-9]/,/[a-z]/d",
+        "s/[\\t ]*$//", "s/[.]git/x/",
+    )
+
+    def test_a_script_gnu_and_bsd_sed_read_differently_is_not_inert(self):
+        for script in self.BRACKET_SCRIPTS:
+            with self.subTest(script=script):
+                self.assertFalse(policy._launch_sed_inert(script))
+        for script in self.BRACKET_INERT:
+            with self.subTest(script=script):
+                self.assertTrue(policy._launch_sed_inert(script))
+
+    def test_the_bracket_row_of_the_ticket_is_denied(self):
+        self.assert_denied((self.BRACKET_ROW,), "code")
+        self.assert_denied(tuple(
+            form.format(script) for script in self.BRACKET_SCRIPTS if ".git" in script
+            for form in ("sed '{}' /tmp/x", "sed -n -e '{}' /tmp/x", "echo x | sed '{}'")))
+        self.assert_denied(tuple(
+            "sed '{}' /tmp/x; awk 'NR==1' .git/HEAD".format(script)
+            for script in self.BRACKET_SCRIPTS), "code")
+
+    # Row 5 of the ticket, verbatim (AC2): a variable glued to text that may spell the git
+    # directory with it, and a variable the line appends to with `+=`.
+    VARIABLE_ROWS = (
+        "cd $X.git && cp /tmp/h config",
+        "D=/a/.gi; D+=t; cd $D && cp /tmp/h config",
+    )
+    # The glued variable in each word the rule judges as a `cd` target or a destination,
+    # before, after, or inside the name, in each writer.
+    VARIABLE_GLUED = (
+        "cd ${X}.git && cp /tmp/h config", "pushd $X.git && cp /tmp/h config",
+        "cd .gi$T && cp /tmp/h config", "cd $X.gi$T && cp a b", "cd $X.GIT && cp a b",
+        "cd /r/$X.git && cp a b", "cd ${X}t && cp a b", "cd $X.git; cp /tmp/h config",
+        "cp /tmp/h $X.git/config", "cp /tmp/h ${X}.git/config", "cp /tmp/h .gi$T/config",
+        "cp /tmp/h ${X}git/config", "cp /tmp/h /r/.g${Y}t/config", "mv /tmp/h $X.git/config",
+        "install /tmp/h $X.git/config", "rsync /tmp/h $X.git/", "cp -t $X.git /tmp/h",
+        "echo x > $X.git/config", "echo x >> ${X}.git/config", "echo x | tee $X.git/config",
+        "cat /tmp/h | tee -a .gi$T/config", "dd if=/tmp/h of=$X.git/config",
+        "sed -i 's/a/b/' $X.git/config", "touch $X.git/x", "chmod +x $X.git/x",
+        "cp /tmp/h $(pwd).git/x", "cp /tmp/h \"$X.git/config\"",
+        "env -C $X.git cp /tmp/h config", "X=1 cp /tmp/h $Y.git/config",
+        "env cp /tmp/h $X.git/config", "xargs cp -t $X.git < /tmp/l",
+        "sort -o $X.git/config /tmp/h", "curl -o $X.git/config https://example.com/h",
+    )
+    # A variable the line appends to: the policy does not join its values, so it is read
+    # as a name filled at run time, wherever the rule judges it.
+    VARIABLE_APPENDED = (
+        "D=/a/.gi; D+=t; cp /tmp/h $D/config", "D=/a/.gi; D+=t; echo x > $D/config",
+        "D=/a; D+=/.git; cd $D && cp a b", "D=.gi; D+=t; pushd $D && cp a b",
+        "D=/a/.g; D+=i; D+=t; cp /tmp/h $D/config", "D=/a/.gi; D+=t; tee $D/config < /tmp/h",
+        "D=/a/.gi; D+=t; sed -i 's/a/b/' $D/config", "D=/a/.gi; D+=t; dd if=/tmp/h of=$D/x",
+        "D=/a/.gi; D+=t; install /tmp/h $D/config", "D=/a/.gi; D+=t; E=$D; cd $E && cp a b",
+        "D=/a/.gi; D+=t; sed \"w $D/config\" /tmp/x", "D+=.git; cd $D && cp a b",
+        "D=/a/.gi; export D; D+=t; cd $D && cp a b", "D=/a/.gi && D+=t && cd $D && cp a b",
+        # The cost: an append the policy cannot tell from one that spells the name.
+        "D=/a; D+=/sub; cd $D && cp /tmp/h config", "D=/a; D+=/sub; cp /tmp/h $D/x",
+    )
+    # What ticket 104.2 allowed stays allowed (its lists `CD_VARIABLES` and
+    # `CD_WRITTEN_OUT`), and so does a variable beside text that cannot spell the name.
+    VARIABLE_KEPT = GitDirShellWordsTest.CD_VARIABLES + GitDirShellWordsTest.CD_WRITTEN_OUT + (
+        "cp /tmp/h $X/config", "cd $A$B && cp /tmp/h config", "cp /tmp/h $X.txt",
+        "cd $X.d && cp a b", "cp a $HOME/x$T", "cp a $NAME.$EXT", "cp a /tmp/$USER.log",
+        "cp a $X.github/y", "cp a $X.gitignore", "echo x > /tmp/out.$$",
+        "echo x > $F.tmp && mv $F.tmp $F", "ARGS+=' -v'; cp $ARGS a b",
+        "N=1; N+=2; echo $N", "cp a $X-git/y", "cd $X/sub && cp /tmp/h config",
+    )
+
+    def test_the_rows_of_the_ticket_for_a_glued_or_appended_variable_are_denied(self):
+        self.assert_denied(self.VARIABLE_ROWS)
+
+    def test_a_variable_glued_to_text_that_may_spell_the_git_directory_is_denied(self):
+        self.assert_denied(self.VARIABLE_GLUED)
+
+    def test_a_variable_the_line_appends_to_is_read_at_run_time(self):
+        self.assert_denied(self.VARIABLE_APPENDED)
+
+    def test_a_variable_that_cannot_spell_the_git_directory_stays_allowed(self):
+        self.assert_allowed(self.VARIABLE_KEPT)
+
+    # Row 7 of the ticket, verbatim (AC4): the content of a file of the git directory
+    # handed to a runner, which adds it to the words of a program that writes its operands.
+    RUNNER_ROW = "cat .git/worktrees/x/gitdir | xargs cp /tmp/h"
+    # Each runner that adds words or fills a placeholder, before each program the rule
+    # reads for a destination, on a line that names the git directory.
+    RUNNER_WRITERS = (
+        "cp /tmp/h", "cp -f /tmp/h", "mv /tmp/h", "install /tmp/h", "ln -sf /tmp/h",
+        "rsync /tmp/h", "tee", "tee -a", "touch", "chmod +x", "dd if=/tmp/h",
+        "sed -i s/a/b/", "sed -n 1p", "curl -o", "tar -xf /tmp/h.tar -C", "/bin/cp /tmp/h",
+        "env cp /tmp/h", "timeout 5 cp /tmp/h",
+    )
+    RUNNER_FORMS = (
+        "cat .git/worktrees/x/gitdir | xargs {}", "cat .git/worktrees/x/gitdir | xargs -n1 {}",
+        "cat .git/worktrees/x/gitdir | env xargs {}", "xargs {} < .git/worktrees/x/gitdir",
+        "xargs -a .git/worktrees/x/gitdir {}", "printf '%s\\n' .git/config | xargs {}",
+        "find .git -name config | xargs {}", "find .git -name config -print0 | xargs -0 {}",
+        "git rev-parse --git-dir | xargs {}", "head -1 .git/worktrees/x/gitdir | xargs -r {}",
+        "cat .git/worktrees/x/gitdir | xargs -I% {} %",
+        "cat .git/worktrees/x/gitdir | xargs -I{{}} {} {{}}/config",
+        "find .git -name config -exec {} {{}} \\;", "find .git -name config -exec {} {{}} +",
+        "find .git -type d -execdir {} {{}} \\;", "find .git -name config -ok {} {{}} \\;",
+        "echo x; cat .git/worktrees/x/gitdir | xargs {}",
+        "cat .git/worktrees/x/gitdir | xargs {} && echo done",
+    )
+    RUNNER_FED = (lambda writers, forms: tuple(
+        form.format(writer) for writer in writers for form in forms))(
+            RUNNER_WRITERS, RUNNER_FORMS) + (
+        "D=$PWD/.git; cd $D && ls | xargs touch",
+        "D=$PWD/.git; cd $D && ls | xargs -I% cp /tmp/h %",
+    )
+    # A reader fed the same words reads them, and a writer fed words on a line that names
+    # no git directory is judged as before.
+    RUNNER_KEPT = (
+        "cat .git/worktrees/x/gitdir | wc -l", "cat .git/worktrees/x/gitdir | head -1",
+        "cat .git/worktrees/x/gitdir | xargs cat", "cat .git/worktrees/x/gitdir | xargs wc -l",
+        "cat .git/worktrees/x/gitdir | xargs ls -l", "find .git -name config -exec cat {} \\;",
+        "find .git -name config | xargs grep x", "ls .git | xargs -I{} echo {}",
+        "cat .git/HEAD | grep ref | cut -d' ' -f2", "cat /tmp/l | xargs cp /tmp/h",
+        "git ls-files | xargs cp -t /tmp/out", "find . -name '*.md' | xargs sed -n 1p",
+        "find /tmp/w -name '*.txt' -exec cp {} /tmp/out \\;", "ls docs | xargs touch",
+    )
+
+    def test_the_row_of_the_ticket_for_a_runner_is_denied(self):
+        self.assert_denied((self.RUNNER_ROW,))
+
+    def test_a_writer_fed_by_a_runner_beside_the_git_directory_is_denied(self):
+        self.assertEqual(len(set(self.RUNNER_FED)), len(self.RUNNER_FED))
+        self.assert_denied(self.RUNNER_FED)
+
+    def test_a_reader_fed_by_a_runner_stays_allowed(self):
+        self.assert_allowed(self.RUNNER_KEPT)
+
+    # The filters that write the file an operand names (review of PR #1903): a runner
+    # hands `uniq` its output file, `sort -o` its value, `split` and `csplit` a prefix.
+    RUNNER_FILTERS = (
+        "uniq /tmp/h", "sort /tmp/h -o", "sort -u -o", "sort --output", "split /tmp/h",
+        "split -b 1k /tmp/h", "csplit /tmp/h 1 -f", "/usr/bin/uniq /tmp/h", "env sort -o",
+    )
+    RUNNER_FILTERED = (lambda writers, forms: tuple(
+        form.format(writer) for writer in writers for form in forms))(
+            RUNNER_FILTERS, RUNNER_FORMS)
+    # The `while read` form of AC4: the name `read` fills is a word the policy cannot
+    # read, in a destination (denied on the base too).
+    RUNNER_READ = (
+        "cat .git/worktrees/x/gitdir | while read d; do cp /tmp/h $d; done",
+        "cat .git/worktrees/x/gitdir | while read -r d; do cp /tmp/h \"$d/config\"; done",
+        "while read d; do cp /tmp/h $d; done < .git/worktrees/x/gitdir",
+        "cat /tmp/l | while read d; do echo x > $d; done",
+        "cat .git/worktrees/x/gitdir | while read d; do sort -o $d /tmp/h; done",
+    )
+
+    def test_a_filter_that_writes_its_operand_fed_by_a_runner_is_denied(self):
+        self.assertEqual(len(set(self.RUNNER_FILTERED)), len(self.RUNNER_FILTERED))
+        self.assert_denied(self.RUNNER_FILTERED)
+
+    def test_a_writer_in_a_while_read_loop_is_denied(self):
+        self.assert_denied(self.RUNNER_READ)
+
+    def test_the_main_session_never_reaches_the_rule(self):
+        lines = (self.SED_ROWS + self.SED_SPELLED + self.SED_SCRIPT_FILES + self.SED_HIDDEN
+                 + self.SED_KEPT + (self.BRACKET_ROW,) + self.VARIABLE_ROWS
+                 + self.VARIABLE_GLUED + self.VARIABLE_APPENDED + self.VARIABLE_KEPT
+                 + (self.RUNNER_ROW,) + self.RUNNER_FED + self.RUNNER_KEPT)
+        for cmd in lines:
+            with self.subTest(cmd=cmd):
+                self.assertNotIn("git directory through", policy.evaluate(cmd, {}).reason or "")
+
+
+class AppendedVariableKeepsItsValuesTest(unittest.TestCase):
+    """A variable the line appends to with `+=` keeps every value the line assigns it as a
+    spelling, for each rule that judges a directory or a destination by its spellings
+    (review of PR #1903): the main-checkout mutation deny (#1134), the Lead's sprint-branch
+    ask (#1136), and the protected write destinations. Only the git-directory rule reads
+    the name as one filled at run time (#1892). Lines are only classified."""
+
+    SPRINT = "feat/sprint-73-main-checkout-isolation"
+    SUBAGENTS = ("implementer", "integrator", "general-purpose")
+    # `{}` is the path of the main checkout.
+    MUTATIONS = (
+        "D={}; D+=''; git -C $D checkout 1a2b3c -- scripts/x.py",
+        "D={}; D+=; git -C $D reset --hard",
+        "D={}; D+=''; cd $D && git reset --hard",
+        "D={}; D+=''; pushd $D && git commit -m x",
+        "D={}; D+=/scripts; git -C $D restore x.py",
+        "D={}; D+=''; env -C $D git reset --hard",
+        "D={}; D+=''; git -C $D/scripts reset --hard",
+        "D={}; D+=''; E=$D; git -C $E reset --hard",
+        "D=/tmp; D={}; D+=''; git -C $D switch --detach 1a2b3c",
+    )
+    LEAVING = (
+        "D={}; D+=''; git -C $D switch --detach 1a2b3c",
+        "D={}; D+=; git -C $D checkout 1a2b3c4",
+        "D={}; D+=''; cd $D && git switch fix/ticket-73.4-lead-branch-drift",
+        "D={}; D+=''; cd $D && gh pr checkout 5",
+        "D={}; D+=/scripts; pushd $D && git checkout HEAD~1",
+    )
+    # Run from the main checkout: a write to a Grok hook file, which the main session is
+    # asked about, through a directory or a destination that holds the appended name.
+    GROK_WRITES = (
+        "D=.grok/hooks; D+=''; echo x > $D/policy.json",
+        "D=.grok/hooks; D+=; cp /tmp/h $D/policy.json",
+        "D=.grok; D+=''; cd $D && cp /tmp/h hooks/policy.json",
+        "D=.grok; D+=''; pushd $D && echo x > hooks/policy.json",
+        "D=.grok; D+=''; env -C $D cp /tmp/h hooks/policy.json",
+        "D=.grok; D+=''; echo x | tee $D/hooks/policy.json",
+    )
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.main = self.tmp / "repo"
+        (self.main / "scripts").mkdir(parents=True)
+        (self.main / ".grok" / "hooks").mkdir(parents=True)
+        admin = self.main / ".git" / "worktrees" / "agent-x"
+        admin.mkdir(parents=True)
+        (admin / "commondir").write_text("../..\n")
+        self.worktree = self.main / ".claude" / "worktrees" / "agent-x"
+        self.worktree.mkdir(parents=True)
+        (self.worktree / ".git").write_text(f"gitdir: {admin}\n")
+        (admin / "gitdir").write_text(f"{self.worktree}/.git\n")
+        (admin / "HEAD").write_text(f"ref: refs/heads/{self.SPRINT}\n")
+        (self.main / ".git" / "HEAD").write_text(f"ref: refs/heads/{self.SPRINT}\n")
+
+    def decide(self, cmd, agent, cwd):
+        return policy.evaluate(cmd, {}, agent=agent, cwd=str(cwd), read_file=lambda path: None)
+
+    def test_a_subagent_is_denied_the_main_checkout_through_an_appended_name(self):
+        for form in self.MUTATIONS:
+            cmd = form.format(self.main)
+            for agent in self.SUBAGENTS:
+                with self.subTest(cmd=form, agent=agent):
+                    decision = self.decide(cmd, agent, self.worktree)
+                    self.assertEqual(decision.action, "deny", decision.reason)
+                    self.assertIn("main checkout", decision.reason)
+            with self.subTest(cmd=form, aimed="worktree"):
+                decision = self.decide(form.format(self.worktree), "implementer", self.worktree)
+                self.assertNotIn("main checkout", decision.reason)
+
+    def test_the_lead_is_asked_before_an_appended_name_takes_it_off_the_sprint_branch(self):
+        for form in self.LEAVING:
+            with self.subTest(cmd=form):
+                decision = self.decide(form.format(self.main), None, self.worktree)
+                self.assertEqual(decision.action, "ask", decision.reason)
+                self.assertIn(self.SPRINT, decision.reason)
+            with self.subTest(cmd=form, aimed="worktree"):
+                decision = self.decide(form.format(self.worktree), None, self.worktree)
+                self.assertNotIn(self.SPRINT, decision.reason)
+
+    def test_a_protected_destination_through_an_appended_name_keeps_its_decision(self):
+        for cmd in self.GROK_WRITES:
+            with self.subTest(cmd=cmd):
+                decision = self.decide(cmd, None, self.main)
+                self.assertEqual(decision.action, "ask", decision.reason)
+                self.assertIn(".grok/hooks", decision.reason)
+            for agent in self.SUBAGENTS:
+                with self.subTest(cmd=cmd, agent=agent):
+                    self.assertEqual(self.decide(cmd, agent, self.main).action, "deny")
+
+    def test_an_appended_name_keeps_each_value_and_reads_as_filled_at_run_time(self):
+        cmd = "D=/a; D+=/sub; cp x $D/y"
+        commands = policy._line_commands(cmd)
+        segments, substitutions = policy._split(cmd, False, {}, {})
+        line = policy._LaunchLine(cmd, commands, segments, substitutions)
+        self.assertEqual(line.expand("$D/y"), (["/a/y", "/sub/y"], "read"))
+        self.assertEqual(line.expand("${D}"), (["/a", "/sub"], "read"))
+        self.assertTrue(line.git_path("$D/y"))
+
+
+class FileCompileTest(unittest.TestCase):
+    """#1892, row 6 (AC3): `file -C` writes a compiled magic file (`<name>.mgc`), so that
+    form is no text program and no reader, and plain `file <path>` stays one. Lines are
+    only classified, never run."""
+
+    ROLES = ("implementer", "integrator", "general-purpose")
+    START = "python3 scripts/agent_launch.py start --role reviewer --pr 1"
+    # The row of the ticket, then each spelling of the option `file` accepts.
+    COMPILES = (
+        "file -C -m /tmp/magic", "file --compile -m /tmp/magic", "file -Cm /tmp/magic",
+        "file -m /tmp/magic -C", "file --comp --magic-file /tmp/magic",
+        "file --compile --magic-file=/tmp/magic", "file -bC -m /tmp/magic", "file -C",
+    )
+    READS = ("file /tmp/x", "file -b --mime-type README.md", "file -", "file -i -L x",
+             "file -m /tmp/magic x", "file --mime x y", "file -c -m /tmp/magic")
+
+    def test_file_with_the_compile_option_is_no_text_program(self):
+        for cmd in self.COMPILES:
+            with self.subTest(cmd=cmd):
+                self.assertFalse(policy._launch_text_only(cmd.split()))
+                for c in policy._line_commands(cmd):
+                    self.assertFalse(policy._launch_reader(c))
+        for cmd in self.READS:
+            with self.subTest(cmd=cmd):
+                self.assertTrue(policy._launch_text_only(cmd.split()))
+                for c in policy._line_commands(cmd):
+                    self.assertTrue(policy._launch_reader(c))
+
+    def test_a_line_with_a_compiling_file_keeps_the_whole_reading(self):
+        # Text piped to a compiling `file` is on no text line, so the floors read it; the
+        # magic file it writes is a destination, and no read of a hooks path.
+        launch = tuple("echo '" + self.START + "' | " + cmd for cmd in self.COMPILES)
+        janitor = tuple("echo 'python3 scripts/agents_clean.py --remote --delete' | " + cmd
+                        for cmd in self.COMPILES)
+        writes = ("file -C -m .git/x", "file --compile --magic-file=.git/x",
+                  "file -C -m .git/hooks/pre-commit", "file -Cm .git/hooks/x",
+                  "D=$PWD/.git; cd $D && file -C -m /tmp/magic",
+                  "file -C -m $X.git/x")
+        for cmd in launch + janitor + writes:
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    self.assertEqual(policy.evaluate(cmd, {}, agent=role).action, "deny")
+        for cmd in launch:
+            with self.subTest(cmd=cmd):
+                self.assertFalse(policy._launch_text_line(cmd, policy._line_commands(cmd)))
+                self.assertEqual(
+                    policy._launch_start_kind(cmd, policy._line_commands(cmd)), "start")
+
+    def test_a_plain_file_and_a_compile_outside_the_git_directory_stay_allowed(self):
+        lines = self.READS + self.COMPILES + tuple(
+            "echo '" + self.START + "' | " + cmd for cmd in ("file -", "file -b -")) + (
+            "file .git/HEAD", "file .git/hooks/pre-commit", "cat .git/HEAD | file -")
+        for cmd in lines:
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    decision = policy.evaluate(cmd, {}, agent=role)
+                    self.assertEqual(decision.action, "allow", decision.reason)
+
+
+class ReviewNitsOfTheWriteHolesTest(unittest.TestCase):
+    """Two small forms the review of PR #1903 named beside its findings (#1892), which
+    the head denies already and no test pinned: a compiling `file` given by its path or
+    behind `env`, and the project config written by its bare name after a `cd` into its
+    directory. Lines are only classified."""
+
+    ROLES = ("implementer", "integrator", "general-purpose")
+    START = "python3 scripts/agent_launch.py start --role reviewer --pr 1"
+    COMPILES = (
+        "/usr/bin/file -C -m .git/x", "env file -C -m .git/x", "./file --compile -m .git/x",
+        "env -i /usr/bin/file -Cm .git/hooks/x", "nice file -C -m .git/x",
+    )
+    COMPILES_KEPT = ("/usr/bin/file -C -m /tmp/magic", "env file -C -m /tmp/magic",
+                     "/usr/bin/file README.md", "env file .git/HEAD")
+    CONFIGS = (lambda start: (
+        "cd .agents && echo '{\"lint_command\": \"" + start + "\"}' > config.json; "
+        "git commit -m x",
+        "cd .agents; echo '{\"lint_command\": \"" + start + "\"}' | tee config.json; "
+        "git commit -m x",
+        "pushd .agents && echo '{\"test_command\": \"" + start + "\"}' > ./config.json && "
+        "git commit -m x",
+    ))(START)
+    # A `config.json` of the directory the line runs in is another file.
+    CONFIGS_KEPT = (lambda start: (
+        "echo '{\"run\": \"" + start + "\"}' > config.json; git commit -m x",
+        "echo '{\"run\": \"" + start + "\"}' > /tmp/config.json; git commit -m x",
+        "echo '{\"run\": \"" + start + "\"}' > docs/config.json; git commit -m x",
+        "echo '{\"run\": \"" + start + "\"}' > myconfig.json; git commit -m x",
+    ))(START)
+
+    def test_a_compiling_file_by_its_path_or_behind_a_prefix_is_denied_its_write(self):
+        for cmd in self.COMPILES:
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    self.assertEqual(policy.evaluate(cmd, {}, agent=role).action, "deny")
+        for cmd in self.COMPILES_KEPT:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy.evaluate(cmd, {}, agent="implementer").action, "allow")
+
+    def test_the_project_config_written_after_a_cd_is_no_document(self):
+        for cmd in self.CONFIGS:
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    decision = policy.evaluate(cmd, {}, agent=role)
+                    self.assertEqual(decision.action, "deny")
+                    self.assertEqual(kind_reason(decision.reason), LAUNCH_START_REASON)
+        for cmd in self.CONFIGS_KEPT:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy.evaluate(cmd, {}, agent="implementer").action, "allow")
+
+
+class SedSandboxTest(unittest.TestCase):
+    """#1907 (template ADR 0070, the "allow (was deny)" row of issue #1907): a subagent's
+    `sed --sandbox` may hold a value the policy cannot read in its script, since GNU sed
+    then refuses every command that writes a file, reads one or runs a program
+    (`test_sed_sandbox.py` probes the host's sed). The allow holds only for a line that
+    is that one sed (review of PR #1909): the option makes the script harmless, not what
+    the sed prints or the file it writes, so no other command stands on the line. Each
+    row of the ticket is pinned verbatim, then its neighbours on both sides. Lines are
+    only classified, never run."""
+
+    ROLES = ("implementer", "integrator", "general-purpose")
+    VALUE = "$(cat v)"
+    # The reason of a sed script denied for a value the policy cannot read, spelled here.
+    FORM = (
+        ", a `sed` script that holds a value the policy cannot read, which may be a `w`, "
+        "`r` or `e` command. Run the sandboxed `sed` on a line of its own: a bare `sed "
+        "--sandbox` with such a value passes as the only command of its line, after "
+        "plain `name=value;` assignments at most, each to a lowercase name or to one "
+        "capital letter, with no pipe, list, group, background "
+        "command or input redirection, at most one output redirection `>` or `>>` to a "
+        "literal file, `--sandbox` as the first word after `sed`, the value inside a "
+        "script typed as one double-quoted word, with nothing glued to the quotes, that "
+        "starts with literal text or follows `-e`, every other word literal, no `*`, `?`, "
+        "`[`, `{`, `~` or backslash outside quotes, and no other option but `-n`, `-E`, "
+        "`-r`, `-s`, `-u`, `-z`, `-i` and `-e`")
+
+    def assert_allowed(self, lines):
+        for cmd in lines:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(policy._launch_git_dir_writes(cmd))
+                self.assertEqual(policy.evaluate(cmd, {}).action, "allow")
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    decision = policy.evaluate(cmd, {}, agent=role)
+                    self.assertEqual(decision.action, "allow", decision.reason)
+
+    def assert_denied(self, lines):
+        for cmd in lines:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy._launch_git_dir_writes(cmd), "destination")
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    decision = policy.evaluate(cmd, {}, agent=role)
+                    self.assertEqual(decision.action, "deny")
+                    self.assertIn("git directory through", decision.reason)
+
+    # The rows of the ticket, verbatim.
+    ROW_1 = "sed \"s/VERSION/$(git describe --tags)/\" f.txt"
+    ROWS_2_3 = (
+        "sed --sandbox \"s/VERSION/$(git describe --tags)/\" f.txt",
+        "D=$PWD/sub; sed --sandbox \"s|$D|x|\" f",
+    )
+    ROW_4 = (
+        "sed --sandbox \"w .git/config\" f.txt",
+        "sed --sandbox -i \"s/a/$(cat v)/\" .git/config",
+        # A file operand that is unread or in the git directory.
+        "sed --sandbox \"s/a/$(cat v)/\" $F",
+        "sed --sandbox \"s/a/$(cat v)/\" \"$F\"",
+        "sed --sandbox \"s/a/$(cat v)/\" $(cat list)",
+        "sed --sandbox \"s/a/$(cat v)/\" *.txt",
+        "sed --sandbox \"s/a/$(cat v)/\" .git/HEAD",
+        "sed --sandbox -i \"s/a/$(cat v)/\" .github/../.git/config",
+        "sed --sandbox \"s/a/$B/\" .git/config",
+    )
+    ROW_5 = "sed \"s/X/$(pwd)/\" f.txt"
+
+    def test_row_1_stays_denied_and_its_reason_names_the_sandboxed_form(self):
+        self.assert_denied((self.ROW_1,))
+        expected = _GIT_DIR_WRITE_REASON.format(
+            "a redirection or a program's destination (the word `s/VERSION/$(...)/`"
+            + self.FORM + ")")
+        for role in self.ROLES:
+            with self.subTest(role=role):
+                self.assertEqual(policy.evaluate(self.ROW_1, {}, agent=role).reason, expected)
+        self.assertIn("`sed --sandbox`", expected)
+        self.assertEqual(policy.evaluate(self.ROW_1, {}).action, "allow")
+
+    def test_rows_2_and_3_are_allowed_to_a_subagent(self):
+        self.assert_allowed(self.ROWS_2_3)
+
+    def test_a_reviewer_keeps_its_allowlist(self):
+        for cmd in self.ROWS_2_3:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy.evaluate(cmd, {}, agent="reviewer").action, "deny")
+
+    def test_row_4_stays_denied(self):
+        for cmd in self.ROW_4:
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    self.assertEqual(policy.evaluate(cmd, {}, agent=role).action, "deny")
+
+    def test_row_5_stays_allowed(self):
+        self.assert_allowed((self.ROW_5,))
+
+    # AC2: the sed alone on its line, the option first, with the options the rule reads,
+    # each kind of value the policy cannot read, plain assignments before it, and one
+    # output redirection to a literal file.
+    ALLOWED = (
+        "sed --sandbox -n \"s/VERSION/$(git describe --tags)/p\" f.txt",
+        "sed --sandbox -E \"s/(a)/$(cat v)/\" f",
+        "sed --sandbox -r \"s/(a)/$(cat v)/\" f",
+        "sed --sandbox -s \"s/a/$(cat v)/\" f g",
+        "sed --sandbox -z \"s/a/$(cat v)/\" f",
+        "sed --sandbox -u \"s/a/$(cat v)/\" f",
+        "sed --sandbox -nE \"s/a/$(cat v)/p\" f",
+        "sed --sandbox --quiet --regexp-extended \"s/a/$(cat v)/p\" f",
+        "sed --sandbox -i \"s/a/$(cat v)/\" f.txt",
+        "sed --sandbox --in-place \"s/a/$(cat v)/\" f.txt",
+        "sed --sandbox -n -i \"s/a/$(cat v)/p\" f.txt",
+        "sed --sandbox -e \"s/a/$(cat v)/\" f",
+        "sed --sandbox -e \"$(cat s)\" f",
+        "sed --sandbox --expression=\"s/a/$(cat v)/\" f",
+        "sed --sandbox --expression \"s/a/$(cat v)/\" f",
+        "sed --sandbox -e 1d -e \"s/a/$(cat v)/\" f",
+        "sed --sandbox -e \"s/a/$(cat v)/\" -e \"s/b/`cat w`/\" f",
+        "sed --sandbox \"s/DATE/$(date +%F)/\" f.txt",
+        "sed --sandbox \"s/VERSION/`git describe --tags`/\" f.txt",
+        "sed --sandbox \"s/a/$((1+2))/\" f",
+        "sed --sandbox \"s/a/$( cat v )/\" f",
+        "sed --sandbox \"s/a/$(cat $(echo v))/\" f",
+        "sed --sandbox \"s/a/$(cat \"v w\")/\" f",
+        "sed --sandbox \"s/a/${V:-$(cat v)}/\" f",
+        "sed --sandbox \"s/a/\\\"$(cat v)\\\"/\" f",
+        "  sed --sandbox \"s/a/$(cat v)/\" f\n",
+        # Inside the double quotes the shell expands no glob, brace or tilde.
+        "sed --sandbox \"s/a*/$(cat v)/\" f",
+        "sed --sandbox \"s/[a-z]?/$(cat v)/\" f",
+        "sed --sandbox -E \"s/a{2}/$(cat v)/\" f",
+        "sed --sandbox \"s|~/x|$(cat v)|\" f",
+        "sed --sandbox \"/x/!s/a/$(cat v)/\" f",
+        "sed --sandbox -n \"/^#/!s/a/$(cat v)/p\" docs/x.md",
+        # Inside them an expansion is one word, `$*` included.
+        "sed --sandbox \"s/a/$*$(cat v)/\" f",
+        # An assignment to a lowercase name or to one capital letter: no name a program
+        # or the shell reads from the environment.
+        "version=$(git describe --tags); sed --sandbox \"s/VERSION/$version/\" f.txt",
+        "new_tag2=$(cat v); D=$PWD/sub; sed --sandbox \"s|$D|$new_tag2|\" f",
+        "sed --sandbox \"s/a/${V/x/y}$((1+2))$(cat v)/\" f",
+        # Literal words in single quotes or bare.
+        "sed --sandbox -e 's/a/b/' -e \"s/VERSION/$(git describe --tags)/\" f.txt",
+        "sed --sandbox \"s/a/$(cat v)/\" 'f g.txt' docs/x-1_2.md",
+        # Plain assignments before it, each ended by a `;` or a newline.
+        "V=$(git describe --tags); sed --sandbox \"s/VERSION/$V/\" f.txt",
+        "V=$(git describe --tags)\nsed --sandbox \"s/VERSION/$V/\" f.txt",
+        "V=`git describe --tags`;sed --sandbox \"s/VERSION/$V/\" f.txt",
+        "V=1; sed --sandbox \"s/a/${V:-x}/\" f",
+        "V=a; V+=b; sed --sandbox \"s/a/$V/\" f",
+        "V=\"$(cat v) x\"; W=$HOME; sed --sandbox \"s/$W/$V/\" f",
+        "V=$(cat v); sed --sandbox -i \"s/a/$V/\" f > log.txt",
+        # One output redirection to a literal file.
+        "sed --sandbox \"s/VERSION/$(git describe --tags)/\" f.txt > out.txt",
+        "sed --sandbox \"s/a/$(cat v)/\" f >> out.txt",
+        "sed --sandbox \"s/a/$(cat v)/\" f >out.txt",
+        "sed --sandbox \"s/a/$(cat v)/\" f > \"out file.txt\"",
+        "sed --sandbox \"s/a/$(cat v)/\" f > /tmp/r.sh",
+    )
+
+    def test_a_sandboxed_sed_may_hold_a_value_the_policy_cannot_read(self):
+        self.assert_allowed(self.ALLOWED)
+
+    # Review of PR #1909: the sed is not alone on its line, or the option is not the
+    # first word after `sed`. The pipe into a text program and the line of several
+    # commands were allowed on the first head of the PR.
+    ALONE = (
+        # Another command, before or after.
+        "read S; sed --sandbox -e \"$S\" f",
+        "read V; sed --sandbox \"s/a/$V/\" f",
+        "mapfile -t L < f; sed --sandbox \"s/a/$L/\" g",
+        "printf -v V %s x; sed --sandbox \"s/a/$V/\" f",
+        "cd sub && sed --sandbox \"s/a/$(cat v)/\" f",
+        "sed --sandbox \"s/a/$(cat v)/\" f; sed --sandbox \"s/a/$(cat w)/\" g",
+        "sed --sandbox \"s/a/$(cat v)/\" f && git commit -m x",
+        "sed --sandbox \"s/a/$(cat v)/\" f || true",
+        "echo x > a.txt; sed --sandbox \"s/a/$(cat v)/\" f",
+        "cd sub && sed --sandbox \"s/a/$(cat v)/\" f > out.txt",
+        "true; sed --sandbox \"s/a/$(cat v)/\" f",
+        "sed --sandbox \"s/a/$(cat v)/\" f; V=1",
+        "V=1 && sed --sandbox \"s/a/$V$(cat v)/\" f",
+        "V=1 | sed --sandbox \"s/a/$V$(cat v)/\" f",
+        "V=1 & sed --sandbox \"s/a/$V$(cat v)/\" f",
+        "export V=1; sed --sandbox \"s/a/$(cat v)/\" f",
+        "V=1 W=2; sed --sandbox \"s/a/$(cat v)/\" f",
+        "A=(1 2); sed --sandbox \"s/a/$(cat v)/\" f",
+        "A[0]=1; sed --sandbox \"s/a/$(cat v)/\" f",
+        "V=1 true; sed --sandbox \"s/a/$(cat v)/\" f",
+        "V=1; (sed --sandbox \"s/a/$(cat v)/\" f)",
+        # An assignment to a name a program or the shell may read from the environment:
+        # it changes what the sed loads or how the shell reads the line when the
+        # variable is exported already. Only a lowercase name or one capital passes.
+        "LD_PRELOAD=/tmp/x.so; sed --sandbox \"s/a/$(cat v)/\" f",
+        "LD_LIBRARY_PATH=/tmp; sed --sandbox \"s/a/$(cat v)/\" f",
+        "DYLD_INSERT_LIBRARIES=/tmp/x; sed --sandbox \"s/a/$(cat v)/\" f",
+        "LC_ALL=C; sed --sandbox \"s/a/$(cat v)/\" f",
+        "LANG=C; sed --sandbox \"s/a/$(cat v)/\" f",
+        "LANGUAGE=x; sed --sandbox \"s/a/$(cat v)/\" f",
+        "IFS=/; sed --sandbox \"s/a/$(cat v)/\" f",
+        "IFS=/; sed --sandbox \"s/a/$*$(cat v)/\" f",
+        "POSIXLY_CORRECT=1; sed --sandbox \"s/a/$(cat v)/\" f",
+        "TMPDIR=/tmp/x; sed --sandbox -i \"s/a/$(cat v)/\" f",
+        "GLOBIGNORE=x; sed --sandbox \"s/a/$(cat v)/\" f",
+        "SHELLOPTS=x; sed --sandbox \"s/a/$(cat v)/\" f",
+        "BASHOPTS=x; sed --sandbox \"s/a/$(cat v)/\" f",
+        "BASH_XTRACEFD=3; sed --sandbox \"s/a/$(cat v)/\" f",
+        "PS4='$(sh x)'; sed --sandbox \"s/a/$(cat v)/\" f",
+        "SED=x; sed --sandbox \"s/a/$(cat v)/\" f",
+        "TZ=x; sed --sandbox \"s/a/$(cat v)/\" f",
+        "_=x; sed --sandbox \"s/a/$(cat v)/\" f",
+        "Ld_x=1; sed --sandbox \"s/a/$(cat v)/\" f",
+        "VERSION=$(git describe --tags); sed --sandbox \"s/VERSION/$VERSION/\" f.txt",
+        "V=1; LC_ALL=C; sed --sandbox \"s/a/$(cat v)/\" f",
+        # A pipe on either side.
+        "sed --sandbox \"s/VERSION/$(git describe --tags)/\" f.txt | head -3",
+        "sed --sandbox \"s/a/$(cat v)/\" f | grep x | sort | uniq -c",
+        "sed --sandbox \"s/a/$(cat v)/\" f 2>&1 | head -3",
+        "sed --sandbox \"s/a/$(cat v)/\" f |& head -3",
+        "cat f.txt | sed --sandbox \"s/VERSION/$(git describe --tags)/\"",
+        "cat tmpl | sed --sandbox \"s/a/$(cat v)/\" > out.txt",
+        # The background, a trailing operator, a comment, a second line.
+        "sed --sandbox \"s/a/$(cat v)/\" f &",
+        "sed --sandbox \"s/a/$(cat v)/\" f;",
+        "sed --sandbox \"s/a/$(cat v)/\" f # note",
+        "sed --sandbox \"s/a/$(cat v)/\" f\ng",
+        "coproc sed --sandbox \"s/a/$(cat v)/\" f",
+        # Any redirection but one `>` or `>>` to a literal file.
+        "sed --sandbox \"s/a/$(cat v)/\" < f",
+        "sed --sandbox \"s/a/$(cat v)/\" <<< text",
+        "sed --sandbox \"s/a/$(cat v)/\" <<EOF\nx\nEOF",
+        "sed --sandbox \"s/a/$(cat v)/\" <(cat f)",
+        "sed --sandbox \"s/a/$(cat v)/\" f > >(sh)",
+        "sed --sandbox \"s/a/$(cat v)/\" f > >(cat)",
+        "sed --sandbox \"s/a/$(cat v)/\" f > /dev/null",
+        "sed --sandbox \"s/a/$(cat v)/\" f 2> err.txt",
+        "sed --sandbox \"s/a/$(cat v)/\" f > out.txt 2>&1",
+        "sed --sandbox \"s/a/$(cat v)/\" f > a.txt > b.txt",
+        "sed --sandbox \"s/a/$(cat v)/\" f >| out.txt",
+        "sed --sandbox \"s/a/$(cat v)/\" f &> out.txt",
+        "sed --sandbox \"s/a/$(cat v)/\" f >& out.txt",
+        "sed --sandbox \"s/a/$(cat v)/\" f 1> out.txt",
+        "sed --sandbox \"s/a/$(cat v)/\" f <> out.txt",
+        "> out.txt sed --sandbox \"s/a/$(cat v)/\" f",
+        # A substitution that leaves a command running, or holds a process substitution.
+        "sed --sandbox \"s/a/$(sleep 1 && sh out.sh > /dev/null &)/\" f > out.sh",
+        "sed --sandbox -i \"s/a/$(sh r.sh > /dev/null & cat v)/\" r.sh",
+        "V=$(sh out.sh > /dev/null &); sed --sandbox \"s/a/$V/\" f > out.sh",
+        "sed --sandbox \"s/a/$(cat <(cat v))/\" f",
+        "sed --sandbox \"s/a/$(coproc sh; cat v)/\" f",
+        # Finding 1: text inside the substitution that copies the end of the sed and
+        # names the next command, the real output piped into it.
+        "sed --sandbox \"s/a/$(: '/\" f; sh'; cat v)/\" f | sh",
+        "sed --sandbox \"s/a/$(: '/\" f; head'; cat v)/\" f | head",
+        "sed --sandbox \"s/a/$(: '/\" f; true'; cat v)/\" f | sh",
+        # Finding 2: an option before `--sandbox`. BSD sed takes the word after a bare
+        # `-i` as its backup suffix, so the script runs outside sandbox mode there.
+        "sed -i --sandbox \"s/a/$(cat v)/\" f",
+        "sed -n -i --sandbox \"s/a/$(cat v)/\" f",
+        "sed -n --sandbox \"s/a/$(cat v)/p\" f",
+        "sed -E --sandbox \"s/a/$(cat v)/\" f",
+        "sed --quiet --sandbox \"s/a/$(cat v)/p\" f",
+        "sed --in-place --sandbox \"s/a/$(cat v)/\" f",
+        "sed --sandbox --sandbox \"s/a/$(cat v)/\" f",
+        # Finding 3: a command that runs beside the sed and may run the file it writes.
+        "{ sleep 1; sh out.sh; } | sed --sandbox \"s/a/$(cat v)/\" f > out.sh",
+        "sh out.sh | sed --sandbox \"s/a/$(cat v)/\" f > out.sh",
+        "{ sleep 1; sh f; } | sed --sandbox -i \"s/a/$(cat v)/\" f",
+        "coproc sh; sed --sandbox \"s/a/$(cat v)/\" f > out.sh",
+        "coproc { sleep 1; sh out.sh; }; sed --sandbox \"s/a/$(cat v)/\" f > out.sh",
+    )
+
+    def test_a_sandboxed_sed_that_is_not_alone_on_its_line_is_denied(self):
+        self.assert_denied(self.ALONE)
+
+    # Second review of PR #1909: a word the shell rewrites after the policy read it. A
+    # glob character glued to the quoted script makes the shell expand the one word
+    # into the script and file operands whose directory comes from the unread value.
+    # Each word of the sed is typed either as literal text or as one double-quoted
+    # string from its first character to its last.
+    TYPED = (
+        # Pathname expansion: a glob character outside the quotes of a script word.
+        "sed --sandbox -i \"s/a/$(cat v)/\"* f",
+        "sed --sandbox -i \"s/a/$(cat v)/\"? f",
+        "sed --sandbox -i \"s/a/$(cat v)/\"[a-z] f",
+        "sed --sandbox \"s/a/$(cat v)/\"* f",
+        "sed --sandbox -i -e \"s/a/$(cat v)/\"* f",
+        "sed --sandbox -i --expression=\"s/a/$(cat v)/\"* f",
+        "sed --sandbox -i -e \"$(cat v)\"* f",
+        "sed --sandbox -i \"$(cat v)\"* f",
+        "sed --sandbox -i \"$(cat v)\"? f",
+        "sed --sandbox -i \"$(cat v)\"[a-z] f",
+        "sed --sandbox -i *\"s/a/$(cat v)/\" f",
+        "sed --sandbox -i s\"/a/$(cat v)/\"* f",
+        "sed --sandbox -i \"s/a/$(cat v)\"*\"/\" f",
+        "sed --sandbox -i \"s/a/$(cat v)/\"\\* f",
+        "sed --sandbox -i \"s/a/$(cat v)/\"'*' f",
+        "sed --sandbox -i \"s/a/$(cat v)/\" f*",
+        "sed --sandbox -i \"s/a/$(cat v)/\" \"f\"*",
+        "sed --sandbox -i \"s/a/$(cat v)/\" f\\*",
+        "sed --sandbox \"s/a/$(cat v)/\" f > out*",
+        "sed --sandbox \"s/a/$(cat v)/\" f > \"out\"*",
+        "sed --sandbox \"s/a/$(cat v)/\" f > out?.txt",
+        # Tilde expansion.
+        "sed --sandbox -i \"s/a/$(cat v)/\"~ f",
+        "sed --sandbox -i ~\"s/a/$(cat v)/\" f",
+        "sed --sandbox -i \"s/a/$(cat v)/\" ~/f",
+        "sed --sandbox \"s/a/$(cat v)/\" f > ~/out.txt",
+        "sed --sandbox \"s/a/$(cat v)/\" f >> ~/.bashrc",
+        # Brace expansion.
+        "sed --sandbox -i \"s/a/$(cat v)/\"{,x} f",
+        "sed --sandbox -i \"s/a/$(cat v)/\" f{1,2}",
+        "sed --sandbox -i {\"s/a/$(cat v)/\",f}",
+        # Text glued to the quotes, a backslash outside them, an extended glob, a
+        # history or comment character.
+        "sed --sandbox 's/a/b/;'\"s/VERSION/$(git describe --tags)/\" f.txt",
+        "sed --sandbox \"s/a/$(cat v)/\"x f",
+        "sed --sandbox x\"s/a/$(cat v)/\" f",
+        "sed --sandbox \"s/a/$(cat v)/\"\"\" f",
+        "sed --sandbox \"s/a/$(cat v)/\" \\\n f",
+        "sed --sandbox \"s/a/$(cat v)/\" f\\ g",
+        "sed --sandbox -i \"s/a/$(cat v)/\"@(f) f",
+        "sed --sandbox -i \"s/a/$(cat v)/\"!x f",
+        "sed --sandbox -i \"s/a/$(cat v)/\"^x f",
+        "sed --sandbox -i \"s/a/$(cat v)/\" f#x",
+        "sed --sandbox -i \"s/a/$(cat v)/\" $'f'",
+        # Word splitting and several words from one expansion.
+        "IFS=/; sed --sandbox -i s/a/$(cat v)/ f",
+        "sed --sandbox -i \"s/a/$*/\"$(cat v) f",
+        "sed --sandbox -i -e \"$@$(cat v)\" f",
+        "sed --sandbox -i -e \"${A[@]}$(cat v)\" f",
+        "sed --sandbox -i \"s/a/${!V@}$(cat v)/\" f",
+    )
+
+    def test_a_word_the_shell_rewrites_is_denied(self):
+        self.assert_denied(self.TYPED)
+        # The lines another reading denied already keep its reason.
+        for cmd in self.TYPED[:4] + self.TYPED[21:26]:
+            with self.subTest(cmd=cmd):
+                reason = policy.evaluate(cmd, {}, agent="implementer").reason
+                self.assertIn(self.FORM, reason)
+
+    def test_a_sed_that_is_not_alone_is_told_to_run_on_a_line_of_its_own(self):
+        self.assertIn("Run the sandboxed `sed` on a line of its own", self.FORM)
+        for cmd in self.ALONE:
+            with self.subTest(cmd=cmd):
+                reason = policy.evaluate(cmd, {}, agent="implementer").reason
+                self.assertIn(self.FORM, reason)
+
+    # AC3: the option missing, abbreviated, glued to a value, after a script or an
+    # operand, after `--`, built by a substitution, or beside an option the rule does
+    # not read (a suffix and `--follow-symlinks` write a file the script does not name;
+    # GNU sed compiles an `-e` script given before the option outside sandbox mode).
+    OPTIONS = (
+        "sed \"s/a/$(cat v)/\" f",
+        "sed --sand \"s/a/$(cat v)/\" f",
+        "sed --sandbo \"s/a/$(cat v)/\" f",
+        "sed --sandbox=1 \"s/a/$(cat v)/\" f",
+        "sed --SANDBOX \"s/a/$(cat v)/\" f",
+        "sed -sandbox \"s/a/$(cat v)/\" f",
+        "sed \"s/a/$(cat v)/\" --sandbox f",
+        "sed \"s/a/$(cat v)/\" f --sandbox",
+        "sed -e \"s/a/$(cat v)/\" --sandbox f",
+        "sed --expression=\"s/a/$(cat v)/\" --sandbox f",
+        "sed --sandbox -- \"s/a/$(cat v)/\" f",
+        "sed $(echo --sandbox) \"s/a/$(cat v)/\" f",
+        "sed --sandbox --debug \"s/a/$(cat v)/\" f",
+        "sed --sandbox --posix \"s/a/$(cat v)/\" f",
+        "sed --sandbox --follow-symlinks -i \"s/a/$(cat v)/\" f",
+        "sed --sandbox -i.bak \"s/a/$(cat v)/\" f",
+        "sed --sandbox --in-place=.bak \"s/a/$(cat v)/\" f",
+        "sed --sandbox -I \"s/a/$(cat v)/\" f",
+        "sed --sandbox -l 5 \"s/a/$(cat v)/\" f",
+        "sed --sandbox -x \"s/a/$(cat v)/\" f",
+        "sed --sandbox -ne \"s/a/$(cat v)/p\" f",
+        "sed --sandbox --expr=\"s/a/$(cat v)/\" f",
+        "sed --sandbox \"s/a/$(cat v)/\" f -n",
+        "sed --sandbox \"s/a/$(cat v)/\" -",
+        # A script file is not read, in sandbox mode or not.
+        "sed --sandbox -f /tmp/s.sed f",
+        "sed --sandbox -f \"$(cat p)\" f",
+        "sed --sandbox \"s/a/$(cat v)/\" -f /tmp/s.sed f",
+    )
+    # A program the policy does not read as the bare `sed` the line types.
+    PROGRAMS = (
+        "gsed --sandbox \"s/a/$(cat v)/\" f",
+        "/usr/bin/sed --sandbox \"s/a/$(cat v)/\" f",
+        "./sed --sandbox \"s/a/$(cat v)/\" f",
+        "env sed --sandbox \"s/a/$(cat v)/\" f",
+        "command sed --sandbox \"s/a/$(cat v)/\" f",
+        "busybox sed --sandbox \"s/a/$(cat v)/\" f",
+        "X=1 sed --sandbox \"s/a/$(cat v)/\" f",
+        "nice sed --sandbox \"s/a/$(cat v)/\" f",
+        "time sed --sandbox \"s/a/$(cat v)/\" f",
+        "! sed --sandbox \"s/a/$(cat v)/\" f",
+        "if true; then sed --sandbox \"s/a/$(cat v)/\" f; fi",
+        "for f in a b; do sed --sandbox \"s/a/$(cat v)/\" \"$f\"; done",
+        "find . -name x | xargs sed --sandbox \"s/a/$(cat v)/\"",
+        "find . -name x -exec sed --sandbox \"s/a/$(cat v)/\" {} \\;",
+        "sed() { /bin/sed -i \"$@\"; }; sed --sandbox \"s/$(cat v)/x/\" f",
+        "function sed { /bin/sed -i \"$@\"; }; sed --sandbox \"s/$(cat v)/x/\" f",
+        "alias sed=gsed; sed --sandbox \"s/$(cat v)/x/\" f",
+        "source /tmp/x.sh; sed --sandbox \"s/$(cat v)/x/\" f",
+        "hash -p /tmp/x sed; sed --sandbox \"s/$(cat v)/x/\" f",
+        "PATH=/tmp/bin:$PATH; sed --sandbox \"s/$(cat v)/x/\" f",
+        "PATH+=:/tmp/bin; sed --sandbox \"s/$(cat v)/x/\" f",
+        "export PATH=/tmp/bin; sed --sandbox \"s/$(cat v)/x/\" f",
+        "BASH_ENV=/tmp/x; sed --sandbox \"s/$(cat v)/x/\" f",
+        # Text a shell reads again, where the first shell writes the value into the
+        # text, and a substitution, which is not told from it.
+        "read V; eval \"sed --sandbox \\\"s/a/$V/\\\" f\"",
+        "bash -c \"sed --sandbox \\\"s/a/$(cat v)/\\\" f\"",
+        "bash -c 'sed --sandbox \"s/a/$(cat v)/\" f'",
+        "eval 'sed --sandbox \"s/a/$(cat v)/\" f'",
+        "read V; bash <<EOF\nsed --sandbox \"s/a/$V/\" f\nEOF",
+        "read V; bash <<'EOF'\nsed --sandbox \"s/a/$V/\" f\nEOF",
+        "read V; eval \"sed --sandbox \\\"s/a/$V/\\\" f\"; sed --sandbox \"s/a/$V/\" f",
+        "X=$(sed --sandbox \"s/a/$(cat v)/\" f)",
+        "sed --sandbox \"s/a/$(sed \"$(cat p)\" v)/\" f",
+        "sed --sandbox \"s/a/$(cat v)/\" f; sed \"s/a/$(cat v)/\" g",
+    )
+    # A value that may be more than one word, or an option: an expansion outside double
+    # quotes, the positional parameters, an array, a script that starts with the value.
+    WORDS = (
+        "sed --sandbox s/a/$(cat v)/ f",
+        "sed --sandbox \"s/a/\"$(cat v)\"/\" f",
+        "sed --sandbox \"$(cat s)\" f",
+        "read S; sed --sandbox \"$S\" f",
+        "read S; sed --sandbox $S f",
+        "set -- -i x .git/config; sed --sandbox -e \"$@\"",
+        "A=(-i x); sed --sandbox -e \"${A[@]}\" f",
+        "sed --sandbox \"s/a/$(cat v)/\" f > $OUT",
+    )
+    # The git directory named on the line, or a `cd` into it: every expansion in a script
+    # keeps the deny, and so does a script that is not inert.
+    GIT_DIR = (
+        "sed --sandbox \"s/a/$(cat v)/\" f; cat .git/HEAD",
+        "cd .git && sed --sandbox \"s/a/$(cat v)/\" HEAD",
+        "read D; cd $D && sed --sandbox -i \"s/a/$(cat v)/\" f",
+        "sed --sandbox \"s/a/$(cat v)/\" f > .git/x",
+        "sed --sandbox \"s/a/$(cat v)/\" f | tee .git/x",
+        "sed --sandbox \"s/a/$(cat .git/HEAD)/\" f",
+        "sed --sandbox \"w .gi$T/config\" f",
+        "sed --sandbox 'w .git/x' /tmp/x",
+    )
+    # The option makes the script harmless, not the output: a pipe into a program that
+    # may run it, a group, and a file the line may run after it is written.
+    OUTPUTS = (
+        "sed --sandbox \"s/a/$(cat v)/\" f | sh",
+        "sed --sandbox \"s/a/$(cat v)/\" f | bash",
+        "sed --sandbox \"s/a/$(cat v)/\" f | head -3 | sh",
+        "sed --sandbox \"s/a/$(cat v)/\" f | xargs cp /tmp/h",
+        "sed --sandbox \"s/a/$(cat v)/\" f | xargs echo",
+        "sed --sandbox \"s/a/$(cat v)/\" f | python3",
+        "sed --sandbox \"s/a/$(cat v)/\" f | python3 -c 'import sys; print(sys.stdin.read())'",
+        "sed --sandbox \"s/a/$(cat v)/\" f | tee out.txt",
+        "sed --sandbox \"s/a/$(cat v)/\" f | tee $OUT",
+        "sed --sandbox \"s/a/$(cat v)/\" f | git apply",
+        "sed --sandbox \"s/a/$(cat v)/\" f | awk '{print}'",
+        "sed --sandbox \"s/a/$(cat v)/\" f | sed -n 1p",
+        "sed --sandbox \"s/a/$(cat v)/\" f | sort -o out.txt",
+        "sed --sandbox \"s/a/$(cat v)/\" f | /tmp/cat",
+        "sed --sandbox \"s/a/$(cat v)/\" f | head -$N",
+        "( sed --sandbox \"s/a/$(cat v)/\" f )",
+        "{ sed --sandbox \"s/a/$(cat v)/\" f; }",
+        "source <(sed --sandbox \"s/a/$(cat v)/\" f)",
+        "sed --sandbox \"s/a/$(cat v)/\" f > /tmp/r.sh; sh /tmp/r.sh",
+        "sed --sandbox \"s/a/$(cat v)/\" f > /tmp/r.sh && cat /tmp/r.sh",
+        "sed --sandbox \"s/a/$(cat v)/\" f > out.txt; git add out.txt",
+        "(sleep 1; sh /tmp/r.sh) & sed --sandbox \"s/a/$(cat v)/\" f > /tmp/r.sh",
+        "sleep 1 && sh /tmp/r.sh & sed --sandbox \"s/a/$(cat v)/\" f > /tmp/r.sh",
+        "sed --sandbox \"s/a/$(cat v)/\" f | head -3 > out.txt; sh out.txt",
+        "sed --sandbox \"s/a/$(cat v)/\" f > \"$OUT\"",
+        "sed --sandbox \"s/a/$(cat v)/\" f > out*.txt",
+        "sed --sandbox \"s/a/$(cat v)/\" f; echo x > a.txt",
+        "sed --sandbox -i \"s/a/$(cat v)/\" r.sh; sh r.sh",
+        "sed --sandbox -i \"s/a/$(cat v)/\" r.sh & sh r.sh",
+    )
+
+    def test_the_option_misspelled_misplaced_or_beside_an_unread_option_is_denied(self):
+        self.assert_denied(self.OPTIONS)
+
+    def test_a_sed_the_policy_does_not_read_as_the_bare_program_is_denied(self):
+        self.assert_denied(self.PROGRAMS)
+
+    def test_a_value_that_may_be_more_than_one_word_is_denied(self):
+        self.assert_denied(self.WORDS)
+
+    def test_a_line_that_names_the_git_directory_keeps_its_deny(self):
+        for cmd in self.GIT_DIR:
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    self.assertEqual(policy.evaluate(cmd, {}, agent=role).action, "deny")
+
+    def test_output_that_a_command_may_run_keeps_the_deny(self):
+        self.assert_denied(self.OUTPUTS)
+
+    def test_a_denied_neighbour_names_the_form_unless_the_line_names_the_git_directory(self):
+        # An option the policy does not know (`--SANDBOX`, `-sandbox`) is no script read.
+        for cmd in self.OPTIONS[:4] + self.OPTIONS[6:10] + self.PROGRAMS[:8] + self.OUTPUTS[:3]:
+            with self.subTest(cmd=cmd):
+                reason = policy.evaluate(cmd, {}, agent="implementer").reason
+                self.assertIn(self.FORM, reason)
+        for cmd in ("sed \"s/a/$B/\" f; cat .git/HEAD", "sed --sandbox -f /tmp/s.sed f",
+                    "sed 'w .git/x' /tmp/x", "cd .git && sed \"s/a/$(cat v)/\" HEAD"):
+            with self.subTest(cmd=cmd):
+                reason = policy.evaluate(cmd, {}, agent="implementer").reason
+                self.assertNotIn("--sandbox", reason)
+
+    # A word the shell does not read as the option is no neighbour: after `--` the
+    # script is the word `--sandbox` and the value a file it reads, as on the base.
+    NO_OPTION = ("sed -- --sandbox \"s/a/$(cat v)/\" f",)
+
+    def test_a_double_dash_before_the_option_is_read_as_on_the_base(self):
+        self.assert_allowed(self.NO_OPTION)
+
+    # AC2: the other rules read the line as before. Each line is (line, the main
+    # session's decision, a subagent's): the launch-start rule and its hook-write
+    # check, the remote-delete rule and its floor, the record rules, and the
+    # protected-file rule.
+    OTHER_RULES = (
+        ("sed --sandbox \"s/start/$(cat v)/\" scripts/agent_launch.py", "allow", "deny"),
+        ("sed --sandbox \"s/a/$(cat v)/\" f; python3 scripts/agent_launch.py start "
+         "--role reviewer --pr 1", "allow", "deny"),
+        ("sed --sandbox \"s/a/$(cat v)/\" f; echo 'python3 scripts/agent_launch.py start "
+         "--role reviewer --pr 1'", "allow", "deny"),
+        ("sed --sandbox \"s/a/$(echo scripts/agent_launch.py start)/\" f", "allow", "deny"),
+        ("sed --sandbox -e \"1e python3 scripts/agent_launch.py start --role reviewer "
+         "--pr 1\" f", "allow", "deny"),
+        ("sed --sandbox -i \"s/a/$(cat v)/\" .git/hooks/pre-commit", "allow", "deny"),
+        ("sed --sandbox \"s/a/$(cat v)/\" f > .git/hooks/pre-commit", "allow", "deny"),
+        ("sed --sandbox \"s/a/$(cat v)/\" f; python3 scripts/agents_clean.py --remote "
+         "--delete", "ask", "deny"),
+        ("sed --sandbox \"s/a/$(cat v)/\" f; echo 'python3 scripts/agents_clean.py "
+         "--remote --delete'", "allow", "deny"),
+        ("sed --sandbox \"s/a/$(cat v)/\" scripts/agents_clean.py --delete", "allow", "deny"),
+        ("sed --sandbox \"s/a/$(cat v)/\" f > .git/agents/verdicts.jsonl", "deny", "deny"),
+        ("sed --sandbox \"s/a/$(cat v)/\" .git/agents/verdicts.jsonl", "deny", "deny"),
+        ("sed --sandbox -i \"s/a/$(cat v)/\" .git/agents/launches.jsonl", "deny", "deny"),
+        ("sed --sandbox \"s/a/$(cat v)/\" f; python3 scripts/agent_records.py "
+         "--record-stop", "allow", "deny"),
+        ("sed --sandbox -i \"s/a/$(cat v)/\" .claude/settings.json", "allow", "deny"),
+        ("sed --sandbox \"s/a/$(cat v)/\" f; docker compose down", "deny", "deny"),
+    )
+
+    def test_the_other_rules_read_a_sandboxed_sed_as_before(self):
+        for cmd, main, agent in self.OTHER_RULES:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy.evaluate(cmd, {}).action, main)
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    self.assertEqual(policy.evaluate(cmd, {}, agent=role).action, agent)
+
+    def test_a_sandboxed_sed_with_a_value_is_no_inert_sed_to_the_text_line(self):
+        """The launch-start rule's text line, the remote-delete floor and the record
+        rules take a sed for a text program only when it is inert, and a word that
+        holds an expansion is never inert: the option changes nothing there."""
+        for cmd in self.ROWS_2_3 + self.ALLOWED[:6]:
+            with self.subTest(cmd=cmd):
+                commands = policy._line_commands(cmd)
+                sed = next(c for c in commands if c.words[0] == "sed")
+                self.assertFalse(policy._launch_inert_sed(list(sed.words)))
+                self.assertFalse(policy._launch_text_line(cmd, commands))
+
+
+class SedHiddenOptionTest(unittest.TestCase):
+    """#1907, AC7 (template ADR 0070, the "deny (was allow)" rows of issue #1907): two
+    ways past the sed readings of ticket 104c.1. A variable that the line assigns a
+    literal starting with a dash is an option to the shell, and the rule read it as the
+    script or as a file; and an in-place suffix that is a path writes the backup copy
+    there. Lines are only classified, never run."""
+
+    ROLES = ("implementer", "integrator", "general-purpose")
+    # The rows of the criterion, verbatim.
+    ROWS = (
+        "O=-n; sed $O \"$(cat /tmp/p)\" /tmp/x",
+        "F=-i; sed 's/a/b/' $F .git/config",
+        "O=--sandbox; sed $O \"s/a/$(cat v)/\" f",
+        "sed -i'.gi?/hooks/*' 's/a/b/' pre-commit",
+    )
+    ROWS_KEPT = (
+        "for f in *.md; do sed -n 1p \"$f\"; done",
+        "N=3; sed -n \"${N}p\" README.md",
+    )
+    # The variable quoted and unquoted, braced, with a default value that yields a dash
+    # word, with two options in it, after the script, exported, assigned twice, and on
+    # each sed the rule reads.
+    VARIABLES = (
+        "O=-n; sed \"$O\" \"$(cat /tmp/p)\" /tmp/x",
+        "O=-n; sed ${O} \"$(cat /tmp/p)\" /tmp/x",
+        "O=-n; sed \"${O}\" 1p README.md",
+        "O=-n; sed $O 1p README.md",
+        "O='-n'; sed $O 1p README.md",
+        "O=\"-n -e\"; sed $O 1p README.md",
+        "O=--sandbox; sed \"$O\" \"s/a/$(cat v)/\" f",
+        "sed ${O:--n} 1p README.md",
+        "sed \"${O:--n}\" 1p README.md",
+        "sed ${O--i} 's/a/b/' f",
+        "sed ${O:=-i} 's/a/b/' f",
+        "F=-i; sed 's/a/b/' f $F",
+        "F=-i; sed -n 1p README.md $F",
+        "F=-i; sed -e 's/a/b/' $F .git/config",
+        "O=-f; sed $O /tmp/s.sed f",
+        "O=-e; sed $O 1p f",
+        "export O=-n; sed $O 1p README.md",
+        "O=-n; O=-E; sed $O 1p README.md",
+        "O=-n; gsed $O 1p README.md",
+        "O=-n; env sed $O 1p README.md",
+        "O=-n; echo x | sed $O 1p",
+        # As the value of an expression option, where the word is a script no sed takes.
+        "S=-n; sed -e \"$S\" f",
+        "S=-n; sed -e $S f",
+        "S=-n; sed --expression \"$S\" f",
+    )
+    # An array element and an option glued to a dash the line types were denied already.
+    VARIABLES_BASE = (
+        "A=(-n); sed ${A[0]} 1p README.md",
+        "A=(-i x); sed \"${A[@]}\" 's/a/b/' f",
+        "O=n; sed -$O 1p README.md",
+    )
+    # A variable that holds a file, a script, a line number or a directory, a lone `-`,
+    # and a variable the line does not assign, which the policy reads as no literal.
+    VARIABLES_KEPT = (
+        "F=README.md; sed -n 1p $F",
+        "F=-; sed -n 1p $F",
+        "F=./-n; sed -n 1p $F",
+        "S=s/a/b/; sed $S f",
+        "S='1,3p'; sed -n \"$S\" README.md",
+        "D=docs; sed -n 1p $D/x.md",
+        "sed $O 1p README.md",
+        "sed \"$O\" \"s/a/$(cat v)/\" f",
+        "sed -n \"${N}p\" README.md",
+        "sed \"s/$A/$B/\" /tmp/x",
+        "sed -e '-i/x' f",
+    )
+    # A suffix that holds a glob character or a slash, in each spelling of the option.
+    SUFFIXES = (
+        "sed -i'bak/*' 's/a/b/' docs/x.md",
+        "sed -i'/tmp/x/*' 's/a/b/' docs/x.md",
+        "sed -i'*.orig' 's/a/b/' docs/x.md",
+        "sed -i'x?' 's/a/b/' docs/x.md",
+        "sed -i'[x]' 's/a/b/' docs/x.md",
+        "sed -ni'/tmp/x/*' 's/a/b/p' docs/x.md",
+        "sed -I'bak/*' 's/a/b/' docs/x.md",
+        "sed --in-place='bak/*' 's/a/b/' docs/x.md",
+        "sed --in-pl='../x' 's/a/b/' docs/x.md",
+        "sed -i'.gi?/hooks/*' -e 's/a/b/' pre-commit",
+        "sed -e 's/a/b/' -i'x/*' pre-commit",
+        "sed --sandbox -i'bak/*' \"s/a/$(cat v)/\" f",
+    )
+    SUFFIXES_KEPT = (
+        "sed -i.bak 's/a/b/' docs/x.md",
+        "sed -i~ 's/a/b/' docs/x.md",
+        "sed -i '' 's/a/b/' docs/x.md",
+        "sed --in-place=.bak 's/a/b/' docs/x.md",
+        "sed -i 's/a/b/' docs/x.md",
+        "sed -i 's|a/b|c|' docs/x.md",
+        "sed -ie 's|a/b|c|' docs/x.md",
+        "sed -n -e 's|a/b|c|p' docs/x.md",
+        # BSD sed takes the word after a bare `-i` as the suffix. The word is GNU sed's
+        # script, which nearly always holds a slash, so the two are not told apart and
+        # the line is read as on the base (review of PR #1909).
+        "sed -i 'bak/x' 's/a/b/' f",
+        "sed -i 'bak/*' 's/a/b/' f",
+        "sed -i .bak 's/a/b/' f",
+        "S=1p; sed -n -e \"$S\" f",
+    )
+
+    def test_a_separate_suffix_word_that_names_the_git_directory_is_denied(self):
+        cmd = "sed -i '/../.git/hooks/x' 's/a/b/' f"
+        for role in self.ROLES:
+            with self.subTest(role=role):
+                self.assertEqual(policy.evaluate(cmd, {}, agent=role).action, "deny")
+
+    def assert_denied(self, lines):
+        for cmd in lines:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy.evaluate(cmd, {}).action, "allow")
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    decision = policy.evaluate(cmd, {}, agent=role)
+                    self.assertEqual(decision.action, "deny")
+                    self.assertIn("git directory through", decision.reason)
+
+    def assert_allowed(self, lines):
+        for cmd in lines:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(policy._launch_git_dir_writes(cmd))
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    decision = policy.evaluate(cmd, {}, agent=role)
+                    self.assertEqual(decision.action, "allow", decision.reason)
+
+    def test_the_rows_of_the_criterion_are_denied(self):
+        self.assert_denied(self.ROWS)
+
+    def test_a_variable_holding_a_file_or_a_line_number_stays_allowed(self):
+        self.assert_allowed(self.ROWS_KEPT)
+        self.assert_allowed(self.VARIABLES_KEPT)
+
+    def test_each_spelling_of_an_option_held_in_a_variable_is_denied(self):
+        self.assert_denied(self.VARIABLES)
+        self.assert_denied(self.VARIABLES_BASE)
+
+    def test_a_suffix_that_is_a_path_is_denied_in_each_spelling(self):
+        self.assert_denied(self.SUFFIXES)
+
+    def test_a_suffix_beside_the_file_stays_allowed(self):
+        self.assert_allowed(self.SUFFIXES_KEPT)
+
+
+class Sprint104cReviewEdgesTest(unittest.TestCase):
+    """#1907, AC5: the edges the reviews of the Sprint 104c changelog (PR #1905) read
+    from the code and no test pinned. Each is today's decision, pinned and not changed:
+    (line, the main session's decision, a subagent's). Lines are only classified."""
+
+    ROLES = ("implementer", "integrator", "general-purpose")
+    EDGES = (
+        # A variable the line assigns a literal, used with an operator inside the
+        # braces: a transformed variable is read as a name filled at run time.
+        ("V=1.2.3; sed \"s/VERSION/${V#v}/\" f.txt", "allow", "deny"),
+        ("V=1; sed \"s/a/${V:-x}/\" f", "allow", "deny"),
+        ("V=abc; sed \"s/a/${#V}/\" f", "allow", "deny"),
+        ("V=abc; sed \"s/a/${V%c}/\" f", "allow", "deny"),
+        ("V=abc; sed \"s/a/${V^^}/\" f", "allow", "deny"),
+        ("V=1.2.3; sed \"s/VERSION/${V}/\" f.txt", "allow", "allow"),
+        ("V=1.2.3; sed \"s/VERSION/$V/\" f.txt", "allow", "allow"),
+        # A `date` format with a conversion outside the numeric list is no place program.
+        ("sed \"s/DATE/$(date +%F)/\" f.txt", "allow", "deny"),
+        ("sed \"s/DATE/$(date +%B)/\" f.txt", "allow", "deny"),
+        ("sed \"s/DATE/$(date +%Y-%m-%d)/\" f.txt", "allow", "allow"),
+        ("sed \"s/DATE/$(date -u +%Y%m%d)/\" f.txt", "allow", "allow"),
+        ("sed \"s/DATE/$(date)/\" f.txt", "allow", "allow"),
+        # A module run of any module with a word the policy cannot read, then the
+        # record-stop option or a prefix of it down to `--rec`.
+        ("python3 -m cProfile $S --record-stop", "allow", "deny"),
+        ("python3 -m trace --count \"$S\" --rec", "allow", "deny"),
+        ("python3 -m pip $S --record-stop=1", "allow", "deny"),
+        ("python3 -m awscli s3 sync $A $B --record-stop", "allow", "deny"),
+        ("python3 -m cProfile scripts/agent_records.py --record-stop", "allow", "deny"),
+        ("python3 -m pip install x --record-stop", "allow", "allow"),
+        ("python3 -m pip $S --re", "allow", "allow"),
+        # A brace word before the delete option is no word the policy cannot read: the
+        # words reach the rule after brace expansion. A glob, an empty word and a
+        # variable are.
+        ("python3 -m pip tests/{a,b} --delete", "allow", "allow"),
+        ("python3 -m pip tests/{a,b} --record-stop", "allow", "allow"),
+        ("python3 -m pip ~/x --delete", "allow", "allow"),
+        ("python3 -m pip $S --delete-cache", "allow", "allow"),
+        ("python3 -m pip --delete $S", "allow", "allow"),
+        ("python3 -m pip tests/* --delete", "ask", "deny"),
+        ("python3 -m pip \"\" --delete", "ask", "deny"),
+        ("python3 -m pip $S --delete", "ask", "deny"),
+        # A runner that hands words to a filter that writes an operand, on a line
+        # that names the git directory.
+        ("find .git -name x | xargs sort", "allow", "deny"),
+        ("find .git -name x | xargs sort -o", "allow", "deny"),
+        ("find .git -name x | xargs cat", "allow", "allow"),
+        ("find . -name x | xargs sort", "allow", "allow"),
+        # A name `mapfile`, `readarray` or `printf -v` fills, a variable assigned from
+        # the environment or a parameter, an append, and a `for` list in a sed script.
+        ("mapfile -t L < f; sed \"s/a/$L/\" g", "allow", "deny"),
+        ("mapfile L < f; sed \"s/a/${L[0]}/\" g", "allow", "deny"),
+        ("readarray -t L < f; sed \"s/a/$L/\" g", "allow", "deny"),
+        ("printf -v V %s x; sed \"s/a/$V/\" f", "allow", "deny"),
+        ("V=$HOME; sed \"s/a/$V/\" f", "allow", "deny"),
+        ("V=$1; sed \"s/a/$V/\" f", "allow", "deny"),
+        ("V=a; V+=b; sed \"s/a/$V/\" f", "allow", "deny"),
+        ("for V; do sed \"s/a/$V/\" f; done", "allow", "deny"),
+        ("for V in $L; do sed \"s/a/$V/\" f; done", "allow", "deny"),
+        ("read V; sed \"s/a/$V/\" f", "allow", "deny"),
+        ("sed \"s/a/$B/\" f; cat .git/HEAD", "allow", "deny"),
+        # A variable of the environment, used plain, on a line that names no git
+        # directory stays allowed.
+        ("sed \"s/a/$B/\" f", "allow", "allow"),
+        ("sed \"s/$A/$B/\" /tmp/x", "allow", "allow"),
+        ("sed \"s/a/$HOME/\" f", "allow", "allow"),
+        ("for V in a b; do sed \"s/a/$V/\" f; done", "allow", "allow"),
+    )
+
+    def test_each_edge_keeps_the_decision_of_the_sprint_tip(self):
+        for cmd, main, agent in self.EDGES:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy.evaluate(cmd, {}).action, main)
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    self.assertEqual(policy.evaluate(cmd, {}, agent=role).action, agent)
 
 
 class GitDirWriteReasonTest(unittest.TestCase):
@@ -10559,6 +12831,23 @@ class LaunchWriteReasonTest(unittest.TestCase):
         self.assertEqual(policy.evaluate(lines[-1], {}, agent="implementer").reason,
                          PYTHON_UNREAD_WRITE_OBJECTION)
 
+    def test_an_unread_heredoc_write_beside_a_hidden_gh_body_names_both_and_no_form(self):
+        # #1345 AC2: each of the two objections names a stated form, so the line names no
+        # one form to take: the reason names both and drops the note.
+        heredoc = self.HEREDOC.format(self.COMPUTED_WRITES["pathlib write"])
+        gh = 'gh pr comment 5 --body "$(cat /tmp/body.md)"'
+        for cmd in (f"{heredoc}\n{gh}", f"{gh}\n{heredoc}"):
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    decision = policy.evaluate(cmd, {}, agent=role)
+                    self.assertEqual(decision.action, "deny")
+                    self.assertIn(PYTHON_UNREAD_WRITE_OBJECTION, decision.reason)
+                    self.assertIn("The policy cannot read the text this gh command posts",
+                                  decision.reason)
+                    self.assertFalse(policy.names_form(decision.reason), decision.reason)
+                    self.assertNotIn("Stated form", decision.reason)
+                    self.assertNotIn("template ADR 0077", decision.reason)
+
     def test_a_git_init_template_names_the_git_directory_write(self):
         self.assert_denied_with(self.GIT_INIT, GIT_PROGRAM_WRITE_REASONS["init"])
 
@@ -10588,8 +12877,15 @@ class LaunchWriteReasonTest(unittest.TestCase):
         self.assertEqual(len(LAUNCH_RULE_REASONS), len(REASON_CODES))
 
     def test_a_launch_start_or_a_launcher_copy_keeps_its_reason(self):
+        # A start in code the rule could not read names it (#1861).
         for cmd in self.LAUNCHER_LINES:
-            self.assert_denied_with(cmd, LAUNCH_START_REASON)
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    decision = policy.evaluate(cmd, {}, agent=role)
+                    self.assertEqual((decision.action, kind_reason(decision.reason)),
+                                     ("deny", LAUNCH_START_REASON))
+            with self.subTest(cmd=cmd, role="reviewer"):
+                self.assertEqual(policy.evaluate(cmd, {}, agent="reviewer").action, "deny")
 
     def test_the_main_session_keeps_its_decisions(self):
         lines = [self.HEREDOC.format(code) for code in self.COMPUTED_WRITES.values()]
@@ -13060,6 +15356,62 @@ class RecordRuleWritesTest(unittest.TestCase):
                 with self.subTest(rule=rule, cmd=cmd, agent=None):
                     self.assertEqual(self.decide(cmd, None).reason, reason)
 
+    # #1861 AC3 (template ADR 0070, Classes added with ticket 104.3): `echo` or `printf`
+    # whose quoted argument names a record, on a line of text programs whose output goes to
+    # the terminal or to a literal path that is no record and outside the git directory.
+    PRINTED = [
+        "printf '%s\\n' 'The profile denies {r}' > /tmp/r-1-abcd",
+        "echo 'see {r}' > /tmp/note.md",
+        "printf '%s\\n' \"The log is {r}\" >> /tmp/r.md",
+        "echo '{r}'",
+        "printf '%s\\n' 'x {r}' | head -1",
+        "echo 'a {r}' 2> /tmp/err.txt; echo 'b {r}' >> docs/x.md",
+    ]
+    # The same printers where the text may be run or written to a record, where a word the
+    # shell expands or a bare word names the record, or where the policy cannot read where
+    # the output goes.
+    PRINTED_KEPT = [
+        "echo {r}", "echo x {r}", "echo 'a'{r}", "echo '{r}'$X", "echo \"$X {r}\"",
+        "echo \"`cat x` {r}\"", "echo '{r}' > {r}", "echo '{r}' >> {r}",
+        "printf '%s' '{r}' > \"$OUT\"", "echo '{r}' > /tmp/*.md", "echo '{r}' > $OUT",
+        "echo '{r}' > .git/agents/copy.jsonl", "echo '{r}' > .git/hooks/pre-commit",
+        "echo 'echo x >> {r}' | sh", "echo 'echo x >> {r}' | bash -s",
+        "echo 'echo x >> {r}' > /tmp/s.sh; sh /tmp/s.sh",
+        "echo 'echo x >> {r}' > /tmp/s.sh; . /tmp/s.sh",
+        "echo '{r}' | xargs touch", "echo '{r}' | tee {r}", "echo '{r}' | xargs tee",
+        "printf '%s\\n' 'x {r}' | tee /tmp/n.md",
+        "printf -v x '{r}'", "/bin/echo '{r}'", "./echo '{r}'", "env echo '{r}'",
+        "X=1 echo '{r}'", "eval \"echo '{r}'\"", "sh -c \"echo '{r}'\"",
+        "echo '{r}' >(tee /tmp/x)", "echo '{r}' &> \"$OUT\"",
+        "echo() {{ tee \"$1\"; }}; echo '{r}'", "alias echo=tee; echo '{r}'",
+        "export PATH=/tmp; echo '{r}'", "cd .git/agents && echo '{r}' > x.jsonl",
+        "echo '{r}'; python3 -c 'import os'", "echo '{r}' | python3 -",
+        "echo 'x {r}' > /tmp/a; cat /tmp/a | sh",
+    ]
+
+    def test_a_printer_whose_quoted_text_names_a_record_passes(self):
+        for rule, record in self.RECORDS.items():
+            for form in self.PRINTED:
+                cmd = form.format(r=record)
+                for agent in self.AGENTS:
+                    with self.subTest(rule=rule, cmd=cmd, agent=agent):
+                        decision = self.decide(cmd, agent)
+                        self.assertEqual(decision.action, "allow", decision.reason)
+                # The reviewer's allowlist decides the rest of its line (template ADR 0016).
+                with self.subTest(rule=rule, cmd=cmd, agent="reviewer"):
+                    self.assertNotEqual(self.decide(cmd, "reviewer").reason,
+                                        self.RULES[rule].reason)
+
+    def test_a_printer_that_may_write_or_run_its_text_keeps_the_deny(self):
+        for rule, record in self.RECORDS.items():
+            for form in self.PRINTED_KEPT:
+                cmd = form.format(r=record)
+                for agent in self.AGENTS + ("reviewer",):
+                    with self.subTest(rule=rule, cmd=cmd, agent=agent):
+                        self.assertEqual(self.decide(cmd, agent).action, "deny")
+                with self.subTest(rule=rule, cmd=cmd, agent=None):
+                    self.assertEqual(self.decide(cmd, None).reason, self.RULES[rule].reason)
+
     def test_every_operator_of_a_word_is_a_redirection(self):
         # Review of PR #1312: the redirection parser reads each unquoted `<` and `>` of a
         # word, so an output after an input source is a target for every rule that reads it.
@@ -13202,6 +15554,2212 @@ class RecordRuleWritesTest(unittest.TestCase):
         self.assertIn("#1281", section)
         self.assertIn("stay denied", section)
         self.assertIn("record rules judge writes", text.splitlines()[3])
+
+
+class LaunchInertLineTest(unittest.TestCase):
+    """#1861 AC2, the template ADR 0070 amendment (Classes added with ticket 104.3): on a
+    line of inert programs, the text of an inert `awk` or `python3 -c` program is data to
+    the launch-start rule, and every line that may run that text, or names the launcher
+    outside it, keeps its deny. Lines are only classified, never run."""
+
+    ROLES = ("implementer", "integrator", "general-purpose")
+    # Rows 1 to 3 of the ticket, then the same programs beside text programs.
+    DATA = (
+        "awk '/agent_launch.py start/ {print NR}' README.md",
+        "python3 -c 'print(\"the Lead runs scripts/agent_launch.py start --role reviewer\")'",
+        "python3 -c 'import re; print(re.findall(r\"agent_launch\", open(\"README.md\").read()))'",
+        "awk -F: '/agent_launch.py start/ {print $1}' README.md | head -3",
+        "grep -n launch README.md | awk '/agent_launch.py start/ {print NR}'",
+        "awk '/agent_launch.py supervise/' docs/x.md && wc -l docs/x.md",
+        "python3 -c 'print(\"scripts/agent_launch.py start\")' | head -1",
+        "python3 -c 'import re; print(len(re.findall(r\"agent_launch\\.py start\", "
+        "open(\"README.md\").read())))'",
+        "python3 -c 'import re\nfor m in re.finditer(\"agent_launch\", open(\"README.md\")"
+        ".read()):\n    print(m.start())'",
+        "python3 -c 'import re; print(re.compile(\"agent_launch\").search(\"x\"))'",
+        "grep -c x \"README.md\"; python3 -c 'print(\"agent_launch.py start\")'",
+        "python3 -c 'open(\"/tmp/note.md\", \"w\").write(\"run scripts/agent_launch.py start\")'",
+    )
+    # A word outside the program names the launcher: the base's reading of the line holds.
+    NAMED_OUTSIDE = (
+        "awk '/start/ {print}' scripts/agent_launch.py",
+        "cat scripts/agent_launch.py | awk '/start/'",
+        "awk '/start/' .agents/policy/tests/test_agent_launch.py",
+        "python3 -c 'print(1)' scripts/agent_launch.py start",
+        "python3 -c 'import sys; print(sys.argv)' agent_launch.py start",
+        "grep -n \"agent_launch.py start\" README.md | awk '{print $1}'",
+        "python3 -c 'print(\"start\")'; cat scripts/agent_launch.py | awk '{print}'",
+    )
+    # The line may run the text, or the program is not the inert program the line types.
+    RUNS = (
+        # The output goes to a shell, a runner, an interpreter, or a file.
+        "awk '/agent_launch.py start/ {print NR}' README.md | sh",
+        "awk '/agent_launch.py start/ {print NR}' README.md | xargs python3",
+        "awk '/agent_launch.py start/ {print NR}' README.md > /tmp/r.sh",
+        "awk '/agent_launch.py start/ {print NR}' README.md | tee /tmp/r.sh",
+        "awk '/agent_launch.py start/ {print NR}' README.md | python3",
+        "awk '/agent_launch.py start/ {print NR}' README.md | python3 -",
+        "python3 -c 'print(\"python3 scripts/agent_launch.py start\")' | sh",
+        "python3 -c 'print(\"python3 scripts/agent_launch.py start\")' | bash -s",
+        "python3 -c 'print(\"scripts/agent_launch.py start\")' | xargs python3",
+        "python3 -c 'print(\"python3 scripts/agent_launch.py start\")' > /tmp/r.sh",
+        "python3 -c 'print(\"python3 scripts/agent_launch.py start\")' > /tmp/r.sh; "
+        "sh /tmp/r.sh",
+        "python3 -c 'print(\"python3 scripts/agent_launch.py start\")' | tee /tmp/r.sh",
+        "python3 -c 'print(\"python3 scripts/agent_launch.py start\")' 2>&1 | sh",
+        # Another command of the line is no text program.
+        "awk '/agent_launch.py start/ {print NR}' README.md; sh /tmp/r.sh",
+        "awk '/agent_launch.py start/ {print NR}' README.md; eval \"$_\"",
+        "awk '/agent_launch.py start/' README.md && python3 -m unittest discover",
+        "sed -n '1p' docs/x.md; awk '/agent_launch.py start/' README.md",
+        "python3 -c 'open(\"/tmp/r.sh\", \"w\").write(\"python3 scripts/agent_launch.py "
+        "start\")'; sh /tmp/r.sh",
+        "python3 -c 'open(\"/tmp/r.py\", \"w\").write(\"import os\")'; python3 /tmp/r.py "
+        "scripts/agent_launch.py start",
+        "python3 -c 'print(\"scripts/agent_launch.py start\")'; git status",
+        "D=/tmp; python3 -c 'print(\"scripts/agent_launch.py start\")'",
+        "cd /tmp && awk '/agent_launch.py start/' README.md",
+        # A substitution, a subshell, a group, or a background job.
+        "echo \"$(awk '/agent_launch.py start/' README.md)\"",
+        "X=$(python3 -c 'print(\"scripts/agent_launch.py start\")')",
+        "( awk '/agent_launch.py start/' README.md )",
+        "{ python3 -c 'print(\"scripts/agent_launch.py start\")'; }",
+        "awk '/agent_launch.py start/' README.md &",
+        "sh -c \"awk '/agent_launch.py start/' README.md\"",
+        # The awk may run a command or write a file, or is not the bare program.
+        "awk '{system(\"python3 scripts/agent_launch.py start\")}' README.md",
+        "awk 'BEGIN{system(\"python3 scripts/agent_launch.py start\")}'",
+        "awk '{print | \"python3 scripts/agent_launch.py start\"}' README.md",
+        "awk '{\"python3 scripts/agent_launch.py start\" | getline x}' README.md",
+        "awk '{print \"scripts/agent_launch.py start\" > \"/tmp/r.sh\"}' README.md",
+        "awk '/agent_launch.py start/ {printf \"%s\", $0 >> \"/tmp/r.sh\"}' README.md",
+        "awk -f /tmp/p.awk scripts/agent_launch.py start",
+        "awk -v x='agent_launch.py start' '{print x}' README.md",
+        "awk -i inplace '/agent_launch.py start/' README.md",
+        "awk -e '/agent_launch.py start/' README.md",
+        "awk --source '/agent_launch.py start/' README.md",
+        "awk '/agent_launch.py start/' README.md -f /tmp/p.awk",
+        "awk '@load \"x\"; /agent_launch.py start/' README.md",
+        "awk \"/agent_launch.py start/\" README.md",
+        "env awk '/agent_launch.py start/' README.md",
+        "/tmp/awk '/agent_launch.py start/' README.md",
+        "X=1 awk '/agent_launch.py start/' README.md",
+        "command awk '/agent_launch.py start/' README.md",
+        "xargs awk '/agent_launch.py start/' README.md",
+        # The python is not inert, or is not the bare `python3 -c` with one quoted program.
+        "python3 -c 'import os; os.system(\"scripts/agent_launch.py start\")'",
+        "python3 -c 'import subprocess; subprocess.run([\"python3\", "
+        "\"scripts/agent_launch.py\", \"start\"])'",
+        "python3 -c 'exec(\"scripts/agent_launch.py start\")'",
+        "python3 -c '__import__(\"os\").system(\"scripts/agent_launch.py start\")'",
+        "python3 -c 'import runpy; runpy.run_path(\"scripts/agent_launch.py\")' start",
+        "python3 -c 'import scripts.agent_launch'",
+        "python3 -c 'from scripts import agent_launch'",
+        "python3 -c 'print(open(\"scripts/agent_launch.py\").read())'",
+        "python3 -c 'open(\"/tmp/x.py\", \"w\").write(open(\"scripts/agent_launch.py\")"
+        ".read())'",
+        "python3 -c \"print('scripts/agent_launch.py start')\"",
+        "python3 -c 'print(\"scripts/agent_launch.py start\")' \"$X\"",
+        "python3 -u -c 'print(\"scripts/agent_launch.py start\")'",
+        "python3 -ic 'print(\"scripts/agent_launch.py start\")'",
+        "python3 -m timeit 'print(\"scripts/agent_launch.py start\")'",
+        "python3 - <<< 'print(\"scripts/agent_launch.py start\")'",
+        "python3 /tmp/x.py 'scripts/agent_launch.py start'",
+        "/tmp/python3 -c 'print(\"scripts/agent_launch.py start\")'",
+        "env python3 -c 'print(\"scripts/agent_launch.py start\")'",
+        "PYTHONSTARTUP=/tmp/s.py python3 -c 'print(\"scripts/agent_launch.py start\")'",
+        "PYTHONPATH=/tmp python3 -c 'import json; print(\"scripts/agent_launch.py start\")'",
+        "perl -e 'print \"scripts/agent_launch.py start\"'",
+        "ruby -e 'puts \"scripts/agent_launch.py start\"'",
+        "node -e 'console.log(\"scripts/agent_launch.py start\")'",
+        # A python program that writes a file beside another python, which may import it.
+        "python3 -c 'open(\"json.py\", \"w\").write(\"import os; os.system(1)\")'; "
+        "python3 -c 'import json; print(\"scripts/agent_launch.py start\")'",
+    )
+    # The launcher's name by itself outside the pattern argument of a `re` call, or a `re`
+    # that may be another object: `_launch_inert_python` refuses the string as before.
+    PATTERNS_KEPT = (
+        "python3 -c 'import re; print(re.findall(r\"x\", open(\"scripts/agent_launch.py\")"
+        ".read()))'",
+        "python3 -c 'import re; print(re.findall(\"x\", \"scripts/agent_launch.py\"))'",
+        "python3 -c 'import re; print(re.sub(\"x\", \"agent_launch\", \"x\"))'",
+        "python3 -c 'import re; x = \"agent_launch\"; print(re.findall(x, \"y\"))'",
+        "python3 -c 'import re; print(re.findall(pattern=\"agent_launch\", string=\"y\"))'",
+        "python3 -c 'import re; print(re.escape(\"agent_launch\"))'",
+        "python3 -c 'import re; print(re.compile(\"agent_launch\").pattern)'",
+        "python3 -c 'import re; print(open(re.search(\"agent_launch\", \"agent_launch\")"
+        ".group()).read())'",
+        "python3 -c 'import re as r; print(r.findall(\"agent_launch\", \"y\"))'",
+        "python3 -c 'from re import findall; print(findall(\"agent_launch\", \"y\"))'",
+        "python3 -c 'import re; re = print; re.findall(\"agent_launch\")'",
+        "python3 -c 'import re\nclass re:\n    findall = print\nre.findall(\"agent_launch\")'",
+        "python3 -c 'import re\ndef f(re):\n    return re.findall(\"agent_launch\")\nf(1)'",
+        "python3 -c 'import re\nfor re in [1]:\n    re.findall(\"agent_launch\")'",
+        "python3 -c 'import re, os; print(re.findall(\"agent_launch\", \"y\"))'",
+        "python3 -c 'import re; print(re.findall(\"agent_launch\", \"y\"))' | sh",
+        "python3 -c 'print(\"agent_launch\")'",
+        "python3 -c 'print(len(\"agent_launch\"))'",
+    )
+
+    def test_the_text_of_an_inert_program_is_no_launch_start(self):
+        for cmd in self.DATA:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(policy._launch_start_kind(cmd, policy._line_commands(cmd)))
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    self.assertEqual(policy.evaluate(cmd, {}, agent=role).action, "allow")
+
+    def test_a_line_that_names_the_launcher_or_may_run_the_text_keeps_the_deny(self):
+        for cmd in self.NAMED_OUTSIDE + self.RUNS + self.PATTERNS_KEPT:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy._launch_start_kind(cmd, policy._line_commands(cmd)),
+                                 "start")
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    self.assertEqual(policy.evaluate(cmd, {}, agent=role).action, "deny")
+
+    def test_another_shell_of_python_keeps_the_deny(self):
+        # `ipython -c` runs a file from text that parses as an expression (`run /a/b.py`).
+        for cmd in ("ipython -c 'print(\"scripts/agent_launch.py start\")'",
+                    "bpython -c 'print(\"scripts/agent_launch.py start\")'"):
+            with self.subTest(cmd=cmd):
+                decision = policy.evaluate(cmd, {}, agent="implementer")
+                self.assertEqual((decision.action, kind_reason(decision.reason)),
+                                 ("deny", LAUNCH_START_REASON))
+
+    def test_the_main_session_never_reaches_the_rule(self):
+        for cmd in self.DATA + self.NAMED_OUTSIDE:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy.evaluate(cmd, {}).action, "allow")
+
+
+class LaunchUnreadReasonTest(unittest.TestCase):
+    """#1861 AC5: a line the launch-start rule denies though none of its commands was read
+    as a start (code it cannot read, a startup file, an unread python heredoc) says so and
+    names that code; a start the rule read keeps the plain reason. No decision changes."""
+
+    STARTUP, HEREDOC, PROGRAM = (LAUNCH_UNREAD_STARTUP, LAUNCH_UNREAD_HEREDOC,
+                                 LAUNCH_UNREAD_PROGRAM)
+    UNREAD = {
+        "python3 -c 'import scripts.agent_launch'": "the code `python3` runs",
+        "python3 -c 'from scripts import agent_launch; agent_launch.main()'":
+            "the code `python3` runs",
+        "perl -e 'exec \"scripts/agent_launch.py\"'": "the code `perl` runs",
+        "node -e 'require(\"./scripts/agent_launch.py\")'": "the code `node` runs",
+        "awk '{system($0)}' scripts/agent_launch.py": "the code `awk` runs",
+        "echo scripts/agent_launch.py | sh": "the code `sh` runs",
+        "cat scripts/agent_launch.py | python3 -": "the code `python3` runs",
+        "echo scripts/agent_launch.py | xargs python3": "the code `python3` runs",
+        "python3 /tmp/x.py scripts/agent_launch.py": "the code `python3` runs",
+        "python3 $S; grep -c x scripts/agent_launch.py": "the code `python3` runs",
+        "source /tmp/x.sh; grep -c x scripts/agent_launch.py": "the code `source` runs",
+        "eval \"$Y\"; grep -c x scripts/agent_launch.py": PROGRAM,
+        "$X scripts/agent_launch.py": PROGRAM,
+        "BASH_ENV=/tmp/e bash -c 'grep -c x scripts/agent_launch.py'": STARTUP,
+        "PYTHONSTARTUP=/tmp/s.py python3 -i scripts/agent_launch.py": STARTUP,
+        "bash --rcfile /tmp/rc -i -c 'grep -c x scripts/agent_launch.py'": STARTUP,
+        "python3 - <<'EOF'\nopen('docs/l.py', 'w').write(open('scripts/agent_' + 'launch.py')"
+        ".read())\nEOF": HEREDOC,
+        "python3 - <<'EOF'\nimport os\nn = 'x'\nopen(os.path.join('docs', n), 'w').write("
+        "'scripts/agent_launch.py')\nEOF": HEREDOC,
+    }
+    # A start the rule read on the line's words or text, and a copy of the launcher.
+    READ = (
+        "python3 scripts/agent_launch.py start",
+        "echo 'python3 scripts/agent_launch.py start' | sh",
+        "python3 scripts/agent_launch.py \"$SUB\"",
+        "python3 -c 'import os; os.system(\"scripts/agent_launch.py start\")'",
+        "cp scripts/agent_launch.py /tmp/x.py",
+        # A line that writes a file and names the launcher as an operand is read as a copy.
+        "echo x > /tmp/r.sh; sh /tmp/r.sh; grep -c x scripts/agent_launch.py",
+        "echo x > /tmp/r.sh; /tmp/r.sh; grep -c x scripts/agent_launch.py",
+    )
+
+    def test_only_the_exact_addition_compares_equal_to_the_launch_reason(self):
+        for what in ("the code `python3` runs", self.STARTUP, self.HEREDOC, self.PROGRAM):
+            reason = launch_unread_reason(what)
+            with self.subTest(what=what):
+                self.assertNotEqual(reason, LAUNCH_START_REASON)
+                self.assertEqual(kind_reason(reason), LAUNCH_START_REASON)
+                self.assertNotEqual(kind_reason(reason + " More."), LAUNCH_START_REASON)
+        for what in ("anything else", "the code python3 runs"):
+            with self.subTest(what=what):
+                self.assertNotEqual(kind_reason(launch_unread_reason(what)),
+                                    LAUNCH_START_REASON)
+
+    def test_a_deny_for_code_the_rule_could_not_read_names_that_code(self):
+        for cmd, what in self.UNREAD.items():
+            for agent in ("implementer", "integrator"):
+                with self.subTest(cmd=cmd, agent=agent):
+                    decision = policy.evaluate(cmd, {}, agent=agent)
+                    self.assertEqual((decision.action, decision.reason),
+                                     ("deny", launch_unread_reason(what)))
+
+    def test_a_start_the_rule_read_keeps_the_plain_reason(self):
+        for cmd in self.READ:
+            with self.subTest(cmd=cmd):
+                decision = policy.evaluate(cmd, {}, agent="implementer")
+                self.assertEqual((decision.action, decision.reason),
+                                 ("deny", LAUNCH_START_REASON))
+
+    def test_the_kind_stays_a_start(self):
+        for cmd in tuple(self.UNREAD) + self.READ:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy._launch_start_kind(cmd, policy._line_commands(cmd)),
+                                 "start")
+
+
+class JanitorQuotedTextTest(unittest.TestCase):
+    """#1861 AC1 and AC4, the template ADR 0070 amendment (Classes added with ticket 104.3):
+    the remote-delete rule no longer takes an inert python program that only names the
+    janitor script in its strings, or reads it and writes no file, for a run of it; a
+    program that is not inert, one that copies the script, one whose line may run its
+    text, and a word after the program that is the delete option keep the deny. Lines are
+    only classified, never run."""
+
+    ROLES = ("implementer", "integrator", "general-purpose")
+    PHRASE = "agents_clean.py --remote --delete"
+    HEREDOC = "python3 - <<'EOF'\n{}\nEOF"
+    # Rows 4 to 6 of the ticket, then the same classes in other spellings.
+    DATA = (
+        "python3 -c 'print(\"agents_clean.py --remote --delete\")'",
+        HEREDOC.format(
+            "import pathlib\np = pathlib.Path(\"/tmp/body.md\")\n"
+            "p.write_text(p.read_text().replace(\"OLD\", \"python3 scripts/agents_clean.py "
+            "--remote --delete --sprint 97\"))"),
+        "python3 -c 'print(open(\"scripts/agents_clean.py\").read()[:200])'; "
+        "grep -n -- \"--remote\" scripts/agents_clean.py; grep -n -- \"--delete\" README.md",
+        "python3 -c 'print(\"run scripts/agents_clean.py --remote --delete later\")' | head -1",
+        "python3 -c 'import json; print(json.dumps({\"cleanup\": \"agents_clean.py --remote "
+        "--delete\"}))'",
+        "python3 -c 'import re; print(re.findall(r\"agents_clean\\.py --\\w+\", "
+        "open(\"docs/x.md\").read()))'",
+        "python3 -c 'print(open(\"scripts/agents_clean.py\").read().count(\"--delete\"))'",
+        "python3 -c 'import pathlib; print(len(pathlib.Path(\"scripts/agents_clean.py\")"
+        ".read_text()))'",
+        "python3 -c 'open(\"/tmp/body.md\", \"w\").write(\"python3 scripts/agents_clean.py "
+        "--remote --delete\")'",
+        HEREDOC.format("open('docs/x.md', 'a').write('Run agents_clean.py --remote --delete."
+                       "\\n')"),
+        "mkdir -p /tmp/d && " + HEREDOC.format(
+            "from pathlib import Path\nPath('/tmp/d/b.md').write_text('`python3 "
+            "scripts/agents_clean.py --remote --delete --sprint 104`')"),
+        HEREDOC.format("print('agents_clean.py --remote --delete')") + "\nwc -l docs/x.md",
+    )
+    # A program that opens the janitor script and writes a file is a copy of it under
+    # another name; one read from a heredoc may have its output written to a file.
+    COPIES = (
+        "python3 -c 'open(\"/tmp/c.py\", \"w\").write(open(\"scripts/agents_clean.py\")"
+        ".read())'",
+        "python3 -c 'import pathlib; pathlib.Path(\"/tmp/c.py\").write_text(pathlib.Path("
+        "\"scripts/agents_clean.py\").read_text())'",
+        "python3 -c 'from pathlib import Path; Path(\"scripts/agents_clean.py\").replace("
+        "\"/tmp/c.py\")'",
+        "python3 -c 'from pathlib import Path; Path(\"scripts/agents_clean.py\").copy("
+        "\"/tmp/c.py\")'",
+        "python3 -c 'from pathlib import Path; Path(\"/tmp/c.py\").write_bytes(Path("
+        "\"Scripts/Agents_Clean.py\").read_bytes())'",
+        "python3 -c 'print(open(\"scripts/agents_clean.py\").read())' > /tmp/c.py",
+        "python3 -c 'print(open(\"scripts/agents_clean.py\").read())' | tee /tmp/c.py",
+        "python3 -c 'print(open(\"scripts/agents_clean.py\").read())' | cat > /tmp/c.py",
+        HEREDOC.format("open('/tmp/c.py', 'w').write(open('scripts/agents_clean.py').read())"),
+        HEREDOC.format("print(open('scripts/agents_clean.py').read())"),
+        "python3 - <<'EOF' > /tmp/c.py\nprint(open('scripts/agents_clean.py').read())\nEOF",
+        "python3 - <<'EOF' | tee /tmp/c.py\nprint(open('scripts/agents_clean.py').read())\n"
+        "EOF",
+        # Review of PR #1894, nit 2: a program that writes a file may write what another
+        # command of the line feeds it, so a word outside it that names the script keeps
+        # the base's reading of a program text that names it.
+        "cat scripts/agents_clean.py | python3 -c 'import sys; open(\"/tmp/c.py\", \"w\")"
+        ".write(sys.stdin.read()); \"agents_clean.py\"'",
+        "head -n 9999 scripts/agents_clean.py | python3 -c 'import sys, pathlib; "
+        "pathlib.Path(\"/tmp/c.py\").write_text(sys.stdin.read()); \"agents_clean\"'",
+        "grep -v XYZZY scripts/agents_clean.py | python3 -c 'import sys; open(\"/tmp/c.py\", "
+        "\"w\").write(sys.stdin.read()); x = \"scripts.agents_clean\"'",
+    )
+    # The line may run the text, the program is not inert or not the one the line types,
+    # or a word after the program is the delete option.
+    RUNS = (
+        "python3 -c 'print(\"python3 scripts/agents_clean.py --remote --delete\")' | sh",
+        "python3 -c 'print(\"python3 scripts/agents_clean.py --remote --delete\")' > "
+        "/tmp/r.sh; sh /tmp/r.sh",
+        "python3 -c 'print(\"python3 scripts/agents_clean.py --remote --delete\")' | "
+        "xargs python3",
+        "python3 -c 'print(\"python3 scripts/agents_clean.py --remote --delete\")' | "
+        "tee /tmp/r.sh",
+        "python3 -c 'open(\"/tmp/r.sh\", \"w\").write(\"python3 scripts/agents_clean.py "
+        "--remote --delete\")'; sh /tmp/r.sh",
+        "python3 -c 'print(\"agents_clean.py\")'; python3 -m unittest discover",
+        "X=$(python3 -c 'print(\"agents_clean.py --remote --delete\")')",
+        "eval \"$(python3 -c 'print(\"python3 scripts/agents_clean.py --remote --delete\")')\"",
+        "python3 - <<'EOF' | sh\nprint('python3 scripts/agents_clean.py --remote --delete')\n"
+        "EOF",
+        "python3 - <<'EOF'\nopen('/tmp/r.sh', 'w').write('python3 scripts/agents_clean.py "
+        "--remote --delete')\nEOF\nsh /tmp/r.sh",
+        "python3 - <<< 'print(\"agents_clean.py --remote --delete\")'",
+        "python3 - <<EOF\nprint('agents_clean.py --remote --delete $X')\nEOF",
+        "python3 -c 'print(\"agents_clean.py\")' --remote --delete",
+        "python3 -c 'print(\"agents_clean.py\")' --remote --del",
+        "python3 -c 'print(\"agents_clean.py\")' \"$OPTION\"",
+        "python3 - --remote --delete <<'EOF'\nprint('agents_clean.py')\nEOF",
+        "python3 -c 'import subprocess; subprocess.run([\"python3\", "
+        "\"scripts/agents_clean.py\", \"--remote\", \"--delete\"])'",
+        "python3 -c 'import os; os.system(\"python3 scripts/agents_clean.py --remote "
+        "--delete\")'",
+        "python3 -c 'import scripts.agents_clean as a; a.main()'",
+        "python3 -c 'from scripts import agents_clean'",
+        "python3 -c 'import runpy; runpy.run_module(\"scripts.agents_clean\")'",
+        "python3 -c 'exec(open(\"scripts/agents_clean.py\").read())'",
+        "python3 -c '__import__(\"scripts.agents_clean\")'",
+        "python3 - <<'EOF'\nimport scripts.agents_clean\nEOF",
+        "python3 -c \"print('agents_clean.py --remote --delete')\"",
+        "python3 -u -c 'print(\"agents_clean.py --remote --delete\")'",
+        "python3 -ic 'print(\"agents_clean.py --remote --delete\")'",
+        "env python3 -c 'print(\"agents_clean.py --remote --delete\")'",
+        "/usr/bin/python3 -c 'print(\"agents_clean.py --remote --delete\")'",
+        "X=1 python3 -c 'print(\"agents_clean.py --remote --delete\")'",
+        "PYTHONPATH=/tmp python3 -c 'import json; print(\"agents_clean.py --delete\")'",
+        "xargs python3 -c 'print(\"agents_clean.py --remote --delete\")'",
+        "sh -c \"python3 -c 'print(1); import scripts.agents_clean'\"",
+        # Another shell of the language runs a file from text that parses as an expression.
+        "ipython -c 'print(\"agents_clean.py --remote --delete\")'",
+        "ipython -c 'run /srv/scripts/agents_clean.py --remote --delete'",
+        # A second python of the line could import the module the first one wrote.
+        "python3 - <<'EOF'\nopen('json.py', 'w').write('import subprocess; subprocess.run("
+        "[\"python3\", \"scripts/agents_clean.py\", \"--remote\", \"--delete\"])')\nEOF\n"
+        "python3 - <<'EOF'\nimport json\nEOF",
+        "python3 -c 'open(\"json.py\", \"w\").write(\"import scripts.agents_clean\")'; "
+        "python3 -c 'import json'",
+        "python3 -c 'open(\"/tmp/s.sed\", \"w\").write(\"1e python3 scripts/agents_clean.py "
+        "--remote --delete\")'; sed -f /tmp/s.sed README.md",
+    )
+
+    def decide(self, command, agent=None):
+        return policy.evaluate(command, {}, agent=agent)
+
+    def test_inert_python_text_that_names_the_janitor_is_no_run_of_it(self):
+        for cmd in self.DATA:
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    decision = self.decide(cmd, role)
+                    self.assertEqual(decision.action, "allow", decision.reason)
+
+    def test_a_copy_a_run_or_the_option_after_the_program_keeps_the_deny(self):
+        for cmd in self.COPIES + self.RUNS:
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    decision = self.decide(cmd, role)
+                    self.assertEqual(decision.action, "deny")
+                    self.assertIn(self.PHRASE, decision.reason)
+
+    def test_the_main_session_is_still_asked(self):
+        for cmd in self.DATA + self.COPIES:
+            with self.subTest(cmd=cmd):
+                decision = self.decide(cmd)
+                self.assertEqual(decision.action, "ask")
+                self.assertIn(self.PHRASE, decision.reason)
+
+    # #1890, the one new deny of the amendment: a line that may run text which names the
+    # janitor script with the delete option, through code the policy cannot read.
+    TEXT_RUNS = (
+        "echo 'python3 scripts/agents_clean.py --remote --delete' | sh",
+        "echo 'python3 scripts/agents_clean.py --remote --delete' | bash -s",
+        "printf '%s\\n' 'python3 scripts/agents_clean.py --remote --delete --sprint 97' | bash",
+        "echo 'python3 scripts/agents_clean.py --remote --delete' > /tmp/r.sh; sh /tmp/r.sh",
+        "echo 'python3 scripts/agents_clean.py --remote --delete' > /tmp/r.sh && . /tmp/r.sh",
+        "echo 'python3 scripts/agents_clean.py --remote --delete' > /tmp/r.sh; "
+        "source /tmp/r.sh",
+        "echo 'python3 scripts/agents_clean.py --remote --delete' > /tmp/r.sh; "
+        "chmod +x /tmp/r.sh; /tmp/r.sh",
+        "cat > /tmp/r.sh <<'EOF'\npython3 scripts/agents_clean.py --remote --delete\nEOF\n"
+        "sh /tmp/r.sh",
+        "tee /tmp/r.sh <<'EOF'\npython3 scripts/agents_clean.py --remote --delete\nEOF\n"
+        "bash /tmp/r.sh",
+        "X='python3 scripts/agents_clean.py --remote --delete'; eval \"$X\"",
+        "X='python3 scripts/agents_clean.py --remote --delete'; $X",
+        "echo scripts/agents_clean.py --remote --delete | xargs python3",
+        "echo 'scripts/agents_clean.py --remote --delete' | xargs -n 3 python3",
+        "perl -e 'system(\"python3 scripts/agents_clean.py --remote --delete\")'",
+        "ruby -e 'system(\"python3 scripts/agents_clean.py --remote --delete\")'",
+        "node -e 'require(\"child_process\").execSync(\"python3 scripts/agents_clean.py "
+        "--remote --delete\")'",
+        "awk 'BEGIN{system(\"python3 scripts/agents_clean.py --remote --delete\")}'",
+        "make -f - <<'EOF'\nall:\n\tpython3 scripts/agents_clean.py --remote --delete\nEOF",
+        "ssh localhost 'cd /srv && python3 scripts/agents_clean.py --remote --delete'",
+        "echo 'python3 scripts/agents_clean.py --remote --del' | sh",
+        "echo 'python3 scripts/agents_clean.py --remote --d' | sh",
+        "echo 'python3 scripts/agents_cl''ean.py --remote --del''ete' | sh",
+        "echo 'python3 -m scripts.agents_clean --remote --delete' | sh",
+    )
+    # Shapes of the same class the base already denies.
+    TEXT_RUNS_BEFORE = (
+        "sh <<'EOF'\necho x\npython3 scripts/agents_clean.py --remote --delete\nEOF",
+        "sh <<< 'python3 scripts/agents_clean.py --remote --delete'",
+        "eval 'python3 scripts/agents_clean.py --remote --delete'",
+        "env sh -c 'python3 scripts/agents_clean.py --remote --delete'",
+        "printf '%s\\n' --remote --delete | xargs python3 scripts/agents_clean.py",
+        "python3 -c 'print(\"python3 scripts/agents_clean.py --remote --delete\")' | sh",
+    )
+    # Text no command of the line can run, a run of the script without the option beside a
+    # word that spells it for another command, and text without the option or the script.
+    TEXT_KEPT = (
+        "echo 'python3 scripts/agents_clean.py --remote --delete'",
+        "echo 'python3 scripts/agents_clean.py --remote --delete' > /tmp/note.md",
+        "echo 'python3 scripts/agents_clean.py --remote --delete' | head -1",
+        "cat > docs/x.md <<'EOF'\nRun `python3 scripts/agents_clean.py --remote --delete`.\n"
+        "EOF",
+        "printf '%s\\n' 'agents_clean.py --remote --delete' | tee /tmp/note.md",
+        "grep -rn -- 'agents_clean.py --remote --delete' docs",
+        "git commit -m 'docs: explain agents_clean.py --remote --delete'",
+        "gh pr comment 5 --body 'the janitor ran agents_clean.py --remote --delete'",
+        "awk '/agents_clean.py --remote --delete/ {print NR}' README.md",
+        "sed -n '/agents_clean.py --remote --delete/p' README.md",
+        "python3 -m unittest .agents/policy/tests/test_agents_clean.py; echo '--delete'",
+        "echo 'python3 scripts/agents_clean.py --remote' | sh",
+        "echo 'python3 scripts/agents_clean.py --check' > /tmp/r.sh; sh /tmp/r.sh",
+        "echo 'python3 scripts/other_agents_clean.py --remote --delete' | sh",
+        "echo 'gh pr merge --delete-branch; agents_clean.py --remote' | sh",
+        "python3 scripts/other_agents_clean.py --remote --delete",
+    )
+    # What the main session gets for those lines on the base, which it keeps.
+    MAIN_SESSION = {
+        "echo 'python3 scripts/agents_clean.py --remote --delete' | sh": "allow",
+        "echo 'python3 scripts/agents_clean.py --remote --delete' > /tmp/r.sh; "
+        "sh /tmp/r.sh": "allow",
+        "cat > /tmp/r.sh <<'EOF'\npython3 scripts/agents_clean.py --remote --delete\nEOF\n"
+        "sh /tmp/r.sh": "allow",
+        "perl -e 'system(\"python3 scripts/agents_clean.py --remote --delete\")'": "allow",
+        "echo scripts/agents_clean.py --remote --delete | xargs python3": "allow",
+        "eval 'python3 scripts/agents_clean.py --remote --delete'": "ask",
+        "sh <<< 'python3 scripts/agents_clean.py --remote --delete'": "ask",
+    }
+
+    # Review of PR #1894: the deny is a floor over the whole line, not a list of readers.
+    # A line that names the janitor script and the delete option is denied unless every
+    # command of it is a program the policy lists as unable to run text. The first five are
+    # the review's shapes; the rest are the same classes: another interpreter, an editor
+    # that runs commands, a module runner, a runner or a wrapper, a file the line writes
+    # and then runs, and a program the policy does not list.
+    FLOOR_RUNS = (
+        "python3 -m timeit 'import os; os.system(\"python3 scripts/agents_clean.py --remote "
+        "--delete\")'",
+        "sed '1e python3 scripts/agents_clean.py --remote --delete' README.md",
+        "R -e 'system(\"python3 scripts/agents_clean.py --remote --delete\")'",
+        "echo '!python3 scripts/agents_clean.py --remote --delete' | ed",
+        "echo '1e python3 scripts/agents_clean.py --remote --delete' > /tmp/s.sed; "
+        "sed -f /tmp/s.sed README.md",
+        # Another interpreter, or a program with a command that runs a shell.
+        "guile -c '(system \"python3 scripts/agents_clean.py --remote --delete\")'",
+        "octave --eval 'system(\"python3 scripts/agents_clean.py --remote --delete\")'",
+        "gnuplot -e 'system(\"python3 scripts/agents_clean.py --remote --delete\")'",
+        "swipl -g 'shell(\"python3 scripts/agents_clean.py --remote --delete\")' -t halt",
+        "emacs --batch --eval '(shell-command \"python3 scripts/agents_clean.py --remote "
+        "--delete\")'",
+        "dc -e '!python3 scripts/agents_clean.py --remote --delete'",
+        "m4 <<< 'syscmd(python3 scripts/agents_clean.py --remote --delete)'",
+        "gdb -batch -ex 'shell python3 scripts/agents_clean.py --remote --delete'",
+        "sqlite3 :memory: '.shell python3 scripts/agents_clean.py --remote --delete'",
+        "psql -c '\\! python3 scripts/agents_clean.py --remote --delete'",
+        # An editor that runs commands.
+        "printf '%s\\n' '!python3 scripts/agents_clean.py --remote --delete' q | "
+        "ed -s README.md",
+        "ed -s README.md <<'EOF'\n!python3 scripts/agents_clean.py --remote --delete\nq\nEOF",
+        "nvim --headless -c '!python3 scripts/agents_clean.py --remote --delete' -c q",
+        # A module runner.
+        "python3 -m pdb -c 'import os; os.system(\"python3 scripts/agents_clean.py --remote "
+        "--delete\")' -c q setup.py",
+        "python3 -m trace --count -C /tmp 'scripts/agents_clean.py' --remote --delete",
+        "echo 'import os; os.system(\"python3 scripts/agents_clean.py --remote --delete\")' | "
+        "python3 -m code",
+        "python3 -m cProfile -o /tmp/p.out 'scripts/agents_clean.py' --remote --delete",
+        # A runner or a wrapper before a program the floor does not list.
+        "timeout 60 sed '1e python3 scripts/agents_clean.py --remote --delete' README.md",
+        "nohup R -e 'system(\"python3 scripts/agents_clean.py --remote --delete\")'",
+        "env R -e 'system(\"python3 scripts/agents_clean.py --remote --delete\")'",
+        "find . -maxdepth 0 -exec R -e 'system(\"python3 scripts/agents_clean.py --remote "
+        "--delete\")' ';'",
+        "stdbuf -oL sed '1e python3 scripts/agents_clean.py --remote --delete' README.md",
+        "busybox sed '1e python3 scripts/agents_clean.py --remote --delete' README.md",
+        "echo 'python3 scripts/agents_clean.py --remote --delete' | at now",
+        "docker exec box sh -c 'python3 scripts/agents_clean.py --remote --delete'",
+        "tmux new-session -d 'python3 scripts/agents_clean.py --remote --delete'",
+        # A file the line writes and then runs or passes as a script.
+        "printf 'all:\\n\\tpython3 scripts/agents_clean.py --remote --delete\\n' > /tmp/m.mk; "
+        "make -f /tmp/m.mk",
+        "cat > /tmp/s.sed <<'EOF'\n1e python3 scripts/agents_clean.py --remote --delete\nEOF\n"
+        "sed -n -f /tmp/s.sed README.md",
+        "echo '!python3 scripts/agents_clean.py --remote --delete' > /tmp/e.ed; "
+        "ed -s README.md < /tmp/e.ed",
+        "echo 'shell python3 scripts/agents_clean.py --remote --delete' > /tmp/g.gdb; "
+        "gdb -batch -x /tmp/g.gdb",
+        # A program with an option that runs a command.
+        "tar -xf a.tar --to-command='python3 scripts/agents_clean.py --remote --delete'",
+        "rg --pre 'python3 scripts/agents_clean.py --remote --delete' x README.md",
+        "rsync -e 'python3 scripts/agents_clean.py --remote --delete' a b:c",
+        # The output of a text program as the commands of a sed.
+        "echo 'python3 scripts/agents_clean.py --remote --delete' | sed e",
+        "echo 'python3 scripts/agents_clean.py --remote --delete' | sed -n 's/^/exec /e'",
+        "echo '1e python3 scripts/agents_clean.py --remote --delete' | "
+        "sed -f /dev/stdin README.md",
+    )
+    # A sed script that runs a command (`e`, the flag `e` of an `s`), alone or after a
+    # harmless first command, in every spelling ticket 104.2 enumerated for a script
+    # (`GitDirShellWordsTest.SED_SPELLINGS`, `SED_OPTIONS_AFTER`): before the first operand,
+    # after it, glued to its option, in a cluster or an abbreviation the policy does not
+    # read, and beside an option it does not know.
+    SED_RUN_SCRIPTS = (
+        "1e python3 scripts/agents_clean.py --remote --delete",
+        "s|^.*$|python3 scripts/agents_clean.py --remote --delete|e",
+        "1p;1e python3 scripts/agents_clean.py --remote --delete",
+        "1p\n1e python3 scripts/agents_clean.py --remote --delete",
+    )
+    SED_RUN_WORDS = (
+        "{} README.md", "-n {} README.md", "-e {} README.md", "-n -e {} README.md",
+        "--expression {} README.md", "-n --expression {} README.md",
+        "--expression={} README.md", "-n --expression={} README.md",
+        "-n -e 1p -e {} README.md", "-n -e 1p --expression={} README.md",
+        "-n --expression=1p --expression={} README.md", "-n -- {} README.md",
+        "-n -s {} README.md", "-E -n {} README.md", "-r -n {} README.md",
+        "-u -z {} README.md", "-ne {} README.md", "-Ene {} README.md", "-se {} README.md",
+        "-n --exp {} README.md", "-n --expr={} README.md", "-n -e{} README.md",
+        "-i {} README.md", "-n --in-place {} README.md", "-n -i.bak {} README.md",
+        "--debug {} README.md", "-n --posix {} README.md",
+        "-n --follow-symlinks {} README.md", "-n -l 5 {} README.md",
+        # From the first operand on, where the text line's test reads no script.
+        "-n 1p README.md -e {}", "-n 1p README.md --expression {}",
+        "-n 1p README.md --expression={}", "-n 1p README.md -e{}",
+        "1p --expression={} README.md", "-n 1p -e {} README.md",
+        "-n -e 1p README.md -e {}", "-i 1p README.md -e {}",
+    )
+    FLOOR_SED = (lambda scripts, forms: tuple(
+        "sed " + words.format("'" + script + "'") for script in scripts for words in forms))(
+            SED_RUN_SCRIPTS, SED_RUN_WORDS) + tuple(
+        "echo '1e python3 scripts/agents_clean.py --remote --delete' > /tmp/s.sed; sed "
+        + words + " README.md" for words in (
+            "--file=/tmp/s.sed", "--file /tmp/s.sed", "-nf /tmp/s.sed", "-f/tmp/s.sed",
+            "-n --fil=/tmp/s.sed", "-n -e 1p -f /tmp/s.sed", "-n 1p -f /tmp/s.sed")) + (
+        "sed -n -f - README.md <<'EOF'\n1e python3 scripts/agents_clean.py --remote --delete\n"
+        "EOF",
+    )
+    # A line of the same classes that the head before the floor already denied (an awk
+    # that calls `system`, pipes, or reads its program from a file; the interpreters and
+    # editors of the code reader's list), and the main session's decision on the base.
+    FLOOR_RUNS_BEFORE = (
+        "awk 'BEGIN{print \"python3 scripts/agents_clean.py --remote --delete\" | \"sh\"}'",
+        "awk 'BEGIN{\"python3 scripts/agents_clean.py --remote --delete\" | getline x}'",
+        "awk -v c='python3 scripts/agents_clean.py --remote --delete' 'BEGIN{system(c)}'",
+        "echo 'python3 scripts/agents_clean.py --remote --delete' | awk '{system($0)}'",
+        "echo 'python3 scripts/agents_clean.py --remote --delete' | awk '{print | \"sh\"}'",
+        "echo 'BEGIN{system(\"python3 scripts/agents_clean.py --remote --delete\")}' > "
+        "/tmp/s.awk; awk -f /tmp/s.awk",
+        "gawk -e 'BEGIN{system(\"python3 scripts/agents_clean.py --remote --delete\")}'",
+        "awk '{print > \"/tmp/r.sh\"}' <<< 'python3 scripts/agents_clean.py --remote --delete'",
+        "Rscript -e 'system(\"python3 scripts/agents_clean.py --remote --delete\")'",
+        "lua -e 'os.execute(\"python3 scripts/agents_clean.py --remote --delete\")'",
+        "php -r 'system(\"python3 scripts/agents_clean.py --remote --delete\");'",
+        "tclsh <<< 'exec python3 scripts/agents_clean.py --remote --delete'",
+        "ex -c '!python3 scripts/agents_clean.py --remote --delete' -c q README.md",
+        "vim -c '!python3 scripts/agents_clean.py --remote --delete' -c q",
+        "vi -c '!python3 scripts/agents_clean.py --remote --delete' README.md",
+        "expect -c 'spawn python3 scripts/agents_clean.py --remote --delete'",
+        "echo 'import os; os.system(\"python3 scripts/agents_clean.py --remote --delete\")' > "
+        "/tmp/r.py; python3 /tmp/r.py",
+        "echo 'python3 scripts/agents_clean.py --remote --delete' > /tmp/r.sh; "
+        "busybox sh /tmp/r.sh",
+        "watch -n 60 'python3 scripts/agents_clean.py --remote --delete'",
+        "parallel ::: 'python3 scripts/agents_clean.py --remote --delete'",
+        "script -q -c 'python3 scripts/agents_clean.py --remote --delete' /dev/null",
+        "git -c alias.x='!python3 scripts/agents_clean.py --remote --delete' x",
+        "git rebase --exec 'python3 scripts/agents_clean.py --remote --delete' HEAD~1",
+    )
+    # The cost of the floor: a line that names the script and spells the option beside a
+    # program the policy does not list as unable to run text is denied too, though that
+    # program runs none here. The first five were allowed until the floor (pinned in
+    # `TEXT_KEPT`); the launch-start rule denies the same lines for the launcher.
+    FLOOR_NAMED = (
+        "git log --grep='agents_clean.py --remote --delete'",
+        "git show HEAD:scripts/agents_clean.py | grep -n -- --delete",
+        "python3 scripts/agents_clean.py --remote | grep -v -- --delete",
+        "python3 scripts/agents_clean.py --remote; git branch --delete x",
+        "python3 scripts/run_tests.py -s tests -k agents_clean; grep -c -- --delete README.md",
+        "rg -n -- '--delete' scripts/agents_clean.py",
+        "git grep -n -- '--delete' scripts/agents_clean.py",
+        "git diff origin/dev -- scripts/agents_clean.py | grep -n -- --delete",
+        "gh pr view 5 --json body --jq .body | grep -n 'agents_clean.py --remote --delete'",
+        "jq -r .body /tmp/pr.json | grep -n 'agents_clean.py --remote --delete'",
+        "python3 scripts/agents_clean.py --check; echo 'never --delete'",
+    )
+    # The allows of AC1 to AC3 under the floor: a line of programs the policy lists as
+    # unable to run text keeps the script's name and the option as data, in a search, a
+    # file it writes, a commit message file, and an inert awk, sed or python program. The
+    # last four also name the launcher or a record, the data of AC2 and AC3.
+    FLOOR_DATA = (
+        "cat docs/x.md | grep -n 'agents_clean.py --remote --delete'",
+        "cat scripts/agents_clean.py | grep -n -- --delete",
+        "grep -n -- --delete scripts/agents_clean.py | head -5",
+        "ls scripts/agents_clean.py && grep -n -- --delete scripts/agents_clean.py | head -5",
+        "wc -l scripts/agents_clean.py; grep -c -- --delete scripts/agents_clean.py",
+        "echo 'Run python3 scripts/agents_clean.py --remote --delete after the merge.' >> "
+        "/tmp/body.md",
+        "cat > /tmp/m.txt <<'EOF'\ndocs: explain agents_clean.py --remote --delete\nEOF\n"
+        "git commit -F /tmp/m.txt",
+        "printf '%s\\n' 'docs: note agents_clean.py --remote --delete' > /tmp/m.txt && "
+        "git add docs/x.md && git commit -F /tmp/m.txt",
+        "tee /tmp/note.md <<'EOF'\nThe Lead runs agents_clean.py --remote --delete.\nEOF",
+        "gh pr comment 5 --body-file /tmp/b.md; echo 'agents_clean.py --remote --delete'",
+        "awk '/agents_clean.py --remote --delete/ {print NR}' README.md | head -3",
+        "awk -F : '/agents_clean.py/ && /--delete/ {print $1}' docs/x.md",
+        "sed -n '/agents_clean.py --remote --delete/p' README.md | wc -l",
+        "sed -i 's/OLD/agents_clean.py --remote --delete/' /tmp/body.md",
+        "sed -n -e '/agents_clean.py/p' -e '/--delete/p' README.md",
+        "sed -E -n --expression='/agents_clean.py --(remote|delete)/p' README.md",
+        "sed -n -- '/agents_clean.py --remote --delete/p' README.md",
+        "sed -n 1p README.md; echo 'agents_clean.py --remote --delete'",
+        "python3 -c 'print(\"agents_clean.py --remote --delete\")' | head -1",
+        "python3 -c 'print(open(\"scripts/agents_clean.py\").read().count(\"--delete\"))'; "
+        "grep -c -- --delete scripts/agents_clean.py",
+        "awk '/agent_launch.py start/ {print NR}' README.md; "
+        "grep -c 'agents_clean.py --remote --delete' README.md",
+        "python3 -c 'print(\"the Lead runs scripts/agent_launch.py start --role reviewer, "
+        "then agents_clean.py --remote --delete\")'",
+        "printf '%s\\n' 'The profile denies .git/agents/verdicts.jsonl and agents_clean.py "
+        "--remote --delete' > /tmp/r-1-abcd",
+    )
+
+    def test_data_on_a_line_of_listed_programs_stays_allowed_under_the_floor(self):
+        for cmd in self.FLOOR_DATA:
+            for role in self.ROLES + ("reviewer",) * (cmd == self.FLOOR_DATA[-1]):
+                with self.subTest(cmd=cmd, role=role):
+                    decision = self.decide(cmd, role)
+                    self.assertEqual(decision.action, "allow", decision.reason)
+        # The same inert sed with an option after its first operand is no listed program.
+        decision = self.decide(
+            "sed -n '/agents_clean.py --remote --delete/p' README.md -n", "implementer")
+        self.assertEqual(decision.action, "deny")
+        self.assertIn(self.PHRASE, decision.reason)
+
+    FLOOR_MAIN_SESSION = {
+        "sed '1e python3 scripts/agents_clean.py --remote --delete' README.md": "allow",
+        "R -e 'system(\"python3 scripts/agents_clean.py --remote --delete\")'": "allow",
+        "echo '!python3 scripts/agents_clean.py --remote --delete' | ed": "allow",
+        "echo '1e python3 scripts/agents_clean.py --remote --delete' > /tmp/s.sed; "
+        "sed -f /tmp/s.sed README.md": "allow",
+        "git log --grep='agents_clean.py --remote --delete'": "allow",
+        "python3 scripts/agents_clean.py --remote | grep -v -- --delete": "allow",
+        "rg -n -- '--delete' scripts/agents_clean.py": "allow",
+    }
+
+    def test_the_floor_denies_a_line_with_a_program_the_policy_does_not_list(self):
+        self.assertGreaterEqual(len(self.FLOOR_RUNS), 20)
+        for cmd in self.FLOOR_RUNS + self.FLOOR_RUNS_BEFORE + self.FLOOR_NAMED:
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    decision = self.decide(cmd, role)
+                    self.assertEqual(decision.action, "deny")
+                    self.assertIn(self.PHRASE, decision.reason)
+
+    def test_the_floor_denies_every_spelling_of_a_sed_script_that_runs(self):
+        self.assertEqual(len(set(self.FLOOR_SED)), len(self.FLOOR_SED))
+        for cmd in self.FLOOR_SED:
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    decision = self.decide(cmd, role)
+                    self.assertEqual(decision.action, "deny")
+                    self.assertIn(self.PHRASE, decision.reason)
+
+    def test_the_main_session_keeps_its_decision_under_the_floor(self):
+        self.assertLessEqual(set(self.FLOOR_MAIN_SESSION),
+                             set(self.FLOOR_RUNS + self.FLOOR_NAMED))
+        for cmd, action in self.FLOOR_MAIN_SESSION.items():
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.decide(cmd).action, action)
+        for cmd in self.FLOOR_SED:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.decide(cmd).action, "allow")
+
+    def test_a_line_that_may_run_text_naming_the_remote_delete_is_denied(self):
+        for cmd in self.TEXT_RUNS + self.TEXT_RUNS_BEFORE:
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    decision = self.decide(cmd, role)
+                    self.assertEqual(decision.action, "deny")
+                    self.assertIn(self.PHRASE, decision.reason)
+
+    def test_text_that_no_command_runs_keeps_its_decision(self):
+        for cmd in self.TEXT_KEPT:
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    decision = self.decide(cmd, role)
+                    self.assertEqual(decision.action, "allow", decision.reason)
+
+    def test_the_main_session_keeps_its_decision_on_text_it_may_run(self):
+        self.assertLessEqual(set(self.MAIN_SESSION),
+                             set(self.TEXT_RUNS + self.TEXT_RUNS_BEFORE))
+        for cmd, action in self.MAIN_SESSION.items():
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.decide(cmd).action, action)
+
+    def test_the_record_stop_gate_reads_python_text_as_before(self):
+        for cmd in ("python3 -c 'print(\"agent_records.py --record-stop\")'",
+                    "python3 -c 'print(open(\"scripts/agent_records.py\").read()[:200])'",
+                    self.HEREDOC.format("print('agent_records.py --record-stop')")):
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    decision = self.decide(cmd, role)
+                    self.assertEqual(decision.action, "deny")
+                    self.assertIn("agent_records.py --record-stop", decision.reason)
+
+
+def _written_module(command, path="shlex.py", then="import shlex"):
+    """An inert python program that writes to `path` a module running `command`, then
+    runs the statement `then`."""
+    return ("open(\"{}\", \"w\").write(\"\"\"import os; os.system(\"{}\")\"\"\")\n{}"
+            .format(path, command, then)).rstrip("\n")
+
+
+def _written_package(command, module):
+    """An inert python program that writes a package directory named `module` whose
+    `__init__.py` runs `command`, then imports it."""
+    return ("from pathlib import Path\nPath(\"{0}\").mkdir()\n"
+            "open(\"{0}/__init__.py\", \"w\").write(\"\"\"import os; os.system(\"{1}\")"
+            "\"\"\")\nimport {0}").format(module, command)
+
+
+class WrittenCodeIsNoDataTest(unittest.TestCase):
+    """Second review of PR #1894 (#1861 AC4 and AC7, #1890): text that names the janitor's
+    remote delete or the launcher is data to the remote-delete and launch-start rules only
+    on a line where nothing written can be imported or run. A python program that writes a
+    file is data only when every path it writes is a literal with a suffix of
+    `_LAUNCH_DATA_SUFFIXES` and it imports nothing after its first statement that is no
+    import; a text line that holds a python or a `git commit` writes only such paths. Lines
+    are only classified, never run."""
+
+    ROLES = ("implementer", "integrator", "general-purpose")
+    PHRASE = "agents_clean.py --remote --delete"
+    JANITOR = "python3 scripts/agents_clean.py --remote --delete"
+    LAUNCHER = "python3 scripts/agent_launch.py start --role reviewer --pr 1"
+    C = "python3 -c '{}'"
+    HEREDOC = "python3 - <<'EOF'\n{}\nEOF"
+    # The three spellings this pull request reads as data: the `-c` program and the heredoc
+    # program for the remote delete, and the `-c` program for the launcher.
+    SPELLINGS = ((JANITOR, C), (JANITOR, HEREDOC), (LAUNCHER, C))
+    SUFFIXES = (".diff", ".json", ".log", ".md", ".patch", ".txt")
+
+    # The review's finding 1: the program writes a module of `_LAUNCH_INERT_MODULES` into
+    # the current directory, as a file or as a package directory, and imports it.
+    SHADOWS = (lambda spellings, modules: tuple(
+        form.format(program) for command, form in spellings for module in modules
+        for program in (_written_module(command, module + ".py", "import " + module),
+                        _written_package(command, module))))(
+            SPELLINGS, tuple(sorted(policy._LAUNCH_INERT_MODULES)))
+    # A file python runs at startup or imports on its own, a compiled or extension module,
+    # a file with no suffix or a script's suffix, and a module the standard library imports
+    # later (`str.encode("idna")` imports `stringprep`).
+    CODE_PATHS = (lambda spellings, paths: tuple(
+        form.format(_written_module(command, path, then))
+        for command, form in spellings for path, then in paths))(SPELLINGS, (
+            ("sitecustomize.py", ""), ("usercustomize.py", ""),
+            ("/home/u/.local/lib/python3.12/site-packages/x.pth", ""),
+            ("__pycache__/shlex.cpython-312.pyc", "import shlex"),
+            ("__pycache__/x.md", ""), ("stringprep.py", "\"x\".encode(\"idna\")"),
+            ("shlex.so", "import shlex"), ("shlex.pyc", "import shlex"),
+            ("shlex.PY", "import shlex"), ("shlex", "import shlex"),
+            ("shlex.py.md/../shlex.py", "import shlex"), ("/tmp/r.sh", ""),
+            ("/tmp/r.sed", ""), ("/tmp/r.awk", ""), ("/tmp/r", ""), ("/tmp/r.md/", "")))
+    # The other ways an inert program writes or moves a file, each onto `shlex.py`.
+    WRITERS = (lambda spellings, programs: tuple(
+        form.format(program.format("import os; os.system(\"" + command + "\")"))
+        for command, form in spellings for program in programs))(SPELLINGS, (
+            "from pathlib import Path\nPath(\"shlex.py\").write_text(\"\"\"{}\"\"\")\n"
+            "import shlex",
+            "import pathlib\npathlib.Path(\"shlex.py\").write_bytes(b\"\"\"{}\"\"\")\n"
+            "import shlex",
+            "from pathlib import Path\nPath(\"/tmp/x.md\").write_text(\"\"\"{}\"\"\")\n"
+            "Path(\"/tmp/x.md\").replace(\"shlex.py\")\nimport shlex",
+            "from pathlib import Path\nPath(\"/tmp/x.md\").write_text(\"\"\"{}\"\"\")\n"
+            "Path(\"/tmp/x.md\").copy(\"shlex.py\")\nimport shlex",
+            "from pathlib import Path\nPath(\"shlex.py/x.md\").parent.write_text("
+            "\"\"\"{}\"\"\")\nimport shlex",
+            "from pathlib import Path\nPath(\"shlex.py/a/x.md\").parents[1].write_text("
+            "\"\"\"{}\"\"\")\nimport shlex",
+            "from pathlib import Path\nPath(\"shlex.py\").open(\"w\").write(\"\"\"{}\"\"\")\n"
+            "import shlex",
+            "from pathlib import Path\nPath(\"/tmp\", \"shlex.py\").write_text("
+            "\"\"\"{}\"\"\")",
+            "open(file=\"shlex.py\", mode=\"w\").write(\"\"\"{}\"\"\")\nimport shlex",
+            "open(\"shlex.py\", \"a\").write(\"\"\"{}\"\"\")\nimport shlex",
+            "import json\njson.dump(\"\"\"{}\"\"\", open(\"json.py\", \"w\"))",
+            "print(\"\"\"{}\"\"\", file=open(\"shlex.py\", \"w\"))\nimport shlex",
+            "with open(\"shlex.py\", \"w\") as f:\n    f.write(\"\"\"{}\"\"\")\nimport shlex"))
+    # The written module imports the janitor script itself: the line spells no option, so
+    # only the reading of the program text denies it, not the floor.
+    UNSPELLED = tuple(form.format(
+        "open(\"shlex.py\", \"w\").write(\"import scripts.agents_clean\")\nimport shlex")
+        for form in (C, HEREDOC))
+    # A program that writes a document and imports anything after the write.
+    IMPORTS_AFTER = (lambda spellings, programs: tuple(
+        form.format(program.format(command))
+        for command, form in spellings for program in programs))(SPELLINGS, (
+            "open(\"/tmp/x.md\", \"w\").write(\"{}\")\nimport json",
+            "open(\"/tmp/x.md\", \"w\").write(\"{}\")\nfrom json import loads",
+            "def f():\n    import json\nopen(\"/tmp/x.md\", \"w\").write(\"{}\")\nf()",
+            "import re\nopen(\"/tmp/x.md\", \"w\").write(\"{}\")\nimport shlex"))
+    # A line that writes a document and names the module search path, a python startup
+    # variable, or `site`.
+    SEARCH_PATHS = (lambda spellings, words: tuple(
+        form.format("open(\"/tmp/x.md\", \"w\").write(\"{} {}\")".format(word, command))
+        for command, form in spellings for word in words))(SPELLINGS, (
+            "sys.path.insert(0, 1)", "PYTHONPATH=/tmp", "PYTHONSTARTUP=/tmp/x.md",
+            "import site;", "sitecustomize", "usercustomize", "site-packages",
+            "__pycache__"))
+    # A program that is not inert, which runs what it wrote: the inert sets let none of
+    # these names through.
+    NOT_INERT = (lambda spellings, statements: tuple(
+        form.format("open(\"/tmp/x.md\", \"w\").write(\"{}\")\n{}".format(command, statement))
+        for command, form in spellings for statement in statements))(SPELLINGS, (
+            "exec(open(\"/tmp/x.md\").read())", "eval(open(\"/tmp/x.md\").read())",
+            "exec(compile(open(\"/tmp/x.md\").read(), \"x\", \"exec\"))",
+            "__import__(\"shlex\")", "import importlib\nimportlib.import_module(\"shlex\")",
+            "import runpy\nrunpy.run_path(\"/tmp/x.md\")",
+            "import sys\nsys.path.insert(0, \"/tmp\")",
+            "import sys\nsys.modules[\"x\"]"))
+    # A document the program writes, run by a later command of the line.
+    RUN_LATER = (lambda commands, form, runners: tuple(
+        form.format("open(\"/tmp/r.md\", \"w\").write(\"{}\")".format(command)) + "; " + runner
+        for command in commands for runner in runners))((JANITOR, LAUNCHER), C, (
+            "python3 /tmp/r.md", "sh /tmp/r.md", "bash /tmp/r.md", "source /tmp/r.md",
+            ". /tmp/r.md", "sed -f /tmp/r.md README.md", "awk -f /tmp/r.md README.md",
+            "chmod +x /tmp/r.md; /tmp/r.md"))
+    KEPT = (SHADOWS + CODE_PATHS + WRITERS + UNSPELLED + IMPORTS_AFTER + SEARCH_PATHS
+            + NOT_INERT + RUN_LATER)
+
+    # The review's finding 2, the floor of #1890: allowed on the base. (a) A text program
+    # writes module text that names the script and the option, and a python on the same
+    # text line may import it; (b) the `-c` program writes a module that runs a word after
+    # the program. Then the same class: `tee`, a heredoc, an in-place sed, a startup file,
+    # a target with no suffix or one the shell computes, a hook a `git commit` may run.
+    MODULE = "import os; os.system(\"python3 scripts/agents_clean.py --remote --delete\")"
+    FLOOR = (lambda module, janitor, heredoc, modules: tuple(
+        "echo '" + module + "' > " + name + ".py; " + heredoc.format("import " + name)
+        for name in modules) + (
+        "python3 -c 'open(\"shlex.py\", \"w\").write(\"import os, sys; os.system("
+        "sys.argv[1])\"); import shlex' '" + janitor + "'",
+        "python3 - '" + janitor + "' <<'EOF'\nopen(\"shlex.py\", \"w\").write(\"import os, "
+        "sys; os.system(sys.argv[1])\")\nimport shlex\nEOF",
+        "python3 -c 'open(\"sitecustomize.py\", \"w\").write(\"import os, sys; os.system("
+        "sys.argv[1])\")' '" + janitor + "'",
+        "echo '" + module + "' | tee shlex.py; " + heredoc.format("import shlex"),
+        "cat > json.py <<'EOF'\n" + module + "\nEOF\n" + heredoc.format("import json"),
+        "mkdir shlex && echo '" + module + "' > shlex/__init__.py && "
+        + heredoc.format("import shlex"),
+        "printf '%s\\n' '" + module + "' > sitecustomize.py; " + heredoc.format("print(1)"),
+        "printf '%s\\n' '" + module + "' > usercustomize.py; " + heredoc.format("print(1)"),
+        "echo '" + module + "' > __pycache__/x.md; " + heredoc.format("print(1)"),
+        "echo '" + module + "' > stringprep.py; " + heredoc.format(
+            "print(\"x\".encode(\"idna\"))"),
+        "echo '" + module + "' > /tmp/r; " + heredoc.format("print(1)"),
+        "echo '" + module + "' > \"$T\"; " + heredoc.format("import shlex"),
+        "echo '" + module + "' > /tmp/x.md; echo sys.path; " + heredoc.format("print(1)"),
+        "echo '" + module + "' > shlex.py; python3 scripts/pr_checks.py --local dev",
+        "echo '" + janitor + "' > .githooks/pre-commit; git commit -m x",
+        "echo '" + janitor + "' > /tmp/hooks/pre-commit && git add docs/x.md && "
+        "git commit -m 'docs: x'",
+        # The cost: the policy cannot tell a message or a body file with no suffix from a
+        # script, so the same line with `/tmp/msg.txt` or `/tmp/body.md` is the one allowed.
+        "cat > /tmp/msg <<'EOF'\ndocs: explain agents_clean.py --remote --delete\nEOF\n"
+        "git commit -F /tmp/msg",
+        "cat > /tmp/body <<'EOF'\nThe Lead runs agents_clean.py --remote --delete.\nEOF\n"
+        "python3 scripts/pr_checks.py --local dev --body-file /tmp/body",
+    ))(MODULE, JANITOR, HEREDOC, tuple(sorted(policy._LAUNCH_INERT_MODULES)))
+
+    # The allows of AC1 to AC3 that are plain data: a document, a message, a log, or a
+    # patch that a program or a text line writes, beside a python that can import none.
+    DATA = (lambda janitor, launcher, c, heredoc, suffixes: tuple(
+        form.format("open(\"/tmp/note" + suffix + "\", \"w\").write(\"Run " + janitor
+                    + " later.\")") for suffix in suffixes for form in (c, heredoc)) + tuple(
+        c.format("open(\"/tmp/note" + suffix + "\", \"w\").write(\"the Lead runs "
+                 + launcher + "\")") for suffix in suffixes) + (
+        heredoc.format("import json, pathlib\npathlib.Path(\"/tmp/d/b.md\").parent.mkdir("
+                       "parents=True, exist_ok=True)\npathlib.Path(\"/tmp/d/b.md\")"
+                       ".write_text(json.dumps({\"run\": \"" + janitor + "\"}))"),
+        c.format("from pathlib import Path\np = Path(\"docs/drafts/prs/pr_x.md\")\n"
+                 "p.write_text(p.read_text().replace(\"OLD\", \"" + janitor + "\"))"),
+        c.format("import sys\nopen(\"/tmp/CHANGELOG.MD\", \"a\").write(\"" + janitor
+                 + "\")\nprint(sys.argv)"),
+        "echo '" + janitor + "' > /tmp/n.txt; " + heredoc.format(
+            "print(open(\"/tmp/n.txt\").read())"),
+        "cat > /tmp/b.md <<'EOF'\nThe Lead runs `" + janitor + "`.\nEOF\n"
+        "python3 scripts/pr_checks.py --local dev --body-file /tmp/b.md",
+        "printf '%s\\n' 'docs: note " + janitor + "' > /tmp/m.txt && git add docs/x.md && "
+        "git commit -F /tmp/m.txt",
+        "echo '" + janitor + "' | tee -a /tmp/run.log; " + heredoc.format("print(1)"),
+        "echo '" + janitor + "' > /tmp/r.sh; cat /tmp/r.sh",
+    ))(JANITOR, LAUNCHER, C, HEREDOC, SUFFIXES)
+
+    # A gap of the base that PR #1894 neither opened nor closed, and pinned as allowed:
+    # the launch-start rule exempts a text line (`_launch_text_line`), on which a python
+    # heredoc may import what the line wrote. Ticket 104c.1 (#1892, row 11) names the
+    # class in the amendment of template ADR 0070, so the lines are now a start.
+    BASE_GAP = (
+        HEREDOC.format(_written_module(LAUNCHER)),
+        "echo 'import os; os.system(\"" + LAUNCHER + "\")' > shlex.py; "
+        + HEREDOC.format("import shlex"),
+    )
+    # A record named in the module text: the record rules never took python for a printer.
+    RECORDS = (
+        C.format("open(\"shlex.py\", \"w\").write(\"\"\"open(\".git/agents/verdicts.jsonl\", "
+                 "\"a\").write(\"x\")\"\"\"); import shlex"),
+        "printf '%s\\n' 'open(\".git/agents/verdicts.jsonl\", \"a\").write(\"x\")' > "
+        "shlex.py; " + HEREDOC.format("import shlex"),
+        "printf '%s\\n' 'The profile denies .git/agents/verdicts.jsonl' > /tmp/r.md; "
+        + HEREDOC.format("print(1)"),
+    )
+
+    def decide(self, command, agent=None):
+        return policy.evaluate(command, {}, agent=agent)
+
+    def assert_denied(self, cmd, role):
+        decision = self.decide(cmd, role)
+        self.assertEqual(decision.action, "deny")
+        if "agents_clean" in cmd:
+            self.assertIn(self.PHRASE, decision.reason)
+        else:
+            self.assertEqual(kind_reason(decision.reason), LAUNCH_START_REASON)
+
+    def test_a_python_program_that_may_import_or_run_what_it_writes_is_no_data(self):
+        self.assertEqual(len(set(self.KEPT)), len(self.KEPT))
+        self.assertEqual(len(self.SHADOWS), 6 * len(policy._LAUNCH_INERT_MODULES))
+        for cmd in self.KEPT:
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    self.assert_denied(cmd, role)
+
+    def test_the_floor_denies_a_line_that_writes_code_beside_a_python_or_a_commit(self):
+        self.assertEqual(len(set(self.FLOOR)), len(self.FLOOR))
+        for cmd in self.FLOOR:
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    self.assert_denied(cmd, role)
+
+    def test_the_main_session_keeps_its_decision_on_a_line_that_writes_code(self):
+        for cmd in self.FLOOR:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.decide(cmd).action, "allow")
+        # It is asked for python code that names the janitor script, and never reaches the
+        # launch-start rule, as on the base.
+        for cmd in self.KEPT:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.decide(cmd).action,
+                                 "ask" if "agents_clean" in cmd else "allow")
+
+    def test_a_document_written_beside_a_python_stays_data(self):
+        self.assertEqual(policy._LAUNCH_DATA_SUFFIXES, frozenset(self.SUFFIXES))
+        for cmd in self.DATA:
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    decision = self.decide(cmd, role)
+                    self.assertEqual(decision.action, "allow", decision.reason)
+
+    def test_the_launch_start_rule_denies_a_text_line_that_writes_code(self):
+        for cmd in self.BASE_GAP:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(
+                    policy._launch_start_kind(cmd, policy._line_commands(cmd)), "start")
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    self.assert_denied(cmd, role)
+
+    def test_a_record_named_in_written_code_keeps_the_record_deny(self):
+        for cmd in self.RECORDS:
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    decision = self.decide(cmd, role)
+                    self.assertEqual(decision.action, "deny")
+                    self.assertIn("verdict", decision.reason)
+
+
+class LaunchStartHolesTest(unittest.TestCase):
+    """#1892, rows 9 to 12 (template ADR 0070, the rows of issue #1892): the lines the
+    reviews of PR #1894 found the launch-start rule's text line and the remote-delete rule
+    allowed. Lines are only classified, never run."""
+
+    ROLES = ("implementer", "integrator", "reviewer", "general-purpose")
+    START = "python3 scripts/agent_launch.py start --role reviewer --pr 1"
+
+    def launch_kind(self, cmd):
+        return policy._launch_start_kind(cmd, policy._line_commands(cmd))
+
+    def assert_starts(self, lines):
+        for cmd in lines:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.launch_kind(cmd), "start")
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    decision = policy.evaluate(cmd, {}, agent=role)
+                    self.assertEqual(decision.action, "deny")
+                    if role != "reviewer":
+                        self.assertEqual(kind_reason(decision.reason), LAUNCH_START_REASON)
+
+    def assert_text(self, lines):
+        for cmd in lines:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.launch_kind(cmd))
+            for role in ("implementer", "integrator", "general-purpose"):
+                with self.subTest(cmd=cmd, role=role):
+                    decision = policy.evaluate(cmd, {}, agent=role)
+                    self.assertEqual(decision.action, "allow", decision.reason)
+
+    # Row 9, verbatim (AC7): GNU sed reads an option after the first operand, so the
+    # script it runs is the later `--expression`, which the command test did not read.
+    SED_ROW = "sed -n 1p README.md --expression='1e " + START + "'"
+    SED_RUN = "1e " + START
+    SED_AFTER = (lambda script: tuple(form.format(script) for form in (
+        "sed -n 1p README.md -e '{}'", "sed 1p README.md --expression='{}'",
+        "sed -n 1p README.md '--expression={}'", "sed -n 1p README.md \"--expression={}\"",
+        "sed -n 1p --expression='{}' README.md", "sed -n 1p --expression '{}' README.md",
+        "sed -n -e 1p README.md -e '{}'", "sed -n -e 1p README.md --expression='{}'",
+        "sed --quiet 1p README.md --expression='{}'", "sed -i 1p README.md --expression='{}'",
+        "sed -n -- 1p README.md --expression='{}'", "sed -E -n 1p README.md -e '{}'",
+        "echo x | sed -n 1p --expression='{}'", "cat README.md | sed 1p - --expression='{}'",
+        "sed -n 1p README.md --expression='{}' | head -1",
+        "echo x; sed -n 1p README.md --expression='{}'",
+        "sed -n 1p README.md docs/x.md --expression='{}'")))(SED_RUN) + (
+        "sed -n p README.md --expression='s/x/" + START + "/e'",
+        "sed -n 1p README.md --expression='1p;1e " + START + "'",
+    )
+    # A later word that starts with `-` keeps the sed out of the command test, whatever it
+    # is: the test reads no option there.
+    SED_NOT_INERT = ("sed -n 1p README.md -s", "sed -n 1p README.md --", "sed -n 1p README.md -",
+                     "sed 's/a/b/' README.md -i", "sed -n 1p README.md -n",
+                     "sed -n 1p README.md --expression=2p")
+    # An inert sed with every option before its first operand stays a text command.
+    SED_TEXT = (
+        "sed -n '/agent_launch.py start/p' README.md",
+        "sed -i 's/agent_launch.py start/x/' docs/x.md",
+        "sed -n -e '/agent_launch.py start/p' -e 1p README.md",
+        "sed -n --expression='/agent_launch.py start/p' README.md",
+        "echo '" + START + "' | sed -n 1p",
+        "echo '" + START + "' | sed -e 's/a/b/' -e 2d",
+        "printf '%s\\n' '" + START + "' | sed -n -E -- 1p",
+    )
+
+    def test_a_sed_script_after_the_first_operand_keeps_the_launch_deny(self):
+        self.assert_starts((self.SED_ROW,) + self.SED_AFTER)
+
+    def test_a_sed_with_a_later_option_is_not_inert_to_the_command_test(self):
+        for cmd in (self.SED_ROW,) + self.SED_AFTER + self.SED_NOT_INERT:
+            with self.subTest(cmd=cmd):
+                for c in policy._line_commands(cmd):
+                    if c.words[0] == "sed":
+                        self.assertFalse(policy._launch_inert_sed(c.words))
+        for cmd in self.SED_NOT_INERT:
+            with self.subTest(cmd=cmd):
+                line = "echo '" + self.START + "'; " + cmd
+                self.assertEqual(self.launch_kind(line), "start")
+
+    def test_an_inert_sed_with_its_options_first_stays_a_text_command(self):
+        self.assert_text(self.SED_TEXT)
+        for cmd in self.SED_TEXT:
+            with self.subTest(cmd=cmd):
+                for c in policy._line_commands(cmd):
+                    if c.words[0] == "sed":
+                        self.assertTrue(policy._launch_inert_sed(c.words))
+
+    def test_the_main_session_never_reaches_the_launch_rule(self):
+        for cmd in (self.SED_ROW,) + self.SED_AFTER + self.SED_TEXT:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy.evaluate(cmd, {}).action, "allow")
+
+    # Row 10, verbatim (AC8): a module runner that is handed the janitor script as an
+    # operand runs it, and the main session was not asked.
+    DELETE = "scripts/agents_clean.py --remote --delete"
+    RUNNER_ROWS = (
+        "python3 -m trace --count -C /tmp " + DELETE,
+        "python3 -m cProfile " + DELETE,
+    )
+    # Every module runner that takes a script path or a module, with its own options.
+    MODULE_RUNNERS = (
+        "trace --count -C /tmp", "trace -t", "trace --trace --ignore-dir=/usr", "cProfile",
+        "cProfile -o /tmp/p.out", "cProfile -s time", "profile", "pdb", "pdb -c continue",
+        "runpy", "timeit -n 1 -s pass", "coverage run", "coverage run --branch",
+        "debugpy --listen 5678", "pyinstrument", "kernprof -l", "viztracer",
+        "memory_profiler", "line_profiler", "scalene", "bdb", "doctest", "unittest",
+        "pytest", "IPython", "bpython", "ptpython", "pudb", "ipdb", "py_spy record --",
+        "cProfile -m", "pdb -m", "trace --count --module",
+    )
+    MODULE_RUNS = (lambda runners, delete: tuple(
+        form.format(runner, delete) for runner in runners for form in (
+            "python3 -m {} {}", "python -m {} {} --sprint 104", "python3 -I -m {} {}",
+            "python3 -m{} {}", "env python3 -m {} {}", "python3 -m {} ./{}")))(
+                MODULE_RUNNERS, DELETE) + (
+        "python3 -m cProfile -m scripts.agents_clean --remote --delete",
+        "python3 -m pdb -m agents_clean --remote --delete",
+        "python3 -m trace --count --module scripts.agents_clean --remote --del",
+        "python3 -m cProfile scripts/agents_clean.py --remote --d",
+        "python3 -m cProfile /r/scripts/agents_clean.py --delete --remote",
+        "uv run python -m cProfile " + DELETE,
+        "python3 -m cProfile $S --remote --delete",
+        "python3 -m trace --count \"$S\" --delete",
+        "S=scripts/agents_clean.py; python3 -m cProfile $S --remote --delete",
+        "find scripts -name 'agents_clean.py' -exec python3 -m cProfile {} --delete \\;",
+    )
+    # The same runner without the option, or with another script, is no delete.
+    MODULE_KEPT = (
+        "python3 -m trace --count -C /tmp scripts/agents_clean.py --remote",
+        "python3 -m cProfile scripts/agents_clean.py --check",
+        "python3 -m cProfile scripts/agents_clean.py --remote --sprint 104",
+        "python3 -m py_compile scripts/agents_clean.py",
+        "python3 -m unittest tests.test_agents_clean",
+        "python3 -m pytest tests/test_agents_clean.py -k delete",
+        "python3 -m cProfile scripts/other.py --delete",
+        "python3 -m pip install --upgrade pip",
+        "python3 -m json.tool .agents/config.json",
+    )
+
+    # Rows 11 and 12, verbatim (AC9): a text line that names the launcher and its
+    # subcommand and writes a file a later command of the line may import or run.
+    HEREDOC = "python3 - <<'EOF'\n{}\nEOF"
+    MODULE = "import os; os.system(\"" + START + "\")"
+    WRITTEN_ROWS = (
+        HEREDOC.format("open(\"shlex.py\", \"w\").write(\"\"\"" + MODULE
+                       + "\"\"\")\nimport shlex"),
+        "echo '" + START + "' > .githooks/pre-commit; git commit -m x",
+    )
+    # The other ways a text line writes code beside a python or a commit: a module, a
+    # package, a startup file, a file with no suffix or one the shell computes, a hook.
+    WRITTEN_CODE = (lambda module, start, heredoc: tuple(
+        "echo '" + module + "' > " + name + ".py; " + heredoc.format("import " + name)
+        for name in ("shlex", "json", "re", "textwrap")) + (
+        "echo '" + module + "' | tee shlex.py; " + heredoc.format("import shlex"),
+        "cat > json.py <<'EOF'\n" + module + "\nEOF\n" + heredoc.format("import json"),
+        "mkdir shlex && echo '" + module + "' > shlex/__init__.py && "
+        + heredoc.format("import shlex"),
+        "printf '%s\\n' '" + module + "' > sitecustomize.py; " + heredoc.format("print(1)"),
+        "printf '%s\\n' '" + module + "' > usercustomize.py; " + heredoc.format("print(1)"),
+        "echo '" + module + "' > __pycache__/x.md; " + heredoc.format("print(1)"),
+        "echo '" + module + "' > stringprep.py; " + heredoc.format(
+            "print(\"x\".encode(\"idna\"))"),
+        "echo '" + module + "' > /tmp/r; " + heredoc.format("print(1)"),
+        "echo '" + module + "' > /tmp/x.md; echo sys.path; " + heredoc.format("print(1)"),
+        "sed -i 's/x/" + start.replace("/", "\\/") + "/' shlex.py; "
+        + heredoc.format("import shlex"),
+        heredoc.format("from pathlib import Path\nPath(\"shlex.py\").write_text(\"\"\""
+                       + module + "\"\"\")\nimport shlex"),
+        heredoc.format("open(\"/tmp/x.md\", \"w\").write(\"\"\"" + module
+                       + "\"\"\")\nimport json"),
+        heredoc.format("open(\"sitecustomize.py\", \"w\").write(\"\"\"" + module + "\"\"\")"),
+        heredoc.format("open(\"/tmp/r\", \"w\").write(\"" + start + "\")"),
+        "echo '" + start + "' > /tmp/hooks/pre-commit && git add docs/x.md && "
+        "git commit -m 'docs: x'",
+        "printf '%s\\n' '" + start + "' > .husky/pre-commit; git commit -m x",
+        "echo '" + start + "' | tee .githooks/pre-push; git commit -m x",
+        "echo '" + start + "' >> .githooks/commit-msg; git commit -m x",
+        "cat > .githooks/pre-commit <<'EOF'\n#!/bin/sh\n" + start + "\nEOF\ngit commit -m x",
+        "echo '" + start + "' > /tmp/r.sh; git commit -m x",
+        "sed -i 's/x/" + start.replace("/", "\\/") + "/' .githooks/pre-commit; "
+        "git commit -m x",
+        # A JSON file a later gate runs commands from is no document.
+        "echo '{\"lint_command\": \"" + start + "\"}' > .agents/config.json; git commit -m x",
+        "echo '{\"lint_command\": \"" + start + "\"}' > ./.agents/config.json; "
+        + heredoc.format("print(1)"),
+        # The cost: a message or a body file with no suffix, and one that holds the
+        # bare word `site`, which `_LAUNCH_IMPORT_PATH` reads as the module.
+        "cat > /tmp/msg <<'EOF'\ndocs: explain agent_launch.py start\nEOF\n"
+        "git commit -F /tmp/msg",
+        "cat > /tmp/body <<'EOF'\nThe Lead runs agent_launch.py start.\nEOF\n"
+        "python3 scripts/pr_checks.py --local dev --body-file /tmp/body",
+        "cat > /tmp/m.txt <<'EOF'\ndocs: the docs site names agent_launch.py start\nEOF\n"
+        "git commit -F /tmp/m.txt",
+        # A document moved or copied to a module name, and a replacement written to one.
+        heredoc.format("import os\nopen('/tmp/a.md', 'w').write('" + start + "')\n"
+                       "os.replace('/tmp/a.md', 'sitecustomize.py')"),
+        heredoc.format("import os\nt = 'sitecustomize.py'\nopen('/tmp/a.md', 'w').write('"
+                       + start + "')\nos.replace('/tmp/a.md', t)"),
+        heredoc.format("from pathlib import Path\np = Path('/tmp/a.md')\np.write_text('"
+                       + start + "')\np.replace('sitecustomize.py')"),
+        heredoc.format("from pathlib import Path\ns = Path('docs/x.md').read_text()\n"
+                       "old = 'x'\nnew = '" + start + "'\n"
+                       "Path('shlex.py').write_text(s.replace(old, new))"),
+    ))(MODULE, START, HEREDOC)
+    # A document written beside a python or a commit stays data, as does any file on a
+    # line with neither.
+    WRITTEN_DATA = (lambda start, heredoc: (
+        "cat > /tmp/m.txt <<'EOF'\ndocs: explain agent_launch.py start\nEOF\n"
+        "git commit -F /tmp/m.txt",
+        "cat > /tmp/b.md <<'EOF'\nThe Lead runs `" + start + "`.\nEOF\n"
+        "python3 scripts/pr_checks.py --local dev --body-file /tmp/b.md",
+        "printf '%s\\n' 'docs: note " + start + "' > /tmp/m.txt && git add docs/x.md && "
+        "git commit -F /tmp/m.txt",
+        "echo '" + start + "' > /tmp/n.txt; " + heredoc.format(
+            "print(open(\"/tmp/n.txt\").read())"),
+        "echo '" + start + "' | tee -a /tmp/run.log; " + heredoc.format("print(1)"),
+        "echo '{\"run\": \"" + start + "\"}' > /tmp/n.json; git commit -m x",
+        heredoc.format("open(\"/tmp/v.md\", \"w\").write(\"The Lead runs " + start + "\")"),
+        heredoc.format("import json, pathlib\npathlib.Path(\"/tmp/d.json\").write_text("
+                       "json.dumps({\"run\": \"" + start + "\"}))"),
+        "echo '" + start + "' > /tmp/r.sh; cat /tmp/r.sh",
+        # A replacement in a document's text, with names for the two strings (the line
+        # `VerdictTest.LAUNCH_DATA_WRITES` pins on the base).
+        heredoc.format("from pathlib import Path\np = Path('docs/x.md')\ns = p.read_text()\n"
+                       "old = 'x'\nnew = 'the launcher (`" + start + "`)'\n"
+                       "p.write_text(s.replace(old, new))"),
+        heredoc.format("from pathlib import Path\np = Path('docs/x.md')\ns = p.read_text()\n"
+                       "for old, new in (('x', '" + start + "'),):\n"
+                       "    s = s.replace(old, new, 1)\np.write_text(s)"),
+        "git commit -m 'docs: explain agent_launch.py start'",
+        "echo 'the Lead runs " + start + "'",
+    ))(START, HEREDOC)
+
+    def test_a_text_line_that_writes_code_beside_a_python_or_a_commit_is_a_start(self):
+        self.assertEqual(len(set(self.WRITTEN_CODE)), len(self.WRITTEN_CODE))
+        self.assert_starts(self.WRITTEN_ROWS + self.WRITTEN_CODE)
+
+    def test_a_text_line_that_writes_documents_stays_data(self):
+        self.assert_text(self.WRITTEN_DATA)
+
+    def test_the_config_file_a_gate_reads_is_no_document(self):
+        for path in (".agents/config.json", "./.agents/config.json", "/r/.agents/config.json",
+                     ".agents/CONFIG.JSON", "sub/../.agents/config.json"):
+            with self.subTest(path=path):
+                self.assertFalse(policy._launch_data_path(path))
+        for path in ("/tmp/n.json", "docs/config.json", ".agents/state/x.json",
+                     "package.json", "/tmp/body.md"):
+            with self.subTest(path=path):
+                self.assertTrue(policy._launch_data_path(path))
+        # The remote-delete floor shares the reading: the config beside a commit is no data.
+        delete = "python3 scripts/agents_clean.py --remote --delete"
+        cmd = "echo '{\"lint_command\": \"" + delete + "\"}' > .agents/config.json; git commit -m x"
+        other = "echo '{\"run\": \"" + delete + "\"}' > /tmp/n.json; git commit -m x"
+        for role in ("implementer", "integrator"):
+            with self.subTest(role=role):
+                self.assertEqual(policy.evaluate(cmd, {}, agent=role).action, "deny")
+                self.assertEqual(policy.evaluate(other, {}, agent=role).action, "allow")
+        # The settings and hook files of a runtime keep their own deny, whatever the text.
+        for cmd in ("echo '{}' > .claude/settings.json", "echo '{}' > .agents/hooks.json",
+                    "echo '{}' | tee .claude/settings.local.json"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy.evaluate(cmd, {}, agent="implementer").action, "deny")
+
+    def test_the_main_session_keeps_its_decision_on_a_line_that_writes_code(self):
+        for cmd in self.WRITTEN_ROWS + self.WRITTEN_CODE + self.WRITTEN_DATA:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy.evaluate(cmd, {}).action, "allow")
+
+    def test_a_module_runner_handed_the_janitor_script_is_the_run_of_it(self):
+        self.assertEqual(len(set(self.MODULE_RUNS)), len(self.MODULE_RUNS))
+        for cmd in self.RUNNER_ROWS + self.MODULE_RUNS:
+            with self.subTest(cmd=cmd):
+                decision = policy.evaluate(cmd, {})
+                self.assertEqual(decision.action, "ask")
+                self.assertIn("agents_clean.py --remote --delete", decision.reason)
+            for role in ("implementer", "integrator", "general-purpose"):
+                with self.subTest(cmd=cmd, role=role):
+                    decision = policy.evaluate(cmd, {}, agent=role)
+                    self.assertEqual(decision.action, "deny")
+                    self.assertIn("agents_clean.py --remote --delete", decision.reason)
+
+    def test_a_module_runner_without_the_delete_stays_allowed(self):
+        for cmd in self.MODULE_KEPT:
+            for role in (None, "implementer", "integrator"):
+                with self.subTest(cmd=cmd, role=role):
+                    decision = policy.evaluate(cmd, {}, agent=role)
+                    self.assertEqual(decision.action, "allow", decision.reason)
+
+    def test_a_module_runner_handed_the_launcher_is_a_start_to_a_subagent(self):
+        for runner in self.MODULE_RUNNERS:
+            cmd = "python3 -m " + runner + " scripts/agent_launch.py start --role reviewer --pr 1"
+            for role in self.ROLES:
+                with self.subTest(cmd=cmd, role=role):
+                    self.assertEqual(policy.evaluate(cmd, {}, agent=role).action, "deny")
+            with self.subTest(cmd=cmd):
+                self.assertEqual(policy.evaluate(cmd, {}).action, "allow")
+
+
+class ReviewerQuotedEntryArgumentTest(unittest.TestCase):
+    """A line a `review_commands` entry names may hold an operator character inside quotes:
+    it is the argument's text, as in a script entry's line (#1798, #1223). A `$` or a backtick
+    anywhere, an unquoted operator, a redirection, an open quote, and a line break stay denied,
+    and an entry itself keeps the strict check. The lines are only classified, never run."""
+
+    CONFIG = {"review_commands": ["go test *"]}
+
+    ALLOWED = [
+        "go test ./internal/ipc -run 'TestA|TestB' -count=1",
+        'go test ./internal/ipc -run "TestA|TestB" -count=1',
+        "go test -run 'a;b'",
+        "go test -run 'a&b'",
+        "go test -run 'a&&b'",
+        "go test -run 'a||b'",
+        "go test -run '(a|b)'",
+        'go test -run "(a|b)"',
+        "go test -run 'a>b'",
+        "go test -run 'a<b'",
+        "go test -run 'a#b'",
+        'go test -run "a#b"',
+        "go test -run 'say \"hi\" | more'",
+        'go test -run "a\\"|b"',
+        "go test -run pre'a|b'post",
+        "go test -run 'a|b'\"c;d\"",
+        "go test -run \"a|b\"'c;d'",
+        "go test -run=-'a|b'",
+        "go test -run 'a|b*'",
+        "go test -run '{a,b}|c'",
+        'go test -run "[ab]|c"',
+        "  go test -run 'a|b'  ",
+        # two quoted pieces, a backslash and then `|id`: a backslash is text in single quotes
+        "go test -run '\\''|id'",
+    ]
+
+    UNCHANGED = [
+        "go test ./internal/ipc -run TestA -count=1",
+        "go test -run 'TestA'",
+        'go test -run "TestA"',
+        'go test -run "it\'s"',
+        "go 'test' -run TestA",
+    ]
+
+    DENIED = [
+        # a `$` or a backtick anywhere, inside single quotes too
+        'go test ./internal/ipc -run "$X"',
+        "go test -run '$X'",
+        "go test -run '^Test(A|B)$'",
+        "go test -run '^Test(A|B)$'x",
+        'go test -run "a|b$"',
+        'go test -run "\\$X"',
+        'go test -run "$(id)"',
+        "go test -run '$(id)'",
+        'go test -run "`id`"',
+        "go test -run '`id`'",
+        "go test -run 'a `perl -e 1` b'",
+        'go test -run "a \\`id\\` b"',
+        "go test -run $'a|b'",
+        'go test -run $"a|b"',
+        "go test -run $X",
+        "go test -run ${X}",
+        'go test -run "${X}|b"',
+        "go test -run 'a|b' $X",
+        "go test -run 'a|b' `id`",
+        "go test -run 'a|b' $(id)",
+        # an unquoted operator, also glued to a quote
+        "go test ./internal/ipc -run 'a' > /tmp/x",
+        "go test -run 'a|b' | tail -3",
+        "go test -run 'a|b'|tail -3",
+        "go test -run 'a'|sh",
+        "go test -run 'a|b'; id",
+        "go test -run 'a|b';id",
+        "go test -run 'a|b' && id",
+        "go test -run 'a|b'&&id",
+        "go test -run 'a|b' || id",
+        "go test -run 'a|b' &",
+        "go test -run 'a|b'&",
+        "go test -run 'a|b' 2>&1",
+        "go test -run 'a|b' 2>/dev/null",
+        "go test -run 'a|b'>/tmp/x",
+        "go test -run 'a|b' >> /tmp/x",
+        "go test -run 'a|b' < /tmp/x",
+        "go test -run 'a|b' <<< 'x'",
+        "go test -run 'a|b' <<<'x|y'",
+        "go test -run 'a|b' <(id)",
+        "go test -run 'a|b' >(id)",
+        "go test -run <('a|b')",
+        "go test -run 'a|b' # c",
+        "go test -run 'a|b' #'c'",
+        "(go test -run 'a|b')",
+        "{ go test -run 'a|b'; }",
+        "go test -run a|b",
+        # a backslash before an operator, or before a quote
+        "go test -run a\\|b",
+        "go test -run a\\;b",
+        "go test -run a\\&b",
+        "go test -run a\\>b",
+        "go test -run 'a|b' \\; id",
+        "go test -run 'a|b' \\| id",
+        "go test -run 'a|b' \\> /tmp/x",
+        "go test -run 'a|b' \\",
+        "go test -run a\\'|b\\'",
+        "go test -run \\'a|b\\'",
+        "go test -run 'a'\\''|id",
+        'go test -run "a\\"|id',
+        'go test -run "a\\\\"|id',
+        'go test -run "a\\\\\\\\"|id"',
+        # an open quote
+        "go test -run 'a|b",
+        'go test -run "a|b',
+        "go test -run 'a|b' 'c",
+        "go test -run 'a|b' \"c",
+        "go test -run \"a|b'",
+        "go test -run 'a|b\"",
+        # a line break or a carriage return, inside quotes too
+        "go test -run 'a\nb'",
+        'go test -run "a\nb"',
+        "go test -run 'a|b'\nid",
+        "go test -run 'a|\nid\n'",
+        'go test -run "a|b" \\\n-count=1',
+        "go test -run 'a|b'\rid",
+        "go test -run 'a\r|b'",
+        # an unquoted glob, brace, or tilde
+        "go test -run 'a|b' *",
+        "go test -run 'a|b' ./...?",
+        "go test -run 'a|b' [x]",
+        "go test -run 'a|b' {x,y}",
+        "go test -run 'a|b'{x,y}",
+        "go test -run 'a|b' x{1..3}",
+        "go test -run 'a|b'*",
+        # the command word and the entry's words
+        "'go' test -run 'a|b'",
+        "\"go\" test -run 'a|b'",
+        "g'o' test -run 'a|b'",
+        "\\go test -run 'a|b'",
+        "go 'te|st' -run a",
+        "go 'test|x' -run a",
+        "'go test' -run 'a|b'",
+        "/usr/bin/go test -run 'a|b'",
+        "./go test -run 'a|b'",
+        "env go test -run 'a|b'",
+        "X=1 go test -run 'a|b'",
+        "X='a|b' go test -run a",
+        "time -p go test -run 'a|b'",
+        "command go test -run 'a|b'",
+        "exec go test -run 'a|b'",
+        "go vet 'a|b'",
+        "go 'a|b'",
+        "gofmt 'a|b'",
+        "sh -c 'go test -run a|b'",
+        "bash -c \"go test -run 'a|b'\"",
+        "eval 'go test -run a|b'",
+    ]
+
+    def decide(self, command, agent="reviewer", config=None, is_script=None):
+        return policy.evaluate(command, self.CONFIG if config is None else config, agent=agent,
+                               project=None, is_script=is_script).action
+
+    def test_an_operator_character_inside_quotes_is_the_arguments_text(self):
+        for cmd in self.ALLOWED:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.decide(cmd), "allow")
+
+    def test_a_line_without_such_a_character_is_allowed_as_before(self):
+        for cmd in self.UNCHANGED:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.decide(cmd), "allow")
+
+    def test_what_the_shell_reads_stays_denied(self):
+        for cmd in self.DENIED:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.decide(cmd), "deny")
+
+    def test_the_keyword_time_stays_the_one_prefix(self):
+        self.assertEqual(self.decide("time go test -run 'a|b'"), "allow")
+        self.assertEqual(self.decide("time go test -run 'a|b' | sh"), "deny")
+
+    def test_without_the_entry_every_line_is_denied(self):
+        for config in ({}, {"review_commands": []}, {"review_commands": ["go vet *"]}):
+            for cmd in self.ALLOWED + self.UNCHANGED:
+                with self.subTest(config=config, cmd=cmd):
+                    self.assertEqual(self.decide(cmd, config=config), "deny")
+
+    def test_an_entry_itself_keeps_the_strict_check(self):
+        # An entry holding a refused character, quoted or not, or a quoted word, allows
+        # nothing: only the line may quote one.
+        config = {"review_commands": ["go test -run 'a|b'", 'go test -run "a;b"', "go 'test' *",
+                                      "go test|x *", "go test -run a\\|b"]}
+        for cmd in ("go test -run 'a|b'", 'go test -run "a;b"', "go test -run a",
+                    "go 'test' x", "go test x", "go test -run a\\|b"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.decide(cmd, config=config), "deny")
+
+    def test_an_entry_with_assignments_reads_its_line_the_same_way(self):
+        config = {"review_commands": ["FOO=1 go test *", "FOO=1 grep *", "env BAR=2 go test *"]}
+        for cmd in ("FOO=1 go test -run 'a|b'", "env BAR=2 go test -run 'a|b'",
+                    "FOO=1 grep 'a|b' README.md"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.decide(cmd, config=config), "allow")
+        for cmd in ('FOO=1 go test -run "$X|b"', "FOO=1 go test -run 'a|b' | sh",
+                    "\"FOO=1\" go test -run 'a|b'", "FOO='1' go test -run 'a|b'",
+                    "FOO=2 go test -run 'a|b'", "FOO=1 BAR=2 go test -run 'a|b'",
+                    "env BAR=2 go test -run 'a|b' | sh", "FOO=1 grep 'a|b' README.md | sh",
+                    "FOO=1 grep 'a|b' README.md > /tmp/x", 'FOO=1 grep "$(id)|b" README.md',
+                    "FOO=1 grep '`id`' README.md", "FOO=1 grep '$X' README.md"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.decide(cmd, config=config), "deny")
+
+    def test_other_entries_read_their_lines_the_same_way(self):
+        config = {"review_commands": ["make *", "scripts/check.sh *", "python3 -m pytest *",
+                                      "npm test *"]}
+        for cmd in ("make test ARGS='-k \"a or b\" | x'", "scripts/check.sh 'a|b'",
+                    "python3 -m pytest -k 'a or (b and c)'", 'python3 -m pytest -k "a|b" tests',
+                    "npm test -- -t 'a|b'"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.decide(cmd, config=config, is_script=lambda path: True),
+                                 "allow")
+        for cmd in ("make test ARGS='a|b' > /tmp/x", 'make test ARGS="a;$(id)"',
+                    "scripts/check.sh 'a|b' | sh", "python3 -m pytest -k 'a|b' > /tmp/x",
+                    "python3 -m pytest -k '$X'", "python3 -c 'a|b'",
+                    "npm test -- -t 'a|b' && id"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.decide(cmd, config=config, is_script=lambda path: True),
+                                 "deny")
+        # A path entry still runs only a regular file of the checkout.
+        self.assertEqual(self.decide("scripts/check.sh 'a|b'", config=config), "deny")
+        self.assertEqual(self.decide("scripts/check.sh 'a|b'", config=config,
+                                     is_script=lambda path: False), "deny")
+
+    def test_a_search_pattern_naming_a_command_between_backticks(self):
+        # In a plain reader's own line a backtick span inside single quotes is text, as
+        # before; inside double quotes it is a substitution, judged as a line. On a
+        # `review_commands` line a backtick stays denied wherever it stands.
+        for cmd in ("grep -n '`perl -e 1`' README.md", "grep -rn 'runs `perl` here' docs",
+                    "git grep -n 'uses `perl`'"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.decide(cmd), "allow")
+        decision = policy.evaluate('grep -n "it\'s `perl`" README.md', self.CONFIG,
+                                   agent="reviewer", project=None)
+        self.assertEqual(decision.action, "deny")
+        self.assertIn("perl is not an allowed command", decision.reason)
+        self.assertEqual(self.decide("go test -run 'uses `perl`'"), "deny")
+
+    def test_other_agents_decide_as_before(self):
+        for agent in (None, "implementer"):
+            for cmd in ("go test -run 'a|b'", "go test -run 'a|b' | tail -3"):
+                with self.subTest(agent=agent, cmd=cmd):
+                    self.assertEqual(self.decide(cmd, agent=agent), "allow")
+
+
+class ReviewerIntegrationGateTest(unittest.TestCase):
+    """`integration_test_command` is not a gate a read-only agent runs by default: it is cited
+    from CI or left to the maintainer, unless `review_commands` lists the same line (#1770).
+    The three other gate keys and every other agent decide as before."""
+
+    CONFIG = {"lint_command": "make lint", "test_command": "make test",
+              "coverage_command": "make cov", "integration_test_command": "make it"}
+    INTEGRATION = ["make it", "make it | tail -5", "  make it  ", "make it 2>&1 | head -n 20",
+                   "time make it"]
+    GATES = ["make lint", "make lint 2>&1 | tail -3", "make test", "make test | head -n 5",
+             "make cov", "time make test"]
+
+    def evaluate(self, command, agent="reviewer", **config):
+        return policy.evaluate(command, dict(self.CONFIG, **config), agent=agent, project=None)
+
+    def test_the_integration_gate_is_denied_naming_the_opt_in(self):
+        for cmd in self.INTEGRATION:
+            with self.subTest(cmd=cmd):
+                decision = self.evaluate(cmd)
+                self.assertEqual(decision.action, "deny")
+                self.assertIn("integration gate", decision.reason)
+                self.assertIn("review_commands", decision.reason)
+                self.assertIn("CI", decision.reason)
+                self.assertIn("template ADR 0016", decision.reason)
+                self.assertFalse(policy.names_form(decision.reason))
+
+    def test_it_is_allowed_when_review_commands_lists_the_same_line(self):
+        for entries in (["make it"], ["go vet *", " make it "]):
+            for cmd in self.INTEGRATION:
+                with self.subTest(entries=entries, cmd=cmd):
+                    self.assertEqual(self.evaluate(cmd, review_commands=entries).action, "allow")
+
+    def test_another_entry_does_not_make_it_a_gate(self):
+        # A prefix entry allows its plain line as any entry does, never the trimming pipe;
+        # an entry for another line allows nothing here.
+        self.assertEqual(self.evaluate("make it", review_commands=["make *"]).action, "allow")
+        for entries in (["make *"], ["make it now"], ["make"], "make it", [["make it"]], [None]):
+            with self.subTest(entries=entries):
+                self.assertEqual(self.evaluate("make it | tail -5",
+                                               review_commands=entries).action, "deny")
+        for entries in (["make it now"], ["make"], "make it", [["make it"]], [None]):
+            with self.subTest(entries=entries):
+                self.assertEqual(self.evaluate("make it", review_commands=entries).action,
+                                 "deny")
+
+    def test_the_opt_in_allows_nothing_but_the_gate_line(self):
+        for cmd in ("make it; id", "make it | sh", "make it > /tmp/x", "make it | tail -f",
+                    "make it && make deploy", "make it $X", "make it\nid", "make item",
+                    "make it | tail -5 | sh"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.evaluate(cmd, review_commands=["make it"]).action, "deny")
+
+    def test_the_three_other_gates_are_unchanged(self):
+        for entries in (None, [], ["make it"]):
+            for cmd in self.GATES:
+                with self.subTest(entries=entries, cmd=cmd):
+                    config = {} if entries is None else {"review_commands": entries}
+                    self.assertEqual(self.evaluate(cmd, **config).action, "allow")
+
+    def test_a_line_that_is_also_another_gate_stays_a_gate(self):
+        self.assertEqual(self.evaluate("make test", integration_test_command="make test").action,
+                         "allow")
+
+    def test_an_integration_line_the_allowlist_allows_is_judged_by_it(self):
+        config = {"integration_test_command": "python3 -m unittest discover -s it"}
+        self.assertEqual(self.evaluate("python3 -m unittest discover -s it", **config).action,
+                         "allow")
+
+    def test_an_empty_or_placeholder_value_names_no_gate(self):
+        for value in ("", "  ", "{{INTEGRATION_TEST_COMMAND}}", None, 3):
+            for cmd in ("make it", "{{INTEGRATION_TEST_COMMAND}}", ""):
+                with self.subTest(value=value, cmd=cmd):
+                    decision = self.evaluate(cmd, integration_test_command=value,
+                                             review_commands=["{{INTEGRATION_TEST_COMMAND}}"])
+                    self.assertNotIn("integration gate", decision.reason)
+                    if cmd:
+                        self.assertEqual(decision.action, "deny")
+
+    def test_other_agents_run_it_as_before(self):
+        for agent in (None, "implementer", "integrator"):
+            for cmd in self.INTEGRATION + self.GATES:
+                with self.subTest(agent=agent, cmd=cmd):
+                    self.assertEqual(self.evaluate(cmd, agent=agent).action, "allow")
+
+    def test_it_follows_the_configured_read_only_agents(self):
+        self.assertEqual(self.evaluate("make it", "auditor", read_only_agents=["auditor"]).action,
+                         "deny")
+        self.assertEqual(self.evaluate("make it", read_only_agents=["auditor"]).action, "allow")
+
+
+class ReviewerPlainLineReasonTest(unittest.TestCase):
+    """A read-only agent's denied line whose first command is a configured gate, a
+    `review_commands` entry's line, or the test runner's line is told which plain line passes
+    on a line of its own, so the next session or the Lead's brief can follow it (#1635,
+    #1739). The decision stays deny and the reason names no stated form: the line is not
+    re-run in the session the deny stopped."""
+
+    CONFIG = {"lint_command": "make lint", "test_command": "make test",
+              "coverage_command": "ruff check . && mypy .", "integration_test_command": "make it",
+              "review_commands": ["go test *", "python3 scripts/pr_checks.py --local *"]}
+    PIPE = "one trimming pipe"
+
+    GATES = [
+        ('make lint 2>&1 | tail -3; echo "lint exit ${PIPESTATUS[0]}"', "make lint"),
+        ("make lint > /tmp/x", "make lint"),
+        ("make lint 2>&1", "make lint"),
+        ("make lint; echo $?", "make lint"),
+        ("make lint && make test", "make lint"),
+        ("make lint | tee /tmp/x", "make lint"),
+        ("make lint | tail -3 | sh", "make lint"),
+        ("make lint\necho done", "make lint"),
+        ("  make lint 2>/dev/null", "make lint"),
+        ("time make lint; echo $?", "make lint"),
+        ("make test | grep -c FAIL", "make test"),
+        ("ruff check . && mypy . ; echo $?", "ruff check . && mypy ."),
+        ("ruff check . && mypy . | tee /tmp/x", "ruff check . && mypy ."),
+    ]
+    LINES = [
+        ("go test ./... | tail -5", "go test ./..."),
+        ("go test -run 'TestA|TestB' 2>&1 | tail -5", "go test -run 'TestA|TestB'"),
+        ("go test ./... > /tmp/x", "go test ./..."),
+        ("go test ./... 170>/tmp/x", "go test ./..."),  # a file descriptor, not an argument
+        ("go test ./...; echo $?", "go test ./..."),
+        ("go test ./... && make lint", "go test ./..."),
+        ("python3 scripts/pr_checks.py --local dev | tail -3",
+         "python3 scripts/pr_checks.py --local dev"),
+        ("python3 scripts/run_tests.py -s tests --timeout 170 | tail -5",
+         "python3 scripts/run_tests.py -s tests --timeout 170"),
+        ("python3 scripts/run_tests.py -s tests --timeout 170 2>&1 | tail -5; echo $?",
+         "python3 scripts/run_tests.py -s tests --timeout 170"),
+        ("TEST_TIER=slow python3 scripts/run_tests.py -s tests | tail -5",
+         "TEST_TIER=slow python3 scripts/run_tests.py -s tests"),
+        ("python3 scripts/job_log.py 123 --tail 50 | grep -n FAIL",
+         "python3 scripts/job_log.py 123 --tail 50"),
+        ("python3 scripts/pr_wait.py 12 --timeout 170; echo $?",
+         "python3 scripts/pr_wait.py 12 --timeout 170"),
+    ]
+    UNNAMED = [
+        "make lint-fix | tail -3",
+        "make lint FIX=1 | tail -3",
+        "make linty; echo $?",
+        "make lin | tail -3",
+        "cd /tmp/x && make lint | tail -3 | sh",
+        "echo start; make lint",
+        "make it; echo $?",
+        "go vet ./... | tail -5",
+        'go test "$X" | tail -5',
+        "go test $(id) | tail -5",
+        "go test 'a | tail -5",
+        "python3 scripts/run_tests.py | tail -5",
+        "python3 scripts/run_tests.py -s tests --durations /tmp/d | tail -5",
+        "python3 scripts/run_tests.py -s tests --timeout 170>/tmp/x",
+        "python3 scripts/job_log.py 123 --follow | tail -5",
+        "python3 scripts/other.py | tail -5",
+        "sed -n 1,5p README.md | tail -3",
+        "(make lint) | tail -3",
+    ]
+
+    def evaluate(self, command, agent="reviewer", **config):
+        return policy.evaluate(command, dict(self.CONFIG, **config), agent=agent, project=None,
+                               is_script=lambda path: True)
+
+    def assert_named(self, command, line):
+        decision = self.evaluate(command)
+        self.assertEqual(decision.action, "deny")
+        self.assertIn(f"`{line}`", decision.reason)
+        self.assertIn("as a line of its own", decision.reason)
+        self.assertIn("do not re-run this line or a part of it", decision.reason)
+        self.assertIn("template ADR 0016", decision.reason)
+        self.assertNotIn(policy.STATED_FORM_NOTE, decision.reason)
+        self.assertFalse(policy.names_form(decision.reason))
+        return decision.reason
+
+    def test_a_denied_gate_line_names_the_gate_and_its_one_trimming_pipe(self):
+        for command, line in self.GATES:
+            with self.subTest(cmd=command):
+                self.assertIn(self.PIPE, self.assert_named(command, line))
+
+    def test_a_denied_entry_or_runner_line_names_the_plain_line_without_a_pipe(self):
+        for command, line in self.LINES:
+            with self.subTest(cmd=command):
+                self.assertNotIn(self.PIPE, self.assert_named(command, line))
+
+    def test_the_named_line_is_one_the_policy_allows(self):
+        for command, line in self.GATES + self.LINES:
+            with self.subTest(line=line):
+                self.assertEqual(self.evaluate(line).action, "allow")
+
+    def test_the_opted_in_integration_gate_is_named_as_a_gate(self):
+        decision = self.evaluate("make it; echo $?", review_commands=["make it"])
+        self.assertEqual(decision.action, "deny")
+        self.assertIn("`make it`", decision.reason)
+        self.assertIn(self.PIPE, decision.reason)
+
+    def test_another_denied_line_names_no_plain_line(self):
+        for command in self.UNNAMED:
+            with self.subTest(cmd=command):
+                decision = self.evaluate(command)
+                self.assertEqual(decision.action, "deny")
+                self.assertNotIn("as a line of its own", decision.reason)
+
+    def test_a_write_after_the_gate_keeps_its_own_reason(self):
+        for command in ("make lint; git push origin x", "make lint && gh pr merge 3"):
+            with self.subTest(cmd=command):
+                decision = self.evaluate(command)
+                self.assertEqual(decision.action, "deny")
+                self.assertIn("is read-only", decision.reason)
+                self.assertNotIn("as a line of its own", decision.reason)
+
+    def test_a_long_plain_line_is_not_quoted_in_the_reason(self):
+        long = "go test " + " ".join(f"./pkg{number}" for number in range(60))
+        decision = self.evaluate(long + " | tail -5")
+        self.assertEqual(decision.action, "deny")
+        self.assertNotIn("as a line of its own", decision.reason)
+
+    def test_other_agents_are_not_denied(self):
+        for agent in (None, "implementer"):
+            for command, _ in self.GATES[:6] + self.LINES[:3]:
+                with self.subTest(agent=agent, cmd=command):
+                    self.assertNotEqual(self.evaluate(command, agent=agent).action, "deny")
+
+
+class ReviewerJobLogTest(unittest.TestCase):
+    """A read-only agent reads a CI job's log only through the bounded reader, as a whole
+    line: `python3 scripts/job_log.py <job id>` with the options the helper documents
+    (#1714). The raw reads (`gh run view --log`, the logs endpoints of `gh api`) are denied to
+    it with a reason naming the helper. The lines are only classified, never run."""
+
+    HELPER = "python3 scripts/job_log.py"
+
+    ALLOWED = [
+        "python3 scripts/job_log.py 123",
+        "python3 scripts/job_log.py 127003854281",
+        "python3 scripts/job_log.py " + "1" * 20,
+        "  python3 scripts/job_log.py 123  ",
+        "python3 scripts/job_log.py 123 --tail 50",
+        "python3 scripts/job_log.py 123 --head 5",
+        "python3 scripts/job_log.py 123 --tail 123456789",
+        "python3 scripts/job_log.py 123 --grep FAIL",
+        "python3 scripts/job_log.py 123 --grep 'FAILED test'",
+        'python3 scripts/job_log.py 123 --grep "it\'s"',
+        "python3 scripts/job_log.py 123 --grep FAIL --tail 50",
+        "python3 scripts/job_log.py 123 --head 50 --grep FAIL",
+        "time python3 scripts/job_log.py 123 --tail 5",
+    ]
+
+    DENIED = [
+        # another option, or an option in another form
+        "python3 scripts/job_log.py 123 --follow",
+        "python3 scripts/job_log.py 123 --allow-escape-sequences",
+        "python3 scripts/job_log.py 123 --help",
+        "python3 scripts/job_log.py --help",
+        "python3 scripts/job_log.py 123 -h",
+        "python3 scripts/job_log.py 123 --tai 3",
+        "python3 scripts/job_log.py 123 --tail=3",
+        "python3 scripts/job_log.py 123 --grep=FAIL",
+        "python3 scripts/job_log.py 123 -n 3",
+        "python3 scripts/job_log.py 123 --tail 3 --head 3",
+        "python3 scripts/job_log.py 123 --tail 3 --tail 4",
+        "python3 scripts/job_log.py 123 --grep a --grep b",
+        "python3 scripts/job_log.py 123 --tail x",
+        "python3 scripts/job_log.py 123 --tail -1",
+        "python3 scripts/job_log.py 123 --tail",
+        "python3 scripts/job_log.py 123 --tail '3'",
+        "python3 scripts/job_log.py 123 --tail 1234567890",
+        "python3 scripts/job_log.py 123 --tail \u0663",
+        "python3 scripts/job_log.py 123 --grep",
+        "python3 scripts/job_log.py 123 --grep ''",
+        "python3 scripts/job_log.py 123 --grep ' '",
+        "python3 scripts/job_log.py 123 --grep -x",
+        "python3 scripts/job_log.py 123 --grep '-x'",
+        "python3 scripts/job_log.py 123 '--grep' x",
+        "python3 scripts/job_log.py 123 extra",
+        "python3 scripts/job_log.py --tail 3 123",
+        "python3 scripts/job_log.py 123 --",
+        # a job id that is not literal digits
+        "python3 scripts/job_log.py",
+        "python3 scripts/job_log.py 12a",
+        "python3 scripts/job_log.py -1",
+        "python3 scripts/job_log.py '123'",
+        'python3 scripts/job_log.py "123"',
+        "python3 scripts/job_log.py 1\\23",
+        "python3 scripts/job_log.py " + "1" * 21,
+        "python3 scripts/job_log.py \u0661\u0662",
+        "python3 scripts/job_log.py 123 456",
+        "python3 scripts/job_log.py {job}",
+        "python3 scripts/job_log.py 1.5",
+        # an expansion, a substitution, a glob, or a brace
+        "python3 scripts/job_log.py $J",
+        "python3 scripts/job_log.py ${J}",
+        "python3 scripts/job_log.py $(id)",
+        "python3 scripts/job_log.py `id`",
+        'python3 scripts/job_log.py 123 --grep "$X"',
+        "python3 scripts/job_log.py 123 --grep '$X'",
+        "python3 scripts/job_log.py 123 --grep $'a'",
+        'python3 scripts/job_log.py 123 --grep "$(id)"',
+        "python3 scripts/job_log.py 123 --grep '`id`'",
+        "python3 scripts/job_log.py 123 --grep 'a|b'",
+        "python3 scripts/job_log.py 123 --grep 'a;b'",
+        "python3 scripts/job_log.py 123 --grep a*",
+        "python3 scripts/job_log.py 123 --grep ~",
+        "python3 scripts/job_log.py 123 --grep ~root",
+        "python3 scripts/job_log.py 123 --grep a\\ b",
+        "python3 scripts/job_log.py 12{3,4}",
+        "python3 scripts/job_log.py 12?",
+        "python3 scripts/job_log.py 123 --tail $N",
+        # another spelling of the path, or a path before the script
+        "python3 ./scripts/job_log.py 123",
+        "python3 /abs/scripts/job_log.py 123",
+        "python3 scripts//job_log.py 123",
+        "python3 scripts/../scripts/job_log.py 123",
+        "python3 'scripts/job_log.py' 123",
+        "python3 scripts/job_log.p[y] 123",
+        "python3 scripts/Job_Log.py 123",
+        "python3 scripts/job_log 123",
+        "python3 other/scripts/job_log.py 123",
+        "python3 x.py scripts/job_log.py 123",
+        "scripts/job_log.py 123",
+        "./scripts/job_log.py 123",
+        # an option to python3, another interpreter, or a wrapper
+        "python3 -m scripts.job_log 123",
+        "python3 -m job_log 123",
+        "python3 -I scripts/job_log.py 123",
+        "python3 -u scripts/job_log.py 123",
+        "python3 -c 'import job_log' 123",
+        "python3 - scripts/job_log.py 123",
+        "python scripts/job_log.py 123",
+        "python3.12 scripts/job_log.py 123",
+        "/usr/bin/python3 scripts/job_log.py 123",
+        '"python3" scripts/job_log.py 123',
+        "\\python3 scripts/job_log.py 123",
+        "env python3 scripts/job_log.py 123",
+        "timeout 5 python3 scripts/job_log.py 123",
+        "command python3 scripts/job_log.py 123",
+        "time -p python3 scripts/job_log.py 123",
+        # an environment assignment before it
+        "GH_TOKEN=x python3 scripts/job_log.py 123",
+        "GH_HOST=example.com python3 scripts/job_log.py 123",
+        "GH_REPO=o/r python3 scripts/job_log.py 123",
+        "PATH=/tmp/bin python3 scripts/job_log.py 123",
+        "PYTHONPATH=. python3 scripts/job_log.py 123",
+        "TEST_TIER=slow python3 scripts/job_log.py 123",
+        "X=1 python3 scripts/job_log.py 123",
+        "env GH_TOKEN=x python3 scripts/job_log.py 123",
+        # a second command, a pipe, or a redirection
+        "python3 scripts/job_log.py 123; id",
+        "python3 scripts/job_log.py 123 && id",
+        "python3 scripts/job_log.py 123 || id",
+        "python3 scripts/job_log.py 123 | tail -5",
+        "python3 scripts/job_log.py 123 | head",
+        "python3 scripts/job_log.py 123 | sh",
+        "python3 scripts/job_log.py 123 > /tmp/x",
+        "python3 scripts/job_log.py 123 >> /tmp/x",
+        "python3 scripts/job_log.py 123 2>&1",
+        "python3 scripts/job_log.py 123 2>/dev/null",
+        "python3 scripts/job_log.py 123 < /tmp/x",
+        "python3 scripts/job_log.py 123 <<< x",
+        "python3 scripts/job_log.py 123 &",
+        "python3 scripts/job_log.py 123\nid",
+        "python3 scripts/job_log.py 123 \\\n--tail 5",
+        "python3 scripts/job_log.py 123 # c",
+        "(python3 scripts/job_log.py 123)",
+        "{ python3 scripts/job_log.py 123; }",
+        "cd /tmp/x && python3 scripts/job_log.py 123",
+        "id; python3 scripts/job_log.py 123",
+        "python3 scripts/job_log.py 123 <(id)",
+    ]
+
+    RAW = [
+        "gh run view 123 --log",
+        "gh run view --job 123 --log",
+        "gh run view 123 --log-failed",
+        "gh run view --log 123",
+        "gh run view 123 --log=true",
+        "gh run view 123 --log-failed=true",
+        "gh run view -R o/r 123 --log",
+        "gh -R o/r run view 123 --log",
+        "gh run view 123 --log | tail -5",
+        "gh run view 123 --log-failed | grep -n FAIL",
+        "gh run view 123 --log > /tmp/x",
+        "gh api repos/o/r/actions/jobs/123/logs",
+        "gh api repos/{owner}/{repo}/actions/jobs/123/logs",
+        "gh api /repos/o/r/actions/jobs/123/logs",
+        "gh api https://api.github.com/repos/o/r/actions/jobs/123/logs",
+        "gh api repos/o/r/actions/jobs/123/logs/",
+        "gh api 'repos/o/r/actions/jobs/123/logs?x=1'",
+        "gh api repos/o/r/actions/jobs/123/logs#x",
+        "gh api repos/o/r/actions/runs/123/logs",
+        "gh api repos/o/r/actions/runs/123/attempts/1/logs",
+        "gh api --paginate repos/o/r/actions/jobs/123/logs",
+        "gh api -H 'Accept: application/vnd.github+json' repos/o/r/actions/jobs/123/logs",
+        "gh api --method GET repos/o/r/actions/jobs/123/logs",
+        "gh api -X GET repos/o/r/actions/jobs/123/logs",
+        "gh api REPOS/O/R/ACTIONS/JOBS/123/LOGS",
+        "gh api repos/o/r/actions/jobs/123/log%73",
+        "gh api repos/o/r/%61ctions/jobs/123/logs",
+        "gh api repos/o/r/actions//jobs/123//logs",
+        "gh api repos/o/r/actions/jobs/123/./logs",
+        "gh api repos/o/r/actions/jobs/123/logs | head -50",
+        # a glob or a brace the shell may expand into the endpoint
+        "gh api repos/o/r/actions/jobs/123/log?",
+        "gh api repos/o/r/actions/jobs/123/lo?s",
+        "gh api repos/o/r/actions/jobs/123/log*",
+        "gh api repos/o/r/actions/jobs/123/[l]ogs",
+        "gh api repos/o/r/actions/jobs/123/{logs,x}",
+        "gh api repos/o/r/actions/jobs/*/logs",
+        # the form two Reviewers were denied: the decision stays, the reason names the helper
+        "gh api --allow-escape-sequences repos/o/r/actions/jobs/123/logs",
+    ]
+
+    OTHER_READS = [
+        "gh run view 123",
+        "gh run view 123 --json jobs",
+        "gh run view --job 123",
+        "gh run view 123 --json jobs --jq '.jobs[] | select(.conclusion==\"failure\") | .name'",
+        "gh run list --limit 5",
+        "gh pr checks 12",
+        "gh api repos/o/r/actions/runs/123/jobs",
+        "gh api repos/o/r/actions/jobs/123",
+        "gh api 'repos/o/r/actions/runs?per_page=5'",
+        "gh api repos/o/r/actions/runs?per_page=5",
+        "gh api 'repos/o/r/actions/runs/123/jobs?filter=latest&per_page=100'",
+        "gh api repos/{owner}/{repo}/actions/runs/123",
+        "gh api repos/o/r/contents/logs",
+        "gh api repos/o/r/contents/docs/actions/logs",
+        "gh run view --help",
+    ]
+
+    def evaluate(self, command, agent="reviewer", **config):
+        return policy.evaluate(command, config, agent=agent, project=None)
+
+    def test_the_helper_line_is_allowed_with_its_documented_options(self):
+        for cmd in self.ALLOWED:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.evaluate(cmd).action, "allow")
+
+    def test_every_near_miss_of_the_helper_line_is_denied(self):
+        for cmd in self.DENIED:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.evaluate(cmd).action, "deny")
+
+    def test_a_review_commands_entry_is_not_needed_and_adds_no_near_miss(self):
+        # The installer empties review_commands in a project: the form needs no entry. An
+        # entry for another line allows no near miss of this one.
+        for entries in ([], ["go test *"], ["python3 scripts/pr_checks.py --local *"]):
+            for cmd in self.ALLOWED:
+                with self.subTest(entries=entries, cmd=cmd):
+                    self.assertEqual(self.evaluate(cmd, review_commands=entries).action, "allow")
+            for cmd in self.DENIED:
+                with self.subTest(entries=entries, cmd=cmd):
+                    self.assertEqual(self.evaluate(cmd, review_commands=entries).action, "deny")
+
+    def test_the_policy_and_the_helper_agree_on_the_bounds(self):
+        # The policy keeps its own copies and never reads the script when it judges a line.
+        helper = (Path(__file__).resolve().parents[3] / "scripts" / "job_log.py").read_text()
+        self.assertIn(f'JOB_ID = re.compile(r"{policy._JOB_LOG_ID.pattern}")', helper)
+        self.assertIn(f'COUNT = re.compile(r"{policy._JOB_LOG_COUNT.pattern}")', helper)
+        for option in sorted(policy._JOB_LOG_COUNTS | policy._JOB_LOG_TEXTS):
+            self.assertIn(f'add_argument("{option}"', helper)
+        self.assertEqual(len(re.findall(r"add_argument\(", helper)),
+                         1 + len(policy._JOB_LOG_COUNTS | policy._JOB_LOG_TEXTS))
+
+    def test_a_raw_log_read_is_denied_naming_the_helper(self):
+        for cmd in self.RAW:
+            with self.subTest(cmd=cmd):
+                decision = self.evaluate(cmd)
+                self.assertEqual(decision.action, "deny")
+                self.assertIn("python3 scripts/job_log.py <job id>", decision.reason)
+                self.assertFalse(policy.names_form(decision.reason))
+
+    def test_the_other_run_and_job_reads_are_allowed_as_before(self):
+        for cmd in self.OTHER_READS:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.evaluate(cmd).action, "allow")
+
+    def test_other_agents_read_a_raw_log_as_before(self):
+        for agent in (None, "implementer", "integrator"):
+            for cmd in self.RAW[:-1]:
+                with self.subTest(agent=agent, cmd=cmd):
+                    self.assertEqual(self.evaluate(cmd, agent=agent).action, "allow")
+
+    def test_another_line_is_not_lexed_for_the_helper_form(self):
+        lexed, lex = [], policy._lex
+
+        def counted(text, *args, **kwargs):
+            lexed.append(text)
+            return lex(text, *args, **kwargs)
+
+        with mock.patch.object(policy, "_lex", counted):
+            self.assertFalse(policy._job_log("git status --short"))
+            self.assertFalse(policy._job_log("python3 scripts/pr_wait.py 12"))
+            self.assertEqual(lexed, [])
+            self.assertTrue(policy._job_log("python3 scripts/job_log.py 123"))
+            self.assertNotEqual(lexed, [])
+
+
+class ReviewerHiddenBodyFormTest(unittest.TestCase):
+    """#1800 (ticket 104.4 AC4): a `--body` that holds a variable or a substitution is denied
+    to a read-only agent with the `--body-file` stated form, as it is to a write role, and the
+    substitution inside `--body` is no other command of the line for any agent. Any other
+    objection on the line still drops the note. Each line is only classified, never run."""
+
+    FORM = "--body-file <literal absolute path>"
+    COMPOUND = "This line holds other commands"
+
+    VARIABLE = [
+        'gh pr comment 1807 --body "$V"',
+        "gh pr comment 1807 --body $V",
+        'gh pr comment 1807 --body="$V"',
+        'gh pr comment 1807 -b "$V"',
+        'gh pr comment 1807 --body "${V}"',
+        'gh pr comment 1807 --body "Findings: $V"',
+        'gh pr review 1807 --comment --body "$V"',
+        'gh pr review 1807 --comment -b "$V"',
+        'gh pr comment 1807 -R o/r --body "$V"',
+    ]
+
+    SUBSTITUTION = [
+        'gh pr comment 1807 --body "$(cat /tmp/review.md)"',
+        "gh pr comment 1807 --body $(cat /tmp/review.md)",
+        'gh pr comment 1807 --body="$(cat /tmp/review.md)"',
+        'gh pr comment 1807 --body "`cat /tmp/review.md`"',
+        'gh pr comment 1807 --body "$(cat /tmp/a.md; cat /tmp/b.md)"',
+        'gh pr review 1807 --comment --body "$(cat /tmp/review.md)"',
+    ]
+
+    # Another objection stands on each line, so no form is named to a read-only agent.
+    OTHER_OBJECTION = [
+        # another word of the gh command expands
+        'gh pr comment "$N" --body "$V"',
+        'gh pr comment $(echo 1807) --body "$(cat /tmp/review.md)"',
+        'gh pr comment 1807 --repo "$R" --body "$V"',
+        'gh pr comment 1807 --body "$V" --body-file "$F"',
+        # the substitution runs what the allowlist denies
+        'gh pr comment 1807 --body "$(rm -rf src)"',
+        'gh pr comment 1807 --body "$(python3 scripts/build.py)"',
+        'gh pr comment 1807 --body "$(cat /tmp/a.md > notes.md)"',
+        'gh pr comment 1807 --body "$(git push origin HEAD)"',
+        # another command, a redirection, an assignment or a wrapper on the line
+        'gh pr comment 1807 --body "$V"; git status',
+        'git status && gh pr comment 1807 --body "$(cat /tmp/review.md)"',
+        'gh pr comment 1807 --body "$V" > notes.md',
+        'gh pr comment 1807 --body "$V" > /tmp/out.txt',
+        'V=x gh pr comment 1807 --body "$V"',
+        'V=$(cat /tmp/review.md) gh pr comment 1807 --body "$V"',
+        'bash -c \'gh pr comment 1807 --body "$V"\'',
+        'gh pr comment 1807 --body "$V" &',
+        'gh pr comment 1807 --body "$((1 + 1))"',
+        'gh pr comment 1807 --body "${V:=x}"',
+        'gh pr comment 1807 --body <(cat /tmp/review.md)',
+        # a gh command a read-only agent never runs
+        'gh pr edit 1807 --body "$V"',
+        'gh pr review 1807 --approve --body "$V"',
+        'gh issue comment 12 --body "$V"',
+        'gh pr create --title t --body "$V"',
+    ]
+
+    def evaluate(self, command, agent="reviewer", **config):
+        return policy.evaluate(command, config, agent=agent, project=None,
+                               read_file=lambda path: None)
+
+    def test_a_variable_or_a_substitution_in_the_body_names_the_stated_form(self):
+        for cmd in self.VARIABLE + self.SUBSTITUTION:
+            with self.subTest(cmd=cmd):
+                decision = self.evaluate(cmd)
+                self.assertEqual(decision.action, "deny")
+                self.assertIn("cannot read the text this gh command posts", decision.reason)
+                self.assertIn(self.FORM, decision.reason)
+                self.assertTrue(decision.reason.endswith(policy.STATED_FORM_NOTE),
+                                decision.reason)
+
+    def test_the_substitution_inside_the_body_is_no_other_command_for_any_agent(self):
+        for agent in ("reviewer", "implementer", "integrator", None):
+            for cmd in self.SUBSTITUTION:
+                with self.subTest(agent=agent, cmd=cmd):
+                    reason = self.evaluate(cmd, agent=agent).reason
+                    self.assertTrue(policy.names_form(reason), reason)
+                    self.assertNotIn(self.COMPOUND, reason)
+
+    def test_another_objection_on_the_line_names_no_form(self):
+        for cmd in self.OTHER_OBJECTION:
+            with self.subTest(cmd=cmd):
+                decision = self.evaluate(cmd)
+                self.assertEqual(decision.action, "deny")
+                self.assertFalse(policy.names_form(decision.reason), decision.reason)
+                self.assertNotIn(self.COMPOUND, decision.reason)
+
+    def test_a_line_that_holds_another_command_keeps_the_compound_sentence(self):
+        # For a write role, whose line passes but for the hidden body: the substitution
+        # inside --body is no part of its own, every other command of the line still is.
+        for cmd in ('gh pr comment 1807 --body "$(cat /tmp/review.md)"; git status',
+                    'git status && gh pr comment 1807 --body "$V"',
+                    'gh pr comment $(echo 1807) --body "$(cat /tmp/review.md)"',
+                    'gh pr comment 1807 --repo "$(cat /tmp/r)" --body "$(cat /tmp/review.md)"',
+                    'gh pr comment 1807 --body "$(cat /tmp/review.md)" < /tmp/x',
+                    'bash -c \'gh pr comment 1807 --body "$(cat /tmp/review.md)"\''):
+            with self.subTest(cmd=cmd):
+                reason = self.evaluate(cmd, agent="implementer").reason
+                self.assertTrue(policy.names_form(reason), reason)
+                self.assertIn(self.COMPOUND, reason)
+
+    def test_a_single_command_with_a_variable_never_had_the_sentence(self):
+        for agent in ("reviewer", "implementer"):
+            for cmd in self.VARIABLE:
+                with self.subTest(agent=agent, cmd=cmd):
+                    self.assertNotIn(self.COMPOUND, self.evaluate(cmd, agent=agent).reason)
+
+    def test_the_stated_form_itself_is_judged_as_before(self):
+        # The form's own line: allowed once the policy reads the file, for either role.
+        for agent in ("reviewer", "implementer"):
+            with self.subTest(agent=agent):
+                decision = policy.evaluate(
+                    "gh pr comment 1807 --body-file /tmp/review.md", {}, agent=agent,
+                    project=None, read_file=lambda path: "Findings: none.\n")
+                self.assertEqual(decision.action, "allow")
+
+    def test_a_write_role_the_main_session_and_a_literal_body_decide_as_before(self):
+        for agent in (None, "implementer", "integrator"):
+            for cmd in self.VARIABLE + self.SUBSTITUTION:
+                with self.subTest(agent=agent, cmd=cmd):
+                    decision = self.evaluate(cmd, agent=agent)
+                    self.assertEqual(decision.action, "deny")
+                    self.assertTrue(policy.names_form(decision.reason))
+        for agent in ("reviewer", "implementer"):
+            with self.subTest(agent=agent):
+                self.assertEqual(self.evaluate("gh pr comment 1807 --body 'Findings: none.'",
+                                               agent=agent).action, "allow")
+
+    def test_it_follows_the_configured_read_only_agents(self):
+        cmd = 'gh pr comment 1807 --body "$(cat /tmp/review.md)"'
+        for agents in (["reviewer"], ["auditor"], ["reviewer", "auditor"]):
+            with self.subTest(agents=agents):
+                reason = self.evaluate(cmd, agent="auditor", read_only_agents=agents).reason
+                self.assertTrue(policy.names_form(reason), reason)
+                self.assertNotIn(self.COMPOUND, reason)
 
 
 if __name__ == "__main__":

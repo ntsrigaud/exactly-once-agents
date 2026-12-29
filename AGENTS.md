@@ -40,11 +40,11 @@ In skills, `{{TOKEN}}` placeholders refer to `.agents/config.json`: `{{TEST_COMM
 |---|---|
 | Triage reported issues | `agent-delivery` Section 1, `agile-workflow` Section 3, then `issue-triage` |
 | Plan a sprint or milestone | `agent-delivery` Section 1, `agile-workflow` Section 3, `agile-workflow` Sections 1 and 2, `git-orchestration` Section 7, `agent-delivery` Section 5, then `python3 scripts/sprint_preflight.py <sprint-issue>` before cutting the sprint branch |
-| Implement an approved plan (Lead) | `agent-delivery` Section 1, `agile-workflow` Section 3, then `python3 scripts/sprint_preflight.py <sprint-issue>` (`agile-workflow` Section 3); then `agent-delivery` Sections 2 and 7, `agent-delivery` Sections 8 and 9 |
+| Implement an approved plan (Lead) | `agent-delivery` Section 1, `agile-workflow` Section 3, then `python3 scripts/sprint_preflight.py <sprint-issue>` (`agile-workflow` Section 3); then `agent-delivery` Sections 2 and 7, `agent-delivery` Sections 8, 9, 11 and 14 |
 | Implement one ticket (Implementer) | `agent-delivery` Section 2, `tdd-discipline`, `git-orchestration` Sections 1 and 3, `quality-assessment`, `git-orchestration` Section 5 |
 | Review a pull request | `agent-delivery` Sections 2 and 3, `quality-assessment`, `git-orchestration` Sections 1 and 3 |
-| Integrate a finished sprint | `agent-delivery` Sections 2 and 7, `git-orchestration` Section 6, `git-orchestration` Section 5 |
-| Release a milestone or ship a hotfix | `agile-workflow` Section 1, `agile-workflow` Section 3, `git-orchestration` Sections 4 and 6, `agent-delivery` Section 2 |
+| Integrate a finished sprint | `agent-delivery` Sections 2, 7, 11 and 14, `git-orchestration` Section 6, `git-orchestration` Section 5 |
+| Release a milestone or ship a hotfix | `agile-workflow` Section 1, `agile-workflow` Section 7, `git-orchestration` Sections 4, 6, 9 and 10, `agent-delivery` Sections 2 and 15 |
 | Update the template in a project | `setup` (its update mode), then `repository-validation` |
 
 ---
@@ -54,7 +54,7 @@ In skills, `{{TOKEN}}` placeholders refer to `.agents/config.json`: `{{TEST_COMM
 - **Bounded planning**: Before a change touching 3 or more files or making an architectural decision, write a plan to `docs/tasks/<slug>.md` and get user approval before editing. See `agent-task-state`.
 - **External state**: Task state lives in one plain-markdown file per task, `docs/tasks/<slug>.md` (gitignored). Update it at phase boundaries so work survives context compaction and session restarts. Durable decisions graduate to ADRs or `docs/CONTEXT.md`.
 - **Evidence over confidence**: A phase is complete only after its verification commands (tests, lint, type checks) have been run and their output read in this session, or cited as the working tree state rule below allows. Never report "tests pass" without that evidence.
-- **Working tree state**: While authoring (a dirty tree or unpushed commits), run the local gates before committing or opening or updating a PR: CI has not seen that code. On a clean checkout at a pushed head with green CI on that exact head, an agent may cite those checks instead of re-running a gate only when `reviewer_local_gates` is `false`, under the conditions in `agent-delivery` Section 3 step 1, and for the Integrator on a sprint tip in `agent-delivery` Section 2 (template ADRs 0050 and 0054). `reviewer_local_gates` never limits an Implementer's local runs.
+- **Working tree state**: While authoring (a dirty tree or unpushed commits), run the local gates before committing or opening or updating a PR: CI has not seen that code. On a clean checkout at a pushed head with green CI on that exact head, an agent may cite those checks instead of re-running a gate only when `reviewer_local_gates` is `false`, under the conditions in `agent-delivery` Section 3 step 1, and for the Integrator on a sprint tip in `agent-delivery` Section 14 (template ADRs 0050 and 0054). `reviewer_local_gates` never limits an Implementer's local runs.
 - **Delegation**: during sprint delivery, the Lead runs each ticket through an Implementer and a Reviewer in their own sessions or subagents, each in its own worktree (`agent-delivery` Sections 2 and 7). Outside those roles, delegation is optional: use subagents to isolate noisy, self-contained work, and ask for short summaries.
 
 ---
@@ -99,7 +99,7 @@ When a new directive is finalized, update the relevant skill in `.agents/skills/
 Before implementing a plan or feature in `delegated` or `prototype` mode, the Lead follows the preflight of `agent-delivery` Section 1: the sprint issue and tickets exist first, and only `delegated` mode stops for the maintainer to remove `proposed`.
 
 In every mode, stop and get explicit user confirmation before:
-- Merging any pull request the mode does not delegate. Only the maintainer merges into `dev` or `main`. The merge helper refuses a delegated PR unless checks pass on its current head, it contains its latest base, a `REVIEW-VERDICT: APPROVE` that the policy hook recorded for a Reviewer agent covers that head (`REVIEWED-HEAD: <sha>`), it changes no `protected_paths`, and no open issue is labelled `agents-paused`; without a recorded reviewer verdict the maintainer merges the PR by hand, and a `MAINTAINER-VERDICT` line no longer counts (template ADR 0063).
+- Merging any pull request the mode does not delegate. Only the maintainer merges into `dev` or `main`. The merge helper refuses a delegated PR unless checks pass on its current head, it contains its latest base, a `REVIEW-VERDICT: APPROVE` that the policy hook recorded for a Reviewer agent covers that head (`REVIEWED-HEAD: <sha>`), it changes no `protected_paths`, and no open issue is labelled `agents-paused`; without a recorded reviewer verdict the maintainer merges the PR by hand, and a `MAINTAINER-VERDICT` line no longer counts and is denied to every agent (template ADR 0063).
 - Creating or pushing tags, or creating/editing GitHub releases. With `release_publishing: ci`, the maintainer's merge of a release or hotfix PR into `main` is the release approval, and the Release Publishing workflow tags and publishes (template ADR 0052); agents still never tag, push tags, or publish.
 - Deleting a remote branch or other ref: a push with `--delete`, `-d`, an empty source (`:<ref>`), `--prune`, or `--mirror`.
 - Closing or deprioritizing a sprint ticket.

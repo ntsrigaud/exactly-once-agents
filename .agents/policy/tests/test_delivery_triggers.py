@@ -3,8 +3,8 @@
 A Lead asked to implement an approved plan in `delegated` mode skipped sprint planning because
 the descriptions of `agent-delivery` and `agile-workflow` matched only mid-sprint work and PR
 review. These tests pin the trigger phrases and the Lead's preflight, so a later edit cannot
-drop them silently. A golden-prompt eval of the skill selection is out of scope: there is no
-eval harness yet.
+drop them silently. The golden-prompt eval of the skill selection is not run here: it is the
+opt-in skill-selection eval `tests/eval_skill_triggers.py` (#755, #877), which makes a model call.
 
 Run: python3 -m unittest discover -s .agents/policy/tests -v
 """

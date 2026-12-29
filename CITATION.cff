@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+message: "If you use this software or its results, please cite it as below."
+title: "exactly-once-agents: measuring and fixing duplicate tool effects after crashes in LLM agent runtimes"
+abstract: "A crash-fault harness for an agent built on LangGraph, 4,320 runs of it on two architectures, and a fix that keeps a payment from being made twice when the agent crashes just after it."
+type: software
+authors:
+  - name: "ntsrigaud"
+repository-code: "https://github.com/ntsrigaud/exactly-once-agents"
+keywords:
+  - "LLM agents"
+  - "exactly-once"
+  - "idempotency"
+  - "fault injection"
+  - "durable execution"

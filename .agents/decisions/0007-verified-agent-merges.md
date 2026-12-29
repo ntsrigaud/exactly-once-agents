@@ -2,7 +2,7 @@
 
 **Date**: 2026-09-28
 **Status**: Accepted (amended 2026-09-29: the command policy also asks on PR merges made through the GitHub API, not only `gh pr merge`, and on the ways around them: PR retargeting, ref and PR writes through the API, and pushes to `dev` or `main`. Superseded in part 2026-09-29 by [template ADR 0008](./0008-delivery-modes.md): `delivery_mode` decides the routes, and the sprint → `dev` route and `agent_sprint_merge` are withdrawn; the gates below stay)
-**Amended by**: [0022](./0022-behind-cap-counts-merged-prs.md), [0024](./0024-pr-size-cap-counts-code-lines.md)
+**Amended by**: [0022](./0022-behind-cap-counts-merged-prs.md), [0024](./0024-pr-size-cap-counts-code-lines.md), [0070](./0070-enforcement-without-shell-parsing.md)
 
 ## Context
 

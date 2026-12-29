@@ -7,8 +7,10 @@ that copy from its worktree (`.claude/agents/reviewer.md`). The file is one stan
 script that imports nothing from `scripts/`, so that one copy runs.
 
 Usage:
-  review_base.py <pr> --head <sha> [--test <id>]... [--head-tests]
+  review_base.py <pr> --head <sha> [--test <id>]...
+                 [--head-tests [--head-helpers] [--against <sha>]]
                  [--gate lint_command|test_command] [--timeout <seconds>]
+  review_base.py --help
 
   <pr>       the pull request number (ASCII digits).
   --head     required: the 40-hex commit the Reviewer checked out and tested. It must equal
@@ -33,6 +35,33 @@ Usage:
   --head-tests  run the head's copy of each test path's file on the base, over the base's
              copy, so a test the PR adds shows whether it fails on the base. Every --test is
              then a test path, and the head's file must be a regular file.
+  --head-helpers  with --head-tests, also write into the base worktree the head's copy of
+             each module a head test file imports by bare name from its own directory
+             (`import x`, `from x import y` for `<directory>/x.py`) that the base lacks, and
+             of the modules those import in turn (#1667). It never replaces a file the base
+             has, so a new test runs with the head's new helpers and the base's code, and
+             shows which assertion fails without the change. The copies are listed on the
+             `head helpers on base:` line.
+  --against  with --head-tests, a full 40-hex commit id, an ancestor of the head and present
+             in this repository, such as the head a fix round's previous verdict rejected
+             (#1759): the worktree is that commit instead of the base, so the head's test
+             files run on it, and each result line (`tests on <sha>:`, `head helpers on
+             <sha>:`, `gate ... on <sha>:`, `result:`) names it in place of `base`. The merge
+             is still checked against the base, and the configuration still comes from the
+             base commit. A commit that is unknown or no ancestor of the head exits 3 before
+             any worktree is added.
+  --help, -h print this text and exit 0.
+
+  review_test_command, a key of the base commit's `.agents/config.json` (never the head's, so a
+             PR cannot choose the command it is checked with; #1847): a command template
+             holding `{ids}`, for a project whose tests do not run on the host's python3,
+             such as `make test TESTS="{ids}"` or a container's test command. --test and
+             --head-tests then run it with `bash -c` in the base worktree, `{ids}` replaced by
+             the --test values as given (dotted ids or test paths), each shell-quoted and
+             separated by spaces, in place of `python3 -m unittest <ids>`; a
+             `tests on base run with review_test_command:` line shows the command run.
+             Default (the key absent): `python3 -m unittest <ids>`, as above. A value that
+             is not a string or holds no `{ids}` exits 3 before any worktree is added.
   --gate     `lint_command` or `test_command`, read from the base commit's
              `.agents/config.json` (never the head's) and run on the base with `bash -c`.
   --timeout  the bound on the whole run, removal included: 30 to 570 seconds (default 300).
@@ -44,9 +73,19 @@ the base into its remote-tracking ref, and prints:
   - `merge: clean` or `merge: conflict` with the conflicting files
     (`git merge-tree --write-tree --name-only`), and whether the head contains the base;
   - with `--test` or `--gate`, the result of each on the base, run in a detached worktree at
-    `<mkdtemp(prefix="review-base-")>/base` that it removes on every exit it can see.
+    `<mkdtemp(prefix="review-base-")>/base` that it removes on every exit it can see. A test
+    run that stops because a module cannot import prints
+    `tests on base: MISSING MODULE <name> (<tests>)` in place of `FAILED` (#1667): no
+    assertion ran. When the head adds that module beside a test file, a `note:` line after
+    the output names its path and says to rerun with --head-tests --head-helpers. A test module
+    that raises an ImportError while it loads (unittest's `Failed to import test module:`, or
+    pytest's `ImportError while importing test module`), with the default command or a
+    review_test_command, prints `tests on base: IMPORT ERROR <module> (<tests>)` in place of
+    `FAILED`, with the ImportError's message: the module could not import and no assertion
+    ran (#1847). A test that raises ImportError itself still prints `FAILED`.
 
-It writes only that worktree (the head's test files with --head-tests among it, and its
+It writes only that worktree (the head's test files with --head-tests, and the head's new
+helpers with --head-helpers, among it, and its
 `.git/worktrees/` entry), the base's remote-tracking ref,
 and the unreferenced objects `git merge-tree --write-tree` stores. Every git call runs with
 `core.hooksPath=/dev/null` and no pager. Checkout filters are not disabled (a residual risk, as
@@ -54,14 +93,18 @@ for the Reviewer's own checkout).
 
 Exit codes:
   0  the head merges cleanly and every named test or gate passed on the base
-  1  a conflict, or a test or gate that failed on the base (named)
+  1  a conflict, or a test or gate that failed on the base or the --against commit (named), a
+     missing module and a test module's ImportError included
   2  the time bound ran out (the unfinished step is named)
-  3  invalid input, a failed gh or git call, an unreadable configuration value, an interrupting
-     signal, or a worktree that could not be removed (its path is named)
+  3  invalid input, a failed gh or git call, an unreadable configuration value (a gate
+     command, or a review_test_command that is not a string holding `{ids}`), an
+     interrupting signal, or a worktree that could not be removed (its path is named)
 """
+import ast
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -80,6 +123,9 @@ RESERVE = 20
 READ_TIMEOUT = 60
 MAX_TESTS = 10
 GATES = ("lint_command", "test_command")
+# The base's command for named tests (#1847): a template whose {ids} takes the test ids.
+REVIEW_KEY = "review_test_command"
+IDS = "{ids}"
 PREFIX = "review-base-"
 # The unset value `setup` leaves: exactly one `{{UPPER_SNAKE_NAME}}` token.
 PLACEHOLDER = re.compile(r"\{\{[A-Z][A-Z0-9_]*\}\}", re.ASCII)
@@ -94,7 +140,19 @@ TEST_ID = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*", re.
 PATH_PART = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
 TEST_FILE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\.py", re.ASCII)
 USAGE = ("usage: review_base.py <pr> --head <sha> [--test <id>|<file>.py[:<name>]]... "
-         "[--head-tests] [--gate lint_command|test_command] [--timeout <seconds>]")
+         "[--head-tests [--head-helpers] [--against <sha>]] "
+         "[--gate lint_command|test_command] "
+         "[--timeout <seconds>]; --help for the details")
+# The last line of a traceback for a module that cannot import (#1667).
+MISSING_MODULE = re.compile(r"^ModuleNotFoundError: No module named '([A-Za-z0-9_.]+)'",
+                            re.ASCII | re.MULTILINE)
+# A test module that could not load (#1847): unittest's header for it, or pytest's.
+LOAD_FAILED = re.compile(r"^(?:ImportError: Failed to import test module: (\S+)"
+                         r"|ImportError while importing test module '([^']+)')", re.MULTILINE)
+# The ImportError itself (not a ModuleNotFoundError, which MISSING_MODULE reads), with
+# pytest's `E   ` prefix allowed.
+IMPORT_ERROR = re.compile(r"^(?:E +)?ImportError: (?!Failed to import test module)(.+)$",
+                          re.MULTILINE)
 
 
 class UsageError(Exception):
@@ -158,19 +216,23 @@ def check_checkout_paths(tests, root):
 
 
 def parse_args(argv):
-    """(pr, head, tests, gate, timeout, head_tests) from `argv`, or UsageError."""
-    pr, head, gate, timeout, tests, head_tests = None, None, None, None, [], False
+    """(pr, head, tests, gate, timeout, head_tests, head_helpers, against) from `argv`, or
+    UsageError."""
+    pr, head, gate, timeout, tests, against = None, None, None, None, [], None
+    head_tests = head_helpers = False
     seen = set()
     words = list(argv)
     index = 0
     while index < len(words):
         word = words[index]
-        if word == "--head-tests":
-            if head_tests:
-                raise UsageError("--head-tests is given more than once")
-            head_tests = True
+        if word in ("--head-tests", "--head-helpers"):
+            if word in seen:
+                raise UsageError(f"{word} is given more than once")
+            seen.add(word)
+            head_tests = head_tests or word == "--head-tests"
+            head_helpers = head_helpers or word == "--head-helpers"
             index += 1
-        elif word in ("--head", "--test", "--gate", "--timeout"):
+        elif word in ("--head", "--test", "--gate", "--timeout", "--against"):
             if index + 1 >= len(words):
                 raise UsageError(f"{word} needs a value")
             value = words[index + 1]
@@ -183,6 +245,11 @@ def parse_args(argv):
                 if not SHA.fullmatch(value):
                     raise UsageError(f"--head {value!r} is not 40 lowercase hexadecimal digits")
                 head = value
+            elif word == "--against":
+                if not SHA.fullmatch(value):
+                    raise UsageError(f"--against {value!r} is not 40 lowercase hexadecimal "
+                                     f"digits")
+                against = value
             elif word == "--test":
                 if test_path(value) is None and not TEST_ID.fullmatch(value):
                     raise UsageError(f"--test {value!r} is not a dotted Python name")
@@ -211,6 +278,10 @@ def parse_args(argv):
     paths = [test for test in tests if test_path(test) is not None]
     if head_tests and (not tests or len(paths) < len(tests)):
         raise UsageError("--head-tests needs every --test to be a test path")
+    if head_helpers and not head_tests:
+        raise UsageError("--head-helpers needs --head-tests")
+    if against is not None and not head_tests:
+        raise UsageError("--against needs --head-tests")
     files = {}
     for test in paths:
         files.setdefault(unittest_id(test).split(".")[0], set()).add(test_path(test)[0])
@@ -218,7 +289,7 @@ def parse_args(argv):
     if clash is not None:
         raise UsageError(f"two --test paths name files that import as the module {clash}")
     return (pr, head, tests, gate, DEFAULT_TIMEOUT if timeout is None else timeout,
-            head_tests)
+            head_tests, head_helpers, against)
 
 
 # --- the run -----------------------------------------------------------------------------------
@@ -306,18 +377,39 @@ def pr_view(run, pr):
     return base, head
 
 
-def base_config_value(run, base_sha, key):
-    """`key` from the base commit's `.agents/config.json`, or HelperError."""
+def base_config(run, base_sha):
+    """The base commit's `.agents/config.json` as an object, or HelperError."""
     out = run.git("show", f"{base_sha}:.agents/config.json",
                   step="reading the base's configuration").stdout
     try:
         config = json.loads(out)
     except ValueError:
         raise HelperError("the base's .agents/config.json is not JSON") from None
-    value = config.get(key) if isinstance(config, dict) else None
+    if not isinstance(config, dict):
+        raise HelperError("the base's .agents/config.json is not a JSON object")
+    return config
+
+
+def base_config_value(run, base_sha, key):
+    """`key` from the base commit's `.agents/config.json`, or HelperError."""
+    value = base_config(run, base_sha).get(key)
     if not isinstance(value, str) or not value.strip() or PLACEHOLDER.fullmatch(value.strip()):
         raise HelperError(f"{key} in the base's .agents/config.json is empty, a placeholder, "
                           f"or not a string: {value!r}")
+    return value
+
+
+def review_test_command(run, base_sha):
+    """The base commit's `review_test_command` template, or None when the key is absent: the
+    tests then run as `python3 -m unittest <ids>` (#1847). HelperError for a value that is not
+    a string holding `{ids}`. Never the head's value, so a PR cannot choose its own check."""
+    config = base_config(run, base_sha)
+    if REVIEW_KEY not in config:
+        return None
+    value = config[REVIEW_KEY]
+    if not isinstance(value, str) or IDS not in value:
+        raise HelperError(f"{REVIEW_KEY} in the base's .agents/config.json is not a string "
+                          f"holding {IDS}: {value!r}")
     return value
 
 
@@ -483,31 +575,181 @@ def remove(run):
     return []
 
 
+def write_head_file(run, head, file, step, option):
+    """Write the head's copy of `file` into the base worktree and return its text. No
+    component of its path in the base worktree may be a symlink, so the write stays inside
+    the worktree."""
+    parts = file.split("/")
+    for end in range(1, len(parts) + 1):
+        if os.path.islink(os.path.join(run.path, *parts[:end])):
+            raise HelperError(f"{option}: {'/'.join(parts[:end])} is a symlink in the base")
+    content = run.git("cat-file", "blob", f"{head}:{file}", step=step).stdout
+    target = os.path.join(run.path, *parts)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, "w", encoding="utf-8") as handle:
+        handle.write(content)
+    return content
+
+
 def copy_head_tests(run, head, tests):
-    """Write the head's copy of each test path's file into the base worktree (#1133). The
-    head's entry must be a regular file, and no component of its path in the base worktree a
-    symlink, so the write stays inside the worktree."""
+    """Write the head's copy of each test path's file into the base worktree (#1133); return
+    {file: text}. The head's entry must be a regular file."""
     step = "copying the head's test files"
+    written = {}
     for test in tests:
         file = test_path(test)[0]
         listed = run.git("ls-tree", "-z", head, "--", file, step=step).stdout
         mode, _, rest = listed.partition(" ")
         if mode not in ("100644", "100755") or not rest.startswith("blob "):
             raise HelperError(f"--head-tests: {file} is not a regular file in the head {head}")
-        parts = file.split("/")
-        for end in range(1, len(parts) + 1):
-            if os.path.islink(os.path.join(run.path, *parts[:end])):
-                raise HelperError(f"--head-tests: {'/'.join(parts[:end])} is a symlink in "
-                                  f"the base")
-        content = run.git("cat-file", "blob", f"{head}:{file}", step=step).stdout
-        target = os.path.join(run.path, *parts)
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        with open(target, "w", encoding="utf-8") as handle:
-            handle.write(content)
+        written[file] = write_head_file(run, head, file, step, "--head-tests")
+    return written
 
 
-def check(run, pr, head, tests, gate, head_tests=False):
-    """Print the checks; return 0 or 1 (exit codes 2 and 3 are raised)."""
+def head_files(run, head, directory, step, cache):
+    """The names of the regular files directly in `directory` (relative to the checkout's
+    top level, '' for the top level itself) in the head's tree, read once per directory."""
+    if directory not in cache:
+        listed = run.git("ls-tree", "-z", head, "--", f"{directory}/" if directory else ".",
+                         step=step).stdout
+        names = set()
+        for field in listed.split("\0"):
+            meta, _, path = field.partition("\t")
+            mode, _, kind = meta.partition(" ")
+            if mode in ("100644", "100755") and kind.startswith("blob "):
+                names.add(os.path.basename(path))
+        cache[directory] = names
+    return cache[directory]
+
+
+IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*", re.ASCII)
+
+
+def imported_names(source, file):
+    """The top-level module names `source` imports absolutely (`import a.b` and
+    `from a.b import c` give `a`), in the order ast.walk meets them, each once."""
+    try:
+        tree = ast.parse(source, filename=file)
+    except SyntaxError as error:
+        raise HelperError(f"--head-helpers: {file} in the head does not parse: {error}") from None
+    names = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            found = [node.module]
+        else:
+            continue
+        for name in found:
+            top = name.split(".")[0]
+            if top not in names and IDENTIFIER.fullmatch(top):
+                names.append(top)
+    return names
+
+
+def copy_head_helpers(run, head, written):
+    """With --head-helpers (#1667): write into the base worktree the head's copy of each module
+    a head test file (`written`, {file: text}) imports by bare name from its own directory,
+    `<directory>/<name>.py`, when the head has it as a regular file and the base has no such
+    path; then do the same for each module so copied. Return the copied paths in order. A
+    file the base has is never replaced, so the tests run against the base's code."""
+    step = "copying the head's new helpers"
+    queue, seen, copied, cache = list(written.items()), set(written), [], {}
+    while queue:
+        file, content = queue.pop(0)
+        directory = os.path.dirname(file)
+        for name in imported_names(content, file):
+            helper = f"{directory}/{name}.py" if directory else f"{name}.py"
+            if helper in seen:
+                continue
+            seen.add(helper)
+            if (os.path.lexists(os.path.join(run.path, *helper.split("/")))
+                    or f"{name}.py" not in head_files(run, head, directory, step, cache)):
+                continue
+            queue.append((helper, write_head_file(run, head, helper, step, "--head-helpers")))
+            copied.append(helper)
+    return copied
+
+
+def missing_modules(output, tests):
+    """The modules the test run's output reports as missing (`ModuleNotFoundError: No module
+    named '<name>'`), in order, each once (#1667). A test's own module or package is left
+    out: its failure to import is a missing or shadowed test (#549), not a missing helper."""
+    try:
+        with open(output, encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+    except OSError:
+        return []
+    ids = [unittest_id(test) for test in tests]
+    names = []
+    for name in MISSING_MODULE.findall(text):
+        if name not in names and not any(
+                test == name or test.startswith(name + ".") for test in ids):
+            names.append(name)
+    return names
+
+
+def import_failure(output):
+    """(modules, message) when the test run's output shows a test module that raised an
+    ImportError while it loaded (#1847): the modules from unittest's `Failed to import test
+    module:` header (or pytest's), each once, and the first ImportError's message. None when
+    it shows none, such as a test that raised ImportError itself: that test ran."""
+    try:
+        with open(output, encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+    except OSError:
+        return None
+    modules = []
+    for unittest_name, pytest_path in LOAD_FAILED.findall(text):
+        name = unittest_name or pytest_path
+        if name not in modules:
+            modules.append(name)
+    error = IMPORT_ERROR.search(text)
+    if not modules or error is None:
+        return None
+    return modules, error.group(1).strip()
+
+
+def added_helpers(run, head, tests, missing):
+    """For each missing module, the `<directory>/<name>.py` the head adds beside a test file
+    and the base lacks: the files --head-helpers would copy (#1667)."""
+    step = "finding the head's new helpers"
+    cache, found = {}, []
+    directories = []
+    for test in tests:
+        directory = os.path.dirname(test_path(test)[0])
+        if directory not in directories:
+            directories.append(directory)
+    for name in missing:
+        top = name.split(".")[0]
+        for directory in directories:
+            helper = f"{directory}/{top}.py" if directory else f"{top}.py"
+            if (helper not in found
+                    and not os.path.lexists(os.path.join(run.path, *helper.split("/")))
+                    and f"{top}.py" in head_files(run, head, directory, step, cache)):
+                found.append(helper)
+    return found
+
+
+def check_against(run, head, against):
+    """HelperError unless `against` is a commit of this repository that is an ancestor of the
+    head (#1759): a fix round's rejected head, before any worktree is added."""
+    known = run.git("cat-file", "-e", f"{against}^{{commit}}",
+                    step="finding the --against commit", ok=(0, 1, 128))
+    if known.returncode != 0:
+        raise HelperError(f"--against {against} is not a commit of this repository: fetch it "
+                          f"first")
+    ancestor = run.git("merge-base", "--is-ancestor", against, head,
+                       step="comparing the --against commit and the head", ok=(0, 1))
+    if ancestor.returncode != 0:
+        raise HelperError(f"--against {against} is not an ancestor of the head {head}")
+
+
+def check(run, pr, head, tests, gate, head_tests=False, head_helpers=False, against=None):
+    """Print the checks; return 0 or 1 (exit codes 2 and 3 are raised). With `against`, the
+    tests and the gate run on that commit instead of the base, and their lines name it."""
+    label = "base" if against is None else against
+    where = "the base" if against is None else against
     if any(test_path(test) is not None for test in tests):
         top = run.git("rev-parse", "--show-toplevel", step="finding the checkout").stdout
         if os.path.realpath(top.strip()) != os.path.realpath(os.getcwd()):
@@ -530,6 +772,8 @@ def check(run, pr, head, tests, gate, head_tests=False):
     if present.returncode != 0:
         raise HelperError(f"--head {head} (the PR's head on GitHub: {gh_head}) is missing "
                           f"from this repository: fetch it first")
+    if against is not None:
+        check_against(run, head, against)
     tracking = f"refs/remotes/{REMOTE}/{base}"
     run.git("fetch", "--quiet", "--no-tags", "--no-prune", "--no-recurse-submodules",
             "--no-write-fetch-head", "--no-auto-maintenance", REMOTE,
@@ -560,40 +804,75 @@ def check(run, pr, head, tests, gate, head_tests=False):
     if not tests and gate is None:
         return status
     command = base_config_value(run, base_sha, gate) if gate is not None else None
+    template = review_test_command(run, base_sha) if tests else None
     old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
     try:
         run.tmp = tempfile.mkdtemp(prefix=PREFIX)
         run.path = os.path.join(run.tmp, "base")
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
-    run.git("worktree", "add", "--quiet", "--detach", run.path, base_sha,
+    run.git("worktree", "add", "--quiet", "--detach", run.path, against or base_sha,
             step="adding the base worktree", read=False)
     output = os.path.join(run.tmp, "output.txt")
     if tests:
         if head_tests:
-            copy_head_tests(run, head, tests)
+            written = copy_head_tests(run, head, tests)
+            if head_helpers:
+                copied = copy_head_helpers(run, head, written)
+                print(f"head helpers on {label}: " + (" ".join(copied) if copied else
+                      f"none ({where} has each module the head's test files import from "
+                      f"their directories)"), flush=True)
         path = test_directories(run.path, tests)
-        ids = [unittest_id(test) for test in tests]
-        code = run_in_group(run, [sys.executable, "-m", "unittest", *ids], run.path, output,
-                            "running the tests on the base", path=path)
+        if template is None:
+            ids = [unittest_id(test) for test in tests]
+            test_command = [sys.executable, "-m", "unittest", *ids]
+        else:
+            expanded = template.replace(IDS, " ".join(shlex.quote(test) for test in tests))
+            print(f"tests on {label} run with {REVIEW_KEY}: `{expanded}`", flush=True)
+            test_command = ["bash", "-c", expanded]
+        code = run_in_group(run, test_command, run.path, output,
+                            f"running the tests on {where}", path=path)
+        missing = missing_modules(output, tests) if code != 0 else []
+        failed_import = import_failure(output) if code != 0 and not missing else None
         if code == 0:
-            print(f"tests on base: passed ({' '.join(tests)})", flush=True)
+            print(f"tests on {label}: passed ({' '.join(tests)})", flush=True)
+        elif missing:
+            status = 1
+            print(f"tests on {label}: MISSING MODULE {', '.join(missing)} "
+                  f"({' '.join(tests)}): it cannot import on {where}, so no assertion ran "
+                  f"there; exit {code}, last lines:", flush=True)
+            for line in tail(output):
+                print(f"  | {line}", flush=True)
+            if head_tests and not head_helpers:
+                for helper in added_helpers(run, head, tests, missing):
+                    print(f"note: the head adds {helper}, which the base lacks: rerun with "
+                          f"--head-tests --head-helpers to run the head's new helpers with "
+                          f"the base's code", flush=True)
+        elif failed_import is not None:
+            status = 1
+            modules, message = failed_import
+            print(f"tests on {label}: IMPORT ERROR {', '.join(modules)} ({' '.join(tests)}): "
+                  f"the test module could not import on {where} (ImportError: {message}), so "
+                  f"no assertion ran there; exit {code}, last lines:", flush=True)
+            for line in tail(output):
+                print(f"  | {line}", flush=True)
         else:
             status = 1
-            print(f"tests on base: FAILED, exit {code} ({' '.join(tests)}); last lines:",
+            print(f"tests on {label}: FAILED, exit {code} ({' '.join(tests)}); last lines:",
                   flush=True)
             for line in tail(output):
                 print(f"  | {line}", flush=True)
+        if code != 0 and template is None:
             for note in shadowed_packages(run, tests, path):
                 print(f"note: {note}", flush=True)
     if gate is not None:
         code = run_in_group(run, ["bash", "-c", command], run.path, output,
-                            f"running {gate} on the base")
+                            f"running {gate} on {where}")
         if code == 0:
-            print(f"gate {gate} on base: passed (`{command}`)", flush=True)
+            print(f"gate {gate} on {label}: passed (`{command}`)", flush=True)
         else:
             status = 1
-            print(f"gate {gate} on base: FAILED, exit {code} (`{command}`); last lines:",
+            print(f"gate {gate} on {label}: FAILED, exit {code} (`{command}`); last lines:",
                   flush=True)
             for line in tail(output):
                 print(f"  | {line}", flush=True)
@@ -601,9 +880,12 @@ def check(run, pr, head, tests, gate, head_tests=False):
 
 
 def main(argv=None, clock=time.monotonic):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if "--help" in argv or "-h" in argv:
+        print(__doc__.strip())
+        return 0
     try:
-        pr, head, tests, gate, timeout, head_tests = parse_args(
-            sys.argv[1:] if argv is None else argv)
+        pr, head, tests, gate, timeout, head_tests, head_helpers, against = parse_args(argv)
         check_checkout_paths(tests, os.getcwd())
     except UsageError as error:
         print(f"Error: {error}", file=sys.stderr)
@@ -615,9 +897,10 @@ def main(argv=None, clock=time.monotonic):
     status, left_behind = 3, []
     try:
         try:
-            status = check(run, pr, head, tests, gate, head_tests)
-            print("result: " + ("clean, and every check passed on the base" if status == 0
-                                else "a conflict or a failure on the base (above)"))
+            status = check(run, pr, head, tests, gate, head_tests, head_helpers, against)
+            where = "the base" if against is None else against
+            print("result: " + (f"clean, and every check passed on {where}" if status == 0
+                                else f"a conflict or a failure on {where} (above)"))
         except TimeBound as error:
             status = 2
             print(f"TIMEOUT: the {timeout} s bound ran out while {error}; that step did not "

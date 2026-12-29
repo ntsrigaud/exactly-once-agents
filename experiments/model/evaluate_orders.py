@@ -88,7 +88,7 @@ def server_url(target: str) -> str:
     if not url:
         raise stop(
             "EOA_LLM_URL is not set: give the model service's base URL, as in"
-            f" EOA_LLM_URL=http://127.0.0.1:8080 make {target}"
+            f" make {target} EOA_LLM_URL=http://127.0.0.1:8080"
         )
     return url
 

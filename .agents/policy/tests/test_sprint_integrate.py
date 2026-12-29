@@ -56,7 +56,7 @@ def sprint_body(followups=None, retrospective="1. The sprint went to plan."):
 # `dropped: <reason>` or `proposed: <reason>` (#1508).
 # The repository the disposition tests run in: its `origin` remote (#1153).
 OWN_REPOSITORY_URL = "https://github.com/acme/widgets"
-# The documented form: `proposed: <reason>; the maintainer decides` (`agent-delivery` Section 2).
+# The documented form: `proposed: <reason>; the maintainer decides` (`agent-delivery` Section 14).
 PROPOSED_ITEM = ("- Split the verify loop: proposed: the loop is 40 lines; "
                  "the maintainer decides.")
 # Items filed or dropped that also say `proposed:`: settled, so none awaits the maintainer.

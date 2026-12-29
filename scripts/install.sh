@@ -348,6 +348,7 @@ neo          project   .neo/config.toml
 grok         template  .agents/policy/adapter_grok.py
 grok         template  .grok/rules/grok-adapter.md
 grok         project   .grok/hooks/policy.json
+grok         project   .grok/sandbox.toml
 TABLE
 )"
 export RUNTIME_TABLE
@@ -489,7 +490,7 @@ TEMPLATE_FILES=(.agents/hooks.json AGENTS.md GEMINI.md CLAUDE.md
   scripts/review_delta.py scripts/review_base.py scripts/governance_check.py scripts/pr_checks.py
   scripts/pr_wait.py scripts/tip_status.py scripts/release_tag.py scripts/model_route.py
   scripts/release_notes.py scripts/release_publish.py scripts/agent_records.py
-  scripts/flow_metrics.py scripts/owns_trace.py
+  scripts/flow_metrics.py scripts/owns_trace.py scripts/job_log.py
   scripts/triage_issue.py scripts/ci_tools.sh scripts/agent_launch.py scripts/run_tests.py
   scripts/verify_merge.py)
 # The Grok Build adapter rule (#1232), shipped from #1391: Grok Build loads each *.md rule of
@@ -1115,7 +1116,7 @@ if [ ! -f "$CONFIG_PATH" ]; then
 fi
 chmod +x "${TARGET_DIR}/scripts/install.sh" "${TARGET_DIR}/scripts/sync-claude-skills.sh" \
   "${TARGET_DIR}/scripts/pr_checks.py" "${TARGET_DIR}/scripts/pr_wait.py" \
-  "${TARGET_DIR}/scripts/agent_launch.py" \
+  "${TARGET_DIR}/scripts/agent_launch.py" "${TARGET_DIR}/scripts/job_log.py" \
   "${TARGET_DIR}/scripts/tip_status.py" \
   "${TARGET_DIR}/scripts/agent_merge.py" "${TARGET_DIR}/scripts/agent_watch.py" \
   "${TARGET_DIR}/scripts/agent_threads.py" "${TARGET_DIR}/scripts/agents_clean.py" \
@@ -1164,9 +1165,10 @@ while read -r runtime kind rel; do
       || [ -e "${TARGET_DIR}/${rel}" ] || ! no_link_in "$rel"; then
     continue
   fi
-  case "$runtime" in
-    neo) hint="the command policy runs once you run \`neo trust\`" ;;
-    grok) hint="Grok Build runs the command policy and the stop gate after /hooks-trust" ;;
+  case "$runtime:$rel" in
+    neo:*) hint="the command policy runs once you run \`neo trust\`" ;;
+    grok:.grok/sandbox.toml) hint="off until you turn the Grok Build sandbox on: setup Section 12" ;;
+    grok:*) hint="Grok Build runs the command policy and the stop gate after /hooks-trust" ;;
     *) hint="${runtime} reads it" ;;
   esac
   make_parent "$rel"
@@ -1497,7 +1499,7 @@ config.setdefault("issue_reference_exempt_authors", [])
 # The ## headings PR Hygiene requires in each PR body, in order (git-orchestration Section 5,
 # #701); [] turns the check off. A configured list is kept.
 config.setdefault("pr_body_sections", ["Context & Motivation", "Verification"])
-# The release tag message check before a tag push (#400, git-orchestration Section 6): off
+# The release tag message check before a tag push (#400, git-orchestration Section 10): off
 # unless the project turns it on. A configured value is kept.
 config.setdefault("release_tag_check", False)
 # The project name GitHub Release titles start with (#465, template ADR 0039); null takes the

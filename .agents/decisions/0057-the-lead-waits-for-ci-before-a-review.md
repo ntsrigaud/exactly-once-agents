@@ -2,7 +2,7 @@
 
 **Date**: 2026-11-07
 **Status**: Accepted — Amends [0050](./0050-reviewer-local-gates-switch.md)
-**Amended**: 2026-12-22 (issues #1614, #1456): a `unittest` suite's local gate is one `scripts/run_tests.py` command; the Reviewer keeps the parts until #1641 (see the amendment below).
+**Amended**: 2026-12-22 (issues #1614, #1456): a `unittest` suite's local gate is one `scripts/run_tests.py` command; the Reviewer keeps the parts until #1641 (see the amendment below). 2026-12-24 (issue #1666): since #1641 the Reviewer runs the runner too, and the parts are its fallback (see the amendment of that date below).
 
 ## Context
 
@@ -59,3 +59,12 @@ Decision 4 runs a gate past the foreground limit as the parts the project names.
 3. **Still stated once.** `agent-delivery` Section 7, Local gates in parts, stays the one statement; Section 9, the role definitions, and the runtime adapter point to it and name the runner commands.
 
 Validation: `.agents/policy/tests/test_suite_parts.py`, `tests/test_gate_parts.py`, and `.agents/policy/tests/test_agent_definitions.py` (`test_the_implementer_and_integrator_run_each_suite_through_the_runner`, `test_the_rule_for_local_gates_in_parts_is_stated_once`).
+
+## Amendment: The Reviewer Runs the Runner, and the Parts Are Its Fallback (2026-12-24, issue #1666)
+
+Point 2 of the amendment above kept the parts for the Reviewer until #1641. Sprint 100 (#1727, M32), whose scope the maintainer approved, delivered #1641: template ADR 0016's amendment of 2026-12-24 lets the read-only allowlist run `python3 scripts/run_tests.py -s <dir>` with `-j`, `--timeout`, `--pattern` and `--exclude` as a whole line. Point 2 now reads:
+
+1. **The Reviewer runs the runner** (replaces point 2). Its local run of a `unittest` suite is the same runner command as the Implementer's, as `agent-delivery` Section 7 states.
+2. **The parts stay as its fallback.** Section 7 keeps the Reviewer's `python3 -m unittest discover` parts for a head without the runner, and `.agents/policy/tests/test_suite_parts.py` and `tests/test_gate_parts.py` still check that each list runs every module once. A new module of `tests/` is named for its part and for CI's make check by the rules of `README.md`, Naming a Module in `tests/`.
+
+Validation: `.agents/policy/tests/test_reviewer_check_forms.py` (`RunnerLineTest`) and `tests/test_gate_parts.py` (`NamingRuleTest`).

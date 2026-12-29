@@ -144,3 +144,13 @@ If an approach has not converged after 2–3 iterations on the same problem, rec
 
 ### Test the Premise
 When the two-strike circuit breaker (`AGENTS.md` Section 4) or the sunk-cost breaker trips, the failed attempts may share an assumption that is false. Before you choose the next path, write down the premise they all relied on (a file layout, an API's behaviour, the environment, or your reading of the task) and check it directly: read the file, the signature, or the ticket again. If it is false, re-plan from what is true and record the correction under `## Key Discoveries`; if it holds, take the fallback the breaker names.
+
+## 7. Splitting a Skill Section
+
+A section of a split skill, a `references/<N>-<slug>.md` file, has a hard cap of 24,000 bytes and a split margin of 22,000 bytes, both in `.agents/policy/tests/test_skill_references.py`: a section over the margin fails, naming its size and this route (#1673). A section that was already over the margin when it came is held at its size in that test's `SPLIT_MARGIN_HELD` until it is split. Split a section when the next rule would take it over the margin, instead of trimming unrelated prose or moving a rule to a section the step does not load:
+
+1. Choose whole paragraphs, list items, or tables that a step reads together, such as one procedure or the rules on one subject, so the new section has one purpose to be loaded for.
+2. Append the new section to the skill's index as its next number, and keep the numbers and file names of the existing sections: only the pointers to the moved text change, and a later ticket that edits an existing section still finds its file. Name the file `references/<N>-<slug>.md`, open it with its numbered heading, and say in its index line when to read it.
+3. Move the text unchanged: a split rewords and drops no rule. Change only a pointer inside the moved text that no longer resolves ("below", "item 6", or a section number for text that stayed behind), and leave one sentence where the text was that names the new section.
+4. Search the shipped files, the tests, and the workflow comments for "`<skill>` Section <N>" and for the moved headings, and point each pointer to moved text at the new section. A test that reads the old file for a moved rule reads the new file.
+5. The PR body maps each moved paragraph to its new home, and lists each file it changes outside the ticket's `**Owns**:` line under `## Outside Owns`.

@@ -90,6 +90,12 @@ Before submitting a PR:
 
 ---
 
+### Eval Runs (not a gate)
+
+An eval run is required before merging a change to a role definition or to a section a role loads; who runs it, how, and where its results go: template ADR 0078.
+
+---
+
 ## Auto-Blocking Rules
 
 **Never**:

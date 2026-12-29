@@ -33,7 +33,7 @@ Skills live in `.agents/skills/<name>/SKILL.md`. Load a skill only when its `des
 ## 4. Reviews
 
 - In `delegated` and `prototype` mode (template ADR 0008), run the review loop in `agent-delivery` Sections 3 and 4: start a Reviewer for every ticket PR this session did not write (`.claude/agents/reviewer.md` under Claude Code, or the Role launcher in the next section under Antigravity). Verdict comment shape and the merge helper gate are in template ADR 0014 and `agent-delivery` Section 3.
-- Recorded `REVIEW-VERDICT` lines come only from agents the policy hook treats as Reviewers (`review_agents` in `.agents/config.json`); a `MAINTAINER-VERDICT` line no longer counts (template ADR 0063). When no recorded path exists, the maintainer merges the PR by hand.
+- Recorded `REVIEW-VERDICT` lines come only from agents the policy hook treats as Reviewers (`review_agents` in `.agents/config.json`); a maintainer's verdict line no longer counts (`AGENTS.md` Section 5). When no recorded path exists, the maintainer merges the PR by hand.
 - Under Antigravity the Lead always dispatches a Reviewer for every ticket PR when one can be recorded: use the Role launcher in the next section, a Claude Code Reviewer subagent when the project also uses Claude Code, or, with neither path available for a recorded verdict, stop for the maintainer to merge by hand. Never patch `adapter_agy.py` locally to bind roles another way; that edit is unsupported and is overwritten on template update.
 
 ---
@@ -50,7 +50,7 @@ Skills live in `.agents/skills/<name>/SKILL.md`. Load a skill only when its `des
 
 The hook never answers `allow` and never emits `permissionOverrides`. Any hook error answers `deny`.
 
-**Hook entries** (#1178): that `run_command` entry is the only one in `.agents/hooks.json`. Two more wait for a live capture of what Antigravity sends, and until then no hook enforces their rules, so you hold them yourself (both gaps: `agent-delivery` Section 10):
+**Hook entries** (#1178): that `run_command` entry is the only one in `.agents/hooks.json`. Two more wait for a live capture of what Antigravity sends, and until then no hook enforces their rules, so you hold them yourself (both gaps: `agent-delivery` Section 13):
 
 - **File writes**: no entry routes `write_to_file` or `replace_file_content` to the adapter. The adapter decides such a call with `policy.evaluate_file_write` (template ADR 0068) and denies one whose path it cannot read; no captured payload shows which `toolCall.args` key names the file, so an entry would deny every write. A subagent never writes a hook or settings file (`.agents/hooks.json`, `.cursor/hooks.json`, `.grok/hooks/`, `.claude/settings.json`, `.claude/settings.local.json`), `.agents/state/`, a path under `.git`, or the main checkout's `.agents/policy/`; a Reviewer writes no file; and the main session asks the user before it writes a hook or settings file, `.agents/state/`, or a path under `.git`.
 - **Stop gate**: no `Stop` entry runs `.agents/policy/gate_on_stop.py`. The `Stop` hook fires (template ADR 0065), but no captured payload shows what it receives or how it blocks a stop, and the gate answers by Claude Code's contract. Before finishing with uncommitted changes, run `lint_command` and `test_command` from `.agents/config.json` yourself and read their output (`AGENTS.md` Section 3).

@@ -54,12 +54,45 @@ def isolate_project_policy():
     _saved.append(loader.__defaults__)
     loader.__defaults__ = (ABSENT,)
     unittest.addModuleCleanup(restore_project_policy)
+    isolate_git_directory()
 
 
 def restore_project_policy():
     """Give `load_project_policy` the default it had before the last isolation, if any."""
     if _saved:
         policy.load_project_policy.__defaults__ = _saved.pop()
+
+
+_saved_directories = []
+
+
+def isolate_git_directory():
+    """Point the adapters' integrity check before each command at a clean checkout made here,
+    until the running module ends (template ADR 0070, decision 3; #1718).
+
+    hook_io.integrity_denial reads the git directory of the checkout its adapter lies in,
+    ADAPTER_DIRECTORY. An adapter run in this process from this checkout would judge that git
+    directory's state, not the command: a CI checkout holds `includeIf.*` keys (actions/checkout
+    writes its credentials so), which deny every command. hook_io is imported here first, so
+    the adapter shares the module and its directory; an adapter started as a real process from
+    `policy_copy()` lies outside any checkout and checks none. A copy of the policy directory
+    without hook_io.py (a test's partial copy) has no check to point."""
+    if not (TESTS_DIR.parent / "hook_io.py").is_file():
+        return
+    import hook_io
+    root = Path(tempfile.mkdtemp(prefix="clean-checkout-")).resolve()
+    (root / ".git" / "hooks").mkdir(parents=True)
+    _saved_directories.append(hook_io.ADAPTER_DIRECTORY)
+    hook_io.ADAPTER_DIRECTORY = root
+    unittest.addModuleCleanup(shutil.rmtree, root)
+    unittest.addModuleCleanup(restore_git_directory)
+
+
+def restore_git_directory():
+    """Give hook_io the adapter directory it had before the last isolation, if any."""
+    import hook_io
+    if _saved_directories:
+        hook_io.ADAPTER_DIRECTORY = _saved_directories.pop()
 
 
 def setUpModule():

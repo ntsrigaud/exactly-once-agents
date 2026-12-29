@@ -48,6 +48,16 @@ GROK_ADAPTER = ".grok/rules/grok-adapter.md"
 # procedure (the dispatch, the wait for CI, the Integrator), which Sections 7 to 9 state.
 LEAD_PROCEDURE_POINTER = "The Lead's procedure (the dispatch, the wait for CI, the reviews, " \
                          "the merges, the cleanup, the Integrator) is `agent-delivery` Sections 7 to 9"
+# #1855 AC2: the Claude Code part of the Lead's procedure left `CLAUDE.md`, which every subagent
+# loads, for this file, which the main session reads before it starts a role.
+LEAD_FILE = AGENTS_DIR.parents[1] / ".claude" / "commands" / "lead.md"
+# #1854: the sprint tip, changelog, acceptance review and retrospective left Section 2 for this.
+CLOSING = "14. Closing a Sprint"
+
+
+def lead_text():
+    """The text of the Lead's file."""
+    return LEAD_FILE.read_text(encoding="utf-8")
 # #1579: the four conditions under which an Implementer changes a path outside its ticket's
 # `**Owns**:` line, stated once, in step 4 of `implementer.md`.
 OUTSIDE_OWNS_CONDITIONS = (
@@ -106,6 +116,14 @@ def section(body, heading):
     return None if match is None else match.group(1)
 
 
+def part(body, title):
+    """The text under a `### <title>` line (any case), up to the next `##` heading, or None
+    (#1854: the sections a role loads are cut into titled parts)."""
+    match = re.search(rf"^### {re.escape(title)}\s*\n(.*?)(?=^##|\Z)", body,
+                      re.MULTILINE | re.DOTALL | re.IGNORECASE)
+    return None if match is None else match.group(1)
+
+
 def step(body, number):
     """The text of one numbered step of a definition, up to the next step."""
     return re.search(rf"^{number}\. (.*?)(?=^{number + 1}\. )", body, re.MULTILINE | re.DOTALL).group(1)
@@ -127,14 +145,14 @@ class AgentDefinitionTest(unittest.TestCase):
                 self.assertEqual(fields.get("isolation"), "worktree")
 
     def test_each_definition_states_the_report_contract(self):
+        # #1857 AC2: the contract, its length and its common fields, is `agent-delivery`
+        # Section 8's; each definition points there (test_skill_index_lines.py).
         for name in SHARED_DEFINITIONS:
             with self.subTest(agent=name):
                 _, body = parse(name)
                 report = section(body, "Report")
                 self.assertIsNotNone(report, f"{name}.md needs a '## Report' section")
-                self.assertIn("head SHA", report)
-                self.assertRegex(report, r"\b20 lines\b")
-                self.assertIn("agent-delivery", report)
+                self.assertIn("`agent-delivery` Section 8, The report contract", report)
 
     def test_each_definition_ends_with_no_running_children(self):
         # #444, template ADR 0040: gates in the foreground, split to fit the shell's limit, no
@@ -148,7 +166,7 @@ class AgentDefinitionTest(unittest.TestCase):
                 for phrase in ("template ADR 0040", "foreground", "600000", "180 s", "parts",
                                "no background work", "`pkill`", "`agent-delivery` Section 9"):
                     self.assertIn(phrase, lifecycle)
-                self.assertIn("still running", section(body, "Report"))
+                self.assertIn("still running", lifecycle)
 
     def test_the_implementer_stays_within_ticket_ownership(self):
         # #824: the PR contract matches the ticket's `**Owns**:` line (template ADR 0064).
@@ -188,8 +206,12 @@ class AgentDefinitionTest(unittest.TestCase):
         text = (AGENTS_DIR / "verifier.md").read_text(encoding="utf-8")
         lifecycle = section(text, "Session Lifecycle")
         self.assertIsNotNone(lifecycle, "verifier.md needs a '## Session Lifecycle' section")
+        # #1855: the runner form reached the verifier only through a `CLAUDE.md` line that
+        # moved to the Lead's file, so the verifier states it in the file it loads.
         for phrase in ("template ADR 0040", "foreground", "600000", "180 s", "parts",
-                       "no background work", "`pkill`", "`agent-delivery` Section 9"):
+                       "no background work", "`pkill`", "`agent-delivery` Section 9",
+                       "`python3 scripts/run_tests.py -s .agents/policy/tests --timeout 170`",
+                       "`python3 scripts/run_tests.py -s tests --timeout 170`"):
             self.assertIn(phrase, lifecycle)
         self.assertRegex(text, r"(?m)^RUNNING: ")
 
@@ -234,11 +256,27 @@ class AgentDefinitionTest(unittest.TestCase):
                              f"tdd-discipline has no '## {heading}' for step 5 to cite")
 
     def test_the_claude_adapter_names_the_lifecycle_tools(self):
+        # #1855 AC2: what a subagent runs into stays in `CLAUDE.md`; the tools the Lead stops
+        # its subagents with moved to the Lead's file.
         text = (AGENTS_DIR.parents[1] / "CLAUDE.md").read_text(encoding="utf-8")
-        for phrase in ("template ADR 0040", "`ListAgents`", "`TaskStop`",
-                       "180 s", "--timeout 170",
-                       "session_guard.py"):
-            self.assertIn(phrase, text)
+        for phrase in ("template ADR 0040", "180 s", "--timeout 170", "session_guard.py"):
+            with self.subTest(file="CLAUDE.md", phrase=phrase):
+                self.assertIn(phrase, text)
+        for phrase in ("template ADR 0040", "`ListAgents`", "`TaskStop`", "180 s",
+                       "--timeout 170"):
+            with self.subTest(file="lead.md", phrase=phrase):
+                self.assertIn(phrase, lead_text())
+
+    def test_no_role_rereads_the_shared_contract_its_session_holds(self):
+        # #1855 AC1: `CLAUDE.md` imports `AGENTS.md` (`@AGENTS.md`) and Grok Build loads it as a
+        # project rule, so step 1 says it is loaded instead of sending the role to read it.
+        for name, issue in (("implementer", "ticket"), ("integrator", "sprint")):
+            with self.subTest(definition=name):
+                first = step(parse(name)[1], 1)
+                self.assertNotRegex(first, rf"Read the {issue} issue, `AGENTS\.md`")
+                self.assertIn("`AGENTS.md` is already loaded", first)
+        claude = (AGENTS_DIR.parents[1] / "CLAUDE.md").read_text(encoding="utf-8")
+        self.assertIn("\n@AGENTS.md\n", claude)
 
     def test_the_shared_contract_states_the_lifecycle_rules_without_tool_names(self):
         text = (AGENTS_DIR.parents[1] / "AGENTS.md").read_text(encoding="utf-8")
@@ -291,17 +329,21 @@ class AgentDefinitionTest(unittest.TestCase):
     def test_the_implementer_reports_the_gaps_it_saw_outside_owns(self):
         # #1172 AC1: the report lists each inconsistency seen outside the ticket's `**Owns**:`
         # line, or `none`; the Implementer reports it and never fixes it. The rule has one home,
-        # `agile-workflow` Section 2, and the definition points to it. `Outside Owns` is the name
-        # of a PR-body section (#964, step 4's rule since #1579), never of this list.
+        # `agile-workflow` Section 2. #1857 AC2: the list is a field of the one report contract,
+        # `agent-delivery` Section 8, which points to that home; the definition points to the
+        # contract and no longer names the list. `Outside Owns` is the name of a PR-body section
+        # (#964, step 4's rule since #1579), never of this list.
         _, body = parse("implementer")
         report = section(body, "Report")
-        for phrase in ("`Gaps seen`", "`**Owns**:`", "`Gaps seen: none`", "never fix",
-                       "`agile-workflow` Section 2"):
-            with self.subTest(definition="implementer", phrase=phrase):
-                self.assertIn(phrase, report)
+        self.assertIn("`agent-delivery` Section 8, The report contract", report)
         self.assertNotIn("Outside Owns", report)
-        self.assertEqual(body.count("Gaps seen"), report.count("Gaps seen"),
-                         "implementer.md names the list in its Report section only")
+        self.assertNotIn("Gaps seen", body)
+        contract = next(line for line in skill_text("agent-delivery").splitlines()
+                        if line.startswith("- **The report contract**"))
+        for phrase in ("`Gaps seen`", "`Gaps seen: none`", "outside its own work",
+                       "`agile-workflow` Section 2"):
+            with self.subTest(contract=phrase):
+                self.assertIn(phrase, contract)
         rule = section(skill_text("agile-workflow"), "2. Ticket Decomposition Rule")
         self.assertIsNotNone(rule, "agile-workflow needs '## 2. Ticket Decomposition Rule'")
         homes = [line for line in rule.splitlines() if line.startswith("**Gaps seen**")]
@@ -323,15 +365,16 @@ class AgentDefinitionTest(unittest.TestCase):
     def test_every_role_reports_the_gaps_it_saw(self):
         # #1372 AC2: the Reviewer and the Integrator also see inconsistencies outside their work,
         # so their reports carry the list too, pointing to its one home, and that home names
-        # every role.
-        for name in ("reviewer", "integrator"):
+        # every role. #1857 AC2: the one report contract carries it for every role.
+        contract = next(line for line in skill_text("agent-delivery").splitlines()
+                        if line.startswith("- **The report contract**"))
+        for name in ("reviewer", "integrator", "researcher"):
             _, body = parse(name)
-            report = section(body, "Report")
-            for phrase in ("`Gaps seen`", "`Gaps seen: none`", "`agile-workflow` Section 2"):
-                with self.subTest(definition=name, phrase=phrase):
-                    self.assertIn(phrase, report)
-            self.assertEqual(body.count("Gaps seen"), report.count("Gaps seen"),
-                             f"{name}.md names the list in its Report section only")
+            with self.subTest(definition=name):
+                self.assertIn("`agent-delivery` Section 8, The report contract",
+                              section(body, "Report"))
+                self.assertNotIn("Gaps seen", body)
+                self.assertIn(name.capitalize(), contract)
         rule = section(skill_text("agile-workflow"), "2. Ticket Decomposition Rule")
         self.assertIsNotNone(rule, "agile-workflow needs '## 2. Ticket Decomposition Rule'")
         home = next(line for line in rule.splitlines() if line.startswith("**Gaps seen**"))
@@ -345,10 +388,11 @@ class AgentDefinitionTest(unittest.TestCase):
         skill = skill_text("agent-delivery")
         loop = section(skill, "3. The Reviewer Loop")
         waiting = section(skill, "4. Waiting for Human Feedback")
-        # #1284: the Claude Code adapter no longer restates the wait; it points to the skill.
+        # #1284: the Claude Code adapter no longer restates the wait; it points to the skill,
+        # from the Lead's file since #1855.
         adapter = (AGENTS_DIR.parents[1] / "CLAUDE.md").read_text(encoding="utf-8")
-        self.assertIn(LEAD_PROCEDURE_POINTER, adapter)
-        self.assertNotIn("python3 scripts/pr_wait.py <n>", adapter)
+        self.assertIn(LEAD_PROCEDURE_POINTER, lead_text())
+        self.assertNotIn("python3 scripts/pr_wait.py <n>", adapter + lead_text())
         for name, text in (("Section 3", loop), ("Section 4", waiting)):
             with self.subTest(text=name):
                 self.assertIsNotNone(text)
@@ -383,15 +427,81 @@ class AgentDefinitionTest(unittest.TestCase):
                 self.assertNotRegex(text, r"[Ww]ait (for (it|a pending check|a pending one) )?once")
                 self.assertNotIn("pr_wait.py <n> --timeout", text)
 
+    def test_a_reviewer_stopped_by_a_deny_keeps_its_findings_in_a_draft(self):
+        # #1864 AC1: the rule's home is the role definition, Posting the Verdict; Section 3
+        # names the draft comment and points there, and never restates its first line.
+        first_line = "`REVIEW-DRAFT: no verdict, review stopped by a policy deny`"
+        _, body = parse("reviewer")
+        posting = " ".join(section(body, "Budget and Posting the Verdict").split())
+        for phrase in ("If a posting step is denied, do not retry or rephrase it: post nothing "
+                       "and return the verdict text to the Lead in full",
+                       "After a deny of any other command, run no other check: post once, by "
+                       "this method", f"a comment whose first line is {first_line}",
+                       "the denied command and its reason", "the head you tested",
+                       "your numbered findings so far", "the criteria you checked",
+                       "neither verdict line of step 8",
+                       "then return the same text to the Lead"):
+            with self.subTest(text="reviewer.md", phrase=phrase):
+                self.assertIn(phrase, posting)
+        self.assertEqual(body.count("REVIEW-DRAFT:"), 1, "the rule is stated once")
+        self.assertRegex(body, r"policy blocks a command, stop and report it to the Lead "
+                               r"\([^)]*\), as Posting the Verdict says\.")
+        self.assertEqual(re.findall(r"(?m)^\s*(REVIEW-VERDICT|REVIEWED-HEAD):", step(body, 8)),
+                         ["REVIEW-VERDICT", "REVIEWED-HEAD"], "step 8 holds the verdict lines")
+        loop = section(skill_text("agent-delivery"), "3. The Reviewer Loop")
+        self.assertIn("A `REVIEW-DRAFT:` comment (the Reviewer's role definition, Posting the "
+                      "Verdict)", loop)
+        self.assertNotIn(first_line, loop, "Section 3 points to the role definition")
+        # AC2: what the Lead does with a draft.
+        self.assertRegex(loop, r"`REVIEW-DRAFT:` comment [^.]*is no verdict and no round of the "
+                               r"review: the Lead records the deny and starts a new Reviewer "
+                               r"for the same head\.")
+
+    @staticmethod
+    def numbered_step_problems(name, text):
+        """One line per numbered step of `text`, the file `name`, that does not start its own
+        line, or whose number does not follow the step above it (a list starts at 1)."""
+        problems = []
+        previous = 0
+        for number, line in enumerate(text.splitlines(), 1):
+            for joined in re.finditer(r"(?<=[^\d\s][.:)])(\d+)\. \S", line):
+                problems.append(f"{name}:{number}: step {joined.group(1)} does not start a line")
+            marker = re.match(r"(\d+)\. ", line)
+            if marker is None:
+                continue
+            step_number = int(marker.group(1))
+            if step_number not in (1, previous + 1):
+                problems.append(f"{name}:{number}: step {step_number} follows step {previous}")
+            previous = step_number
+        return problems
+
+    def test_each_numbered_step_starts_its_own_line_and_no_number_is_skipped(self):
+        # #1864, review of PR #1882: a shortening joined step 4 of the Reviewer's re-review
+        # list to the end of step 3, so the list ran 1, 2, 3, 5 and step 4 was no list item.
+        for name in SHARED_DEFINITIONS:
+            with self.subTest(definition=name):
+                text = (AGENTS_DIR / f"{name}.md").read_text(encoding="utf-8")
+                self.assertRegex(text, r"(?m)^1\. ", "the definition has a numbered list")
+                self.assertEqual(self.numbered_step_problems(f"{name}.md", text), [])
+
+    def test_a_joined_or_skipped_numbered_step_is_named(self):
+        steps = "1. One (`a` Section 3).\n2. Two: v0.37.0. Done.\n3. Three.\n\n1. Again.\n2. End.\n"
+        self.assertEqual(self.numbered_step_problems("x.md", steps), [])
+        joined = steps.replace(".\n2. Two", ".2. Two")
+        self.assertEqual(self.numbered_step_problems("x.md", joined),
+                         ["x.md:1: step 2 does not start a line", "x.md:2: step 3 follows step 1"])
+        skipped = steps.replace("2. End.", "3. End.")
+        self.assertEqual(self.numbered_step_problems("x.md", skipped),
+                         ["x.md:6: step 3 follows step 1"])
+
     def test_the_rule_for_local_gates_in_parts_is_stated_once(self):
         # template ADR 0057 (#578): a gate longer than the shell's foreground limit runs as the
         # project's named parts, also where CI cannot be cited; Section 7 states it, the other
         # files point there.
         skill = skill_text("agent-delivery")
         parallel = section(skill, "7. Running Tickets in Parallel (Worktrees)")
-        rule = re.search(r"\*\*Local gates in parts\.\*\*(.*?)(?=\n\n|\Z)", parallel, re.DOTALL)
-        self.assertIsNotNone(rule, "Section 7 needs a '**Local gates in parts.**' paragraph")
-        rule = rule.group(1)
+        rule = part(parallel, "Local gates in parts")
+        self.assertIsNotNone(rule, "Section 7 needs a '### Local Gates in Parts' part")
         for phrase in ("`review_commands`", "`.github/`", "template ADR 0057",
                        "python3 -m unittest", "exactly once"):
             self.assertIn(phrase.lower(), rule.lower())
@@ -399,14 +509,13 @@ class AgentDefinitionTest(unittest.TestCase):
         self.assertRegex(rule, r"not run, never as passed")
         _, body = parse("reviewer")
         loop = section(skill, "3. The Reviewer Loop")
-        adapter = (AGENTS_DIR.parents[1] / "CLAUDE.md").read_text(encoding="utf-8")
         lifecycle = section(skill, "9. Session Lifecycle")
         for name, text in (("reviewer.md step 4", step(body, 4)), ("Section 3", loop),
-                           ("Section 9", lifecycle), ("CLAUDE.md", adapter)):
+                           ("Section 9", lifecycle), ("lead.md", lead_text())):
             with self.subTest(text=name):
                 self.assertRegex(text, r"[Ll]ocal gates in parts")
                 self.assertIn("Section 7", text)
-        self.assertEqual(skill.count("**Local gates in parts.**"), 1)
+        self.assertEqual(skill.count("### Local Gates in Parts"), 1)
         for name in ("implementer", "integrator"):
             with self.subTest(text=f"{name}.md Session Lifecycle"):
                 _, role = parse(name)
@@ -416,21 +525,51 @@ class AgentDefinitionTest(unittest.TestCase):
 
     def test_the_implementer_and_integrator_run_each_suite_through_the_runner(self):
         # #1614 AC1, AC6: one runner command per suite, with a `--timeout` under the shell's
-        # foreground limit, in place of the part loops. The Reviewer keeps the parts until its
-        # allowlist runs the runner (#1641), so its definition is not pinned here.
-        adapter = (AGENTS_DIR.parents[1] / "CLAUDE.md").read_text(encoding="utf-8")
+        # foreground limit, in place of the part loops. The Reviewer runs the runner too since
+        # #1641, through the allowlist line `test_reviewer_check_forms.py` pins, with the parts
+        # as its fallback, so its definition is not pinned here. #1855 AC4: the definitions are
+        # the commands' one home; `CLAUDE.md` no longer repeats them (test_one_home_markers.py).
         texts = [(f"{name}.md Session Lifecycle", section(parse(name)[1], "Session Lifecycle"))
                  for name in ("implementer", "integrator")]
-        texts.append(("CLAUDE.md Session lifecycle",
-                      re.search(r"^- \*\*Session lifecycle\*\*.*$", adapter, re.MULTILINE)
-                      .group(0)))
         for name, text in texts:
             for suite in (".agents/policy/tests", "tests"):
                 with self.subTest(text=name, suite=suite):
                     timeouts = re.findall(rf"`python3 scripts/run_tests\.py -s {re.escape(suite)}"
-                                          r" --timeout (\d+)`", text)
+                                          r" --timeout (\d+)(?: --quiet)?`", text)
                     self.assertEqual(len(timeouts), 1, text)
                     self.assertLess(int(timeouts[0]), 180)
+
+    def test_the_roles_bound_their_output_and_the_lead_names_the_verifier(self):
+        # #1857 AC3: each write or review role names `token-efficiency` once, where it runs
+        # gates or investigates; the gate lines and Section 7 run the runner in its quiet mode
+        # (#1915); the Lead's file names the verifier where the main session runs gates itself.
+        for name in DEFINITIONS:
+            _, body = parse(name)
+            lines = [line for line in body.splitlines() if "`token-efficiency`" in line]
+            with self.subTest(definition=name):
+                self.assertEqual(len(lines), 1, lines)
+                self.assertRegex(lines[0], r"\b(gates?|evidence|investigat\w*)\b")
+        suites = (".agents/policy/tests", "tests")
+        quiet = [f"`python3 scripts/run_tests.py -s {suite} --timeout 170 --quiet`"
+                 for suite in suites]
+        for name in ("implementer", "integrator"):
+            lifecycle = section(parse(name)[1], "Session Lifecycle")
+            for command in quiet:
+                with self.subTest(definition=name, command=command):
+                    self.assertIn(command, lifecycle)
+        self.assertIn("`scripts/run_tests.py --quiet`",
+                      section(parse("reviewer")[1], "Session Lifecycle"))
+        rule = part(section(skill_text("agent-delivery"),
+                            "7. Running Tickets in Parallel (Worktrees)"), "Local gates in parts")
+        for command in quiet:
+            with self.subTest(text="Section 7", command=command):
+                self.assertIn(command, rule)
+        # The Reviewer's runner options name the quiet flag its allowlist accepts (PR #1920).
+        self.assertIn("`--exclude` and `--quiet` as a whole line", rule)
+        verifier = [line for line in lead_text().splitlines() if "verifier" in line]
+        self.assertEqual(len(verifier), 1, verifier)
+        self.assertIn("`.claude/agents/verifier.md`", verifier[0])
+        self.assertRegex(verifier[0], r"main session runs a gate itself")
 
     def test_template_adr_0057_amends_0050_and_is_indexed(self):
         decisions = AGENTS_DIR.parents[1] / ".agents" / "decisions"
@@ -465,14 +604,17 @@ class AgentDefinitionTest(unittest.TestCase):
         _, body = parse("integrator")
         skill = skill_text("agent-delivery")
         step3 = re.search(r"^3\. (.*?)(?=^4\. )", body, re.MULTILINE | re.DOTALL).group(1)
-        roles = section(skill, "2. Roles")
-        for name, text in (("step 3", step3), ("Section 2", roles)):
+        roles = section(skill, CLOSING)
+        # #1855 AC4: Section 14 (#1854) states the three conditions; step 3 points to their home.
+        self.assertIn("step summary", roles)
+        self.assertIn("`.github/`", roles)
+        self.assertIn("`agent-delivery` Section 3, step 1", step3)
+        self.assertNotIn("step summary", step3)
+        for name, text in (("step 3", step3), ("Section 14", roles)):
             with self.subTest(text=name):
                 self.assertIn("python3 scripts/tip_status.py <sprint-branch>", text)
                 self.assertIn("reviewer_local_gates", text)
                 self.assertIn("git show origin/<base>:.agents/config.json", text)
-                self.assertIn("step summary", text)
-                self.assertIn("`.github/`", text)
                 self.assertIn("template ADR 0054", text)
                 self.assertRegex(text, r"whatever `reviewer_local_gates`")
                 self.assertRegex(text, r"[Ee]xit 1")
@@ -486,7 +628,7 @@ class AgentDefinitionTest(unittest.TestCase):
         self.assertIn("python3 scripts/tip_status.py <sprint-branch> --timeout 170", step6)
         self.assertRegex(step6, r"before opening the sprint PR|then open the sprint PR")
         self.assertRegex(step6, r"cit\w+ that run|that run's id")
-        roles = section(skill, "2. Roles")
+        roles = section(skill, CLOSING)
         self.assertIn("--timeout 170", roles)
         self.assertRegex(roles, r"sprint PR body cites")
 
@@ -503,8 +645,8 @@ class AgentDefinitionTest(unittest.TestCase):
         # #563: a placeholder gate is never evidence, the template repository keeps its
         # placeholders on purpose, and a project with one has not finished setup.
         _, body = parse("integrator")
-        roles = section(skill_text("agent-delivery"), "2. Roles")
-        for name, text in (("step 3", step(body, 3)), ("Section 2", roles)):
+        roles = section(skill_text("agent-delivery"), CLOSING)
+        for name, text in (("step 3", step(body, 3)), ("Section 14", roles)):
             with self.subTest(text=name):
                 self.assertIn("{{PLACEHOLDER}}", text)
                 self.assertRegex(text, r"as not run, never as passed")
@@ -530,9 +672,9 @@ class AgentDefinitionTest(unittest.TestCase):
         # checkout holds the sprint branch, and `gh pr create` needs a head when detached.
         _, body = parse("integrator")
         step6 = step(body, 6)
-        roles = section(skill_text("agent-delivery"), "2. Roles")
+        roles = section(skill_text("agent-delivery"), CLOSING)
         self.assertNotIn("pull the sprint branch", step6)
-        for name, text in (("step 6", step6), ("Section 2", roles)):
+        for name, text in (("step 6", step6), ("Section 14", roles)):
             with self.subTest(text=name):
                 self.assertIn("git fetch origin <sprint-branch>", text)
                 self.assertIn("git switch --detach origin/<sprint-branch>", text)
@@ -545,8 +687,8 @@ class AgentDefinitionTest(unittest.TestCase):
         # and a call reports a move only during its own read.
         _, body = parse("integrator")
         skill = skill_text("agent-delivery")
-        roles = section(skill, "2. Roles")
-        for name, text in (("step 6", step(body, 6)), ("Section 2", roles)):
+        roles = section(skill, CLOSING)
+        for name, text in (("step 6", step(body, 6)), ("Section 14", roles)):
             with self.subTest(text=name):
                 self.assertRegex(text, r"`PENDING:`[^.]*`ci_timeout_minutes` / 3 calls")
                 self.assertRegex(text, r"`stale:`[^.]*repeat[^.]*once")
@@ -563,8 +705,9 @@ class AgentDefinitionTest(unittest.TestCase):
                         'which proves nothing', 'holds no successful'):
             with self.subTest(printed=printed):
                 self.assertIn(printed, source)
-        parallel = section(skill, "7. Running Tickets in Parallel (Worktrees)")
-        self.assertRegex(parallel, r"on exit 2 it runs it again with `--timeout 170`[^.]*bound")
+        # The Integrator's green tip moved from Section 7 to Section 11 (#1673).
+        merging = section(skill, "11. Merging Ticket PRs and the Sprint Tip")
+        self.assertRegex(merging, r"on exit 2 it runs it again with `--timeout 170`[^.]*bound")
 
     def test_the_sprint_pr_cites_where_the_closing_keyword_rules_are(self):
         # #563: the rules are in agile-workflow Section 3, not in git-orchestration Section 5.
@@ -583,8 +726,8 @@ class AgentDefinitionTest(unittest.TestCase):
         # template ADR 0056: the exception to "every other run passed", its limit, and the
         # PASSED line's ignored runs carried into the sprint PR.
         _, body = parse("integrator")
-        roles = section(skill_text("agent-delivery"), "2. Roles")
-        for name, text in (("step 3", step(body, 3)), ("Section 2", roles)):
+        roles = section(skill_text("agent-delivery"), CLOSING)
+        for name, text in (("step 3", step(body, 3)), ("Section 14", roles)):
             with self.subTest(text=name):
                 self.assertIn("template ADR 0056", text)
                 self.assertRegex(text, r"non-gate run[^.]*`cancelled` with no jobs")
@@ -596,13 +739,15 @@ class AgentDefinitionTest(unittest.TestCase):
 
     def test_the_lead_starts_the_integrator_only_on_a_green_tip(self):
         skill = skill_text("agent-delivery")
-        parallel = section(skill, "7. Running Tickets in Parallel (Worktrees)")
+        # The Integrator's green tip moved from Section 7 to Section 11 (#1673).
+        parallel = section(skill, "11. Merging Ticket PRs and the Sprint Tip")
         lifecycle = section(skill, "9. Session Lifecycle")
-        # #1284: the Claude Code adapter no longer restates the tip check; it points to the skill.
+        # #1284: the Claude Code adapter no longer restates the tip check; it points to the skill,
+        # from the Lead's file since #1855.
         adapter = (AGENTS_DIR.parents[1] / "CLAUDE.md").read_text(encoding="utf-8")
-        self.assertIn(LEAD_PROCEDURE_POINTER, adapter)
-        self.assertNotIn("python3 scripts/tip_status.py <sprint-branch>", adapter)
-        for name, text in (("Section 7", parallel), ("Section 9", lifecycle)):
+        self.assertIn(LEAD_PROCEDURE_POINTER, lead_text())
+        self.assertNotIn("python3 scripts/tip_status.py <sprint-branch>", adapter + lead_text())
+        for name, text in (("Section 11", parallel), ("Section 9", lifecycle)):
             with self.subTest(text=name):
                 self.assertIn("python3 scripts/tip_status.py <sprint-branch>", text)
         self.assertRegex(parallel, r"re-runs? the failed job once")
@@ -612,11 +757,13 @@ class AgentDefinitionTest(unittest.TestCase):
         # #782: the board shows a ticket In progress once its branch is on origin, so the
         # Lead's dispatch creates it before the Implementer starts.
         parallel = section(skill_text("agent-delivery"), "7. Running Tickets in Parallel (Worktrees)")
-        lead = re.search(r"^1\. \*\*The Lead\*\*.*$", parallel, re.MULTILINE).group(0)
-        # #1284: the Claude Code adapter no longer restates the dispatch; it points to the skill.
+        lead = re.search(r"^1\. \*\*The Lead\*\*.*?(?=^2\. )", parallel,
+                         re.MULTILINE | re.DOTALL).group(0)
+        # #1284: the Claude Code adapter no longer restates the dispatch; it points to the skill,
+        # from the Lead's file since #1855.
         adapter = (AGENTS_DIR.parents[1] / "CLAUDE.md").read_text(encoding="utf-8")
-        self.assertIn(LEAD_PROCEDURE_POINTER, adapter)
-        self.assertNotIn("scripts/sprint_sync.py", adapter)
+        self.assertIn(LEAD_PROCEDURE_POINTER, lead_text())
+        self.assertNotIn("scripts/sprint_sync.py", adapter + lead_text())
         for name, text in (("Section 7 step 1", lead),):
             with self.subTest(text=name):
                 self.assertIn("--ticket <n>", text)
@@ -628,7 +775,8 @@ class AgentDefinitionTest(unittest.TestCase):
         rule = next(l for l in text.splitlines() if l.startswith("- **Working tree state**"))
         self.assertIn("Integrator", rule)
         self.assertIn("template ADRs 0050 and 0054", rule)
-        self.assertIn("`agent-delivery` Section 2", rule)
+        # #1854: the Integrator's sprint tip moved to Section 14.
+        self.assertIn("`agent-delivery` Section 14", rule)
         self.assertIn("never limits an Implementer's local runs", rule)
 
     def test_integrator_lands_the_changelog_through_a_pr(self):
@@ -722,23 +870,25 @@ class AgentDefinitionTest(unittest.TestCase):
         root = AGENTS_DIR.parents[1]
         agents = (root / "AGENTS.md").read_text(encoding="utf-8")
         claude = (root / "CLAUDE.md").read_text(encoding="utf-8")
-        for name, text in (("AGENTS.md", agents), ("CLAUDE.md", claude)):
-            with self.subTest(text=name):
-                for phrase in ("`skill`", "`killall5`", "privilege runners"):
-                    self.assertIn(phrase, text)
+        for phrase in ("`skill`", "`killall5`", "privilege runners"):
+            with self.subTest(text="AGENTS.md", phrase=phrase):
+                self.assertIn(phrase, agents)
+        # #1855 AC4: `AGENTS.md` Section 9 is the list's one home; `CLAUDE.md` points there.
+        self.assertNotIn("`killall5`", claude)
+        self.assertRegex(claude, r"signal commands[^.]*`AGENTS\.md` Section 9")
         self.assertRegex(claude, r"independently of `stop_gate`")
 
     def test_the_worktree_fallback_is_stated_once_with_its_check_and_enforcer(self):
         root = AGENTS_DIR.parents[1]
         refs = root / ".agents" / "skills" / "agent-delivery" / "references"
         rule = (refs / "7-running-tickets-in-parallel.md").read_text(encoding="utf-8")
-        paragraph = re.search(r"\*\*Isolation the runtime does not enforce\.\*\*(.*?)(?=\n\n|\Z)", rule, re.DOTALL)
-        self.assertIsNotNone(paragraph, "Section 7 needs an '**Isolation the runtime does not enforce.**' paragraph")
+        paragraph = part(rule, "Isolation the runtime does not enforce")
+        self.assertIsNotNone(paragraph, "Section 7 needs an 'Isolation the runtime does not enforce' part")
         for phrase in ("git worktree add", "absolute path", "git worktree list", "Before it records the session",
                        "rev-parse --abbrev-ref HEAD", "runtime adapter", "one worktree per ticket"):
             with self.subTest(phrase=phrase):
-                self.assertIn(phrase, paragraph.group(1))
-        table = (refs / "10-rules-and-their-enforcers.md").read_text(encoding="utf-8")
+                self.assertIn(phrase, paragraph)
+        table = (refs / "13-session-rules-and-their-enforcers.md").read_text(encoding="utf-8")
         self.assertRegex(table, r"\| Two agents never share a checkout[^\n]*Section 7[^\n]*\|")
         implementer = (AGENTS_DIR / "implementer.md").read_text(encoding="utf-8")
         self.assertIn("isolation: worktree", implementer)
@@ -747,9 +897,9 @@ class AgentDefinitionTest(unittest.TestCase):
         # #744, #750: `git worktree remove <path>` leaves `worktree-agent-<id>` behind.
         root = AGENTS_DIR.parents[1]
         refs = root / ".agents" / "skills" / "agent-delivery" / "references"
+        # #1854: Section 7 step 6 says when and points to Section 9, the commands' one home.
         texts = {
-            "CLAUDE.md": (root / "CLAUDE.md").read_text(encoding="utf-8"),
-            "agent-delivery Section 7": (refs / "7-running-tickets-in-parallel.md").read_text(encoding="utf-8"),
+            "lead.md": lead_text(),
             "agent-delivery Section 9": (refs / "9-session-lifecycle.md").read_text(encoding="utf-8"),
             "agile-workflow Section 3": section(skill_text("agile-workflow"),
                                                 "3. Sprint Planning & Hierarchical Branching"),
@@ -767,24 +917,58 @@ class AgentDefinitionTest(unittest.TestCase):
         self.assertIn("agents_clean.py --check", start)
         self.assertIn("git worktree unlock", start)
 
+    def test_who_runs_the_cleanup_depends_on_the_claude_code_sandbox(self):
+        # #1721, template ADR 0076: the sandbox block ships off, and the Lead runs --apply from
+        # the main checkout as before; with the block on, `.git/worktrees/` is read-only and
+        # --apply half-removes worktrees, so the maintainer runs it outside Claude Code and
+        # the Lead runs the dry run and --check and asks for it.
+        root = AGENTS_DIR.parents[1]
+        refs = root / ".agents" / "skills" / "agent-delivery" / "references"
+        lifecycle = (refs / "9-session-lifecycle.md").read_text(encoding="utf-8")
+        home = part(lifecycle, "One cleanup path")
+        for phrase in ("template ADR 0076", "With the template's block off",
+                       "the Lead runs it from the main checkout", "With the block on",
+                       "half-removes", "the maintainer runs it from the main checkout in a "
+                       "terminal outside Claude Code, never in a sandboxed session",
+                       "the Lead runs only the dry run", "phase-boundary message"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, home)
+        self.assertNotIn("never an agent", home)
+        # The Claude Code pointers name both cases; Antigravity's adapter has no such sandbox.
+        texts = {
+            "lead.md": lead_text(),
+            "agent-delivery Section 9": lifecycle,
+            "agile-workflow Section 3": section(skill_text("agile-workflow"),
+                                                "3. Sprint Planning & Hierarchical Branching"),
+        }
+        for name, text in texts.items():
+            with self.subTest(text=name):
+                first = text.index("agents_clean.py --apply")
+                near = text[max(0, first - 300):first + 300]
+                for word in ("Lead", "maintainer"):
+                    self.assertIn(word, near)
+        gemini = (root / "GEMINI.md").read_text(encoding="utf-8")
+        self.assertNotIn("maintainer's `python3 scripts/agents_clean.py --apply`", gemini)
+
     def test_the_lead_cleans_up_after_each_merge_and_lists_the_merged_heads(self):
         # #786: after each merge, each recorded stop and before the Integrator, the Lead runs
-        # --apply then --check; the merged ticket heads on origin are only ever listed.
+        # --apply (or asks the maintainer for it under the Claude Code sandbox, #1721) then
+        # --check; the merged ticket heads on origin are only ever listed.
+        # #1854: Section 7 step 6 says when and points to Section 9, which states the commands.
         refs = SKILL.parent / "references"
         texts = {"Section 7": (refs / "7-running-tickets-in-parallel.md").read_text(encoding="utf-8"),
                  "Section 9": (refs / "9-session-lifecycle.md").read_text(encoding="utf-8")}
         apply, check = "python3 scripts/agents_clean.py --apply", "python3 scripts/agents_clean.py --check"
         for name, text in texts.items():
             with self.subTest(section=name):
-                self.assertIn(apply, text)
-                self.assertIn(check, text)
-                rule = text[text.index(apply):]
-                self.assertIn(check, rule, "--check runs after --apply")
-                for moment in ("after each merge", "before the Integrator"):
+                for moment in ("after each merge", "each recorded stop", "before the Integrator"):
                     self.assertIn(moment, text)
-                self.assertIn("agents_clean.py --remote", text)
-        self.assertIn("each recorded stop", texts["Section 9"])
-        merge = texts["Section 7"]
+        self.assertIn("Section 9, One cleanup path", texts["Section 7"])
+        lifecycle = texts["Section 9"]
+        self.assertIn(apply, lifecycle)
+        self.assertIn(check, lifecycle[lifecycle.index(apply):], "--check runs after --apply")
+        self.assertIn("agents_clean.py --remote", lifecycle)
+        merge = part(lifecycle, "Remote ticket heads")
         self.assertIn("leased at the merged commit", merge)
         self.assertIn("--force-with-lease", merge)
         self.assertIn("--remote --delete --sprint", merge)
@@ -800,19 +984,18 @@ class AgentDefinitionTest(unittest.TestCase):
         return [f"{name} lacks {phrase!r}" for phrase in phrases if phrase not in text]
 
     def final_cleanup_texts(self):
-        """{file: (text, phrases)}: the Integrator's definition and `agent-delivery` Section 7
-        item 6, each with what its final cleanup must name (#1192, #1317)."""
+        """{file: (text, phrases)}: the Integrator's definition and `agent-delivery` Section 9,
+        Remote ticket heads (Section 7 item 6 until #1854), each with what its final cleanup must
+        name (#1192, #1317)."""
         root = AGENTS_DIR.parents[1]
-        section_7 = SKILL.parent / "references" / "7-running-tickets-in-parallel.md"
-        item = re.search(r"^6\. \*\*Cleanup\*\*.*$", section_7.read_text(encoding="utf-8"),
-                         re.MULTILINE)
+        section_9 = SKILL.parent / "references" / "9-session-lifecycle.md"
+        remote = part(section_9.read_text(encoding="utf-8"), "Remote ticket heads")
         integrator = AGENTS_DIR / "integrator.md"
         return {
             str(integrator.relative_to(root)): (integrator.read_text(encoding="utf-8"),
                                                 (self.FINAL_LISTING, "### Final cleanup")),
-            f"{section_7.relative_to(root)} item 6": (
-                item.group(0) if item else "",
-                (self.FINAL_LISTING, "### Final cleanup", self.FINAL_DELETE)),
+            f"{section_9.relative_to(root)} Remote ticket heads": (
+                remote or "", (self.FINAL_LISTING, "### Final cleanup", self.FINAL_DELETE)),
         }
 
     def test_the_final_cleanup_lists_the_sprint_heads_in_each_file(self):
@@ -846,7 +1029,7 @@ class AgentDefinitionTest(unittest.TestCase):
         if not MISSING_TEMPLATE_SOURCES:
             self.assertEqual(limit, 3)
         # The rule is stated once: no other rules file hard-codes a count (ADRs keep their history).
-        files = [root / "AGENTS.md", root / "CLAUDE.md", *AGENTS_DIR.glob("*.md"),
+        files = [root / "AGENTS.md", root / "CLAUDE.md", LEAD_FILE, *AGENTS_DIR.glob("*.md"),
                  *(root / ".agents" / "skills").glob("*/SKILL.md"),
                  *(root / ".agents" / "skills").glob("*/references/*.md")]
         for path in files:
@@ -858,7 +1041,7 @@ class AgentDefinitionTest(unittest.TestCase):
         line = next(l for l in capacity.splitlines() if l.startswith("Capacity rule:"))
         self.assertIn("`max_parallel_implementers`", line)
         self.assertNotRegex(line, r"(?i)\b(three|3) tickets")
-        for path in (root / "CLAUDE.md", AGENTS_DIR / "implementer.md"):
+        for path in (LEAD_FILE, AGENTS_DIR / "implementer.md"):
             self.assertIn("max_parallel_implementers", path.read_text(encoding="utf-8"))
 
     def test_every_round_is_detached_and_creates_no_branch(self):
@@ -905,6 +1088,14 @@ class AgentDefinitionTest(unittest.TestCase):
             self.assertIn(needle, text)
         index = (record.parent / "README.md").read_text(encoding="utf-8")
         self.assertIn(f"./{record.name}", index)
+
+    def test_the_reviewer_turn_budget_is_75(self):
+        # #1849 AC6: the red-on-base run and the claims table are must-do work, so the cap
+        # grows from 60 to 75, and CLAUDE.md names the same cap.
+        fields, _ = parse("reviewer")
+        self.assertEqual(fields["maxTurns"], "75")
+        adapter = (AGENTS_DIR.parents[1] / "CLAUDE.md").read_text(encoding="utf-8")
+        self.assertRegex(adapter, r"`maxTurns` \(the reviewer's: 75\)")
 
     def test_section_8_states_how_a_capped_implementer_is_finished(self):
         # #936 item 3: resume once with a fixed message when work is uncommitted; a fresh
@@ -1071,7 +1262,8 @@ class AgentDefinitionTest(unittest.TestCase):
                     ".agents/skills/agent-delivery/references/7-running-tickets-in-parallel.md",
                     ".agents/skills/agent-delivery/references/8-sessions-per-unit-of-work.md",
                     ".agents/skills/agent-delivery/references/9-session-lifecycle.md",
-                    ".agents/skills/agent-delivery/references/10-rules-and-their-enforcers.md"):
+                    ".agents/skills/agent-delivery/references/10-rules-and-their-enforcers.md",
+                    ".agents/skills/agent-delivery/references/13-session-rules-and-their-enforcers.md"):
             with self.subTest(path=rel):
                 text = (root / rel).read_text(encoding="utf-8")
                 self.assertIsNone(stale.search(text), f"stale verdict denial in {rel}")

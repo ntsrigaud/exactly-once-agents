@@ -66,7 +66,7 @@ script stops and asks for one of them.
 
 The script only reads: it never creates a tag or a release. The maintainer writes the notes to a
 file, prints the title, and passes both to `gh release create v<version> --verify-tag --title
-"<title>" --notes-file <file>` (git-orchestration Section 6, Post-Merge Release Publishing).
+"<title>" --notes-file <file>` (git-orchestration Section 10, Post-Merge Release Publishing).
 
 Exit codes: 0 the notes or the title are printed on standard output; 1 the ref, `CHANGELOG.md`
 at it, or the section is missing, or the section is empty, or its `### Highlights` block is

@@ -27,17 +27,25 @@ at most 570), and calls `gh` only through scripts/lib/commands.py.
 5. It waits for the run, polling `actions/runs/<id>` with commands.PollInterval: --interval
    (default 20 s) after the first poll, half again after each poll that saw no change, up to
    120 s. Then it reads the PR again, and prints the run id, the head and base SHAs tested, and
-   the conclusion. It exits 0 only when the run succeeded and the PR's head is still the head
-   the run tested.
+   the conclusion. It exits 0 only when the run succeeded, the PR's head is still the head the
+   run tested, and the run's gate job records exactly one merge check notice, naming this PR,
+   the merge, its head and its base, read as gate `current` reads it.
 
 A wait the timeout ends prints the command that resumes it, `--run <id> --merge <sha>`: it
-waits on that run, which must be a workflow_dispatch run of ci.yml, without a new dispatch, and
-reads the head and the base from the merge commit's parents.
+waits on that run without a new dispatch, and reads the head and the base from the merge
+commit's parents. `--run` checks, before it waits, that the run is a workflow_dispatch run of
+ci.yml whose name, set by ci.yml's `run-name` at dispatch, is `Merge check of PR #<pr> at
+<sha>` (gate `current`'s MERGE_CHECK_NAME in scripts/agent_merge.py), and refuses any other
+run, naming a fresh check (#1677). It then makes every refusal of a fresh check (step 2, and a
+PR that conflicts with its base) before it waits, and on a passed run reads the same record of
+step 5, so a resumed pass means what a fresh one means.
 
 Exit codes:
   0  the run passed on the merge of the PR's current head with its base's tip
   1  the run failed or was cancelled, the PR conflicts with its base, or it was refused (it
-     or its base changes .github/ or a gate key of .agents/config.json): rebase instead
+     or its base changes .github/ or a gate key of .agents/config.json): rebase instead; or
+     the run is not one named for this PR and merge, or does not record that merge: run a
+     fresh check
   2  still pending when --timeout ran out (the resume command is printed), the head moved
      during the run, or the default branch's ci.yml takes no `pr` input yet
   3  usage error, or gh could not be read
@@ -54,6 +62,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lib import commands  # noqa: E402
+import agent_merge  # noqa: E402  gate `current`'s reading of a merge check run
 
 DEFAULT_TIMEOUT = 170
 MAX_TIMEOUT = 570  # as scripts/pr_wait.py: one shell call stays under 10 minutes
@@ -192,6 +201,77 @@ def rebase_line(branch):
     return f"Rebase instead: python3 scripts/rebase_ticket.py {branch}"
 
 
+def github_refusal(pr, paths, branch):
+    """The refusal of a PR that changes a path under .github/, else None."""
+    outside = [path for path in paths if path.startswith(".github/")]
+    if not outside:
+        return None
+    return (f"REFUSED: PR #{pr} changes {outside[0]}: a dispatched run uses the default branch's "
+            f"workflow files, not the PR's, so it cannot test a change under .github/. "
+            f"{rebase_line(branch)}")
+
+
+def conflict_line(pr, found, branch):
+    return (f"CONFLICT: PR #{pr} does not merge with its base {found['base']['ref']}. "
+            f"{rebase_line(branch)}")
+
+
+def merge_refusal(pr, found, paths, merge, base):
+    """(refusal, default branch) for the merge `merge` of the PR into the base tip `base`: the
+    refusal when the merge changes a GATE_KEYS key, or the base differs from the default
+    branch's tip in .github/ or a GATE_KEYS key or cannot be compared with it, else None."""
+    branch, name = found["head"]["ref"], found["base"]["ref"]
+    if CONFIG in paths:
+        keys = gate_keys_changed(merge, base)
+        if keys:
+            return (f"REFUSED: PR #{pr} changes {', '.join(keys)} in {CONFIG}, which the Quality "
+                    f"Gate reads: a dispatched run cannot stand for that change. "
+                    f"{rebase_line(branch)}"), None
+    try:
+        default, tip = default_tip()
+        differs = base_differs(base, tip)
+    except RateLimited:
+        raise
+    except (GhError, ValueError, KeyError, TypeError) as error:
+        return (f"REFUSED: cannot compare the base {name} ({base}) with the default branch's tip "
+                f"in .github/ and {CONFIG} ({error}), so a dispatched run cannot be shown to run "
+                f"its gate. {rebase_line(branch)}"), None
+    if differs:
+        return (f"REFUSED: the base {name} ({base}) differs from the default branch {default} "
+                f"({tip}) in {', '.join(differs)}: a dispatched run uses the default branch's "
+                f"workflow and gate, not the base's. {rebase_line(branch)}"), default
+    return None, default
+
+
+def unrecorded(run_id, pr, merge, head, base):
+    """None when run `run_id`'s gate job records exactly one merge check, of PR `pr`'s merge
+    `merge` of `head` into `base`, read as gate `current` reads it (agent_merge.merge_record);
+    else what the run records instead."""
+    previous, agent_merge.SESSION = agent_merge.SESSION, SESSION
+    try:
+        record = agent_merge.merge_record(run_id, pr)
+    except agent_merge.Refused as error:
+        if isinstance(error.__context__, RateLimited):
+            raise error.__context__
+        if error.gate != "current":
+            raise GhError(error.reason)
+        return f"a run whose record does not stand ({error.reason})"
+    finally:
+        agent_merge.SESSION = previous
+    if record is None:
+        return f"a run that records no merge check of PR #{pr}"
+    if record != (merge, head, base):
+        return (f"a run that records the merge {record[0]} of head {record[1]} into base "
+                f"{record[2]}, not {merge} of {head} into {base}")
+    return None
+
+
+def refused_run(pr, run_id, what):
+    """The refusal of a run that does not stand for this PR's merge: it names a fresh check."""
+    return (f"REFUSED: run {run_id} is {what}, so it does not test this merge of PR #{pr}. "
+            f"Run a fresh check: python3 scripts/verify_merge.py {pr}")
+
+
 def wait_for_merge(pr, found, deadline, clock, sleep, rand):
     """(merge, head, base) once GitHub's merge ref of `pr` is the merge of its head with its
     base's tip; "conflict" when it cannot merge; None when the deadline comes first."""
@@ -231,12 +311,21 @@ def dispatch(pr, merge, default):
 
 
 def read_run(run_id):
-    found = api(f"{REPO}/actions/runs/{run_id}")
+    return api(f"{REPO}/actions/runs/{run_id}")
+
+
+def unbound(found, pr, merge):
+    """None when the run `found` is a workflow_dispatch run of ci.yml that ci.yml's `run-name`
+    named, at dispatch, for PR `pr` and the merge `merge`, as gate `current` of
+    scripts/agent_merge.py reads it (MERGE_CHECK_NAME); else what the run is instead."""
     if (found.get("event") != "workflow_dispatch"
-            or (found.get("path") or "").split("@")[0] != WORKFLOW_PATH):
-        raise GhError(f"run {run_id} is a {found.get('event')} run of {found.get('path')}, not "
-                      f"a workflow_dispatch run of {WORKFLOW_PATH}")
-    return found
+            or str(found.get("path") or "").split("@")[0] != WORKFLOW_PATH):
+        return (f"a {found.get('event')} run of {found.get('path')}, not a workflow_dispatch run "
+                f"of {WORKFLOW_PATH}")
+    name = agent_merge.MERGE_CHECK_NAME.format(pr, merge)
+    if found.get("display_title") != name:
+        return f"named {found.get('display_title')!r}, not {name!r}"
+    return None
 
 
 def main(argv=None, sleep=time.sleep, clock=time.monotonic, now=time.time, rand=random.random,
@@ -259,6 +348,7 @@ def main(argv=None, sleep=time.sleep, clock=time.monotonic, now=time.time, rand=
         args = parser.parse_args(argv)
         if bool(args.run) != bool(args.merge):
             raise UsageError("--run and --merge go together")
+        args.pr = str(int(args.pr))  # as ci.yml's run-name writes it
     except UsageError as error:
         print(f"Error: {error}", file=sys.stderr)
         parser.print_usage(sys.stderr)
@@ -272,50 +362,41 @@ def main(argv=None, sleep=time.sleep, clock=time.monotonic, now=time.time, rand=
         branch = found["head"]["ref"]
         if args.run:
             run_id, merge = int(args.run), args.merge
+            state = read_run(run_id)
+            if problem := unbound(state, args.pr, merge):
+                print(refused_run(args.pr, run_id, problem))
+                return 1
             parents = merge_parents(merge)
             if len(parents) != 2:
                 raise GhError(f"{merge} is not a merge commit")
             base, head = parents
+            # The refusals of a fresh check, before the wait (#1677).
+            paths = changed_paths(args.pr)
+            refusal = github_refusal(args.pr, paths, branch)
+            if refusal is None and found.get("mergeable") is False:
+                refusal = conflict_line(args.pr, found, branch)
+            if refusal is None:
+                refusal, _ = merge_refusal(args.pr, found, paths, merge, base)
+            if refusal:
+                print(refusal)
+                return 1
         else:
             paths = changed_paths(args.pr)
-            outside = [path for path in paths if path.startswith(".github/")]
-            if outside:
-                print(f"REFUSED: PR #{args.pr} changes {outside[0]}: a dispatched run uses the "
-                      f"default branch's workflow files, not the PR's, so it cannot test a change "
-                      f"under .github/. {rebase_line(branch)}")
+            if refusal := github_refusal(args.pr, paths, branch):
+                print(refusal)
                 return 1
             merged = wait_for_merge(args.pr, found, deadline, clock, sleep, rand)
             if merged == "conflict":
-                print(f"CONFLICT: PR #{args.pr} does not merge with its base "
-                      f"{found['base']['ref']}. {rebase_line(branch)}")
+                print(conflict_line(args.pr, found, branch))
                 return 1
             if merged is None:
                 print(f"TIMEOUT: GitHub has not recomputed the merge of PR #{args.pr} with the "
                       f"tip of {found['base']['ref']} after {args.timeout} s; run it again.")
                 return 2
             merge, head, base = merged
-            if CONFIG in paths:
-                keys = gate_keys_changed(merge, base)
-                if keys:
-                    print(f"REFUSED: PR #{args.pr} changes {', '.join(keys)} in {CONFIG}, which "
-                          f"the Quality Gate reads: a dispatched run cannot stand for that "
-                          f"change. {rebase_line(branch)}")
-                    return 1
-            try:
-                default, tip = default_tip()
-                differs = base_differs(base, tip)
-            except RateLimited:
-                raise
-            except (GhError, ValueError, KeyError, TypeError) as error:
-                print(f"REFUSED: cannot compare the base {found['base']['ref']} ({base}) with "
-                      f"the default branch's tip in .github/ and {CONFIG} ({error}), so a "
-                      f"dispatched run cannot be shown to run its gate. {rebase_line(branch)}")
-                return 1
-            if differs:
-                print(f"REFUSED: the base {found['base']['ref']} ({base}) differs from the "
-                      f"default branch {default} ({tip}) in {', '.join(differs)}: a dispatched "
-                      f"run uses the default branch's workflow and gate, not the base's. "
-                      f"{rebase_line(branch)}")
+            refusal, default = merge_refusal(args.pr, found, paths, merge, base)
+            if refusal:
+                print(refusal)
                 return 1
             print(f"MERGE: PR #{args.pr}: merge {merge} of head {head} into base {base} "
                   f"({found['base']['ref']})", flush=True)
@@ -329,8 +410,12 @@ def main(argv=None, sleep=time.sleep, clock=time.monotonic, now=time.time, rand=
         if not args.run:
             print(f"DISPATCHED: run {run_id}; resume the wait with: {resume}", flush=True)
         interval = commands.PollInterval(start=args.interval, rand=rand)
-        while True:
+        if not args.run:
             state = read_run(run_id)
+        while True:
+            if problem := unbound(state, args.pr, merge):
+                print(refused_run(args.pr, run_id, problem))
+                return 1
             if state.get("status") == "completed":
                 break
             line = f"run {run_id}: {state.get('status')}"
@@ -341,12 +426,17 @@ def main(argv=None, sleep=time.sleep, clock=time.monotonic, now=time.time, rand=
                       f"{args.timeout} s; resume with: {resume}")
                 return 2
             sleep(min(interval.after(line), remaining))
+            state = read_run(run_id)
         conclusion = state.get("conclusion")
         current = read_pull(args.pr)["head"]["sha"]
         if current != head:
             print(f"HEAD MOVED: PR #{args.pr} moved from {head}, which run {run_id} tested, to "
                   f"{current}; run it again.")
             return 2
+        if conclusion == "success" and (
+                problem := unrecorded(run_id, args.pr, merge, head, base)):
+            print(refused_run(args.pr, run_id, problem))
+            return 1
         print(f"RESULT: run {run_id} head {head} base {base} conclusion {conclusion}")
         return 0 if conclusion == "success" else 1
     except RateLimited as error:

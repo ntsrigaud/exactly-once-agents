@@ -363,7 +363,8 @@ class RunnerReportTest(unittest.TestCase):
     def test_outside_the_slow_tier_the_module_is_skipped(self):
         run = self.run_runner(None)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertRegex(run.stdout, r"(?m)^  skipped +[\d.]+s +2 tests  test_only_slow\.py$")
+        self.assertRegex(run.stdout, r"(?m)^  skipped +[\d.]+s +2 tests  test_only_slow\.py"
+                                     r"  \(2 skipped: slow tier: set TEST_TIER=slow\)$")
         self.assertIn("; 1 skipped\n", run.stdout)
 
     def test_in_the_slow_tier_the_module_runs(self):

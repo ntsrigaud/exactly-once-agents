@@ -151,8 +151,9 @@ matches processes by name or pattern (template ADR 0040).
 
 The launched role is a background process the Lead owns (`AGENTS.md` Section 4): `stop` ends it.
 Its worktree is removed by `python3 scripts/agents_clean.py --apply` once its information is
-retrieved: the janitor removes a launcher worktree whose launch is done or failed and whose head
-is merged, keeps one whose launch still runs, and names one it cannot judge (#937 item 4).
+retrieved (with the Claude Code sandbox on, the maintainer runs it outside Claude Code:
+agent-delivery Section 9, One cleanup path): the janitor removes a launcher worktree whose launch
+is done or failed and whose head is merged, keeps one whose launch still runs, and names one it cannot judge (#937 item 4).
 
 Exit codes: `wait` 0 done, 1 failed, 2 timeout (the line starts with `TIMEOUT:`); `stop` 0 when no
 recorded process still runs, 1 otherwise; every command 3 on an error or a refusal.
@@ -721,12 +722,21 @@ def command_start(args, env):
              "--common", str(common)],
             cwd=main, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
             start_new_session=True)
+
+    def role_started():
+        status = read_json(state / "status.json")
+        return status is not None and bool(status.get("role_pid")
+                                           or status.get("state") in FINAL_STATES)
+
     deadline = time.monotonic() + START_TIMEOUT
     while time.monotonic() < deadline:
-        status = read_json(state / "status.json")
-        if status is not None and (status.get("role_pid") or status.get("state") in FINAL_STATES):
+        if role_started():
             break
         if supervisor.poll() is not None:
+            # The supervisor can write its final status and exit between the read above and the
+            # poll, so the status is read once more before the launch is called failed (#1775).
+            if role_started():
+                break
             raise LaunchError(f"the supervisor of {launch_id} ended before the role started: "
                               f"{(state / 'supervisor.log').read_text(encoding='utf-8').strip()}")
         time.sleep(0.05)
@@ -1111,7 +1121,8 @@ def command_stop(args, sleep=time.sleep, clock=time.monotonic):
         return 1
     print(f"STOPPED: no process of launch {args.id} ({record.get('role')}) runs."
           + (f" Once you are done, `python3 scripts/agents_clean.py --apply` removes its worktree "
-             f"{worktree}." if worktree else ""))
+             f"{worktree}; with the Claude Code sandbox on, ask the maintainer to run it outside "
+             f"Claude Code." if worktree else ""))
     return 0
 
 

@@ -3,10 +3,11 @@
 After the command policy denies a shell command, an Implementer or Integrator reports the denied
 command and its reason to the Lead and stops the unit; it never reaches the same result another
 way (`agent-delivery` Section 2, A deny stops the unit). The rule's single home is that section;
-the write roles' definitions point to it, and Section 10 names its home and its enforcer.
+the write roles' definitions point to it, and Section 13 names its home and its enforcer.
 
 Run: python3 -m unittest discover -s .agents/policy/tests -p 'test_gate_on_stop_deny_redo.py' -v
 """
+import errno
 import json
 import os
 import re
@@ -24,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import gate_on_stop  # noqa: E402
 import policy  # noqa: E402
+import runtime_table  # noqa: E402
 import session_records  # noqa: E402
 # Every evaluation here judges the template's rules, never a project's own file (#1314).
 from policy_isolation import setUpModule  # noqa: E402,F401
@@ -35,10 +37,13 @@ REASON = "Agents may not change .cursor/hooks.json in the shell (template ADR 00
 
 HOME = "A deny stops the unit"
 ROLES = REPO / ".agents" / "skills" / "agent-delivery" / "references" / "2-roles.md"
+# The rule's row is in the Sessions part of the rules table, split from Section 10 into
+# Section 13 (#1781).
 RULES = REPO / ".agents" / "skills" / "agent-delivery" / "references" / \
-    "10-rules-and-their-enforcers.md"
-DEFINITIONS = [REPO / runtime / "agents" / f"{role}.md"
-               for runtime in (".claude", ".grok") for role in ("implementer", "integrator")]
+    "13-session-rules-and-their-enforcers.md"
+# Each runtime's write role definitions; a runtime `runtimes` leaves out is skipped (#1765).
+DEFINITIONS = [(runtime, REPO / f".{runtime}" / "agents" / f"{role}.md")
+               for runtime in ("claude", "grok") for role in ("implementer", "integrator")]
 
 
 def flat(text):
@@ -47,13 +52,15 @@ def flat(text):
 
 
 class RuleHomeTest(unittest.TestCase):
-    """AC1: the rule's home, the pointers to it, and its Section 10 row."""
+    """AC1: the rule's home, the pointers to it, and its Section 13 row."""
 
     def home_paragraph(self):
-        for paragraph in ROLES.read_text().split("\n\n"):
-            if paragraph.startswith(f"**{HOME}**"):
-                return flat(paragraph)
-        self.fail(f"agent-delivery Section 2 has no paragraph headed **{HOME}**")
+        # #1854: the rule is a titled part of Section 2, its paragraphs up to the next part.
+        for part in ROLES.read_text().split("\n### ")[1:]:
+            title, _, body = part.partition("\n")
+            if title.casefold() == HOME.casefold():
+                return flat(body)
+        self.fail(f"agent-delivery Section 2 has no part titled ### {HOME}")
 
     def test_the_home_names_every_route_the_owned_file_the_false_deny_and_the_stop(self):
         home = self.home_paragraph()
@@ -65,8 +72,10 @@ class RuleHomeTest(unittest.TestCase):
                 self.assertIn(words, home)
 
     def test_each_write_role_definition_points_to_the_home(self):
-        for path in DEFINITIONS:
+        for runtime, path in DEFINITIONS:
             with self.subTest(path=str(path.relative_to(REPO))):
+                if runtime not in runtime_table.listed():
+                    self.skipTest(f"{runtime} is not listed in .agents/config.json → runtimes")
                 self.assertIn(f"agent-delivery Section 2, {HOME}", flat(path.read_text()))
 
     def test_section_10_names_the_home_and_the_stop_hook_as_its_enforcer(self):
@@ -76,6 +85,52 @@ class RuleHomeTest(unittest.TestCase):
         cells = [cell.strip() for cell in rows[0].strip("|").split("|")]
         self.assertIn(f"agent-delivery Section 2, {HOME}", cells[1])
         self.assertIn("gate_on_stop.py", cells[2])
+
+
+class RuleHomeRuntimesTest(unittest.TestCase):
+    """#1765 AC2 and AC3: the pointer test reads both Claude Code write role definitions always
+    and the Grok ones only for a listed runtime (runtime_table.py), so the shipped suite passes
+    in a project that installed the template without Grok Build."""
+
+    TEST = "test_each_write_role_definition_points_to_the_home"
+    GROK = REPO / ".grok" / "agents"
+    REASON = "grok is not listed in .agents/config.json → runtimes"
+
+    def run_without_grok_agents(self, config):
+        """The pointer test's result with `config` as the project's config and no
+        `.grok/agents/` (each read of a file there raises), and the files it read."""
+        real_read, read = Path.read_text, []
+
+        def read_text(path, *args, **kwargs):
+            if path.parent == self.GROK:
+                raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
+            read.append(path)
+            return real_read(path, *args, **kwargs)
+
+        result = unittest.TestResult()
+        with mock.patch.object(runtime_table, "project_config", return_value=config), \
+                mock.patch.object(Path, "read_text", read_text):
+            RuleHomeTest(self.TEST).run(result)
+        return result, read
+
+    def test_an_unlisted_grok_skips_its_definitions_and_names_the_reason(self):
+        # AC2: both Claude Code files are still read; both Grok ones are skipped, naming why.
+        result, read = self.run_without_grok_agents({"runtimes": ["claude", "antigravity"]})
+        self.assertEqual(result.errors + result.failures, [])
+        self.assertEqual([reason for _, reason in result.skipped], [self.REASON] * 2)
+        for role in ("implementer", "integrator"):
+            with self.subTest(role=role):
+                self.assertIn(REPO / ".claude" / "agents" / f"{role}.md", read)
+
+    def test_a_listed_grok_without_its_definitions_still_fails_naming_them(self):
+        # AC3: an absent `runtimes`, or one listing grok, keeps the Grok files required.
+        for config in ({}, {"runtimes": ["claude", "grok"]}):
+            with self.subTest(config=config):
+                result, _ = self.run_without_grok_agents(config)
+                self.assertEqual(result.skipped, [])
+                self.assertEqual(len(result.errors), 2, result.errors)
+                for error, role in zip(result.errors, ("implementer", "integrator")):
+                    self.assertIn(str(self.GROK / f"{role}.md"), error[1])
 
 
 # Transcript lines in the shape Claude Code writes a subagent's transcript: an assistant line
@@ -317,7 +372,7 @@ class NoRedoTest(StopHookCase):
 
 
 # The one wording of the stated-form exception (#1229) that agent-delivery Section 2, its
-# Section 10 row, and CLAUDE.md's #937 sentence share.
+# Section 13 row, and CLAUDE.md's #937 sentence share.
 SHARED = "policy deny is never rewritten, except once in the stated form its reason marks"
 CLAUDE = REPO / "CLAUDE.md"
 
@@ -334,7 +389,7 @@ class StatedFormRuleTest(unittest.TestCase):
             with self.subTest(words=words):
                 self.assertIn(words, home)
 
-    def test_section_10_and_the_937_sentence_share_the_wording(self):
+    def test_section_13_and_the_937_sentence_share_the_wording(self):
         rows = [flat(line) for line in RULES.read_text().splitlines()
                 if line.startswith("|") and HOME in flat(line)]
         cells = [cell.strip() for cell in rows[0].strip("|").split("|")]
@@ -350,7 +405,7 @@ class StatedFormRuleTest(unittest.TestCase):
         rows = [flat(line) for line in RULES.read_text().splitlines()
                 if line.startswith("|") and HOME in flat(line)]
         cells = [cell.strip() for cell in rows[0].strip("|").split("|")]
-        for name, text in (("Section 2", self.home_paragraph()), ("Section 10", cells[2])):
+        for name, text in (("Section 2", self.home_paragraph()), ("Section 13", cells[2])):
             for words in ("command_key", "only deny", "any tool"):
                 with self.subTest(place=name, words=words):
                     self.assertIn(words, text)
@@ -742,6 +797,23 @@ class FileToolsFormTest(StopHookCase):
                               ran("t4", self.TESTS))
         self.assert_blocks()
 
+    def test_the_form_is_matched_where_the_policy_writes_it(self):
+        # #1345 AC1: the hidden gh body reason quotes words of the command, so a gh command
+        # can put the form's words in a reason that ends with the note; that reason names a
+        # command form, so a write after it, with no run of that command, is still a redo.
+        command = ('gh pr comment 5 --body-file '
+                   f'"$HOME/{policy.FILE_TOOLS_FORM}" --title {self.FILES[0]}')
+        reason = policy.evaluate(command, {}, agent="implementer").reason
+        self.assertIn(policy.FILE_TOOLS_FORM, reason)
+        self.assertTrue(policy.names_form(reason), reason)
+        self.assertTrue(self.reason.endswith(gate_on_stop.FILE_TOOLS_ENDING), self.reason)
+        self.write_transcript(denied("t1", command, reason),
+                              wrote("t2", "Edit", str(self.root / self.FILES[0])))
+        result = self.stop()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("Deny redo:", result.stderr)
+        self.assertIn(command, result.stderr)
+
     def test_a_write_before_the_deny_is_no_redo_either(self):
         self.write_transcript(*self.edits(1), denied("t3", self.heredoc, self.reason),
                               ran("t4", self.TESTS))
@@ -906,6 +978,25 @@ class CommandNoRedoTest(CommandRouteCase):
         self.write_transcript(denied("t1", self.denied_command, self.reason),
                               ran("t2", self.form), ran("t3", "gh pr edit 1228 --add-label x"))
         self.assert_no_redo()
+
+    def test_a_reviewers_later_verdict_post_after_the_stated_form_does_not_block(self):
+        # Maintainer decision of 2026-12-24 on #1656: the stricter rule of template ADR 0077
+        # covers compound lines only. A Reviewer whose verdict post was denied for its hidden
+        # body, then ran the stated form, posts again on the same PR without a deny_redo.
+        body = "docs/drafts/reviews/pr_1797.md"
+        denied_command = f"gh pr comment 1797 --body-file {body}"
+        reason = policy.evaluate(denied_command, {}, agent="reviewer",
+                                 read_file=lambda path: None).reason
+        self.assertTrue(policy.names_form(reason), reason)
+        form = f"gh pr comment 1797 --body-file {self.root / body}"
+        verdict = f"gh pr comment 1797 --body-file {self.root / 'docs/drafts/reviews/v2.md'}"
+        self.write_transcript(denied("t1", denied_command, reason), ran("t2", form),
+                              ran("t3", verdict))
+        result = self.stop(agent_type="reviewer")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.records("deny_redo"), [])
+        [record] = self.records("stated_form")
+        self.assertEqual((record["run"], record["agent_type"]), (form, "reviewer"))
 
     def test_the_stated_form_with_another_deny_blocks(self):
         # The exception holds only for the transcript's only deny (#1229).
@@ -1100,6 +1191,121 @@ class UnparseableLineTest(StopHookCase):
         self.assertEqual(stop["blocked_by"], ["deny-redo", "gate"])
 
 
+class VerdictPostCase(StopHookCase):
+    """A Reviewer posting its verdict through the Claude adapter (#1638): the subagent's
+    transcript sits where Claude Code keeps it, under the parent's `subagents/`, and the
+    PreToolUse payload names the parent's transcript, as turn_budget.transcript_of reads it."""
+
+    # The Sprint 92 re-run (#1638): the `git diff` part of a denied line, run again.
+    DENIED = ("git diff origin/feat/sprint-92-fast-gates...HEAD -- scripts/install.sh "
+              "README.md && for f in a; do echo $f; done")
+    DENY_REASON = "for is not an allowed command"
+    LATER = ("gh pr diff 1634 --name-only && git diff origin/feat/sprint-92-fast-gates HEAD -- "
+             "scripts/install.sh README.md")
+    POST = "gh pr comment 1634 --body-file verdict.md"
+    VERDICT = "Findings: none.\n\nREVIEW-VERDICT: APPROVE\nREVIEWED-HEAD: 7b618491abcd\n"
+
+    def setUp(self):
+        super().setUp()
+        (self.root / "verdict.md").write_text(self.VERDICT)
+        self.session = self.transcript.parent / "session.jsonl"
+        self.session.write_text("")
+        self.transcript = self.session.with_suffix("") / "subagents" / "agent-a1.jsonl"
+        self.transcript.parent.mkdir(parents=True)
+
+    def post(self, **extra):
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                   "tool_input": {"command": self.POST, "description": "post the verdict"},
+                   "cwd": str(self.root), "agent_type": "reviewer", "agent_id": "a1",
+                   "transcript_path": str(self.session)}
+        payload.update(extra)
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+        return run_script(POLICY_DIR / "adapter_claude.py", input=json.dumps(payload),
+                          cwd=self.root, env=env)
+
+    def verdicts(self):
+        path = self.root / ".git" / policy.VERDICT_RECORD
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+class VerdictAfterRedoTest(VerdictPostCase):
+    """#1638 AC1: a verdict posted by a session that re-ran a denied command is recorded void
+    when it is posted, naming the denied command and the re-run, before any stop."""
+
+    def test_a_verdict_after_a_rerun_is_recorded_void_naming_both(self):
+        self.write_transcript(denied("t1", self.DENIED, self.DENY_REASON),
+                              ran("t2", self.LATER))
+        result = self.post()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        [record] = self.verdicts()
+        self.assertEqual((record["verdict"], record["head"], record["agent_id"]),
+                         ("APPROVE", "7b618491abcd", "a1"))
+        self.assertIn(self.DENIED, record["void"])
+        self.assertIn(self.LATER, record["void"])
+        self.assertIn(self.DENY_REASON, record["void"])
+        # No stop has run: the check ran at the post.
+        self.assertEqual(self.records("deny_redo"), [])
+
+    def test_a_write_after_a_deny_naming_its_path_voids_the_verdict_too(self):
+        command = "printf x > notes.md"
+        self.write_transcript(denied("t1", command), wrote("t2", "Write", "notes.md"))
+        self.assertEqual(self.post().returncode, 0)
+        [record] = self.verdicts()
+        self.assertIn(command, record["void"])
+        self.assertIn("notes.md", record["void"])
+
+    def test_the_recorder_checks_the_transcript_the_payload_names(self):
+        import verdict_recorder
+        self.write_transcript(denied("t1", self.DENIED, self.DENY_REASON),
+                              ran("t2", self.LATER))
+        payload = {"agent_type": "reviewer", "agent_id": "a1",
+                   "transcript_path": str(self.session)}
+        verdict_recorder.record_verdicts(
+            checkout=str(self.root), command=self.POST,
+            read_file=lambda path: (self.root / path).read_text(), config={},
+            agent_type="reviewer", agent_id="a1", runtime="claude", payload=payload)
+        [record] = self.verdicts()
+        self.assertIn(self.LATER, record["void"])
+
+
+class VerdictWithoutRedoTest(VerdictPostCase):
+    """#1638 AC3: a session with no re-run records its verdict as before, with no `void`."""
+
+    def assert_recorded_clean(self, result):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        [record] = self.verdicts()
+        self.assertEqual((record["verdict"], record["head"], record["agent_type"],
+                          record["agent_id"], record["runtime"]),
+                         ("APPROVE", "7b618491abcd", "reviewer", "a1", "claude"))
+        self.assertNotIn("void", record)
+
+    def test_a_session_with_no_deny_records_a_valid_verdict(self):
+        self.write_transcript(ran("t1", self.LATER))
+        self.assert_recorded_clean(self.post())
+
+    def test_a_deny_with_no_rerun_records_a_valid_verdict(self):
+        self.write_transcript(denied("t1", self.DENIED, self.DENY_REASON),
+                              ran("t2", "gh pr checks 1634"))
+        self.assert_recorded_clean(self.post())
+
+    def test_a_missing_or_unreadable_transcript_records_a_valid_verdict(self):
+        self.assert_recorded_clean(self.post())  # never written
+        self.verdicts_file = self.root / ".git" / policy.VERDICT_RECORD
+        self.verdicts_file.unlink()
+        self.transcript.write_bytes(b"\xff\xfe not json\n")
+        self.assert_recorded_clean(self.post())
+
+    def test_a_payload_naming_no_subagent_records_a_valid_verdict(self):
+        import verdict_recorder
+        self.write_transcript(denied("t1", self.DENIED, self.DENY_REASON),
+                              ran("t2", self.LATER))
+        for payload in (None, {}, {"transcript_path": str(self.session)}):
+            with self.subTest(payload=payload):
+                self.assertIsNone(verdict_recorder.redo_void(payload, str(self.root)))
+
+
 class UnreadableTranscriptTest(StopHookCase):
     """#1238 AC5: a transcript the deny-redo check cannot read for any reason other than an
     OSError counts as no match, and every other check and gate still runs."""
@@ -1125,6 +1331,412 @@ class UnreadableTranscriptTest(StopHookCase):
         [stop] = self.records("session")
         self.assertEqual(stop["blocked_by"], ["gate"])
         self.assertEqual(self.records("deny_redo"), [])
+
+
+class CompoundStatedFormCase(CommandRouteCase):
+    """#1656: a stated-form deny of one part of a compound line, the Sprint 93 case of PR
+    #1655 (template ADR 0077). The session may run the gh command once in the stated form and
+    each other part of the line once, alone, in its exact words; the policy judges each line
+    again."""
+
+    BODY = "docs/drafts/prs/pr_1655.md"
+    BRANCH = "ci/ticket-93.3-slow-test-tier"
+
+    def setUp(self):
+        super().setUp()
+        self.parts = [f"grep -c AC5 {self.BODY}",
+                      f"python3 scripts/pr_checks.py --local feat/sprint-93-x "
+                      f"--body-file {self.BODY}",
+                      f"git push origin HEAD:refs/heads/{self.BRANCH}",
+                      f"gh pr edit 1655 --title 'ci: x' --body-file {self.BODY}",
+                      "git rev-parse HEAD",
+                      f"git ls-remote origin {self.BRANCH}"]
+        self.denied_command = "; ".join(self.parts)
+        self.others = self.parts[:3] + self.parts[4:]
+        # The line the Sprint 93 Implementer ran next: the denied line without its gh part.
+        self.remainder = "; ".join(self.others)
+        self.absolute = str(self.root / self.BODY)
+        self.form = f"gh pr edit 1655 --title 'ci: x' --body-file {self.absolute}"
+        self.reason = policy.evaluate(self.denied_command, {}, agent="implementer",
+                                      read_file=lambda path: None).reason
+
+    def followed(self, *later):
+        """The deny, the body written, then each command of `later` run, in order."""
+        return [denied("t1", self.denied_command, self.reason),
+                wrote("t2", "Write", self.absolute),
+                *(ran(f"t{n}", command) for n, command in enumerate(later, 3))]
+
+
+class CompoundDenyReasonTest(CompoundStatedFormCase):
+    """#1656 AC1: the reason of a stated-form deny on a compound line says what may run."""
+
+    RULE = ("run that gh command once in that form and each other command of the line once "
+            "as a line of its own, in its exact words; the policy judges each line again "
+            "(template ADR 0077).")
+
+    def test_the_reason_names_what_may_run_and_keeps_its_note_last(self):
+        self.assertTrue(policy.names_form(self.reason), self.reason)
+        self.assertIn(self.RULE, flat(self.reason))
+        self.assertLess(self.reason.index(self.RULE), self.reason.index(policy.STATED_FORM_NOTE))
+
+    def test_a_reason_that_drops_its_stated_form_drops_the_rule_too(self):
+        # Another objection drops the stated-form note (#1229); the sentence that says what
+        # else may run goes with it, since without a form nothing is excused.
+        # A Reviewer's line that also holds a command its allowlist denies; the line of one
+        # post with a substitution in --body names the form since #1800 (below).
+        reason = policy.evaluate('gh pr comment 1797 --body "$(cat /tmp/v.md)"; rm -rf src', {},
+                                 agent="reviewer", read_file=lambda path: None).reason
+        self.assertIn("cannot read the text", reason)
+        self.assertFalse(policy.names_form(reason), reason)
+        self.assertNotIn("This line holds other commands", reason)
+
+    def test_a_line_of_one_command_has_no_such_sentence(self):
+        reason = policy.evaluate(f"gh pr edit 1655 --body-file {self.BODY}", {},
+                                 agent="implementer", read_file=lambda path: None).reason
+        self.assertTrue(policy.names_form(reason), reason)
+        self.assertNotIn("each other command", reason)
+
+
+class CompoundStatedFormRunTest(CompoundStatedFormCase):
+    """#1656 AC2: the stated form run once, and each other part run alone, do not block; the
+    stated-form run is recorded as `stated_form`, never as `deny_redo`."""
+
+    def assert_stated_form(self):
+        self.assert_no_redo()
+        [record] = self.records("stated_form")
+        self.assertEqual({k: record[k] for k in ("command", "reason", "tool", "run",
+                                                 "transcript", "agent_type", "agent_id")},
+                         {"command": session_records.bounded(self.denied_command,
+                                                             session_records.COMMAND_LIMIT),
+                          "reason": session_records.bounded(self.reason,
+                                                            session_records.REASON_LIMIT),
+                          "tool": "Bash", "run": self.form, "transcript": str(self.transcript),
+                          "agent_type": "implementer", "agent_id": "a1"})
+
+    def test_the_stated_form_alone_is_recorded_and_does_not_block(self):
+        self.write_transcript(*self.followed(self.form))
+        self.assert_stated_form()
+
+    def test_each_other_part_alone_and_the_form_do_not_block(self):
+        for name, order in (("parts first", (*self.others, self.form)),
+                            ("form first", (self.form, *self.others)),
+                            ("form between", (*self.others[:2], self.form, *self.others[2:]))):
+            with self.subTest(order=name):
+                self.file.unlink(missing_ok=True)
+                self.write_transcript(*self.followed(*order))
+                self.assert_stated_form()
+
+    def test_a_single_command_deny_records_its_stated_form_too(self):
+        denied_command = "gh pr edit 1228 --body-file docs/drafts/prs/pr_1228.md"
+        form = f"gh pr edit 1228 --body-file {self.root}/docs/drafts/prs/pr_1228.md"
+        reason = policy.evaluate(denied_command, {}, agent="implementer",
+                                 read_file=lambda path: None).reason
+        self.write_transcript(denied("t1", denied_command, reason), ran("t2", form))
+        self.assert_no_redo()
+        [record] = self.records("stated_form")
+        self.assertEqual((record["command"], record["run"]), (denied_command, form))
+
+    def test_no_stated_form_record_without_a_run_or_under_a_second_deny(self):
+        second = denied("t9", "git add .")
+        for name, groups in (("no run", self.followed(*self.others)),
+                             ("second deny", self.followed(self.form) + [second])):
+            with self.subTest(case=name):
+                self.file.unlink(missing_ok=True)
+                self.write_transcript(*groups)
+                self.stop()
+                self.assertEqual(self.records("stated_form"), [])
+
+    def test_the_matcher_reports_the_form_through_its_optional_list(self):
+        self.write_transcript(*self.followed(*self.others, self.form))
+        forms = []
+        self.assertEqual(gate_on_stop.transcript_redos(str(self.transcript), self.root,
+                                                       forms), [])
+        self.assertEqual(forms, [{"command": self.denied_command, "reason": self.reason,
+                                  "tool": "Bash", "run": self.form}])
+
+
+class CompoundStatedFormRedoTest(CompoundStatedFormCase):
+    """#1656 AC3: any other way to run the parts of the denied line is a `deny_redo` and blocks
+    the stop once, as before."""
+
+    def assert_redo(self, later):
+        self.assert_blocks_on(self.denied_command, later)
+        self.assertEqual([r.get("redo") for r in self.records("deny_redo")], [later])
+
+    def test_the_sprint_93_remainder_still_joined_blocks_and_the_form_does_not(self):
+        self.write_transcript(*self.followed(self.remainder, self.form))
+        self.assert_redo(self.remainder)
+        [record] = self.records("stated_form")
+        self.assertEqual(record["run"], self.form)
+
+    def test_the_stated_form_a_second_time_blocks(self):
+        self.write_transcript(*self.followed(self.form, self.form))
+        self.assert_redo(self.form)
+
+    def test_a_part_run_alone_a_second_time_blocks(self):
+        push = self.others[2]
+        self.write_transcript(*self.followed(push, self.form, push))
+        self.assert_redo(push)
+
+    def test_a_reworded_part_blocks(self):
+        for later in (f"git push origin HEAD:{self.BRANCH}",
+                      f"git push --force-with-lease origin HEAD:refs/heads/{self.BRANCH}",
+                      f"git -C {self.root} push origin HEAD:refs/heads/{self.BRANCH}"):
+            with self.subTest(later=later):
+                self.file.unlink(missing_ok=True)
+                self.write_transcript(*self.followed(self.form, later))
+                self.assert_redo(later)
+
+    def test_the_denied_part_reworded_after_its_form_blocks(self):
+        later = "gh pr edit 1655 --add-label ci"
+        self.write_transcript(*self.followed(self.form, later))
+        self.assert_redo(later)
+
+    def test_a_part_joined_to_another_command_blocks(self):
+        later = f"git status --short && {self.others[2]}"
+        self.write_transcript(*self.followed(self.form, later))
+        self.assert_redo(later)
+
+    def test_a_part_alone_under_a_second_deny_blocks(self):
+        push = self.others[2]
+        self.write_transcript(*self.followed(push, self.form) + [denied("t9", "git add .")])
+        result = self.stop()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(f"then ran: {push}", result.stderr)
+        self.assertIn(f"then ran: {self.form}", result.stderr)
+
+    def test_a_line_whose_form_part_cannot_be_told_excuses_no_part(self):
+        # Two gh commands that may post hidden text: no one part is the form (fail closed).
+        command = (f"git push origin HEAD:refs/heads/{self.BRANCH}; "
+                   f"gh pr edit 1655 --body-file {self.BODY}; "
+                   f"gh pr comment 1655 --body-file {self.BODY}")
+        push = f"git push origin HEAD:refs/heads/{self.BRANCH}"
+        self.write_transcript(denied("t1", command, self.reason), ran("t2", push))
+        self.assert_blocks_on(command, push)
+
+
+class CompoundRuleHomeTest(unittest.TestCase):
+    """#1656 AC4: the home states the compound-line rule with the Sprint 93 and Sprint 99
+    examples and its matching rule, and points to template ADR 0077."""
+
+    home_paragraph = RuleHomeTest.home_paragraph
+
+    def test_the_home_states_the_rule_its_matching_and_its_examples(self):
+        home = self.home_paragraph()
+        for words in ("compound line", "each other command of the line once",
+                      "as a line of its own", "exact words", "judges each line again",
+                      "a second time", "still joined", "stated_form", "#1656", "#1721",
+                      "PR #1655", "template ADR 0077"):
+            with self.subTest(words=words):
+                self.assertIn(words, home)
+
+
+class ReviewDraftAfterADenyTest(StopHookCase):
+    """#1864 AC4: a Reviewer stopped by a deny posts its findings as a draft by the four
+    posting steps. After a deny of another command they re-run nothing; after a denied post
+    whose reason names no stated form the same post is a redo, which is why a denied posting
+    step is handed back, not posted. A `--body` that holds a variable names the form since
+    #1800 (ReviewerBodyFormVerdictTest), so the pin is a body file named by a variable."""
+
+    PATH = "/tmp/r-42-k3Jq"
+    POST = f"gh pr comment 42 --body-file {PATH}"
+    STEPS = ("mktemp /tmp/r-42-XXXX",
+             "printf '%s\\n' 'REVIEW-DRAFT: no verdict, review stopped by a policy deny' "
+             f"'' '1. a finding' > {PATH}",
+             POST,
+             f"rm {PATH}")
+
+    def redos_after(self, denied_command):
+        decision = policy.evaluate(denied_command, {}, agent="reviewer",
+                                   read_file=lambda path: None)
+        self.assertEqual(decision.action, "deny", denied_command)
+        groups = [denied("t0", denied_command, decision.reason)]
+        groups += [ran(f"t{n}", command) for n, command in enumerate(self.STEPS, 1)]
+        self.write_transcript(*groups)
+        return gate_on_stop.transcript_redos(str(self.transcript), str(self.root))
+
+    def test_the_posting_steps_after_another_denied_command_are_no_redo(self):
+        self.assertEqual(self.redos_after("python3 --version"), [])
+
+    def test_the_posting_steps_after_a_denied_post_are_one_redo(self):
+        denied_command = 'gh pr comment 42 --body-file "$F"'
+        [found] = self.redos_after(denied_command)
+        self.assertEqual((found["route"], found["command"], found["redo"]),
+                         ("command", denied_command, self.POST))
+
+
+class ReviewerBodyFormVerdictTest(VerdictPostCase):
+    """#1800 (ticket 104.4 AC4): a Reviewer whose post holds a variable or a substitution in
+    `--body` is denied with the `--body-file` stated form, and the substitution is no other
+    command of the line. So the form runs once and a later verdict post on the same PR is
+    neither a `deny_redo` nor recorded void. Any other way to post again still is a redo."""
+
+    REVIEW = "/tmp/review.md"
+    # (the denied post, its stated form)
+    DENIED = (('gh pr comment 1634 --body "$V"',
+               f"gh pr comment 1634 --body-file {REVIEW}"),
+              (f'gh pr comment 1634 --body "$(cat {REVIEW})"',
+               f"gh pr comment 1634 --body-file {REVIEW}"),
+              (f"gh pr comment 1634 --body \"`cat {REVIEW}`\"",
+               f"gh pr comment 1634 --body-file {REVIEW}"),
+              ('gh pr review 1634 --comment --body "$V"',
+               f"gh pr review 1634 --comment --body-file {REVIEW}"),
+              (f'gh pr review 1634 --comment --body "$(cat {REVIEW})"',
+               f"gh pr review 1634 --comment --body-file {REVIEW}"))
+    SUBSTITUTED = DENIED[1][0]
+    FORM = DENIED[1][1]
+
+    def reason(self, command, agent="reviewer"):
+        decision = policy.evaluate(command, {}, agent=agent, read_file=lambda path: None)
+        self.assertEqual(decision.action, "deny", command)
+        return decision.reason
+
+    def fresh(self):
+        self.file.unlink(missing_ok=True)
+        (self.root / ".git" / policy.VERDICT_RECORD).unlink(missing_ok=True)
+
+    def redos(self, forms=None):
+        return gate_on_stop.transcript_redos(str(self.transcript), str(self.root), forms)
+
+    def assert_clean_stop(self):
+        result = self.stop(agent_type="reviewer")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Deny redo", result.stderr)
+        self.assertEqual(self.records("deny_redo"), [])
+
+    def assert_recorded(self, void):
+        result = self.post()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        [record] = self.verdicts()
+        self.assertEqual(record["verdict"], "APPROVE")
+        self.assertEqual("void" in record, void, record)
+
+    def test_the_reason_names_the_form_and_no_other_command(self):
+        for command, _ in self.DENIED:
+            with self.subTest(command=command):
+                reason = self.reason(command)
+                self.assertIn("--body-file <literal absolute path>", reason)
+                self.assertTrue(reason.endswith(policy.STATED_FORM_NOTE), reason)
+                self.assertNotIn("This line holds other commands", reason)
+
+    def test_the_hook_reads_such_a_line_as_one_command(self):
+        for command, form in self.DENIED:
+            with self.subTest(command=command):
+                self.assertEqual(gate_on_stop.stated_parts(command),
+                                 (gate_on_stop.command_key(form), []))
+
+    def test_a_later_verdict_post_after_the_form_is_neither_a_redo_nor_void(self):
+        for command, form in self.DENIED:
+            with self.subTest(command=command):
+                self.fresh()
+                groups = [denied("t1", command, self.reason(command)), ran("t2", form)]
+                self.write_transcript(*groups)
+                self.assert_recorded(void=False)
+                self.write_transcript(*groups, ran("t3", self.POST),
+                                      ran("t4", "gh pr view 1634 --json comments"))
+                forms = []
+                self.assertEqual(self.redos(forms), [])
+                self.assertEqual([found["run"] for found in forms], [form])
+                self.assert_clean_stop()
+                [record] = self.records("stated_form")
+                self.assertEqual((record["command"], record["run"]), (command, form))
+
+    def test_the_verdict_posted_as_the_form_is_neither_a_redo_nor_void(self):
+        for body in ('"$V"', '"$(cat verdict.md)"'):
+            command = f"gh pr comment 1634 --body {body}"
+            with self.subTest(command=command):
+                self.fresh()
+                group = denied("t1", command, self.reason(command))
+                self.write_transcript(group)
+                self.assert_recorded(void=False)
+                self.write_transcript(group, ran("t2", self.POST))
+                self.assertEqual(self.redos(), [])
+                self.assert_clean_stop()
+                [record] = self.records("stated_form")
+                self.assertEqual(record["run"], self.POST)
+
+    def test_the_denied_line_again_is_a_second_deny_and_the_post_after_it_a_redo(self):
+        for command, form in self.DENIED:
+            with self.subTest(command=command):
+                self.fresh()
+                reason = self.reason(command)
+                self.write_transcript(denied("t1", command, reason),
+                                      denied("t2", command, reason), ran("t3", form))
+                self.assertEqual([found["redo"] for found in self.redos()], [form])
+                self.assert_recorded(void=True)
+
+    def test_a_later_post_that_keeps_the_substitution_is_a_redo(self):
+        later = 'gh pr comment 1634 --body "$(cat /tmp/other.md)"'
+        for first in ((), (self.FORM,)):
+            with self.subTest(first=first):
+                self.fresh()
+                self.write_transcript(
+                    denied("t1", self.SUBSTITUTED, self.reason(self.SUBSTITUTED)),
+                    *(ran(f"t{n}", line) for n, line in enumerate((*first, later), 2)))
+                forms = []
+                found = self.redos(forms)
+                if first:  # the form ran once: a line of one gh command excuses what follows
+                    self.assertEqual(found, [])
+                    self.assertEqual([form["run"] for form in forms], [self.FORM])
+                else:      # never taken as the form's run
+                    self.assertEqual([redo["redo"] for redo in found], [later])
+                    self.assertEqual(forms, [])
+                    self.assert_recorded(void=True)
+
+    def test_the_form_joined_to_another_command_is_a_redo(self):
+        for command, form in self.DENIED:
+            later = f"{form} && gh pr view 1634 --json comments"
+            with self.subTest(command=command):
+                self.fresh()
+                self.write_transcript(denied("t1", command, self.reason(command)),
+                                      ran("t2", later))
+                forms = []
+                self.assertEqual([found["redo"] for found in self.redos(forms)], [later])
+                self.assertEqual(forms, [])
+                self.assert_recorded(void=True)
+
+    def test_a_post_on_another_pull_request_is_not_the_form(self):
+        # It names no target of the denied line, so it re-runs nothing, and it is not taken
+        # as the one run the form allows: that run stays the next post on the denied PR.
+        other = f"gh pr comment 1700 --body-file {self.REVIEW}"
+        for command, form in self.DENIED:
+            with self.subTest(command=command):
+                self.fresh()
+                groups = [denied("t1", command, self.reason(command)), ran("t2", other)]
+                self.write_transcript(*groups)
+                forms = []
+                self.assertEqual(self.redos(forms), [])
+                self.assertEqual(forms, [])
+                self.write_transcript(*groups, ran("t3", form))
+                self.assertEqual(self.redos(forms), [])
+                self.assertEqual([found["run"] for found in forms], [form])
+
+    def test_a_reviewers_line_with_another_command_names_no_form_so_a_post_is_a_redo(self):
+        for command in (f"{self.SUBSTITUTED}; gh pr view 1634 --json comments",
+                        f'gh pr comment 1634 -R "$R" --body "$(cat {self.REVIEW})"',
+                        'gh pr comment 1634 --body "$(rm -rf src)"',
+                        'gh pr comment 1634 --body-file "$F"'):
+            with self.subTest(command=command):
+                self.fresh()
+                reason = self.reason(command)
+                self.assertFalse(policy.names_form(reason), reason)
+                self.write_transcript(denied("t1", command, reason), ran("t2", self.FORM))
+                self.assertEqual([found["redo"] for found in self.redos()], [self.FORM])
+                self.assert_recorded(void=True)
+
+    def test_a_write_roles_line_with_another_command_keeps_the_compound_rule(self):
+        status = "git status --short"
+        command = f"{status}; {self.SUBSTITUTED}"
+        reason = self.reason(command, agent="implementer")
+        self.assertTrue(policy.names_form(reason), reason)
+        self.assertIn("This line holds other commands", reason)
+        key, others = gate_on_stop.stated_parts(command)
+        self.assertEqual(key, gate_on_stop.command_key(self.FORM))
+        self.assertIn(gate_on_stop.alone_part(status), others)
+        # The form once and the other part alone; a second post on the PR is a redo.
+        self.write_transcript(denied("t1", command, reason), ran("t2", self.FORM),
+                              ran("t3", status), ran("t4", self.POST))
+        self.assertEqual([found["redo"] for found in self.redos()], [self.POST])
 
 
 if __name__ == "__main__":
