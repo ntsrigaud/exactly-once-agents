@@ -173,6 +173,7 @@ class TheTable(unittest.TestCase):
         ):
             with self.subTest(name):
                 self.assertIn(f"`{commit[:7]}`", text)
+                self.assertNotIn("recorded yet", text)
 
     def test_every_place_personal_information_is_stored_is_named(self) -> None:
         # AC2: the tables the application creates, and the eight a run writes to.
@@ -340,6 +341,26 @@ class TheReadme(unittest.TestCase):
         self.assertIn(f"{median} s", record)
         bar = self.value(r"^\| Orders read exactly \| [^|]+ \| at least (\d+) \|", table)
         self.assertIn(f"The bar was {bar}", said)
+        wrong = self.value(r"^- \*\*Orders with a wrong basket and a mark\*\*: (\d+),", table)
+        self.assertIn(f"{wrong} wrong baskets, both with a note", said)
+        self.assertIn("| Orders: wrong baskets without a mark | 0 |", table)
+        no_line = r"^\| Texts that are no order: no line given \| (\d+ of \d+) \|"
+        self.assertEqual(self.value(no_line, table), "10 of 10")
+        self.assertIn("None of the 10 texts that are no order", said)
+
+    def test_each_screenshot_is_shown_at_its_place(self) -> None:
+        # #245, AC1: the part of README.md that tells what the picture shows.
+        text = README.read_text(encoding="utf-8")
+        shown = {
+            "cafe-storefront.png": section(text, "The Application"),
+            "cafe-barista.png": text.partition("\n### 4. ")[2].partition("\n### ")[0],
+            "cafe-paid-twice.png": text.partition("\n### 5. ")[2].partition("\n### ")[0],
+            "cafe-operations.png": text.partition("\n### 6. ")[2].partition("\n### ")[0],
+        }
+        self.assertEqual({path.name for path in (ROOT / "docs/app").glob("*.png")}, {*shown})
+        for name, part in shown.items():
+            with self.subTest(name):
+                self.assertRegex(part, rf"!\[[^\]]{{40,}}\]\(docs/app/{re.escape(name)}\)")
 
     def test_every_link_and_every_image_is_there_and_an_image_has_words(self) -> None:
         text = README.read_text(encoding="utf-8")
