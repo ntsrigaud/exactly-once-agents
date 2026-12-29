@@ -1,5 +1,5 @@
 // The scenarios of the menu (`src/eoa/app/static/menu.js`): the products and their cards, what
-// narrows them, and the question for the milk. `../page_harness.js` runs this file, and all that is
+// narrows them, and the milk that is chosen on a card. `../page_harness.js` runs this file, and all that is
 // declared there can be used here.
 
 before({
@@ -19,9 +19,10 @@ scenarios({
         assert.ok(shown.textContent.includes(part), part);
       }
       assert.equal(all(shown, "svg").length, 1, "a drawing");
-      // A screen reader hears which product each button is for, and whether it asks for the milk.
-      const [button] = all(shown, "button");
-      assert.equal(button.textContent, PRODUCTS[at].options.length ? `Choose the milk of ${name}` : `Add ${name}`);
+      // A screen reader hears which product the one button is for, and whose milk a field sets.
+      assert.deepEqual(all(shown, "button").map(({ textContent }) => textContent), [`Add ${name}`]);
+      const milks = all(shown, "label").map((label) => [label.children[0].textContent, all(label, "option").map(({ textContent }) => textContent)]);
+      assert.deepEqual(milks, PRODUCTS[at].options.length ? [[`Milk of ${name}`, ["whole milk", "oat milk", "no milk"]]] : []);
     }
     assert.equal(all($("examples"), "button").length, 3);
     assert.equal(asked(ASSISTANT).length, 0, "nothing is asked before the customer does");
@@ -86,9 +87,8 @@ scenarios({
     assert.equal($("nothing-fits").hidden, true);
     assert.deepEqual([...ticked("filter-groups"), ...ticked("filter-facts")], ["All"]);
     assert.equal(focused, $("products-title"), "the focus is not lost with the button");
-    // The page's own links lead to a part of the menu.
-    $("nav-beans").fire("click");
-    assert.deepEqual(ticked("filter-groups"), ["Beans and gear"]);
+    // The link in the header leads to the whole menu.
+    ticks("filter-groups", "Beans and gear");
     assert.equal(menu().length, 6);
     $("nav-menu").fire("click");
     assert.equal(menu().length, PRODUCTS.length);
@@ -101,26 +101,57 @@ scenarios({
   },
 
   async a_drink_is_added_with_the_milk_that_was_chosen() {
-    adds("flat");
-    assert.equal($("choice").open, true);
-    assert.equal($("choice-title").textContent, "Flat White");
-    assert.deepEqual(basket(), [], "nothing is added before the milk is chosen");
-    assert.deepEqual(all($("choice-options"), "label").map(({ textContent }) => textContent), ["whole milk", "oat milk", "no milk"]);
-    assert.deepEqual(ticked("choice-options"), ["whole milk"], "the first is what it has by default");
-    ticks("choice-options", "oat milk");
-    $("choice-form").fire("submit");
-    assert.equal($("choice").open, false);
+    adds("flat", "oat milk");
+    assert.equal($("choice").open, false, "without a dialog");
     assert.deepEqual(quantities(), { "Flat White with oat milk": 1 });
     assert.match($("basket-status").textContent, /Flat White with oat milk/);
-    // The next drink does not begin with the milk of the last one, and none is added by going back.
+    // The choice of one card is no other card's: each begins with the default, the first.
     adds("siesta");
-    assert.deepEqual(ticked("choice-options"), ["whole milk"]);
-    $("choice-cancel").fire("click");
-    assert.equal($("choice").open, false);
-    assert.equal(basket().length, 1);
-    // A product without options is added with one press.
     adds("brew");
-    assert.equal($("choice").open, false);
-    assert.deepEqual(quantities(), { "Flat White with oat milk": 1, "Cold Brew": 1 });
+    assert.deepEqual(quantities(), { "Flat White with oat milk": 1, "Decaf Latte with whole milk": 1, "Cold Brew": 1 });
+    // The next user begins with the default too.
+    await logsOut();
+    await logsIn("bob");
+    adds("flat");
+    assert.deepEqual(quantities(), { "Flat White with whole milk": 1 });
+  },
+
+  async a_card_says_how_many_of_it_are_in_the_basket() {
+    const held = async (product_id) => {
+      await settled();
+      const [words] = all(cardOf(product_id), "p").filter(({ className }) => className === "held");
+      return words.textContent;
+    };
+    assert.equal(await held("flat"), "");
+    adds("flat", "oat milk");
+    adds("flat", "whole milk");
+    assert.equal(await held("flat"), "2 in your basket", "whatever its milk");
+    assert.equal(await held("siesta"), "");
+    // However it changes: in the basket, by the barista, by the way back, and with the user.
+    setsQuantity(0, 4);
+    assert.equal(await held("flat"), "5 in your basket");
+    removes(0);
+    assert.equal(await held("flat"), "1 in your basket");
+    $("undo").fire("click");
+    assert.equal(await held("flat"), "5 in your basket");
+    replies[ASSISTANT] = [200, { lines: [line("dark", 2, [])] }];
+    await types("two dark roasts");
+    assert.equal(await held("dark"), "2 in your basket");
+    await logsOut();
+    await logsIn("bob");
+    assert.equal(await held("flat"), "");
+    assert.equal(await held("dark"), "");
+  },
+
+  async a_card_says_of_a_drink_whether_it_has_no_caffeine_or_little() {
+    const lineOf = (product_id) => all(cardOf(product_id), "p").find(({ className }) => className === "hint").textContent;
+    assert.equal(lineOf("flat"), "about Flat White", "one line, and nothing of what it has by nature");
+    assert.equal(lineOf("siesta"), "about Decaf Latte, decaf");
+    assert.equal(lineOf("mint"), "about Mint Tea, no caffeine");
+    // Of a mug it is said only while the menu is narrowed by it.
+    assert.equal(lineOf("mug"), "about Stoneware Mug");
+    ticks("filter-facts", "no caffeine");
+    assert.equal(lineOf("mug"), "about Stoneware Mug, no caffeine");
+    assert.equal(lineOf("decaf"), "about Decaf, decaf");
   },
 });
