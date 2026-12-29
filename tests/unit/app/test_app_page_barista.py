@@ -86,7 +86,7 @@ def test_a_bag_and_a_pack_of_the_menu_are_said_so() -> None:
         product_id: re.findall(r"\b(?:bag|pack)\b", product.description)
         for product_id, product in catalogue.MENU.items()
     }
-    bags = dict.fromkeys(("dark", "medium", "decaf", "espresso", "ground"), ["bag"])
+    bags = {key: ["bag"] for key in ("dark", "medium", "decaf", "espresso", "ground")}
     assert {each: words for each, words in packed.items() if words} == {**bags, "filters": ["pack"]}
 
 
