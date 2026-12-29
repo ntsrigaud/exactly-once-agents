@@ -1,6 +1,6 @@
 """Record one order of the shop, made four times with the real model (#210, AC2; ADR 0013).
 
-It drives the running application (`make app-up`) through its HTTP API, as its two pages do. It
+It drives the running application (`make up`) through its HTTP API, as its two pages do. It
 creates an account under a made-up name, with the consent the application shows. Then, for each
 of the two failures with the fix off and with the fix on, it chooses both on the operations
 page's route, has the assistant read one typed order, checks the basket, makes the order, pays
@@ -21,7 +21,7 @@ for examples, and the machine is described without its host name. The account's 
 for the run, kept in memory and never printed. The account is deleted at the end, also when the
 recording fails, which the application allows a minute after the last payment has ended. An
 account whose login fails is left, since only a session can delete it: it goes with the stack at
-`make app-down`.
+`make down`.
 
 Status: 0 when the charges are 2, 1, 2 and 1, with one receipt and the expected steps for each
 order; 1 when the page was printed but something is not as expected, each named on standard error
@@ -327,7 +327,7 @@ class App:
             if status != 409 or time.monotonic() > until:
                 raise stop(
                     f"the account was not deleted, {status}: {said!r}. It goes with the stack at"
-                    " `make app-down`",
+                    " `make down`",
                     self.who,
                 )
             time.sleep(DELETE_POLL_S)
