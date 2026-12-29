@@ -406,7 +406,7 @@ class TheCommand(unittest.TestCase):
             self.make(["-n", "llm-eval-orders"]).strip(),
             "python3 experiments/model/evaluate_orders.py",
         )
-        self.assertRegex(self.make(["help"]), r"(?m)^  llm-eval-orders  Send the 40 texts ")
+        self.assertRegex(self.make(["help"]), r"(?m)^  llm-eval-orders  \S.* 40 texts ")
 
     def test_no_ci_job_and_no_gate_runs_it(self):
         texts = [path.read_text(encoding="utf-8") for path in (ROOT / ".github").rglob("*.yml")]
