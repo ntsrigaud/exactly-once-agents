@@ -18,6 +18,8 @@ Where each test goes, the command that runs it, and the rules each tier sets. Th
 
 `make check` and `make unit` build the image from the working tree and run the same `check` and `unit` roles inside `eoa-app` (`docker run --rm --read-only --network none`), so no host needs uv, ruff, mypy or pytest. The native CI jobs run those roles on the runner instead, in the environment `uv sync --frozen` builds from `uv.lock`.
 
+A target takes its settings from the command line, as in `make matrix SHARD=3/8`. One that the shell exports is refused with status 2, before anything runs (#246): the table at the top of the Makefile, `USES_<setting>`, says which target reads which.
+
 The host gates need BuildKit with the buildx plugin: `make gate-check` and `make gate-unit` (and so `make gate-lint`, `make gate-test` and `make coverage`) build a stage of `docker/Dockerfile` with `docker buildx build --output type=cacheonly --no-cache-filter`, and the stage runs its role with `RUN --network=none`, none of which the legacy builder knows. Each gate first runs `docker buildx version` and, when that fails, stops before any build with a message that names BuildKit and this guide. The gates are checked on the GB10 with Docker 29.2.1, buildx v0.31.1 and BuildKit v0.27.1 (`docker buildx inspect`), the lowest versions they were run with: nothing older was tried, and the Makefile checks that buildx is there, not its version. The targets that build `eoa-app:<commit>` and `make llm-image` make the same check before they build, with a message that names the README, then pull the base images that are not there yet (The Application, below, Its downloads), and then run `docker build` with `DOCKER_BUILDKIT=1`, so that BuildKit is used whatever the shell exports. `make lock` and the CI jobs, which build with buildah, are outside this check.
 
 ## The Matrix in CI
@@ -157,7 +159,7 @@ make llm-image
 TAG="$(git rev-parse --short=12 HEAD)"
 docker run -d --pull never --name eoa-llm-check -p 127.0.0.1:8080:8080 --cpus 4 --read-only --tmpfs /tmp --cap-drop ALL "eoa-llm:$TAG" &&
 curl -fsS --max-time 5 --retry 60 --retry-delay 2 --retry-max-time 180 --retry-all-errors http://127.0.0.1:8080/health &&
-EOA_LLM_URL=http://127.0.0.1:8080 make llm-eval-orders
+make llm-eval-orders EOA_LLM_URL=http://127.0.0.1:8080
 docker rm -f eoa-llm-check
 ```
 
@@ -213,14 +215,14 @@ docker network rm eoa-llm-net
 TAG="$(git rev-parse --short=12 HEAD)"
 docker run -d --pull never --name eoa-llm-check -p 127.0.0.1:8080:8080 --cpus 4 --read-only --tmpfs /tmp --cap-drop ALL "eoa-llm:$TAG" &&
 curl -fsS --max-time 5 --retry 60 --retry-delay 2 --retry-max-time 180 --retry-all-errors http://127.0.0.1:8080/health &&
-EOA_LLM_URL=http://127.0.0.1:8080 make llm-eval-orders
+make llm-eval-orders EOA_LLM_URL=http://127.0.0.1:8080
 docker stats --no-stream eoa-llm-check
 ```
 
 **Step 4: run the retention check** on the same container, then search its log for the marker the check sent, and remove the container. The two numbers printed last are the lines of the log and those that hold the marker.
 
 ```sh
-REPORT="$(EOA_LLM_URL=http://127.0.0.1:8080 make llm-retention)"
+REPORT="$(make llm-retention EOA_LLM_URL=http://127.0.0.1:8080)"
 printf '%s\n' "$REPORT"
 MARKER="$(printf '%s\n' "$REPORT" | grep -o 'eoa[0-9a-f]\{16\}' | tail -n 1)"
 docker logs eoa-llm-check 2>&1 | wc -l
@@ -244,7 +246,7 @@ The web application (ADR 0012, #169) is `eoa-app` in its role `app`, `python -m 
 
 - **Start it** with `make up`: it checks the machine, builds `eoa-app` and `eoa-llm` when they are not up to date, starts the stack as project `eoa-app-<IT_ID>` (`eoa-app-local` by default) and waits until each service is healthy. The 900 s it gives Compose bound each wait, of one service for those it depends on and of the command for all of them, and not the whole start, which can take longer. The first start can take several minutes on a slow disk: on a busy laptop with a hard disk the model was loaded only 258 s after its container's start. `web` is healthy once the model has been warmed up, which took 20 to 34 s on a laptop at the README's minimum and has a bound of 150 s (ADR 0012, Section 11). The page is at `http://127.0.0.1:8000`, or at the port `EOA_APP_PORT` names. The port is published on the loopback address alone, and no other service publishes one.
 - **When it builds** (#246): an image is up to date when its label `eoa.inputs` is the fingerprint of the tree, a SHA-256 of its Dockerfile, its build arguments and every file its `COPY` instructions take, with content and mode, committed or not. A document that no image holds, a commit alone, or a file's time changes nothing; an ADR does, since `eoa-app` holds them for its tests, and so does `docker/llm/`, which is in both images. `docker/image_inputs.py` computes it and prints for each image that it is up to date, or why it is built. `make build` does this alone. The images of `make image` and of the experiment's targets carry no label, so the first `make build` after one of them builds again, from Docker's cache.
-- **A start or a restart while the shop runs** (#246): the accounts, orders and payments are in the memory of Postgres, so neither replaces it. `make up` replaces the application's services when their image has changed, and the model service when its own has. `make restart` always replaces the application's four services (`payments`, `email`, `agent-host` and `web`), keeps the port, and touches neither the model service nor Postgres; it refuses when one of those two does not run. A run of the agent that is cut off by either stays "busy" (below). A change of the database's tables, or of Postgres in `deploy/compose.app.yaml`, is not applied to a running shop: `make down`, then `make up`, which removes the accounts.
+- **A start or a restart while the shop runs** (#246): the accounts, orders and payments are in the memory of Postgres, so neither replaces it. `make up` replaces the application's services when their image has changed, and the model service when its own has. `make restart` builds `eoa-app` alone and always replaces the application's four services (`payments`, `email`, `agent-host` and `web`), keeps the port, and touches neither the model service, even when its files have changed, nor Postgres; it refuses when one of those two does not run. A Postgres that is paused still holds the accounts: both stop, and say how to let it go on. One that has stopped has lost them, since its data is on the container's tmpfs and no volume keeps it: `make up` says so and starts it empty. A run of the agent that is cut off by either stays "busy" (below). A change of the database's tables, or of Postgres in `deploy/compose.app.yaml`, is not applied to a running shop: `make down`, then `make up`, which removes the accounts.
 - **Its settings are given with the command**, as in `make up EOA_APP_PORT=9000`: the shop's targets refuse `IT_ID`, `EOA_APP_PORT`, `APP_SECRETS`, `PULL_TRIES` and `PULL_WAIT` from the environment, and `make logs` also `SERVICE`, so that a value a shell still exports cannot change what they do (#246).
 - **What it checks before it pulls or builds** (#189): the Compose and Buildx plugins, that `EOA_APP_PORT` is a port, that Docker answers this user, that its Engine is version 25 or later (the health checks need it), that Docker has 4 CPUs or more (the limit of `eoa-llm` is 4, and Docker refuses a limit above what the machine has), that this user has the rights to the password's directory and file, which an earlier start with `sudo` takes away (#198), and that the port is free or already this stack's. It stops at the first one that fails, with one message. Less than 8 GB of memory is one warning, and the start goes on. `docker/machine.sh` asks all but the plugins. The CPUs and the memory are those Docker reports: with Docker Desktop, those of its virtual machine.
 - **Its downloads** (#188): before each build, `docker/pull.sh` pulls the base images that its Dockerfile names by digest and that are not there yet, with at most 5 tries, 10 s apart. The build of `eoa-llm` then downloads the weights with `docker/llm/fetch.py`, in at most 10 tries, each of which asks for the part of the file that is still missing. When all tries fail, the command ends and can be run again: the finished steps of the build are kept, and a download of the weights that broke off starts from the beginning.
@@ -259,7 +261,7 @@ The web application (ADR 0012, #169) is `eoa-app` in its role `app`, `python -m 
 
 [docs/app/recorded-run.md](./app/recorded-run.md) holds one order of the shop, made four times with the real model: the crash just after the payment and the lost reply, each with the fix off and with it on. It was recorded on 2026-12-28 at `44287e6` on the Mac (arm64), and the charges were the expected 2, 1, 2 and 1.
 
-`experiments/model/record_run.py` makes the recording on the maintainer's machine. It needs Docker, git and `python3`, a checkout of the commit to record (a detached one is enough) with no change to a file git follows, and port 8000 of the loopback address free. When the shop already runs from an earlier commit, run `make restart` before the script: it accepts only containers whose image carries this commit's tag.
+`experiments/model/record_run.py` makes the recording on the maintainer's machine. It needs Docker, git and `python3`, a checkout of the commit to record (a detached one is enough) with no change to a file git follows, and port 8000 of the loopback address free. It records only when the image of each container was built from this commit's files: it compares the image's label `eoa.inputs` with the fingerprint of the files, and refuses a file that an image takes and git does not have. When the shop already runs from an earlier commit and `eoa-app` has changed since, `make up` leaves Postgres on the older image, and the script says so and stops: run `make down`, then `make up`. The script does not look at `deploy/compose.app.yaml`: after a change of that file, also run `make down`, then `make up`, before you record.
 
 ```sh
 make up && python3 experiments/model/record_run.py > /tmp/recorded-run.md
@@ -284,10 +286,10 @@ make down
 
 ### The First Request After a Start
 
-`experiments/model/first_request.py` times the first two orders the assistant reads after a start (#190, #210; ADR 0012, Section 11). It creates an account under a random name, sends "two bags of dark roast please" and then "two french presses and two hand grinders", prints for each the seconds it took and whether the basket is what was typed, and deletes the account. It makes no order, so nothing is charged. `docker/tests/test_first_request.py` runs it against a stand-in for the application; with the real model it is the maintainer's to run, right after a start:
+`experiments/model/first_request.py` times the first two orders the assistant reads after a start (#190, #210; ADR 0012, Section 11). It creates an account under a random name, sends "two bags of dark roast please" and then "two french presses and two hand grinders", prints for each the seconds it took and whether the basket is what was typed, and deletes the account. It makes no order, so nothing is charged. `docker/tests/test_first_request.py` runs it against a stand-in for the application; with the real model it is the maintainer's to run, right after a start. `make down` comes first, since `make up` leaves a model service that runs as it is, with what it has read already; it removes the accounts:
 
 ```sh
-make up && python3 experiments/model/first_request.py
+make down && make up && python3 experiments/model/first_request.py
 ```
 
 **Five fresh starts on a Linux laptop.** Stop the CI runners and whatever else keeps the CPU busy. From the top of a checkout of the commit to measure, build and start once and stop again, so that no build or download is in the times:
