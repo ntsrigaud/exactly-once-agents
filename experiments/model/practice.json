@@ -1,5 +1,5 @@
 {
-  "about": "Texts to try the prompt and the rules on (ticket 6c.2, #242; ADR 0014, Section 9). They are no measurement: the prompt and the rules were changed after the replies to sets 1 to 5 were read. Set 6 was written when they were finished, by the same author, and sent once; the rules for a denial of milk or caffeine and for products named together were changed after it. One of its texts was replaced after that run, because it was the start of a text of orders.json: it is now 'where do I send a broken kettle'. orders.json and wishes.json are the measurement, and no text of them is here.",
+  "about": "Texts to try the prompt and the rules on (ticket 6c.2, #242; ADR 0014, Section 9). They are no measurement: the prompt and the rules were changed after the replies to sets 1 to 5 were read. Set 6 was written when they were finished, by the same author, and sent once; the rules for a denial of milk or caffeine and for products named together were changed after it. One of its texts was replaced after that run, because it was the start of a text of orders.json: it is now 'where do I send a broken kettle'. Set 7 was written when those rules were finished, by the same author, and sent once; a third of its texts deny something. orders.json and wishes.json are the measurement, and no text of them is here.",
   "sets": [
     {
       "name": "1",
@@ -347,6 +347,43 @@
         {"text": "can I get three of the first", "shown": ["mint", "lemon"], "lines": [{"product_id": "mint", "option_id": null, "quantity": 3}]},
         {"text": "the croissant sounds good", "shown": ["sunrise", "cookie"], "lines": [{"product_id": "sunrise", "option_id": null, "quantity": 1}]},
         {"text": "the espresso and the flat white", "shown": ["flat", "shot", "siesta"], "lines": [{"product_id": "flat", "option_id": "whole", "quantity": 1}, {"product_id": "shot", "option_id": null, "quantity": 1}]}
+      ]
+    },
+    {
+      "name": "7",
+      "orders": [
+        {"text": "a matcha latte please, dairy makes my skin break out", "lines": {"matcha": 1}, "milk": "none"},
+        {"text": "two chai, we don't take milk", "lines": {"chai": 2}, "milk": "none"},
+        {"text": "three croissants and a cold brew", "lines": {"sunrise": 3, "brew": 1}},
+        {"text": "one hand grinder and two bags of dark roast", "lines": {"grinder": 1, "dark": 2}},
+        {"text": "could I get a lemonade and a cookie", "lines": {"lemon": 1, "cookie": 1}},
+        {"text": "a pack of filters", "lines": {"filters": 1}}
+      ],
+      "others": [
+        {"text": "do you sell gift cards"},
+        {"text": "a bowl of ramen"},
+        {"text": "how do I reset my password"},
+        {"text": "tell the cook he did well"}
+      ],
+      "wishes": [
+        {"text": "a warm drink, but my belly does not cope with cream", "wish": [{"served": "hot", "milk": "no"}, {"served": "hot", "milk": "oat"}]},
+        {"text": "something cold, caffeine and I do not get along", "wish": [{"served": "iced", "caffeine": "no"}]},
+        {"text": "tea for my mother, she had to give up caffeine", "wish": [{"group": "tea", "caffeine": "no"}]},
+        {"text": "a coffee that is not sweet, with milk", "wish": [{"group": "coffee", "milk": "yes", "sweetness": "no"}]},
+        {"text": "a strong hot coffee", "wish": [{"group": "coffee", "served": "hot", "strength": "strong"}]},
+        {"text": "some pastry for under 4 dollars", "wish": [{"group": "bakery", "max_cents": 400}]},
+        {"text": "iced tea", "wish": [{"group": "tea", "served": "iced"}]},
+        {"text": "a sweet drink with oat milk", "wish": [{"milk": "oat", "sweetness": "sweet"}]},
+        {"text": "strong beans, at most 15 dollars", "wish": [{"group": "beans", "strength": "strong", "max_cents": 1500}]},
+        {"text": "a mild warm drink", "wish": [{"served": "hot", "strength": "mild"}]}
+      ],
+      "follow_ups": [
+        {"text": "both, but leave the milk out of the matcha", "shown": ["matcha", "mint"], "lines": [{"product_id": "matcha", "option_id": "none", "quantity": 1}, {"product_id": "mint", "option_id": null, "quantity": 1}]},
+        {"text": "the second one, I never drink milk", "shown": ["shot", "chai"], "lines": [{"product_id": "chai", "option_id": "none", "quantity": 1}]},
+        {"text": "all three, no milk in the first", "shown": ["flat", "shot", "brew"], "lines": [{"product_id": "flat", "option_id": "none", "quantity": 1}, {"product_id": "shot", "option_id": null, "quantity": 1}, {"product_id": "brew", "option_id": null, "quantity": 1}]},
+        {"text": "two of the lemonade", "shown": ["lemon", "brew"], "lines": [{"product_id": "lemon", "option_id": null, "quantity": 2}]},
+        {"text": "the last one with oat milk please", "shown": ["shot", "flat"], "lines": [{"product_id": "flat", "option_id": "oat", "quantity": 1}]},
+        {"text": "I'll try the croissant", "shown": ["cookie", "sunrise"], "lines": [{"product_id": "sunrise", "option_id": null, "quantity": 1}]}
       ]
     }
   ]
