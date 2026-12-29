@@ -549,11 +549,11 @@ class TheMakeTargets(unittest.TestCase):
             "EOA_GIT_SHA": COMMIT,
         }
 
-    def make(self, target, values):
+    def make(self, target, values, *variables):
         path = self.root / "docker" / "llm" / "pins.env"
         path.write_text(pins_text(values), encoding="utf-8")
         result = subprocess.run(
-            ["make", "--no-print-directory", "-C", str(self.root), target],
+            ["make", "--no-print-directory", "-C", str(self.root), target, *variables],
             capture_output=True,
             text=True,
             env=self.env,
@@ -612,8 +612,8 @@ class TheMakeTargets(unittest.TestCase):
 
     def test_a_server_image_that_cannot_be_pulled_stops_before_the_build(self):
         server = self.base_images()[1]
-        self.env.update(STUB_FAIL=f"pull {server}", PULL_TRIES="2", PULL_WAIT="0")
-        result, calls = self.make("llm-image", COMPLETE)
+        self.env["STUB_FAIL"] = f"pull {server}"
+        result, calls = self.make("llm-image", COMPLETE, "PULL_TRIES=2", "PULL_WAIT=0")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(calls.count(f"pull {server}"), 2)
         self.assertFalse([call for call in calls if call.startswith("build ")], calls)
