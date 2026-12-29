@@ -518,11 +518,15 @@ class NumbersTest(unittest.TestCase):
                 self.assertIn(words, body)
 
     def test_the_recorded_orders_are_those_of_the_recorded_run(self):
+        # The page holds the version after 0.3.0, which repeated the order of the document's trial.
+        page = text_of("docs/app/recorded-run.md")
         recorded = re.findall(
-            r"^\| (The .*) \| (Off|On) \| (\d) \| \$\S+ \| (\d) \| yes \|$",
-            text_of("docs/app/recorded-run.md"),
-            re.M,
+            r"^\| (The .*) \| (Off|On) \| (\d) \| \$\S+ \| (\d) \| yes \|$", page, re.M
         )
+        (total,) = re.findall(r"^- \*\*The price, .*: \$(\S+)$", page, re.M)
+        sums = re.search(r"The orders cost \$(\S+), and \$(\S+) was charged\.", page).groups()
+        for amount in (total, *sums):
+            self.assertIn(rf"\${amount}", self.design)
         found = [
             (failure, fix, charges, receipts)
             for failure, fix, charges, receipts, _ in table(self.design, "failures")
