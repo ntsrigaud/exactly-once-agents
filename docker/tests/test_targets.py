@@ -95,21 +95,22 @@ class TheNames(unittest.TestCase):
         self.assertEqual(cited - targets, set())
 
 
+# What the Makefile reads from the environment on purpose, or takes no setting from: the template's
+# switches, which its CI exports; where the gates run; the commit, whose own rule refuses another
+# one than the checkout's; and what the shell or `sudo` says of the machine.
+KNOWN = {
+    *("POLICY_TESTS", "AGENT_POLICY_TESTS_RAN", "AGENT_POLICY_TESTS_SKIPPED"),
+    *("GITHUB_ACTIONS", "EOA_GIT_SHA", "EOA_TAG", "MAKECMDGOALS", "TMPDIR", "SUDO_USER"),
+}
+# What the Makefile gives to every Compose command that needs it.
+GIVEN = {"EOA_GIT_SHA", "EOA_TAG", "EOA_IMAGE_ID", "EOA_PG_PASSWORD"}
+# Every setting of one of these is refused for all of them, also where one does not read it.
+SHOP = {"build", "up", "restart", "status", "logs", "down", "app-up", "app-down"}
+
+
 class TheSettings(unittest.TestCase):
     """AC9: a target takes its settings from the command line alone, and the Makefile's table says
     which it reads."""
-
-    # What the Makefile reads from the environment on purpose, or takes no setting from: the
-    # template's switches, which its CI exports; where the gates run; the commit, whose own rule
-    # refuses another one than the checkout's; and what the shell or `sudo` says of the machine.
-    KNOWN = {
-        *("POLICY_TESTS", "AGENT_POLICY_TESTS_RAN", "AGENT_POLICY_TESTS_SKIPPED"),
-        *("GITHUB_ACTIONS", "EOA_GIT_SHA", "EOA_TAG", "MAKECMDGOALS", "TMPDIR", "SUDO_USER"),
-    }
-    # What the Makefile gives to every Compose command that needs it.
-    GIVEN = {"EOA_GIT_SHA", "EOA_TAG", "EOA_IMAGE_ID", "EOA_PG_PASSWORD"}
-    # Refused for each of these together, also where one does not read it.
-    SHOP = {"build", "up", "restart", "status", "logs", "down", "app-up", "app-down"}
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -140,7 +141,7 @@ class TheSettings(unittest.TestCase):
                 exported = self.run_make(target, **marks)
                 (said,) = re.findall(r"\*\*\* (.*?) comes from the env", exported.stderr) or [""]
                 self.assertEqual(exported.returncode, 2 if said else 0, exported.stderr)
-                if target in self.SHOP:
+                if target in SHOP:
                     self.assertLessEqual(read, {*said.split()})
                 else:
                     self.assertEqual(read, {*said.split()})
@@ -157,7 +158,7 @@ class TheSettings(unittest.TestCase):
         settable = {*re.findall(r"(?m)^([A-Z]\w*) *\?=", self.code)}
         read = {*re.findall(r"(?<!\$)\$\((?:value )?([A-Z]\w*)\)", self.code)}
         by_the_shell = {*re.findall(r"\$\$\{?([A-Z]\w+)", self.code)}
-        found = (settable | (read - assigned) | by_the_shell) - self.KNOWN
+        found = (settable | (read - assigned) | by_the_shell) - KNOWN
         self.assertLessEqual({"IT_ID", "PYTEST_ARGS", "RUN_PREFIX"}, found)
         self.assertEqual(found - self.table, set())
 
@@ -166,7 +167,7 @@ class TheSettings(unittest.TestCase):
             text = (ROOT / name).read_text(encoding="utf-8")
             read = {*re.findall(r"\$\{(\w+)", re.sub(r"(?m)#.*$", "", text))}
             self.assertTrue(read, name)
-            self.assertEqual(read - self.table - self.GIVEN, set(), name)
+            self.assertEqual(read - self.table - GIVEN, set(), name)
         for name in ("evaluate_orders", "retention"):
             text = (ROOT / f"experiments/model/{name}.py").read_text(encoding="utf-8")
             read = {*re.findall(r'environ(?:\.get\(|\[)"(\w+)"', text)}
