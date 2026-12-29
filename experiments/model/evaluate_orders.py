@@ -18,7 +18,7 @@ With `--practice` it sends the texts of `practice.json` instead, on which the pr
 were tried: it prints what came out right, set by set, holds no bar and writes no file.
 
 It is no gate and no CI job: it needs the weights. It runs against the `eoa-llm` image
-(docs/testing.md, Measuring the Ordering Assistant), the maintainer decides who runs it, and it
+(docs/testing.md, Measuring the Barista), the maintainer decides who runs it, and it
 needs the standard library alone. `retention.py` uses its transport.
 
 Environment: `EOA_LLM_URL`, required, the server's base URL; `EOA_LLM_MODEL`, the model's name
