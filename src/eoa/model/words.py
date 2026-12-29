@@ -152,13 +152,18 @@ _SPELLED: Final = (
 )
 
 # The other spellings of a plain denial, each written as the one that the lists below know. A "0",
-# an "out" and an "off" are only read right beside a word for milk or caffeine, so they change no
-# quantity, no price and no "to take out".
+# an "out" and an "off" are only read beside a word for milk or caffeine, or a list that holds one,
+# so they change no quantity, no price and no "to take out".
 _THING: Final = "(?:oat )?(?:{})".format(
     "|".join([*_WORDS["milk", "yes"].split(), *_WORDS["caffeine", "yes"].split(), "oatmilk", "oat"])
 )
 _SOME: Final = r"(?:(?:the|any|all|my|your|that|this|added|whole|regular|normal|cows?|cow's) )*"
-_LIST: Final = rf"{_SOME}{_THING}(?:(?:,| and| or|, and|, or| &) {_SOME}{_THING})*"
+# "The sugar and milk": a list of what is left out, with milk or caffeine somewhere in it.
+_SUGAR: Final = "(?:sugar|sweetener|syrup|honey)"
+_THEN: Final = "(?:,| and| or|, and|, or| &) "
+_LIST: Final = (
+    rf"(?:{_SOME}{_SUGAR}{_THEN})*{_SOME}{_THING}(?:{_THEN}{_SOME}(?:{_THING}|{_SUGAR}))*"
+)
 _LEAVE: Final = (
     r"\b(?:leave|leaving|take|taking|keep|keeping|hold|holding|skip|skipping|cut|cutting)"
 )
@@ -173,13 +178,16 @@ _SPELLINGS: Final = (
     (re.compile(rf"\bno(?={_SOME}{_THING}\b)"), "no "),
     (re.compile(rf"\b({_THING})(?:(?: ?- ?)?free|-?less)\b"), r"\1 free"),
     (re.compile(rf"\b({_THING}) (?:left|taken|kept|cut|held) (?:out|off)\b"), r"\1 free"),
-    (re.compile(rf"{_LEAVE} ({_LIST}|it|them) (?:out|off)\b"), r"avoid \1"),
-    (re.compile(rf"{_LEAVE} (?:out|off) (?={_SOME}{_THING}\b)"), "avoid "),
+    (re.compile(rf"{_LEAVE} ({_LIST}) (?:out|off)\b"), r"avoid \1"),
+    (re.compile(rf"{_LEAVE} (?:out|off) (?={_LIST}\b)"), "avoid "),
     (
         re.compile(rf"\b({'|'.join(sorted(OTHER_MILKS))})(?:'?s)?[ -]?(?:based[ -])?milk\b"),
         r"\1 milk",
     ),
+    (re.compile(r"\bplant[ -]?based\b"), "vegan"),
 )
+# "Milk? Keep it out": only for a text that names milk or caffeine.
+_IT_OUT: Final = re.compile(rf"{_LEAVE} (it|them) (?:out|off)\b")
 _WRITTEN: Final = (
     (re.compile(r"n't\b"), " not"),
     (re.compile(r"\bw/"), "with "),
@@ -302,6 +310,9 @@ def spelled_out(text: str) -> str:
     text = re.sub("[\u2018\u2019`\u00b4]", "'", text.casefold())
     for form, plain in _SPELLINGS:
         text = form.sub(plain, text)
+    words = [_spelled(each) for each in _TOKEN.findall(text)]
+    if any(_named(words, field) for field in _DENIED_ALONE):
+        text = _IT_OUT.sub(r"avoid \1", text)
     return text
 
 
