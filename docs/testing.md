@@ -242,24 +242,27 @@ tail -n +1 experiments/model/results/*.md
 
 The web application (ADR 0012, #169) is `eoa-app` in its role `app`, `python -m eoa.app`: a coffee shop and its operations page (ADR 0013), and their API. The assistant or the customer fills a basket, the server prices it, and paying the order starts one run of the agent. It runs in a stack of its own, `deploy/compose.app.yaml`, beside Postgres, the two tool services, the agent host and `eoa-llm`.
 
-- **Start it** with `make app-up`: it checks the machine, builds `eoa-app` and `eoa-llm`, starts the stack as project `eoa-app-<IT_ID>` (`eoa-app-local` by default) and waits until each service is healthy. The 900 s it gives Compose bound each wait, of one service for those it depends on and of the command for all of them, and not the whole start, which can take longer. The first start can take several minutes on a slow disk: on a busy laptop with a hard disk the model was loaded only 258 s after its container's start. `web` is healthy once the model has been warmed up, which took 20 to 34 s on a laptop at the README's minimum and has a bound of 150 s (ADR 0012, Section 11). The page is at `http://127.0.0.1:8000`, or at the port `EOA_APP_PORT` names. The port is published on the loopback address alone, and no other service publishes one.
+- **Start it** with `make up`: it checks the machine, builds `eoa-app` and `eoa-llm` when they are not up to date, starts the stack as project `eoa-app-<IT_ID>` (`eoa-app-local` by default) and waits until each service is healthy. The 900 s it gives Compose bound each wait, of one service for those it depends on and of the command for all of them, and not the whole start, which can take longer. The first start can take several minutes on a slow disk: on a busy laptop with a hard disk the model was loaded only 258 s after its container's start. `web` is healthy once the model has been warmed up, which took 20 to 34 s on a laptop at the README's minimum and has a bound of 150 s (ADR 0012, Section 11). The page is at `http://127.0.0.1:8000`, or at the port `EOA_APP_PORT` names. The port is published on the loopback address alone, and no other service publishes one.
+- **When it builds** (#246): an image is up to date when its label `eoa.inputs` is the fingerprint of the tree, a SHA-256 of its Dockerfile, its build arguments and every file its `COPY` instructions take, with content and mode, committed or not. A document that no image holds, a commit alone, or a file's time changes nothing; an ADR does, since `eoa-app` holds them for its tests, and so does `docker/llm/`, which is in both images. `docker/image_inputs.py` computes it and prints for each image that it is up to date, or why it is built. `make build` does this alone. The images of `make image` and of the experiment's targets carry no label, so the first `make build` after one of them builds again, from Docker's cache.
+- **A start or a restart while the shop runs** (#246): the accounts, orders and payments are in the memory of Postgres, so neither replaces it. `make up` replaces the application's services when their image has changed, and the model service when its own has. `make restart` always replaces the application's four services (`payments`, `email`, `agent-host` and `web`), keeps the port, and touches neither the model service nor Postgres; it refuses when one of those two does not run. A run of the agent that is cut off by either stays "busy" (below). A change of the database's tables, or of Postgres in `deploy/compose.app.yaml`, is not applied to a running shop: `make down`, then `make up`, which removes the accounts.
+- **Its settings are given with the command**, as in `make up EOA_APP_PORT=9000`: the shop's targets refuse `IT_ID`, `EOA_APP_PORT`, `APP_SECRETS`, `PULL_TRIES` and `PULL_WAIT` from the environment, and `make logs` also `SERVICE`, so that a value a shell still exports cannot change what they do (#246).
 - **What it checks before it pulls or builds** (#189): the Compose and Buildx plugins, that `EOA_APP_PORT` is a port, that Docker answers this user, that its Engine is version 25 or later (the health checks need it), that Docker has 4 CPUs or more (the limit of `eoa-llm` is 4, and Docker refuses a limit above what the machine has), that this user has the rights to the password's directory and file, which an earlier start with `sudo` takes away (#198), and that the port is free or already this stack's. It stops at the first one that fails, with one message. Less than 8 GB of memory is one warning, and the start goes on. `docker/machine.sh` asks all but the plugins. The CPUs and the memory are those Docker reports: with Docker Desktop, those of its virtual machine.
 - **Its downloads** (#188): before each build, `docker/pull.sh` pulls the base images that its Dockerfile names by digest and that are not there yet, with at most 5 tries, 10 s apart. The build of `eoa-llm` then downloads the weights with `docker/llm/fetch.py`, in at most 10 tries, each of which asks for the part of the file that is still missing. When all tries fail, the command ends and can be run again: the finished steps of the build are kept, and a download of the weights that broke off starts from the beginning.
-- **Stop it** with `make app-down`: it removes the containers, the networks and the volumes, fails while anything of the project remains, then removes the password's file, and its directory too when nothing else is in it (#198). When something else is, such as the password of another `IT_ID`, it keeps the directory and says why. Without the rights to the directory it fails after the stack is removed, and prints the command with `sudo` that removes the password. Every account, payment and ledger row is on the containers' tmpfs, so all of them go with the stack. The two images stay.
-- **The password of its Postgres** is made at the first start from `/dev/urandom` and written to `.eoa-app/eoa-app-<IT_ID>.env`, which its owner alone can read. The directory holds a `.gitignore` of `*`, so git never sees it. It is never printed. A second `make app-up` keeps it.
-- **When it does not start**, `make app-up` leaves the stack for its logs and prints the command that reads them. The likely causes: too little memory, or a machine so busy, its disk above all, that a service is not healthy within its start period of 600 s and the three checks after it. Stop what keeps the machine busy, run `make app-down`, then `make app-up`.
-- **When every confirmation is answered "busy"**, 4 runs are not shown ended. A run whose agent host was stopped alone stays so for the life of the stack (ADR 0012, Section 8): `make app-down`, then `make app-up`, is the one remedy.
-- **No CI job starts this stack (ADR 0011), and no agent does on its own**: the maintainer decides who runs it. What the tests check without the stack: `docker/tests/test_app_compose.py` reads the Compose file, `docker/tests/test_app_make.py` runs both targets against a stand-in `docker`, and `docker/tests/test_app_page_script.py` runs the scripts of both pages on a stand-in for the browser, where `node` is installed. `tests/unit/app/` tests the routes on a store in memory. `tests/integration/test_app.py`, `test_app_accounts.py`, `test_app_orders.py` and `test_app_operations.py` run the application as a process beside the real services, Postgres and agent host, with a stub of the model's HTTP interface, under both launchers of the integration tier.
+- **Stop it** with `make down`: it removes the containers, the networks and the volumes, fails while anything of the project remains, then removes the password's file, and its directory too when nothing else is in it (#198). When something else is, such as the password of another `IT_ID`, it keeps the directory and says why. Without the rights to the directory it fails after the stack is removed, and prints the command with `sudo` that removes the password. Every account, payment and ledger row is on the containers' tmpfs, so all of them go with the stack. The two images stay.
+- **The password of its Postgres** is made at the first start from `/dev/urandom` and written to `.eoa-app/eoa-app-<IT_ID>.env`, which its owner alone can read. The directory holds a `.gitignore` of `*`, so git never sees it. It is never printed. A second `make up` keeps it.
+- **When it does not start**, `make up` leaves the stack for its logs and prints the command that reads them. The likely causes: too little memory, or a machine so busy, its disk above all, that a service is not healthy within its start period of 600 s and the three checks after it. Stop what keeps the machine busy, run `make down`, then `make up`.
+- **When every confirmation is answered "busy"**, 4 runs are not shown ended. A run whose agent host was stopped alone stays so for the life of the stack (ADR 0012, Section 8): `make down`, then `make up`, is the one remedy.
+- **No CI job starts this stack (ADR 0011), and no agent does on its own**: the maintainer decides who runs it. What the tests check without the stack: `docker/tests/test_app_compose.py` reads the Compose file, `docker/tests/test_app_make.py` runs the shop's targets against a stand-in `docker` that keeps images and containers, `docker/tests/test_image_inputs.py` changes each kind of input, and `docker/tests/test_app_page_script.py` runs the scripts of both pages on a stand-in for the browser, where `node` is installed. `tests/unit/app/` tests the routes on a store in memory. `tests/integration/test_app.py`, `test_app_accounts.py`, `test_app_orders.py` and `test_app_operations.py` run the application as a process beside the real services, Postgres and agent host, with a stub of the model's HTTP interface, under both launchers of the integration tier.
 - **Its memory**: the integration tier measures the process at rest and under 4 logins at once, and prints both as a warning of the test run. On the GB10 (arm64, eoa CI run 51953658582) it was 92 MiB at rest and 219 MiB at its peak. The Compose limit is 512 MiB.
 
 ### The Recorded Run
 
 [docs/app/recorded-run.md](./app/recorded-run.md) holds one order of the shop, made four times with the real model: the crash just after the payment and the lost reply, each with the fix off and with it on. It was recorded on 2026-12-28 at `44287e6` on the Mac (arm64), and the charges were the expected 2, 1, 2 and 1.
 
-`experiments/model/record_run.py` makes the recording on the maintainer's machine. It needs Docker, git and `python3`, a checkout of the commit to record (a detached one is enough) with no change to a file git follows, and port 8000 of the loopback address free.
+`experiments/model/record_run.py` makes the recording on the maintainer's machine. It needs Docker, git and `python3`, a checkout of the commit to record (a detached one is enough) with no change to a file git follows, and port 8000 of the loopback address free. When the shop already runs from an earlier commit, run `make restart` before the script: it accepts only containers whose image carries this commit's tag.
 
 ```sh
-make app-up && python3 experiments/model/record_run.py > /tmp/recorded-run.md
+make up && python3 experiments/model/record_run.py > /tmp/recorded-run.md
 ```
 
 The page goes to a file outside the checkout, since the script refuses a checkout with changes. What the script is doing stays on the terminal. It uses the application's HTTP API as the two pages do:
@@ -276,7 +279,7 @@ It ends with 0 when the charges are 2, 1, 2 and 1, with the expected steps and o
 ```sh
 cp /tmp/recorded-run.md docs/app/recorded-run.md
 python3 -m unittest discover -s docker/tests -p test_model_eval.py
-make app-down
+make down
 ```
 
 ### The First Request After a Start
@@ -284,14 +287,14 @@ make app-down
 `experiments/model/first_request.py` times the first two orders the assistant reads after a start (#190, #210; ADR 0012, Section 11). It creates an account under a random name, sends "two bags of dark roast please" and then "two french presses and two hand grinders", prints for each the seconds it took and whether the basket is what was typed, and deletes the account. It makes no order, so nothing is charged. `docker/tests/test_first_request.py` runs it against a stand-in for the application; with the real model it is the maintainer's to run, right after a start:
 
 ```sh
-make app-up && python3 experiments/model/first_request.py
+make up && python3 experiments/model/first_request.py
 ```
 
 **Five fresh starts on a Linux laptop.** Stop the CI runners and whatever else keeps the CPU busy. From the top of a checkout of the commit to measure, build and start once and stop again, so that no build or download is in the times:
 
 ```sh
 git rev-parse HEAD
-sudo make app-up && sudo make app-down
+sudo make up && sudo make down
 ```
 
 Then paste this into bash. Each round starts new containers, so the model service has read no prompt before the warm-up:
@@ -299,17 +302,17 @@ Then paste this into bash. Each round starts new containers, so the model servic
 ```sh
 for start in 1 2 3 4 5; do
   echo "== start $start"
-  time sudo make app-up
+  time sudo make up
   python3 experiments/model/first_request.py
   echo "status $?"
   sudo docker logs eoa-app-local-web-1 2>&1 | grep 'warm-up'
   sudo docker logs eoa-app-local-llm-1 2>&1 | grep -E 'print_timing|cancel'
   vmstat 10 3
-  sudo make app-down
+  sudo make down
 done
 ```
 
-`sudo` is needed where Docker is asked, so for `make app-up`, `make app-down` and `docker logs`, and not at all for a user who may use Docker without it: use it for all of them or for none, since the password's file belongs to whoever made the start. `first_request.py` speaks HTTP to `http://127.0.0.1:8000` alone and `vmstat` reads the CPU's load, so neither needs it.
+`sudo` is needed where Docker is asked, so for `make up`, `make down` and `docker logs`, and not at all for a user who may use Docker without it: use it for all of them or for none, since the password's file belongs to whoever made the start. `first_request.py` speaks HTTP to `http://127.0.0.1:8000` alone and `vmstat` reads the CPU's load, so neither needs it.
 
 **Reading it.** Paste the whole output on the pull request.
 
@@ -332,7 +335,7 @@ The shared part of the prompt was reused, and the time of run 1 went into writin
 
 **Five starts**, on 2026-12-27 at `a02c5df` on the i5-6300U: both requests were read correctly in five starts out of five. The first took 9.1, 9.2, 11.6, 39.4 and 116.6 s. The table is in ADR 0012, Section 11.
 
-**A cold start from a hard disk**, the same day at `68f8fa6` on the i7-7500U, with the file cache dropped just before and both builds from their cache: `make app-up` took 209 s as a whole. The model was loaded in 51.4 s, the warm-up took 26.9 s, and the two requests took 9.4 s and 7.0 s, both read correctly on the first try. This start did not need the longer limits of #190: no start has yet taken longer than the old ones and succeeded.
+**A cold start from a hard disk**, the same day at `68f8fa6` on the i7-7500U, with the file cache dropped just before and both builds from their cache: `make up` took 209 s as a whole. The model was loaded in 51.4 s, the warm-up took 26.9 s, and the two requests took 9.4 s and 7.0 s, both read correctly on the first try. This start did not need the longer limits of #190: no start has yet taken longer than the old ones and succeeded.
 
 ### Checking the Shop by Hand
 
@@ -389,7 +392,7 @@ The runs of the whole application that the README rests on; none is in CI. Both 
 
 ### What only a real start shows
 
-The maintainer makes these checks on a machine with Docker, from the top of a checkout, once `make app-up` has ended: that the services become healthy on the real images, that the health checks slow down once the services are healthy, that the real model reads a request, that a port is published through `edge`, that Compose refuses an empty password, and that a container's tmpfs ends with its stop. The third block must end with an error that names `EOA_PG_PASSWORD`, and the last command of the fourth with "No such file or directory". The fourth stops the agent host, so make it last, before `make app-down`.
+The maintainer makes these checks on a machine with Docker, from the top of a checkout, once `make up` has ended: that the services become healthy on the real images, that the health checks slow down once the services are healthy, that the real model reads a request, that a port is published through `edge`, that Compose refuses an empty password, and that a container's tmpfs ends with its stop. The third block must end with an error that names `EOA_PG_PASSWORD`, and the last command of the fourth with "No such file or directory". The fourth stops the agent host, so make it last, before `make down`.
 
 ```sh
 curl -fsS http://127.0.0.1:8000/health
