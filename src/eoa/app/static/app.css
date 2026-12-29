@@ -273,14 +273,15 @@ button:disabled { opacity: 0.6; cursor: progress; }
 .words { margin: 0; overflow-wrap: anywhere; }
 .rest > *, .notes > * { margin: 0.6rem 0 0; }
 .rest > :empty { display: none; }
-.check, .mark { padding: 0.4rem 0.7rem; border-left: 0.25rem solid; border-radius: 0.4rem; background: var(--wait-ground); color: var(--wait); font-size: 0.95rem; overflow-wrap: anywhere; }
+.check-note, .mark { padding: 0.4rem 0.7rem; border-left: 0.25rem solid; border-radius: 0.4rem; background: var(--wait-ground); color: var(--wait); font-size: 0.95rem; overflow-wrap: anywhere; }
 .looked .hint { margin: 0; }
 .labels, .others, .examples { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .talk .labels { padding-top: 0.35rem; }
 .label { min-height: 2.25rem; margin: 0; padding: 0.2rem 0.8rem; border-color: var(--edge); background: var(--tint); color: var(--action); font-size: 0.95rem; }
 .label:hover { background: var(--card); }
-/* The cross is for the eye: the button's name says that it removes. */
-.label::after { content: "\00d7" / ""; margin-left: 0.4rem; font-weight: 700; }
+/* The cross is for the eye: the button's name says that it removes. The first `content` is for a
+   browser that does not know the second form, and would show nothing. */
+.label::after { content: "\00d7"; content: "\00d7" / ""; margin-left: 0.4rem; font-weight: 700; }
 .pick {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
@@ -296,7 +297,7 @@ button:disabled { opacity: 0.6; cursor: progress; }
 .pick-what > * { margin: 0; line-height: 1.35; }
 .pick-what .hint:empty { display: none; }
 .count { font-size: 0.95rem; font-weight: 600; color: var(--action); }
-.count:not(:empty)::before { content: "\2713  " / ""; }
+.count:not(:empty)::before { content: "\2713  "; content: "\2713  " / ""; }
 .pick-do { grid-column: 2 / -1; display: flex; flex-flow: row-reverse wrap; gap: 0.5rem; }
 .now { padding: 0.75rem 0.9rem; border-radius: 0.9rem; background: var(--paper); }
 .now-line { display: flex; justify-content: space-between; gap: 0.75rem; padding: 0.2rem 0; overflow-wrap: anywhere; }
