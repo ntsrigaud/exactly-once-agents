@@ -1,0 +1,198 @@
+// The scenarios of the account (`src/eoa/app/static/shop.js`): its creation with the consent and its
+// deletion, and that a session that ends or changes leaves nothing of a user on any part of the page.
+// `../page_harness.js` runs this file, and all that is declared there can be used here.
+
+scenarios({
+  async an_account_of_an_earlier_consent_text_is_told_what_to_do() {
+    replies[ORDER] = [422, { error: "consent_required" }];
+    await orders();
+    assert.match($("message").textContent, /text.*has changed/);
+    assert.match($("message").textContent, /delete.*account.*register again/i);
+    assert.equal($("signed-in").hidden, false, "the user can still read and delete");
+    // At the registration it is the page that is old, and there is no account to delete.
+    await logsOut();
+    replies["POST /api/register"] = [422, { error: "consent_required" }];
+    $("register-consent").checked = true;
+    await $("register-form").fire("submit");
+    assert.match($("message").textContent, /Reload the page/);
+    assert.doesNotMatch($("message").textContent, /delete/i);
+  },
+
+  async every_value_is_shown_as_text() {
+    const odd = { product_id: "dark", name: MARKUP, price_cents: 1450, quantity: 1, line_cents: 1450 };
+    replies["GET /api/session"] = [200, { username: MARKUP, csrf: "c5rf", expires_at: EXPIRES }];
+    replies["POST /api/login"] = replies["GET /api/session"];
+    await $("login-form").fire("submit");
+    replies[ASSISTANT] = [200, { lines: [{ ...odd, marks: ["quantity"] }] }];
+    await types(MARKUP);
+    assert.equal(asked(ASSISTANT)[0].body.text, MARKUP);
+    assert.ok(mine().includes(MARKUP));
+    assert.ok(told().includes(MARKUP));
+    assert.equal(basket()[0][0], MARKUP);
+    replies[ASSISTANT] = wished({ products: [{ ...found("mug"), name: MARKUP, reason: MARKUP }] });
+    await types("something");
+    assert.equal(cards()[0].textContent.split(MARKUP).length, 4, "its name twice, and its reason");
+    replies[ORDER] = [201, order({ recipient: MARKUP, lines: [odd] })];
+    await orders();
+    const shown = $("order-recipient");
+    assert.deepEqual([shown.textContent, shown.children], [MARKUP, []]);
+    assert.ok($("order-lines").textContent.includes(MARKUP));
+    servePaid(paid({ recipient: MARKUP, lines: [odd] }));
+    await confirms();
+    assert.deepEqual([$("who-name").textContent, $("who-name").children], [MARKUP, []]);
+    assert.ok($("orders").textContent.includes(MARKUP));
+    assert.ok($("result-details").textContent.includes(MARKUP));
+    replies[ASSISTANT] = [200, { refusal: "declined", reason: MARKUP }];
+    await types("anything");
+    assert.equal(told(), MARKUP);
+    assert.deepEqual(parts(turns().at(-1), "words")[0].children, []);
+  },
+
+  async an_account_is_created_with_the_consent_that_was_shown() {
+    await logsOut();
+    assert.equal($("signed-out").hidden, false);
+    assert.equal($("signed-in").hidden, true);
+    assert.equal($("consent-text").textContent, "the text");
+    replies["POST /api/register"] = [201, { status: "registered" }];
+    replies["POST /api/login"] = replies["GET /api/session"];
+    $("register-username").value = "alice";
+    $("register-password").value = "a long password";
+    await $("register-form").fire("submit");
+    assert.equal(asked("POST /api/register")[0].body.consent_version, "", "a box not ticked is no consent");
+    $("register-consent").checked = true;
+    scrolled.length = 0; // this server refuses nothing, and the first try has logged in too
+    await $("register-form").fire("submit");
+    assert.deepEqual(scrolled, [[0, 0]], "the shop is shown from its top, not from below the form");
+    assert.equal(asked("POST /api/register")[1].body.consent_version, "2");
+    assert.equal($("signed-in").hidden, false);
+    assert.equal($("register-password").value, "", "no password is left in the page");
+  },
+
+  async an_account_is_deleted_with_its_password() {
+    replies["DELETE /api/account"] = [409, { error: "run_in_flight" }];
+    $("delete-password").value = "a long password";
+    await $("delete-form").fire("submit");
+    assert.match($("message").textContent, /is still running.*Nothing was deleted/);
+    assert.equal($("delete-password").value, "");
+    assert.equal($("deleted").hidden, true);
+    replies["DELETE /api/account"] = [204, null];
+    $("delete-password").value = "a long password";
+    await $("delete-form").fire("submit");
+    await settled();
+    assert.deepEqual(asked("DELETE /api/account")[1].body, { password: "a long password" });
+    assert.equal($("signed-out").hidden, false);
+    assert.equal($("signed-in").hidden, true);
+    assert.equal($("deleted").hidden, false, "the login page confirms it");
+    assert.equal($("message").hidden, true);
+    assert.deepEqual(scrolled.at(-1), [0, 0], "from its top, where it is said");
+    await logsIn("bob");
+    assert.equal($("deleted").hidden, true);
+    await logsOut();
+    assert.equal($("deleted").hidden, true, "a logout deletes nothing");
+  },
+
+  async what_another_tab_s_user_ordered_is_not_shown_under_the_old_name() {
+    for (const change of [LIST, "GET /api/statement"]) {
+      await lists(paid());
+      await logsOut();
+      await lists(paid());
+      const bobs = paid({ order_id: "o7", total_cents: 7700 });
+      const seen = [];
+      const looks = () => seen.push([$("who-name").textContent, /\$77\.00/.test($("orders").textContent + $("statement").textContent)]);
+      // Bob logs in from another tab just before this read of the page: the cookie is his now.
+      const own = replies[change];
+      let changed = false;
+      const changesOver = () => {
+        if (!changed) {
+          changed = true;
+          answersWith(bobs);
+          replies["GET /api/session"] = () => {
+            looks();
+            return [200, { username: "bob", csrf: "c5rf of bob", expires_at: EXPIRES }];
+          };
+        }
+        looks();
+        return replies[change] === changesOver ? own : replies[change];
+      };
+      replies[change] = changesOver;
+      await shows(0);
+      looks();
+      assert.ok(changed);
+      assert.ok(seen.length > 1);
+      assert.deepEqual(seen.filter(([name, his]) => name === "alice" && his), [], change);
+      assert.deepEqual(seen.at(-1), ["bob", true], "the page is bob's now");
+      assert.match($("message").textContent, /another tab/);
+      assert.equal($("result").hidden, true);
+      await logsOut();
+    }
+  },
+
+  async nothing_of_a_user_is_left_for_the_next() {
+    await lists(paid({}, 2));
+    await shows(0);
+    replies[ASSISTANT] = [200, { lines: [line("dark", 2, ["missing"])] }];
+    await types("two dark roasts and a kettle");
+    replies[ASSISTANT] = wished();
+    await types("something warm");
+    $("assistant-text").value = "a text not sent";
+    await orders();
+    $("delete-password").value = "a long password";
+    adds("flat"); // the page still asks for the milk when the session ends
+    await logsOut();
+    assert.equal($("choice").open, false);
+    // The next user's list does not come.
+    replies[LIST] = DOWN;
+    await logsIn("bob");
+    assert.equal($("signed-in").hidden, false);
+    for (const id of ["orders", "statement", "basket-lines", "order-lines", "result-steps", "assistant-talk"]) {
+      assert.equal($(id).children.length, 0, id);
+    }
+    for (const id of ["order", "result", "order-form", "assistant-talk-region", "assistant-waiting", "statement-double", "unanswered"]) {
+      assert.equal($(id).hidden, true, id);
+    }
+    assert.equal($("assistant-examples").hidden, false, "bob begins as alice did");
+    for (const id of [
+      "assistant-said", "assistant-clock", "assistant-status", "basket-status", "statement-double",
+      "statement-total", "order-recipient", "order-total", "outcome-title", "outcome-text", "result-details",
+    ]) {
+      assert.equal($(id).textContent, "", id);
+    }
+    for (const id of ["assistant-text", "recipient", "delete-password"]) {
+      assert.equal($(id).value, "", id);
+    }
+    assert.doesNotMatch($("basket-link").textContent, /\d/);
+    assert.equal($("products").children.length, PRODUCTS.length, "the products are everybody's");
+    // What was shown to alice is not sent with bob's first message.
+    await types("the first one");
+    assert.deepEqual(asked(ASSISTANT).at(-1).body, { text: "the first one" });
+  },
+
+  async an_expired_session_takes_everything_of_the_user_off_the_page() {
+    await lists(paid());
+    await orders();
+    replies["GET /api/session"] = [401, { error: "unauthenticated" }];
+    replies[CONFIRM] = [401, { error: "unauthenticated" }];
+    await confirms();
+    assert.match($("message").textContent, /session has ended/);
+    assert.doesNotMatch($("message").textContent, /may have started/, "the server refused it");
+    assert.equal($("signed-in").hidden, true);
+    assert.equal($("signed-out").hidden, false);
+    assert.equal(basket().length, 0);
+    assert.equal($("orders").children.length, 0);
+    assert.equal($("order").hidden, true);
+  },
+
+  async a_session_that_changed_in_another_tab_is_read_again_and_keeps_the_basket() {
+    await logsIn("alice");
+    adds("dark");
+    replies["GET /api/session"] = [200, { username: "alice", csrf: "new", expires_at: EXPIRES }];
+    replies[ORDER] = [403, { error: "forgery_check_failed" }];
+    await orders();
+    assert.match($("message").textContent, /another tab/);
+    assert.equal(basket().length, 1);
+    replies[ORDER] = [201, order()];
+    await orders();
+    assert.equal(asked(ORDER).at(-1).headers["X-EOA-CSRF"], "new");
+    assert.equal($("order").hidden, false);
+  },
+});

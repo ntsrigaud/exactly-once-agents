@@ -1,8 +1,10 @@
 """What the shop's page and the operations page do (tickets 5.5, #169, 5.6, #170, 5c.4, #206, 5d.2,
 #208, 6c.3, #243, and 6c.4, #244), run in Node.js.
 
-`page_harness.js` runs `src/eoa/app/static/app.js` and the page's own script on the page's own
+`page_harness.js` runs the scripts that a page of `src/eoa/app/static/` names on the page's own
 elements, with a stand-in for the document and for the server, and checks one scenario at a time.
+The scenarios are in `page/`, a file for each part of the shop's page and one for the operations
+page, and each file has its list here (#269).
 Of the shop: how the menu is narrowed, how the basket is filled by hand, with the milk of a drink,
 by the barista and from an earlier order, and how its last change is undone, how the barista's
 answers are shown, chosen again, waited for and stopped, that the order shown
@@ -11,7 +13,7 @@ each outcome shows, and that nothing of another order or another user is left on
 operations page: that a choice is shown once the server has it, how orders and charges are
 compared, how an order's steps are shown, and which step of two orders is the first to differ.
 No browser is started: the look of the page is for a person. Without `node` these tests skip;
-`tests/unit/app/test_app_page.py` reads the files everywhere.
+`tests/unit/app/test_app_page.py` and the files beside it read the files everywhere.
 
 Run: make docker-test
 """
@@ -30,16 +32,13 @@ HERE = Path(__file__).resolve().parent
 STATIC = HERE.parents[1] / "src" / "eoa" / "app" / "static"
 HARNESS = HERE / "page_harness.js"
 NODE = shutil.which("node")
-SCENARIOS = (
+MENU = (
     "the_shop_shows_its_products_the_assistant_the_basket_the_orders_and_the_statement",
     "products_that_cannot_be_read_are_said_and_the_orders_are_still_shown",
-    "a_basket_is_filled_changed_and_emptied_by_hand",
-    "the_basket_keeps_within_its_limits_and_says_so",
     "the_menu_is_narrowed_without_asking_the_server",
     "a_drink_is_added_with_the_milk_that_was_chosen",
-    "the_same_drink_with_another_milk_is_another_line",
-    "the_last_change_of_the_basket_can_be_undone",
-    "an_earlier_order_is_put_into_the_basket_at_today_s_prices",
+)
+BARISTA = (
     "a_wish_is_answered_with_products_and_adds_nothing",
     "the_nearest_products_are_not_shown_as_a_fit",
     "a_product_of_the_barista_is_added_with_one_press",
@@ -62,40 +61,39 @@ SCENARIOS = (
     "the_page_stays_usable_while_the_assistant_reads",
     "a_message_that_is_stopped_changes_nothing_however_late_its_answer_is",
     "without_the_assistant_an_order_is_made_by_hand",
+    "a_late_answer_of_the_model_is_not_shown_to_the_next_user",
+    "a_session_that_ends_while_the_barista_thinks_leaves_nothing_of_the_talk",
+)
+CHECKOUT = (
+    "a_basket_is_filled_changed_and_emptied_by_hand",
+    "the_basket_keeps_within_its_limits_and_says_so",
+    "the_same_drink_with_another_milk_is_another_line",
+    "the_last_change_of_the_basket_can_be_undone",
+    "an_earlier_order_is_put_into_the_basket_at_today_s_prices",
     "confirms_the_order_the_server_stored",
     "the_milk_of_a_drink_is_shown_wherever_the_order_is",
     "the_steps_of_an_order_are_shown_as_they_are_recorded",
     "a_refused_order_says_why_and_shows_nothing_to_pay",
     "an_order_that_is_not_answered_is_said_to_have_charged_nothing",
-    "an_account_of_an_earlier_consent_text_is_told_what_to_do",
     "a_basket_that_changed_beside_an_order_is_said",
     "what_was_paid_leaves_the_basket_and_nothing_else_does",
     "a_double_click_confirms_once",
     "an_order_charged_twice_shows_both_charges",
     "an_order_charged_once_shows_one_charge",
-    "every_value_is_shown_as_text",
     "busy_keeps_the_order",
     "an_old_order_is_taken_off_the_screen",
     "an_unpaid_order_is_not_listed_among_the_orders",
     "a_lost_answer_says_the_payment_may_have_started",
     "a_payment_not_ended_is_read_again_until_it_has_ended",
-    "an_account_is_created_with_the_consent_that_was_shown",
-    "an_account_is_deleted_with_its_password",
     "the_text_is_that_of_the_order_shown_when_two_ended_alike",
     "the_text_says_whether_the_failed_payment_shown_was_charged",
     "an_amount_is_shown_in_dollars_and_cents_whatever_its_size",
     "a_payment_that_was_going_when_the_page_was_loaded_is_read_until_it_has_ended",
-    "what_another_tab_s_user_ordered_is_not_shown_under_the_old_name",
     "a_poll_that_finds_nothing_new_is_not_read_out",
     "another_order_s_card_is_not_left_while_the_next_is_read",
-    "a_late_answer_of_the_model_is_not_shown_to_the_next_user",
     "a_late_order_is_not_shown_to_the_next_user",
     "a_late_confirmation_changes_nothing_for_the_next_user",
     "a_confirmation_takes_only_its_own_order_off_the_screen",
-    "nothing_of_a_user_is_left_for_the_next",
-    "a_session_that_ends_while_the_barista_thinks_leaves_nothing_of_the_talk",
-    "an_expired_session_takes_everything_of_the_user_off_the_page",
-    "a_session_that_changed_in_another_tab_is_read_again_and_keeps_the_basket",
     "a_late_list_is_not_shown_to_the_next_user",
     "an_older_list_does_not_replace_a_newer_one",
     "an_earlier_order_s_result_is_labelled_until_the_new_one_is_confirmed",
@@ -121,6 +119,16 @@ SCENARIOS = (
     "a_list_read_for_another_session_does_not_say_that_nothing_was_done",
     "the_result_follows_the_list_when_it_says_the_payment_has_ended",
     "an_interrupted_payment_is_not_read_for_ever_and_can_be_read_again",
+)
+ACCOUNT = (
+    "an_account_of_an_earlier_consent_text_is_told_what_to_do",
+    "every_value_is_shown_as_text",
+    "an_account_is_created_with_the_consent_that_was_shown",
+    "an_account_is_deleted_with_its_password",
+    "what_another_tab_s_user_ordered_is_not_shown_under_the_old_name",
+    "nothing_of_a_user_is_left_for_the_next",
+    "an_expired_session_takes_everything_of_the_user_off_the_page",
+    "a_session_that_changed_in_another_tab_is_read_again_and_keeps_the_basket",
 )
 OPERATIONS = (
     "an_order_charged_more_than_once_is_marked_with_the_amount_taken_too_much",
@@ -165,7 +173,11 @@ OPERATIONS = (
     "an_earlier_user_s_choices_send_nothing_beside_the_next_user_s",
     "another_tab_s_user_is_not_shown_under_the_old_name_on_the_operations_page",
 )
-PAGES = {"index.html": SCENARIOS, "operations.html": OPERATIONS}
+# Each page with the files of `page/` that are about it, and the scenarios of each.
+PAGES = {
+    "index.html": {"menu": MENU, "barista": BARISTA, "checkout": CHECKOUT, "account": ACCOUNT},
+    "operations.html": {"operations": OPERATIONS},
+}
 
 
 class Elements(HTMLParser):
@@ -195,7 +207,10 @@ class PageScript(unittest.TestCase):
     def test_the_list_here_is_the_harness_s(self) -> None:
         listed = self.node("", "", "--list")
         self.assertEqual(listed.returncode, 0, listed.stderr)
-        self.assertEqual(json.loads(listed.stdout), [list(each) for each in PAGES.values()])
+        here = {part: list(each) for parts in PAGES.values() for part, each in parts.items()}
+        self.assertEqual(json.loads(listed.stdout), here)
+        # And no file of the directory is left out.
+        self.assertEqual({path.stem for path in (HERE / "page").iterdir()}, set(here))
 
     def test_the_notices_say_what_the_scenarios_show_them_for(self) -> None:
         # The harness has the page's elements without their text, so the words are read here.
@@ -223,10 +238,11 @@ class PageScript(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             elements = Path(folder) / "elements.json"
             elements.write_text(json.dumps(page.found), encoding="utf-8")
-            for scenario in PAGES[name]:
-                with self.subTest(scenario):
-                    result = self.node(str(STATIC), str(elements), scenario)
-                    self.assertEqual(result.returncode, 0, result.stderr)
+            for part, scenarios in PAGES[name].items():
+                for scenario in scenarios:
+                    with self.subTest(scenario, part=part):
+                        result = self.node(str(STATIC), str(elements), scenario)
+                        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_each_scenario_of_the_page(self) -> None:
         self.run_each_scenario_of("index.html")

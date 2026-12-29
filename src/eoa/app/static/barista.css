@@ -1,0 +1,75 @@
+/* The barista beside the menu, on the shop's page: the talk and the message. `app.css` has the look
+   of a note to check (`.check-note`), which the basket's marks share. The drawings and the prices of
+   the products shown here begin with the look they have in `menu.css`, which is loaded before. */
+
+/* What was said has a height of its own, so a long talk does not push the basket away. */
+.talk { position: relative; max-height: min(36rem, 65vh); margin: 0.75rem -0.5rem 0; padding: 0 0.5rem; overflow: auto; overscroll-behavior: contain; }
+.talk ol, .talk ul { margin: 0; padding: 0; list-style: none; }
+.turn { padding: 0.25rem 0 0.75rem; }
+.mine {
+  width: fit-content;
+  max-width: 85%;
+  margin: 0 0 0.75rem auto;
+  padding: 0.6rem 0.9rem;
+  border-radius: 1.1rem 1.1rem 0.3rem;
+  background: var(--action);
+  color: var(--on-action);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.words { margin: 0; overflow-wrap: anywhere; }
+.rest > *, .notes > * { margin: 0.6rem 0 0; }
+.rest > :empty { display: none; }
+.looked .hint { margin: 0; }
+.labels, .others, .examples { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.talk .labels { padding-top: 0.35rem; }
+.label { min-height: 2.25rem; margin: 0; padding: 0.2rem 0.8rem; border-color: var(--edge); background: var(--tint); color: var(--action); font-size: 0.95rem; }
+.label:hover { background: var(--card); }
+/* The cross is for the eye: the button's name says that it removes. The first `content` is for a
+   browser that does not know the second form, and would show nothing. */
+.label::after { content: "\00d7"; content: "\00d7" / ""; margin-left: 0.4rem; font-weight: 700; }
+.pick {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0.25rem 0.75rem;
+  align-items: start;
+  margin: 0.6rem 0 0;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.9rem;
+}
+.pick .art { width: 3.5rem; padding: 0; border-radius: 0.6rem; }
+.pick .art svg { width: 3.5rem; height: 3.5rem; }
+.pick-what > * { margin: 0; line-height: 1.35; }
+.pick-what .hint:empty { display: none; }
+.count { font-size: 0.95rem; font-weight: 600; color: var(--action); }
+.count:not(:empty)::before { content: "\2713  "; content: "\2713  " / ""; }
+.pick-do { grid-column: 2 / -1; display: flex; flex-flow: row-reverse wrap; gap: 0.5rem; }
+.now { padding: 0.75rem 0.9rem; border-radius: 0.9rem; background: var(--paper); }
+.now-line { display: flex; justify-content: space-between; gap: 0.75rem; padding: 0.2rem 0; overflow-wrap: anywhere; }
+.now-line > :last-child { flex: none; }
+.now-line:last-child { margin-top: 0.3rem; padding-top: 0.5rem; border-top: 1px solid var(--edge); font-weight: 700; }
+.now .actions { margin-top: 0.5rem; }
+.now a { display: inline-flex; align-items: center; min-height: 2.75rem; font-weight: 600; }
+.examples { margin: 0.5rem 0 0; }
+.examples button { text-align: left; font-weight: 400; }
+.waiting { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; margin-top: 0.6rem; font-variant-numeric: tabular-nums; }
+.send { display: flex; gap: 0.75rem; align-items: center; justify-content: space-between; margin-top: 0.5rem; }
+.send .hint { margin: 0; }
+.send button { flex: none; margin: 0 0 0 auto; }
+@media (pointer: coarse) { .send .hint { display: none; } } /* a phone's keyboard has no Shift and Enter */
+
+/* The barista is thinking: words, and a ring that turns. */
+.working { display: flex; gap: 0.75rem; align-items: center; margin: 1rem 0 0; }
+.working:empty { margin: 0; }
+.working:not(:empty)::before {
+  content: "";
+  flex: none;
+  width: 1.4rem;
+  height: 1.4rem;
+  border: 0.2rem solid var(--line);
+  border-top-color: var(--action);
+  border-radius: 50%;
+  animation: turn 1s linear infinite;
+}
+@keyframes turn { to { transform: rotate(1turn); } }

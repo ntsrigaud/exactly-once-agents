@@ -1,6 +1,8 @@
-/* The pages' one style sheet: no font, image or sheet from anywhere else. There are two layouts.
-   From 70rem on, the top of the page stays in sight and the basket stands beside the menu. Below
-   that the page is one column, and the basket's total has a bar of its own at the bottom. */
+/* The style sheet of both pages, with the layout of the shop's; no font, image or sheet comes from
+   anywhere else. The rules of one part of the shop's page alone are in `menu.css`, `barista.css` and
+   `checkout.css`, which that page loads after this one, in this order. There are two layouts. From
+   70rem on, the top of the page stays in sight and the basket stands beside the menu. Below that the
+   page is one column, and the basket's total has a bar of its own at the bottom. */
 
 :root {
   --ink: #16241d;
@@ -152,8 +154,6 @@ a { color: var(--action); }
 
 /* The assistant, the menu and the basket: one below the other, or the menu beside the two others. */
 .shop { display: grid; grid-template-columns: minmax(0, 1fr); }
-.menu { margin-bottom: 1.5rem; }
-.menu h2 { font-size: clamp(1.6rem, 1.2rem + 1.6vw, 2.25rem); line-height: 1.1; letter-spacing: -0.025em; }
 @media (min-width: 70rem) {
   .shop { grid-template: auto 1fr / minmax(0, 1fr) 24rem; column-gap: 1.5rem; }
   .menu { grid-area: 1 / 1 / 3 / 2; }
@@ -216,32 +216,6 @@ button:disabled { opacity: 0.6; cursor: progress; }
 
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 
-/* A choice of the menu or of a milk: a radio or a box under a label that is pressed. What is ticked
-   has a mark too, so it does not rest on the colour. */
-.filters fieldset { margin: 0 0 0.6rem; padding: 0; border: 0; }
-.pills { display: flex; flex-wrap: wrap; gap: 0.5rem; }
-.pill {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  min-height: 2.75rem;
-  margin: 0;
-  padding: 0.3rem 1rem;
-  border: 1px solid var(--edge);
-  border-radius: 1.4rem;
-  background: var(--card);
-  color: var(--action);
-  font-size: 0.95rem;
-  cursor: pointer;
-}
-.pill:hover { background: var(--tint); }
-.pill input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-.pill span::first-letter { text-transform: uppercase; }
-.pill span { display: inline-block; }
-.pill:has(input:checked) { border-color: var(--action); background: var(--action); color: var(--on-action); }
-.pill:has(input:checked)::before { content: "\2713"; margin-right: 0.4rem; }
-.pill:has(input:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; }
-
 .notice { margin: 0 0 1.25rem; padding: 0.75rem 1rem; border-left: 0.35rem solid; border-radius: 0.6rem; }
 .card .notice { margin: 1rem 0; }
 .notice p { margin: 0; overflow-wrap: anywhere; }
@@ -253,123 +227,12 @@ button:disabled { opacity: 0.6; cursor: progress; }
 .notice.said { margin: 0.5rem 1rem; }
 @media (min-width: 78rem) { .notice.said { margin: 0.5rem auto; } }
 
-/* --- the barista beside the menu --- */
-
-/* What was said has a height of its own, so a long talk does not push the basket away. */
-.talk { position: relative; max-height: min(36rem, 65vh); margin: 0.75rem -0.5rem 0; padding: 0 0.5rem; overflow: auto; overscroll-behavior: contain; }
-.talk ol, .talk ul { margin: 0; padding: 0; list-style: none; }
-.turn { padding: 0.25rem 0 0.75rem; }
-.mine {
-  width: fit-content;
-  max-width: 85%;
-  margin: 0 0 0.75rem auto;
-  padding: 0.6rem 0.9rem;
-  border-radius: 1.1rem 1.1rem 0.3rem;
-  background: var(--action);
-  color: var(--on-action);
-  overflow-wrap: anywhere;
-  white-space: pre-line;
-}
-.words { margin: 0; overflow-wrap: anywhere; }
-.rest > *, .notes > * { margin: 0.6rem 0 0; }
-.rest > :empty { display: none; }
+/* What is to be checked: a note of the barista's, or a mark of a line in the basket. */
 .check-note, .mark { padding: 0.4rem 0.7rem; border-left: 0.25rem solid; border-radius: 0.4rem; background: var(--wait-ground); color: var(--wait); font-size: 0.95rem; overflow-wrap: anywhere; }
-.looked .hint { margin: 0; }
-.labels, .others, .examples { display: flex; flex-wrap: wrap; gap: 0.5rem; }
-.talk .labels { padding-top: 0.35rem; }
-.label { min-height: 2.25rem; margin: 0; padding: 0.2rem 0.8rem; border-color: var(--edge); background: var(--tint); color: var(--action); font-size: 0.95rem; }
-.label:hover { background: var(--card); }
-/* The cross is for the eye: the button's name says that it removes. The first `content` is for a
-   browser that does not know the second form, and would show nothing. */
-.label::after { content: "\00d7"; content: "\00d7" / ""; margin-left: 0.4rem; font-weight: 700; }
-.pick {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 0.25rem 0.75rem;
-  align-items: start;
-  margin: 0.6rem 0 0;
-  padding: 0.6rem 0.75rem;
-  border: 1px solid var(--line);
-  border-radius: 0.9rem;
-}
-.pick .art { width: 3.5rem; padding: 0; border-radius: 0.6rem; }
-.pick .art svg { width: 3.5rem; height: 3.5rem; }
-.pick-what > * { margin: 0; line-height: 1.35; }
-.pick-what .hint:empty { display: none; }
-.count { font-size: 0.95rem; font-weight: 600; color: var(--action); }
-.count:not(:empty)::before { content: "\2713  "; content: "\2713  " / ""; }
-.pick-do { grid-column: 2 / -1; display: flex; flex-flow: row-reverse wrap; gap: 0.5rem; }
-.now { padding: 0.75rem 0.9rem; border-radius: 0.9rem; background: var(--paper); }
-.now-line { display: flex; justify-content: space-between; gap: 0.75rem; padding: 0.2rem 0; overflow-wrap: anywhere; }
-.now-line > :last-child { flex: none; }
-.now-line:last-child { margin-top: 0.3rem; padding-top: 0.5rem; border-top: 1px solid var(--edge); font-weight: 700; }
-.now .actions { margin-top: 0.5rem; }
-.now a { display: inline-flex; align-items: center; min-height: 2.75rem; font-weight: 600; }
-.examples { margin: 0.5rem 0 0; }
-.examples button { text-align: left; font-weight: 400; }
-.waiting { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; margin-top: 0.6rem; font-variant-numeric: tabular-nums; }
-.send { display: flex; gap: 0.75rem; align-items: center; justify-content: space-between; margin-top: 0.5rem; }
-.send .hint { margin: 0; }
-.send button { flex: none; margin: 0 0 0 auto; }
-@media (pointer: coarse) { .send .hint { display: none; } } /* a phone's keyboard has no Shift and Enter */
 
-/* The barista is thinking: words, and a ring that turns. */
-.working { display: flex; gap: 0.75rem; align-items: center; margin: 1rem 0 0; }
-.working:empty { margin: 0; }
-.working:not(:empty)::before {
-  content: "";
-  flex: none;
-  width: 1.4rem;
-  height: 1.4rem;
-  border: 0.2rem solid var(--line);
-  border-top-color: var(--action);
-  border-radius: 50%;
-  animation: turn 1s linear infinite;
-}
-@keyframes turn { to { transform: rotate(1turn); } }
-
-/* --- the menu's cards --- */
-
-.products { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr)); gap: 1rem; margin: 0; padding: 0; list-style: none; }
-.product { display: flex; flex-direction: column; overflow: hidden; background: var(--card); border: 1px solid var(--line); border-radius: 1.1rem; }
-.art { display: flex; align-items: center; justify-content: center; padding: 1rem 0 0.75rem; background: var(--tint); }
-.art svg { display: block; width: 6.5rem; height: 6.5rem; }
-.product-what { flex: 1; display: flex; flex-direction: column; min-width: 0; padding: 0.9rem 1rem 1rem; }
-.product h3 { margin: 0; font: 700 1.1rem/1.25 var(--display); }
-.product .hint { margin: 0.25rem 0; }
-.product .hint::first-letter, .told::first-letter { text-transform: uppercase; }
-.told { margin: 0 0 0.5rem; font-size: 0.9rem; font-weight: 600; color: var(--action); }
-.product-foot { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-top: auto; }
-.product-foot button { margin: 0; }
-.price { font-size: 1.1rem; }
-/* On a phone a card is low, with the drawing at its side, so the menu is not a long way to go. */
-@media (max-width: 36rem) {
-  .products { gap: 0.75rem; }
-  .product { flex-direction: row; }
-  .art { flex: none; width: 6rem; padding: 0; }
-  .art svg { width: 5rem; height: 5rem; }
-  .product-what { padding: 0.75rem 0.9rem; }
-}
-
-dialog.card { width: min(27rem, 100vw - 2rem); max-height: calc(100vh - 2rem); margin: auto; overflow: auto; color: inherit; }
-dialog::backdrop { background: rgb(22 36 29 / 0.55); }
-dialog fieldset { padding: 0; border: 0; }
-dialog legend { padding: 0 0 0.6rem; }
-
-/* --- the basket's lines and the orders --- */
+/* --- the orders --- */
 
 .lines { margin: 0; padding: 0; list-style: none; }
-.line { display: grid; grid-template-columns: 1fr auto; gap: 0.4rem 0.75rem; align-items: center; padding: 0.9rem 0; border-bottom: 1px solid var(--line); }
-.line-name { min-width: 0; overflow-wrap: anywhere; }
-.line-name strong, .line-name .hint { display: block; margin: 0; }
-.line-total { font-weight: 600; text-align: right; grid-area: 1 / 2; }
-.line-quantity { display: flex; gap: 0.5rem; align-items: center; margin: 0; font-weight: 400; }
-.line-quantity select { width: auto; padding: 0.3rem 0.5rem; }
-.marks { grid-column: 1 / -1; }
-.marks:empty { display: none; }
-.mark { margin: 0.25rem 0 0; }
-.total { display: flex; justify-content: space-between; align-items: baseline; margin: 1rem 0; font-size: 1.2rem; }
-.total strong { font-size: 1.5rem; }
 
 .past { display: flex; flex-wrap: wrap; gap: 0.5rem 0.75rem; align-items: center; padding: 0.75rem 0; border-bottom: 1px solid var(--line); }
 .past-what { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
@@ -378,7 +241,6 @@ dialog legend { padding: 0 0 0.6rem; }
 .badge { padding: 0.1rem 0.7rem; border: 1px solid; border-radius: 1rem; font-size: 0.95rem; font-weight: 600; }
 .past.good .badge { color: var(--good); }
 .past.bad .badge { border-color: var(--bad); background: var(--bad); color: var(--on-bad); }
-#orders-hint { margin-top: 1rem; }
 /* On a phone the status and the buttons of every order stand below its words. */
 @media (max-width: 36rem) {
   .past-what { flex-basis: 100%; }
@@ -389,44 +251,12 @@ dialog legend { padding: 0 0 0.6rem; }
 .facts dt { color: var(--quiet); font-size: 0.95rem; }
 .facts dd { margin: 0; font-weight: 600; }
 .facts .amount { font-size: 1.75rem; line-height: 1.2; }
-.address { overflow-wrap: anywhere; }
 
 .outcome { padding: 1rem 1.25rem; border-radius: 0.9rem; background: var(--wait-ground); color: var(--wait); }
 .outcome p { margin: 0; overflow-wrap: anywhere; }
 .outcome .outcome-title { font: 700 2rem/1.25 var(--display); letter-spacing: -0.02em; }
 .outcome.bad { background: var(--bad); color: var(--on-bad); }
 .outcome.good { background: var(--good); color: var(--on-good); }
-#result-details { overflow-wrap: anywhere; }
-
-/* The steps of an order in the shop, numbered, beside each other where there is room. */
-.way { display: flex; flex-wrap: wrap; gap: 0.75rem 2rem; margin: 1.1rem 0; padding: 0; list-style: none; counter-reset: way; }
-.way:empty { margin: 0; }
-.way li { display: grid; grid-template-columns: auto 1fr; column-gap: 0.7rem; align-items: center; counter-increment: way; }
-.way li::before {
-  content: counter(way);
-  grid-row: 1 / 3;
-  width: 2rem;
-  height: 2rem;
-  border-radius: 50%;
-  background: var(--action);
-  color: var(--on-action);
-  font-weight: 700;
-  line-height: 2rem;
-  text-align: center;
-}
-.way li.bad::before { background: var(--bad); color: var(--on-bad); }
-.way li.bad strong { color: var(--bad); }
-.way .hint { margin: 0; line-height: 1.3; }
-
-.scroll { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; font-size: 1rem; }
-th, td { padding: 0.6rem 0.75rem 0.6rem 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
-th { color: var(--quiet); font-size: 0.95rem; font-weight: 600; }
-th:last-child, td:last-child { padding-right: 0; text-align: right; }
-td:first-child, .statement td:last-child { white-space: nowrap; }
-#order-lines td:first-child { white-space: normal; }
-tr.bad td { color: var(--bad); font-weight: 600; }
-tfoot th, tfoot td { border-bottom: 0; color: var(--ink); font-size: 1.05rem; font-weight: 700; }
 
 summary { min-height: 1.75rem; cursor: pointer; }
 summary h2 { display: inline; }

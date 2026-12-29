@@ -5,88 +5,41 @@ These tests read the files: nothing outside the host is named, no value can beco
 every part the criteria name is there, the shop's in words a customer knows. What the pages do
 (what a click sends, what is shown) is run by `docker/tests/test_app_page_script.py` where the
 host has Node.js: the image and this suite have no browser and no JavaScript.
+
+Here is what holds for both pages, for the shop's as a whole with its account, and for the
+operations page. The shop's three parts have files of their own: `test_app_page_menu.py`,
+`test_app_page_barista.py` and `test_app_page_checkout.py`.
 """
 
 from __future__ import annotations
 
-import json
 import re
-from html.parser import HTMLParser
-from pathlib import Path
 
 import pytest
 from app_fakes import Api
+from app_page import PAGES, SCRIPTS, STYLES, Page, scripts_of, sentences, styles_of, text_of
 
-from eoa.app import proposals, timeline, web
+from eoa.app import proposals, timeline
 from eoa.app.operations import FAULTS, FIXES
-from eoa.model import order, wish
+from eoa.model import order
 from eoa.services import contract
-from eoa.shop import catalogue
 
-ADR = Path(__file__).resolve().parents[3] / "docs" / "adr" / "0013-the-shop.md"
-SCRIPTS = ("app.js", "shop.js", "operations.js")
-# Each page and the script of its own, which it loads after `app.js`.
-PAGES = {"index.html": "shop.js", "operations.html": "operations.js"}
 FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/operations": ("operations.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/menu.js": ("menu.js", "text/javascript; charset=utf-8"),
+    "/barista.js": ("barista.js", "text/javascript; charset=utf-8"),
+    "/checkout.js": ("checkout.js", "text/javascript; charset=utf-8"),
     "/shop.js": ("shop.js", "text/javascript; charset=utf-8"),
     "/operations.js": ("operations.js", "text/javascript; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
+    "/menu.css": ("menu.css", "text/css; charset=utf-8"),
+    "/barista.css": ("barista.css", "text/css; charset=utf-8"),
+    "/checkout.css": ("checkout.css", "text/css; charset=utf-8"),
 }
 # No element takes the focus before those the page begins with.
 OWN = ("None", "0", "-1")
-
-
-def text_of(name: str) -> str:
-    return (web.STATIC / name).read_text(encoding="utf-8")
-
-
-def sentences(name: str, block: str) -> dict[str, str]:
-    """The entries of the object `const <block> = {...};` of a script, each on its own line."""
-    body = text_of(name).partition(f"\nconst {block} = {{\n")[2].partition("\n};\n")[0]
-    entries = re.findall(r'^  (\w+): "(.*)",$', body, re.M)
-    return {key: json.loads(f'"{text}"') for key, text in entries}
-
-
-class Page(HTMLParser):
-    """The elements of a page, each as its tag and its attributes, and the words a user reads."""
-
-    def __init__(self, name: str) -> None:
-        super().__init__()
-        self.name = name
-        self.elements: list[tuple[str, dict[str, str | None]]] = []
-        self.words: list[str] = []
-        self.feed(text_of(name))
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        self.elements.append((tag, dict(attrs)))
-
-    def handle_data(self, data: str) -> None:
-        self.words.append(data)
-
-    def by_id(self) -> dict[str, dict[str, str | None]]:
-        return {str(attrs["id"]): attrs for _, attrs in self.elements if attrs.get("id")}
-
-    def text(self) -> str:
-        return " ".join(" ".join(self.words).split())
-
-
-@pytest.fixture(scope="module", params=PAGES)
-def page(request: pytest.FixtureRequest) -> Page:
-    """Each of the two pages."""
-    return Page(request.param)
-
-
-@pytest.fixture(scope="module")
-def shop() -> Page:
-    return Page("index.html")
-
-
-@pytest.fixture(scope="module")
-def operations() -> Page:
-    return Page("operations.html")
 
 
 @pytest.mark.parametrize("path", sorted(FILES))
@@ -103,6 +56,16 @@ def test_each_file_is_served_to_anyone_with_its_type_and_the_policy(api: Api, pa
     assert (refused.status_code, refused.json()) == (400, {"error": "bad_host"})
 
 
+def test_every_script_and_every_style_that_a_page_names_is_served(api: Api, page: Page) -> None:
+    # A file that the page names and no route has would leave a part of the page without its work.
+    named = [str(attrs["src"]) for tag, attrs in page.elements if tag == "script"]
+    named += [str(attrs["href"]) for tag, attrs in page.elements if tag == "link"]
+    assert len(named) == len(set(named)) >= 3
+    for path in named:
+        reply = api.request("GET", path)
+        assert (reply.status_code, reply.text) == (200, text_of(path.removeprefix("/"))), path
+
+
 def test_no_other_file_of_the_directory_or_above_it_is_served(api: Api) -> None:
     for path in (
         "/index.html",
@@ -116,7 +79,7 @@ def test_no_other_file_of_the_directory_or_above_it_is_served(api: Api) -> None:
 
 
 def test_the_page_names_nothing_outside_the_host(page: Page) -> None:
-    for name in (page.name, *SCRIPTS, "app.css"):
+    for name in (page.name, *SCRIPTS, *STYLES["index.html"]):
         text = text_of(name)
         assert not re.search(r"(?:https?:)?//[A-Za-z0-9]", text), name
         assert "@import" not in text and "url(" not in text, name
@@ -125,8 +88,8 @@ def test_the_page_names_nothing_outside_the_host(page: Page) -> None:
         for tag, attrs in page.elements
         if tag in ("script", "link", "img", "iframe")
     ]
-    # In this order: the page's own script uses what `app.js` declares, and `defer` keeps the order.
-    assert loaded == ["/app.css", "/app.js", f"/{PAGES[page.name]}"]
+    # In this order: the page's own scripts use what `app.js` declares, and `defer` keeps the order.
+    assert loaded == [f"/{name}" for name in (*STYLES[page.name], "app.js", *PAGES[page.name])]
     links = [str(attrs.get("href")) for tag, attrs in page.elements if tag == "a"]
     assert all(each.startswith("#") or each.partition("#")[0] in FILES for each in links), links
 
@@ -154,7 +117,7 @@ def test_the_page_needs_no_inline_exception_of_the_policy(page: Page) -> None:
         assert "style" not in attrs
         assert not [name for name in attrs if name.startswith("on")], (tag, attrs)
         if tag == "script":
-            assert attrs.get("src") in ("/app.js", f"/{PAGES[page.name]}")
+            assert attrs.get("src") in ("/app.js", *(f"/{name}" for name in PAGES[page.name]))
             assert "defer" in attrs
 
 
@@ -222,7 +185,7 @@ def test_every_part_of_the_page_is_there(shop: Page) -> None:
 def test_every_element_the_scripts_ask_for_exists_once(page: Page) -> None:
     ids = [attrs["id"] for _, attrs in page.elements if attrs.get("id")]
     assert len(ids) == len(set(ids))
-    for name in ("app.js", PAGES[page.name]):
+    for name in ("app.js", *PAGES[page.name]):
         asked = set(re.findall(r'\$\("([a-z-]+)"\)', text_of(name)))
         assert asked, "the script asks for its elements with $"
         assert asked - set(ids) == set(), name
@@ -374,94 +337,11 @@ def test_the_fields_hold_what_the_routes_take(shop: Page) -> None:
     assert by_id["recipient"].get("type") == "email"
 
 
-def test_the_marks_are_the_assistants_word_for_word() -> None:
-    # The reply carries the codes alone, and the page says each in the words of `MARKS`.
-    said = sentences("shop.js", "MARKS")
-    assert {code: said.get(code) for code in order.MARKS} == order.MARKS
-    # And so do the records: the first three marks, and those the barista adds (#242).
-    table = ADR.read_text(encoding="utf-8").partition("**Table 15,")[2].partition("\n\n- ")[0]
-    first = dict(re.findall(r"^\| `(\w+)` \| (.+?) \|$", table, re.M))
-    record = (ADR.parent / "0014-the-cafe.md").read_text(encoding="utf-8")
-    table = record.partition("**Table 8,")[2].partition("\n\nThe page")[0]
-    added = dict(re.findall(r"^\| `(\w+)` \| .+? \| (.+?) \|$", table, re.M))
-    assert list(added) == ["which", "milk", "price"]
-    assert said == {**first, **added}
-
-
-def test_the_limits_before_the_catalogue_is_read_are_the_catalogues() -> None:
-    script = text_of("shop.js")
-    assert f"mostLines: {catalogue.LINES_MAX}," in script
-    assert f"mostOfOne: {catalogue.QUANTITY_MAX}," in script
-
-
-def test_every_code_an_order_is_refused_with_has_a_sentence() -> None:
-    section = ADR.read_text(encoding="utf-8").partition("**Table 7,")[2].partition("\n\n- ")[0]
-    codes = re.findall(r"^\| \d \| `(\w+)` \|", section, re.M)
-    assert len(codes) == 9
-    said = {**sentences("app.js", "MESSAGES"), **sentences("shop.js", "ORDER_MESSAGES")}
-    # `unknown_option` is the one check that ADR 0014, Section 4, adds.
-    others = ("invalid_text", "not_found", "not_confirmable", "busy", "unauthenticated")
-    for code in (*codes, "unknown_option", *others):
-        assert said.get(code), code
-
-
 def test_the_scripts_do_not_copy_the_refusals_the_server_words() -> None:
     for name in SCRIPTS:
         script = text_of(name)
         worded = (*order.REASONS.values(), *timeline.TEXTS.values(), *timeline.NOTES.values())
         assert not [each for each in worded if each in script], name
-
-
-def test_each_of_the_three_examples_has_an_answer_without_a_mark() -> None:
-    block = text_of("shop.js").partition("\nconst EXAMPLES = [\n")[2].partition("\n];\n")[0]
-    examples = re.findall(r'^  "(.*)",$', block, re.M)
-    calls = (
-        ("find_products", {"wants": ["hot", "mild"]}),
-        (
-            "fill_basket",
-            {"lines": [{"product": "dark roast", "qty": 2}, {"product": "mug", "qty": 1}]},
-        ),
-        ("find_products", {"wants": ["iced", "no caffeine"]}),
-    )
-    # What the labels say of each: the price is the text's own, and the model gives none.
-    understood = [{"served": "hot", "strength": "mild", "max_cents": 500}]
-    understood += [{}, {"served": "iced", "caffeine": "no"}]
-    assert len(examples) == len(calls) == 3
-    for example, (tool, arguments), asked in zip(examples, calls, understood, strict=True):
-        call = {"function": {"name": tool, "arguments": json.dumps(arguments)}}
-        decided = order.decide(example, {"choices": [{"message": {"tool_calls": [call]}}]})
-        if isinstance(decided, order.Choice):
-            assert decided.wish.asked == asked, example
-            assert decided.products and not decided.marks and decided.left_out is None, example
-        else:
-            assert isinstance(decided, order.Basket), example
-            assert not decided.marked, example
-
-
-def test_the_menu_has_words_for_every_value_that_a_label_can_show() -> None:
-    # A label is written from the menu that the page reads: a fact's words, a group's or a milk's.
-    menu = web.catalogue_json()
-    words = {**menu["facts"], "group": {each["group_id"]: each["name"] for each in menu["groups"]}}
-    options = [option for product in menu["products"] for option in product["options"]]
-    milks = {each["option_id"]: each["option_name"] for each in options}
-    for field, values in wish.VALUES.items():
-        for value in values:
-            assert words[field].get(value) or milks.get(value), (field, value)
-
-
-def test_every_field_of_a_wish_that_can_be_left_out_has_words() -> None:
-    assert set(sentences("shop.js", "LEFT_OUT")) == {
-        "sweetness",
-        "strength",
-        "served",
-        "group",
-        "max_cents",
-    }
-
-
-def test_nothing_that_was_typed_to_the_barista_comes_back_with_the_page(shop: Page) -> None:
-    # A browser may fill a field again when a page is loaded again, but for one that says so.
-    assert shop.by_id()["assistant-text"].get("autocomplete") == "off"
 
 
 def contrast(first: str, second: str) -> float:
@@ -474,53 +354,6 @@ def contrast(first: str, second: str) -> float:
 
     high, low = sorted((light(first), light(second)), reverse=True)
     return (high + 0.05) / (low + 0.05)
-
-
-def test_each_product_of_the_menu_has_a_drawing_in_the_page(shop: Page) -> None:
-    # The drawings are part of the page: a script copies them, and nothing is loaded for them.
-    drawings = {name.removeprefix("art-") for name in shop.by_id() if name.startswith("art-")}
-    assert drawings == {*catalogue.MENU, "any"}, "one for each, and one for what has none"
-    assert [tag for tag, attrs in shop.elements if str(attrs.get("id")).startswith("art-")] == [
-        "template"
-    ] * len(drawings)
-    pictures = [attrs for tag, attrs in shop.elements if tag == "svg"]
-    shapes = [attrs for attrs in pictures if "hidden" in attrs]
-    assert len(pictures) - len(shapes) == len(drawings)
-    for attrs in pictures:
-        assert attrs.get("aria-hidden") == "true", "the name beside it says what it is"
-    used = {str(attrs.get("href")) for tag, attrs in shop.elements if tag == "use"}
-    assert used and all(each.startswith("#") and each[1:] in shop.by_id() for each in used)
-
-
-def test_the_menu_can_be_narrowed_and_says_how_much_of_it_is_shown(shop: Page) -> None:
-    by_id = shop.by_id()
-    for part in ("filter-groups", "filter-facts", "products-count", "nothing-fits", "show-all"):
-        assert part in by_id, part
-    assert by_id["products-count"].get("role") == "status"
-    # The groups and the words of the facts are the server's (ADR 0014, Section 4).
-    # `strong` is also the name of an element, which the script makes.
-    script = text_of("shop.js").replace('make("strong"', "")
-    for words in catalogue.FACTS.values():
-        assert not [each for each in words.values() if each and f'"{each}"' in script]
-
-
-def test_the_basket_and_the_last_change_are_in_reach_on_every_part_of_the_page(shop: Page) -> None:
-    header = text_of("index.html").partition("<header")[2].partition("</header>")[0]
-    assert 'id="basket-link"' in header and 'id="undo"' in header
-    assert "hidden" in shop.by_id()["undo"], "nothing can be undone yet"
-    css = text_of("app.css")
-    # On a wide window the header stays in sight, and on a narrow one the basket's bar does.
-    assert re.search(r"\.top \{[^}]*position: sticky", css)
-    assert re.search(r"\.bar \{[^}]*position: fixed", css)
-    # What stands below or behind them can still be brought into sight with the keyboard.
-    assert "scroll-padding" in css
-
-
-def test_the_choice_of_a_milk_is_a_dialog_with_a_name(shop: Page) -> None:
-    by_id = shop.by_id()
-    assert ("dialog", by_id["choice"]) in shop.elements
-    assert by_id["choice"].get("aria-labelledby") == "choice-title"
-    assert "open" not in by_id["choice"]
 
 
 def test_both_pages_are_the_cafe_s(shop: Page, operations: Page) -> None:
@@ -538,35 +371,14 @@ def test_the_shop_does_not_say_that_a_drink_is_made(shop: Page) -> None:
     # Nobody makes one: ADR 0014, Section 7.
     said = re.compile(r"\b(?:being made|made to order|at the counter|collect|pick up)\b", re.I)
     assert not said.search(shop.text())
-    # What the script says, without its comments.
-    script = re.sub(r"^\s*//.*$", "", text_of("shop.js"), flags=re.M)
+    # What the scripts say, without their comments.
+    script = re.sub(r"^\s*//.*$", "", scripts_of("index.html"), flags=re.M)
     assert not said.search(script.replace("payments are being made", ""))
-
-
-def test_the_page_says_of_the_barista_what_it_is(shop: Page) -> None:
-    part = text_of("index.html").partition('id="assistant-title"')[2].partition("<form")[0]
-    for words in ("an AI", "runs on this computer", "can be wrong", "never pays"):
-        assert words in part, words
-
-
-def test_the_barista_s_notes_and_the_registration_share_no_look() -> None:
-    # The notes stand on a ground that warns. The box for the consent must not.
-    form = text_of("index.html").partition('id="register-form"')[2].partition("</form>")[0]
-    of_form = {name for names in re.findall(r'class="([^"]+)"', form) for name in names.split()}
-    script = text_of("shop.js")
-    notes = set(re.findall(r'make\("p", "([\w-]+)", (?:each|MARKS\[mark\])\)', script))
-    assert "check" in of_form and len(notes) == 2 and "mark" in notes
-    assert not notes & of_form
-    rules = re.findall(r"^([^@{}\n]+) \{([^}]*)\}", text_of("app.css"), re.M)
-    warning = [names for names, look in rules if "background: var(--wait-ground)" in look]
-    warned = {name for names in warning for name in re.findall(r"\.([\w-]+)", names)}
-    assert notes <= warned
-    assert not warned & of_form
 
 
 def test_a_sign_with_no_words_is_also_there_for_a_browser_that_does_not_know_them() -> None:
     # A browser that does not know `content: "x" / ""` passes over the whole declaration.
-    css = text_of("app.css")
+    css = styles_of("index.html")
     silent = re.findall(r'content: ("[^"]*") / "";', css)
     assert len(silent) == 2
     for sign in silent:
@@ -581,7 +393,7 @@ def test_what_moves_stands_still_for_a_reader_who_asks_for_it() -> None:
 
 
 def test_the_focus_is_visible_everywhere() -> None:
-    css = text_of("app.css")
+    css = styles_of("index.html")
     colours = dict(re.findall(r"--([a-z-]+): (#[0-9a-f]{6});", css))
     assert ":focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }" in css
     assert not re.search(r"outline: (?:none|0)", css)
@@ -593,7 +405,7 @@ def test_the_focus_is_visible_everywhere() -> None:
 
 
 def test_the_text_colours_are_readable_on_their_grounds() -> None:
-    colours = dict(re.findall(r"--([a-z-]+): (#[0-9a-f]{6});", text_of("app.css")))
+    colours = dict(re.findall(r"--([a-z-]+): (#[0-9a-f]{6});", styles_of("index.html")))
     for text, ground in (
         ("ink", "paper"),
         ("ink", "card"),

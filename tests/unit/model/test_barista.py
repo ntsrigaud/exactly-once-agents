@@ -668,7 +668,7 @@ def test_a_follow_up_is_read_without_the_milk_of_what_was_shown(
     text: str, milk: str, marked: tuple[str, ...]
 ) -> None:
     """The server hears which products were shown, and not with which milk. The page keeps that,
-    and `page_harness.js` answers its follow-ups with these lines."""
+    and `docker/tests/page/barista.js` answers its follow-ups with these lines."""
     (line,) = basket(text, ("flat", 1), shown=("flat", "mint")).lines
     assert (line.product_id, line.option_id, line.marks) == ("flat", milk, marked)
 
