@@ -1,6 +1,6 @@
 """Time the first two orders the assistant reads after a start (#190; #210, AC1; ADR 0013).
 
-Run it right after `make app-up`, before anything else asks the application: it creates an
+Run it right after `make up`, before anything else asks the application: it creates an
 account under a made-up name, has the assistant read two different orders, and prints for each
 the seconds until the reply and whether the basket is what was typed. It makes no order, so
 nothing is charged, and it deletes the account at the end.
@@ -16,7 +16,7 @@ Status: 0 when both orders were read rightly; 1 when one was refused or misread,
 says; 2 when the application did not answer, or answered in a form that is not its own.
 
 An account whose login fails is left, since only a session can delete it: it goes with the stack
-at `make app-down`.
+at `make down`.
 """
 
 from __future__ import annotations
