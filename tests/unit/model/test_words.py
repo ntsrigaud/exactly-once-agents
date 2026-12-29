@@ -1,5 +1,5 @@
-"""What the words of a text say of a wish, and what the model's keywords add to it, `eoa.model.words`
-(ticket 6c.2, #242; ADR 0014, Section 6).
+"""What the words of a text say of a wish, and what the model's keywords add to it: the module
+`eoa.model.words` (ticket 6c.2, #242; ADR 0014, Section 6).
 
 No text here is one of the measurement (`experiments/model/`).
 """
