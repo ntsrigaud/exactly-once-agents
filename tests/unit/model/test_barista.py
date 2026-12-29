@@ -460,7 +460,7 @@ def test_a_milk_that_the_text_names_is_not_marked(text: str, lines: Any) -> None
         ("a flat white, no oat milk", ("flat", 1, "oat")),
         ("a flat white with soy milk", ("flat", 1)),
         ("a flat white with almond milk", ("flat", 1, "oat")),
-        ("a dairy free flat white", ("flat", 1, "none")),
+        ("a dairy free flat white", ("flat", 1, "whole")),
         ("a mint tea with oat milk", ("mint", 1)),
         ("a cookie with milk", ("cookie", 1)),
     ],
@@ -475,9 +475,9 @@ def test_another_milk_than_the_text_s_is_marked(text: str, line: tuple[Any, ...]
         ("a flat white with oat milk", "flat", "oat"),
         ("a chai, no milk", "chai", "none"),
         ("a chai with regular milk", "chai", "whole"),
-        # Nobody can be sure of these, so the line keeps the default and is marked.
+        ("a dairy free chai", "chai", "none"),
+        # Nobody can be sure of this one, so the line keeps the default and is marked.
         ("a chai with soy milk", "chai", None),
-        ("a chai with oat milk, or no milk", "chai", None),
     ],
 )
 def test_a_milk_that_the_reply_leaves_out_is_the_text_s(
@@ -485,6 +485,12 @@ def test_a_milk_that_the_reply_leaves_out_is_the_text_s(
 ) -> None:
     (line,) = basket(text, (product_id, 1)).lines
     assert (line.option_id, line.marks) == (milk or "whole", () if milk else ("milk",))
+
+
+def test_a_milk_that_the_text_may_deny_is_none_and_marked() -> None:
+    for text in ("a chai with oat milk, or no milk", "a chai, leave room for milk"):
+        (line,) = basket(text, ("chai", 1)).lines
+        assert (line.option_id, line.marks) == ("none", ("milk",)), text
 
 
 def test_a_milk_that_changed_its_drink_is_marked() -> None:
@@ -677,6 +683,42 @@ def test_the_products_shown_can_be_named_together(
 ) -> None:
     assert marks(text, *lines, shown=shown) == [()] * len(lines)
     assert all("missing" in each for each in marks(text, lines[0], shown=shown))
+
+
+@pytest.mark.parametrize(
+    ("text", "shown", "lines"),
+    [
+        ("both, and no milk in the chai", ("chai", "mint"), [("chai", 1, "none"), ("mint", 1)]),
+        ("Both, the first one with oat milk", ("flat", "chai"), [("flat", 1, "oat"), ("chai", 1)]),
+        (
+            "all three, the second without milk",
+            ("flat", "chai", "mint"),
+            [("flat", 1), ("chai", 1, "none"), ("mint", 1)],
+        ),
+        ("the first two and a mug", ("shot", "mint", "chai"), [("shot", 1), ("mint", 1), ("mug", 1)]),
+        ("a cookie and both of them", ("shot", "mint"), [("cookie", 1), ("shot", 1), ("mint", 1)]),
+        ("all of them, the chai with oat", ("mint", "chai"), [("mint", 1), ("chai", 1, "oat")]),
+    ],
+)
+def test_products_named_together_stay_beside_one_named_alone(
+    text: str, shown: tuple[str, ...], lines: Any
+) -> None:
+    assert marks(text, *lines, shown=shown) == [()] * len(lines)
+    # A reply that is one line short is short on every line that it has.
+    for at in range(len(lines)):
+        rest = [*lines[:at], *lines[at + 1 :]]
+        assert all("missing" in each for each in marks(text, *rest, shown=shown)), at
+
+
+def test_both_and_all_beside_a_name_can_be_said_of_something_else() -> None:
+    shown = ("mint", "lemon")
+    both = [("flat", 1, "oat"), ("chai", 1, "oat")]
+    assert marks("a flat white and a chai, both with oat milk", *both, shown=shown) == [(), ()]
+    for text in (
+        *("the first one, that's all", "the first one, that will be all", "all right, the first one"),
+        *("not both, the first one", "the first one, not all of them"),
+    ):
+        assert marks(text, ("mint", 1), shown=shown) == [()], text
 
 
 def test_after_products_were_shown_a_line_that_the_text_does_not_support_is_left_out() -> None:
