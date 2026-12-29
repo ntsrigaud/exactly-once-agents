@@ -4,13 +4,13 @@
 
 The shop is now a café with a barista, a language model on your own machine, and the project can be handed in as one archive.
 
-- Choose from 20 drinks, pastries, beans and gear, with the milk of your drink, undo, and the recorded steps of each order, on a phone or a wide window.
+- Choose from 20 drinks, pastries, beans and gear, with the milk of your drink, undo, and the recorded steps of each order, in a narrow or a wide window.
 - Tell the barista what you are in the mood for: code picks up to three products that fit, says why, and leaves adding them to you.
 - Measured on a MacBook, it read 23 of 25 wishes and 26 of 30 plain orders right. The bar was 27 orders; the maintainer accepted the miss.
 - `make up` and `make restart` build only what changed, and a running shop keeps its accounts, orders and payments.
 - `scripts/bundle.sh` builds the submission with test results and checksums, and design documentation describes the application of v0.3.0.
 
-**Upgrading**: an account of v0.3.0 that was kept cannot order; delete it and register again to agree to the new consent text.
+**Upgrading**: an account of v0.3.0 that was kept cannot order; delete it, with its orders, and register again to agree to the new consent text.
 
 **Not in this release**: a payment of the café tried on x86_64, where it started and read two orders, and design documentation of the café itself.
 
@@ -23,7 +23,7 @@ The shop is now a café with a barista, a language model on your own machine, an
 - **README**: a section leads from the submitted archive to the application and the experiment on Linux, and `CITATION.cff` says how to cite the project (#19)
 - **Report**: `docs/design/design.md` is the design documentation of the application of v0.3.0, and `bash docs/design/build.sh` builds its PDF in Docker (#249)
 - **Application**: the shop is a café with 20 drinks, pastries, beans and gear; a drink comes with whole, oat or no milk at no extra cost, and every order shows which (#241)
-- **Application**: a barista answers a wish with up to three products and the reason for each, and reads orders and follow-ups; milk or caffeine beside a denial that it knows is not offered (#242)
+- **Application**: a barista answers a wish with up to three products and the reason for each, and reads orders and follow-ups; a wish that denies milk or caffeine in words it knows is not offered them (#242)
 - **Application**: the barista's panel beside the menu shows what it understood as labels to remove, with a clock, Stop and Undo; a wish alone adds nothing to the basket (#244)
 - **ADRs**: ADR 0014 (the café and its barista) is accepted, and ADR 0013 is amended for the parts that it replaces (#241, #242)
 
@@ -34,7 +34,7 @@ The shop is now a café with a barista, a language model on your own machine, an
 - **Image**: only root can write the files under `/app` in `eoa-app`, whatever their modes on the host that built it (#19)
 - **README**: the instructions for starting the application are for Linux only, on x86_64 or arm64; those for a Mac are removed (#19)
 - **Developer Commands**: `make` lists 16 targets; `make up`, `restart` and `build` build only what changed, a running shop keeps its accounts, and a setting the shell exports is refused (#246)
-- **Application**: the menu is cards to narrow by part, hot, iced or no caffeine, and the page has undo, the recorded steps of an order and "Order again", on a phone and a wide window (#243)
+- **Application**: the menu is cards to narrow by part, hot, iced or no caffeine, and the page has undo, the recorded steps of an order and "Order again", in a narrow and a wide window (#243)
 - **Experiments**: `make llm-eval-orders` sends 75 texts; on arm64, 23 of 25 wishes, 9 of 10 follow-ups and 26 of 30 orders were read right, one order below the bar, which was accepted (#242)
 - **Experiments**: `experiments/model/record_run.py` also records a wish, and the recorded run is the café's, on arm64, again with 2, 1, 2 and 1 charges (#245)
 - **README**: the walk leads through the café, from a wish to the crash with and without the fix, and a part says what the barista can and cannot do (#245)
@@ -45,7 +45,7 @@ The shop is now a café with a barista, a language model on your own machine, an
 
 ### Upgrading
 
-- **Application**: an account of v0.3.0 whose database was kept can read its orders but not order: delete it and register again, which asks for the new consent text (#241)
+- **Application**: an account of v0.3.0 whose database was kept can read its orders but not order: delete it, with its orders, and register again under the new consent text (#241)
 
 ## [0.3.0] - 2026-12-28
 
