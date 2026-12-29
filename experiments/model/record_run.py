@@ -13,8 +13,11 @@ the account. What it is doing goes to standard error. It writes no file.
 It runs on the machine's own Python, standard library only, from the checkout the stack was
 started from. The maintainer decides who runs it: no CI job starts that stack (ADR 0011), and no
 agent does on its own. The script reads the commit from git, and the images and the checksum of
-the weights with `docker inspect`. It records nothing when the containers' images are not those
-of the commit or a file git follows has changed.
+the weights with `docker inspect`. It records nothing when a file git follows has changed, or when
+a container's image was not built from the commit's files: the label that the build gives an image
+must be the fingerprint of these files (`docker/image_inputs.py commit`). The image's tag proves
+nothing: a build of a changed tree has the commit's tag, and a commit that changes no input of an
+image leaves the containers under the name of an earlier one.
 
 No personal information: the name is random, the address is on `example.org`, a domain reserved
 for examples, and the machine is described without its host name. The account's password is made
@@ -231,6 +234,8 @@ def what_ran(project: str) -> dict[str, str]:
     changed = command("git", "status", "--porcelain", "--untracked-files=no").strip()
     if changed:
         raise stop(f"the checkout is not the commit {commit}: {changed}")
+    printed = command(sys.executable, "docker/image_inputs.py", "commit")
+    fingerprints = dict(line.split() for line in printed.splitlines())
     images: dict[str, str] = {}
     for service in (*APP_SERVICES, "llm"):
         name = "eoa-llm" if service == "llm" else "eoa-app"
@@ -238,12 +243,15 @@ def what_ran(project: str) -> dict[str, str]:
             "docker",
             "inspect",
             "--format",
-            "{{.Config.Image}} {{.Image}}",
+            '{{.Config.Image}} {{.Image}} {{index .Config.Labels "eoa.inputs"}}',
             f"{project}-{service}-1",
         )
-        tag, _, image = inspected.strip().partition(" ")
-        if tag != f"{name}:{commit[:12]}":
-            raise stop(f"{service} runs {tag}, which is not of the commit {commit}")
+        tag, image, *label = inspected.split()
+        if label != [fingerprints[name]]:
+            raise stop(
+                f"{service} runs {tag}, which is not built from the files of the commit {commit}:"
+                " remove the shop with `make down`, its accounts too, then start it with `make up`"
+            )
         if images.setdefault(name, image) != image:
             raise stop(f"{service} runs {image}, another image than the other services")
 
