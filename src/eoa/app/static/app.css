@@ -1,8 +1,9 @@
 /* The style sheet of both pages, with the layout of the shop's; no font, image or sheet comes from
    anywhere else. The rules of one part of the shop's page alone are in `menu.css`, `barista.css` and
-   `checkout.css`, which that page loads after this one, in this order. There are two layouts. From
-   70rem on, the top of the page stays in sight and the basket stands beside the menu. Below that the
-   page is one column, and the basket's total has a bar of its own at the bottom. */
+   `checkout.css`, which that page loads after this one, in this order. What is the shop's alone here
+   begins with `.cafe`, the class of its body. The shop is one column at every width, and its top
+   stays in sight; that of the operations page does from 70rem on. Below 48rem the basket's total has
+   a bar of its own at the bottom of the shop. */
 
 :root {
   --ink: #16241d;
@@ -36,6 +37,7 @@
 /* What takes the focus or is scrolled to stands clear of the bar, and of the top where it stays. */
 html { scroll-padding: 1rem 0 6rem; }
 @media (min-width: 70rem) { html { scroll-padding: 6rem 0 1.5rem; } }
+html:has(> .cafe) { scroll-padding: 5rem 0 6rem; }
 
 /* What only a screen reader needs. */
 .unseen {
@@ -118,19 +120,33 @@ body {
   .top-nav { flex: none; gap: 1rem; margin-right: auto; }
   .top-link { white-space: nowrap; }
   .top-name { flex: 0 1 auto; }
-  .bar { position: static; flex: none; padding: 0; border: 0; }
-  .basket-link { white-space: nowrap; }
   .said { top: 5rem; }
 }
-/* Just above that width there is less room: the basket's words take two lines, and the rest is
-   closer together, so that some of a long name is left. */
+/* Just above that width there is less room, so that some of a long name is left. */
 @media (min-width: 70rem) and (max-width: 80rem) {
   .top-inner { gap: 1rem; }
   .top h1 { font-size: 1.2rem; }
   .top-user { gap: 0.6rem; }
   .top-nav { gap: 0.8rem; }
-  .bar { align-items: center; }
-  .basket-link { width: 10.5rem; padding: 0.2rem 0.5rem; line-height: 1.2; white-space: normal; }
+}
+
+/* The shop's: the café's name, and at the other end the menu, the orders and the basket. */
+.cafe .top { position: sticky; z-index: 2; top: 0; }
+.cafe .top-inner { gap: 0 1rem; min-height: 4rem; padding-block: 0.4rem; }
+.cafe .top h1 { font-size: 1.05rem; white-space: nowrap; }
+.cafe .top-user { flex: 0 1 auto; gap: 0 1rem; margin-left: auto; }
+.cafe .top-nav { flex: none; gap: 0 1rem; margin: 0; }
+.cafe .said { top: 4.5rem; }
+@media (max-width: 30rem) { /* all of it in one row on a phone */
+  .cafe .top-inner { gap: 0 0.75rem; }
+  .cafe .top h1 { font-size: 0.95rem; }
+  .cafe .top-user, .cafe .top-nav { gap: 0 0.75rem; }
+  .cafe .top .top-link { font-size: 0.875rem; }
+}
+@media (min-width: 48rem) {
+  .cafe .top h1 { font-size: 1.4rem; }
+  .cafe .bar { position: static; flex: none; padding: 0; border: 0; }
+  .cafe .basket-link { white-space: nowrap; }
 }
 
 /* --- the page --- */
@@ -152,13 +168,33 @@ a { color: var(--action); }
 
 .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr)); gap: 0 1.25rem; align-items: start; }
 
-/* The assistant, the menu and the basket: one below the other, or the menu beside the two others. */
+/* The shop, one part below the other: the barista in the middle, the menu over the full width, and
+   in the middle again the basket and all that follows it. */
 .shop { display: grid; grid-template-columns: minmax(0, 1fr); }
-@media (min-width: 70rem) {
-  .shop { grid-template: auto 1fr / minmax(0, 1fr) 24rem; column-gap: 1.5rem; }
-  .menu { grid-area: 1 / 1 / 3 / 2; }
-  .assistant { grid-area: 1 / 2; }
-  .basket { grid-area: 2 / 2; align-self: start; position: sticky; top: 5.5rem; max-height: calc(100vh - 6.5rem); overflow: auto; }
+.cafe .columns { grid-template-columns: minmax(0, 1fr); }
+.cafe .assistant, .cafe .basket, .cafe #signed-in > :not(.shop, dialog) { width: 100%; max-width: 50rem; margin-inline: auto; }
+.foot { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; align-items: center; justify-content: center; padding-top: 0.5rem; }
+.foot-name { min-width: 0; overflow-wrap: anywhere; }
+
+/* --- the account: one form, and beside it or above it one drawing --- */
+
+.sign { display: grid; grid-template-columns: minmax(0, 1fr); max-width: 62rem; margin: clamp(0rem, 3vh, 2rem) auto; overflow: hidden; border-radius: 1.75rem; background: var(--card); }
+.sign-art { display: flex; gap: 1rem; align-items: center; justify-content: space-between; padding: 1.25rem; background: var(--action); color: var(--on-action); }
+.sign-art p { margin: 0; font: 700 clamp(1.6rem, 1rem + 2.6vw, 2.9rem)/1.1 var(--display); letter-spacing: -0.02em; text-wrap: balance; }
+.sign-art svg { flex: none; width: 7rem; height: auto; aspect-ratio: 1; }
+.sign-form { min-width: 0; padding: 1.25rem; }
+.sign h2 { font-size: 1.6rem; }
+.store { margin-top: 1.25rem; padding: 1rem; border-radius: 1rem; background: var(--paper); }
+.store h3 { margin: 0 0 0.35rem; }
+.store ul { margin: 0; padding-left: 1.2rem; }
+.store li { margin: 0.2rem 0; }
+.store summary { padding: 0.6rem 0; color: var(--action); font-weight: 600; }
+.store .check { margin-bottom: 0; }
+@media (min-width: 42rem) {
+  .sign { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sign-art { flex-direction: column; align-items: flex-start; padding: 2.25rem; }
+  .sign-art svg { width: min(100%, 20rem); margin: auto; }
+  .sign-form { padding: 2rem; }
 }
 
 /* --- fields and buttons --- */
@@ -182,16 +218,7 @@ legend { padding: 0 0.35rem; font-weight: 600; }
 .check input { flex: none; width: 1.5rem; height: 1.5rem; transform: translateY(0.35rem); accent-color: var(--action); }
 .hint { margin: 0.35rem 0; color: var(--quiet); font-size: 0.95rem; overflow-wrap: anywhere; }
 .hint:empty { margin: 0; }
-.consent {
-  max-height: 16rem;
-  overflow: auto;
-  padding: 0.75rem;
-  border: 1px solid var(--line);
-  border-radius: 0.75rem;
-  background: var(--paper);
-  font-size: 0.95rem;
-  white-space: pre-line;
-}
+.consent { margin: 0 0 0.75rem; font-size: 0.95rem; overflow-wrap: anywhere; white-space: pre-line; }
 
 button {
   min-height: 2.75rem;
