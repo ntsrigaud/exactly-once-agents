@@ -125,18 +125,18 @@ scenarios({
     assert.equal(await held("flat"), "");
     adds("flat", "oat milk");
     adds("flat", "whole milk");
-    assert.equal(await held("flat"), "2 in your basket", "whatever its milk");
+    assert.equal(await held("flat"), "2 in basket", "whatever its milk");
     assert.equal(await held("siesta"), "");
     // However it changes: in the basket, by the barista, by the way back, and with the user.
     setsQuantity(0, 4);
-    assert.equal(await held("flat"), "5 in your basket");
+    assert.equal(await held("flat"), "5 in basket");
     removes(0);
-    assert.equal(await held("flat"), "1 in your basket");
+    assert.equal(await held("flat"), "1 in basket");
     $("undo").fire("click");
-    assert.equal(await held("flat"), "5 in your basket");
+    assert.equal(await held("flat"), "5 in basket");
     replies[ASSISTANT] = [200, { lines: [line("dark", 2, [])] }];
     await types("two dark roasts");
-    assert.equal(await held("dark"), "2 in your basket");
+    assert.equal(await held("dark"), "2 in basket");
     await logsOut();
     await logsIn("bob");
     assert.equal(await held("flat"), "");
