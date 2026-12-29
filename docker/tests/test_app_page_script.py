@@ -43,6 +43,8 @@ MENU = (
     "products_that_cannot_be_read_are_said_and_the_orders_are_still_shown",
     "the_menu_is_narrowed_without_asking_the_server",
     "a_drink_is_added_with_the_milk_that_was_chosen",
+    "a_card_says_how_many_of_it_are_in_the_basket",
+    "a_card_says_of_a_drink_whether_it_has_no_caffeine_or_little",
 )
 BARISTA = (
     "an_answer_is_one_short_sentence_whatever_was_asked",
@@ -189,6 +191,8 @@ ACCOUNT = (
     "an_account_of_an_earlier_consent_text_is_told_what_to_do",
     "every_value_is_shown_as_text",
     "an_account_is_created_with_the_consent_that_was_shown",
+    "a_visitor_is_shown_one_form_and_can_change_to_the_other",
+    "without_the_text_on_what_is_stored_no_account_is_made",
     "an_account_is_deleted_with_its_password",
     "what_another_tab_s_user_ordered_is_not_shown_under_the_old_name",
     "nothing_of_a_user_is_left_for_the_next",
