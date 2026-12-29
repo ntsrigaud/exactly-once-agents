@@ -1,17 +1,16 @@
 """What a customer is in the mood for, and the products chosen for it (ticket 6c.2, #242; ADR 0014,
 Sections 5 and 6).
 
-A `Wish` holds only facts of the menu and a highest price. It comes from the model's one call of
-`find_products` (`of_call`) or from a request that sends an earlier wish again (`read`). `choose`
-then takes at most `PRODUCTS_MAX` products from `eoa.shop.catalogue.MENU`, each with a reason made
-of the menu's own words. So no product, price or reason can be shown that the menu does not have,
-whatever the model answers.
+A `Wish` holds only facts of the menu and a highest price. It comes from a customer's text and the
+keywords that the model gave for it (`eoa.model.words`, `eoa.model.order`), or from a request that
+sends an earlier wish again (`read`). `choose` then takes at most `PRODUCTS_MAX` products from
+`eoa.shop.catalogue.MENU`, each with a reason made of the menu's own words. So no product, price or
+reason can be shown that the menu does not have, whatever the model answers.
 
 When nothing fits, one field of the wish is left out and named (`Choice.left_out`): what is then
 given is the nearest there is, and no fit. The caffeine and the milk are never left out.
 
-Whether a highest price stands in the customer's text is for `eoa.model.order`, which reads the
-text. Standard library only, as that module.
+Standard library only, as `eoa.model.order`.
 """
 
 from __future__ import annotations
@@ -38,8 +37,6 @@ VALUES: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
     }
 )
 (_OAT,) = (option for option in MILKS if option.option_id == "oat")
-# What a small model writes for a field that the customer did not speak of.
-ANY: Final = "any"
 # The fields that are left out when nothing fits, one alone, in this order.
 _LEFT_OUT: Final = ("sweetness", "strength", "served", "group", "max_cents")
 
@@ -83,33 +80,6 @@ def read(given: object) -> Wish | None:
     if not all(isinstance(field, str) and _valid(field, given[field]) for field in given):
         return None
     return Wish(**given)
-
-
-def _cents(price: object) -> int | None:
-    """A number of dollars in whole cents, or None when it is no price of a wish."""
-    # `type` and not `isinstance`: True is an int.
-    if type(price) is not int and type(price) is not float:
-        return None
-    # Before it is multiplied: a float can be finite while its cents are not. NaN is not in here.
-    if not 0 < price <= CENTS_MAX // 100:
-        return None
-    cents = round(price * 100)
-    if abs(price * 100 - cents) > 1e-6:
-        return None
-    return cents if _valid("max_cents", cents) else None
-
-
-def of_call(arguments: object) -> Wish | None:
-    """The wish of `find_products`'s arguments, or None when they have any other form. It may be
-    empty: a field with the value `any` is one that was left out."""
-    if not isinstance(arguments, dict):
-        return None
-    given = {field: value for field, value in arguments.items() if value != ANY}
-    if "max_cents" in given:  # the model is asked for dollars, under another name
-        return None
-    if "max_price" in given:
-        given["max_cents"] = _cents(given.pop("max_price"))
-    return read(given) if given else Wish()
 
 
 @dataclass(frozen=True)
