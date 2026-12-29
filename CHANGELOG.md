@@ -14,6 +14,11 @@
 - **Governance**: the agentic template is updated from v0.36.1 to v0.38.0; the project's two Compose deny rules stay, since the template does not yet deny every form they do (#240)
 - **Harness**: `scripts/reproduce.sh clean --images` also removes the image of the model service (#19)
 - **Image**: only root can write the files under `/app` in `eoa-app`, whatever their modes on the host that built it (#19)
+- **README**: the instructions for starting the application are for Linux only, on x86_64 or arm64; those for a Mac are removed (#19)
+
+### Fixed
+
+- **Harness**: `scripts/reproduce.sh` waits up to ten seconds for a container that Docker is still removing, instead of ending with an error at once (#19)
 
 ## [0.3.0] - 2026-12-28
 
