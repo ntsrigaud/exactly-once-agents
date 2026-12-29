@@ -228,7 +228,7 @@ This does the same as the `make down IT_ID=local` that the start printed. It rem
 
 ### After a Change
 
-`make` alone lists the commands. While the shop runs, these need no stop:
+This part is for a copy made with Git alone. `make` lists the commands. While the shop runs, these need no stop:
 
 ```sh
 make restart
