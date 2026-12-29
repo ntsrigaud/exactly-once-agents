@@ -1,0 +1,172 @@
+"""A text that names milk or caffeine beside a word of denial, inability, avoidance or health is
+never read as wanting it (ticket 6c.2, #242; ADR 0014, Section 6): not in a wish, and not in an
+order, where no line with milk stays without its mark.
+
+It is tested as a property, over every denial, every word for the thing and several sentences, some
+of which are no good English: a rule that needed the grammar would fail on them. No text here is
+one of the measurement (`experiments/model/`).
+"""
+
+from __future__ import annotations
+
+import itertools
+
+import pytest
+from model_stub import body, call
+
+from eoa.model import order, words
+from eoa.model.order import Basket, decide
+
+DENYING = (
+    *("no", "not", "non", "nothing", "none", "never", "neither", "nor", "without", "free", "nope"),
+    *("can't", "cant", "can not", "cannot", "don't", "dont", "don\u2019t", "doesn't", "doesnt"),
+    *("won't", "wont", "couldn't", "couldnt", "shouldn't", "isn't", "aint", "haven't", "unable"),
+    *("avoid", "avoiding", "hate", "dislike", "quit", "skip", "stop", "stopped", "refuse", "minus"),
+    *("except", "exclude", "omit", "remove", "forbidden", "banned", "less", "cutting down on"),
+    *("anything other than", "instead of", "too much", "enough", "zero", "off"),
+)
+HEALTH = (
+    *("allergy", "allergic", "allergies", "alergic", "intolerance", "intolerant", "sensitive"),
+    *("sick", "ill", "pregnant", "stomach", "nausea", "doctor", "migraine", "cramps", "bloated"),
+)
+MILK = ("milk", "milky", "dairy", "lactose", "cream", "creamy", "whole milk", "milk products")
+CAFFEINE = ("caffeine", "caffeinated", "caffeinated drinks")
+FRAMES = (
+    *("{0} {1}", "{1} {0}", "{0}: {1}", "{1}? {0} thanks", "something warm, {0} {1}"),
+    *("{0} nuts, eggs and {1}", "{0} soy, nuts, or {1}", "{0} eggs nor {1}", "with {1}, {0}"),
+    *("{0} anything strong with {1}", "{1} is {0} for me", "I {0} to have {1}, something nice"),
+    *("{0} sleep so I need a drink with {1}", "my wife said {0}. a tea with {1}"),
+    *("a cake {0} the {1} please", "{0} well so something with {1}"),
+)
+
+# The review's own texts, then others.
+NO_MILK = (
+    *("I have an allergy to milk, something hot", "I have an intolerance to lactose"),
+    *("I'm allergic to nuts, eggs and milk", "no nuts, soy, or dairy", "I don't care for milk"),
+    *("I can't stand creamy drinks", "milk products make me sick", "my allergies: milk and nuts"),
+    *("Milk? No thanks", "anything other than milk", "I'm allergic to milk", "I can't have milk"),
+    # Two sentences.
+    *("I have an allergy. It is milk.", "Milk is a problem. I can't digest it.", "Dairy? Never."),
+    *("I get sick easily. Anything with milk does it.", "No. Milk. Please."),
+    # Lists.
+    *("no eggs, no nuts, milk or gluten", "neither soy, nuts nor milk", "can't do gluten or milk"),
+    *("allergic to: eggs, milk, nuts", "without nuts, cream, eggs", "avoiding meat, dairy, eggs"),
+    # No apostrophe, or a letter wrong.
+    *("cant drink milk", "dont give me milk", "I dont do dairy", "i cant with milk", "can t have milk"),
+    *("whitout milk", "im alergic to milk", "I am lactose intolerent", "can`t have milk"),
+    # The denial after the thing.
+    *("milk is not for me", "milk, no thank you", "milk doesn't sit well with me"),
+    *("milk and I are not friends", "milk gives me a rash", "milk upsets my tummy"),
+    *("milk wrecks me", "dairy is off the table", "milk: rather not", "milk has never been my thing"),
+    # Other ways.
+    *("I'm trying to cut milk", "it shouldn't contain any milk", "my son reacts to milk"),
+    *("I gave up on milk", "a milk alternative", "keep the milk away from it", "I'm not a milk person"),
+    *("I must stay clear of dairy", "I'm scared of milk", "ditch the milk", "I had to quit dairy"),
+)
+NO_CAFFEINE = (
+    *("I can't sleep so I need something without caffeine", "no more caffeinated drinks"),
+    *("I don't feel well so something warm without caffeine", "I can't handle caffeinated drinks"),
+    *("I don't want anything strong with caffeine", "I'm cutting down on caffeine"),
+    *("caffeine? no thanks", "caffeine is not for me", "caffeine makes my heart race"),
+    *("I'm pregnant, caffeine is out", "had enough caffeine today", "doctor's orders: no caffeine"),
+    *("caffeine keeps me up", "dont want caffeine", "no sugar, milk, caffeine", "caffeine, never"),
+    *("I'm trying to reduce my caffeine", "limit the caffeine", "caffeine and me? nope"),
+    *("I am anxious and caffeine is bad for that", "nothing caffeinated", "as little caffeine as you can"),
+)
+
+
+def named(form: str, denial: str, thing: str) -> str:
+    return form.format(denial, thing)
+
+
+@pytest.mark.parametrize("form", FRAMES)
+def test_no_denial_in_no_sentence_is_read_as_a_wish_for_it(form: str) -> None:
+    for denial in (*DENYING, *HEALTH):
+        for field, things in (("milk", (*MILK, "oat milk")), ("caffeine", CAFFEINE)):
+            for thing in things:
+                text = named(form, denial, thing)
+                assert words.read(text).get(field) == {"no"}, text
+                # Nor when the model asks for it.
+                assert words.wished(text, [thing, field])[field] == "no", text
+
+
+@pytest.mark.parametrize(
+    ("field", "text"),
+    [*(("milk", each) for each in NO_MILK), *(("caffeine", each) for each in NO_CAFFEINE)],
+)
+def test_a_denial_in_plain_words_is_never_the_wish_for_it(field: str, text: str) -> None:
+    for said in (text, text.upper(), f"Hi! {text}", f"{text} so what do you have"):
+        assert words.read(said).get(field) == {"no"}, said
+        assert words.wished(said, [field, f"with {field}"])[field] == "no", said
+
+
+def test_the_model_alone_never_adds_what_the_text_does_not_ask_for() -> None:
+    for denial, field in itertools.product((*DENYING, *HEALTH), ("milk", "caffeine")):
+        for text in (f"{denial} thanks", f"something hot, {denial}"):
+            assert words.wished(text, [field]).get(field) != "yes", text
+        assert words.of_keywords([f"{denial} {field}"]).get(field) != "yes", denial
+
+
+def lines(text: str, *given: tuple[str, str | None], shown: tuple[str, ...] = ()) -> Basket:
+    """The basket of `text` for a reply with these products, each with its milk."""
+    filled = [
+        {"product": order.NAMES[each], "qty": 1, **({"milk": milk} if milk else {})}
+        for each, milk in given
+    ]
+    outcome = decide(text, body(call("fill_basket", {"lines": filled})), shown)
+    assert isinstance(outcome, Basket), (text, outcome)
+    return outcome
+
+
+@pytest.mark.parametrize("form", FRAMES)
+def test_no_line_with_milk_stays_unmarked_when_the_text_denies_it(form: str) -> None:
+    for denial, thing in itertools.product((*DENYING, *HEALTH), (*MILK, "oat milk")):
+        said = named(form, denial, thing)
+        for text, shown in ((f"a flat white, {said}", ()), (f"the first one, {said}", ("flat",))):
+            for milk in (None, "whole", "oat"):
+                (line,) = lines(text, ("flat", milk), shown=shown).lines
+                assert line.option_id == "none" or "milk" in line.marks, (text, milk)
+                assert line.option_id == (milk or "none"), (text, milk)
+
+
+@pytest.mark.parametrize("text", NO_MILK)
+def test_an_order_that_denies_milk_has_none(text: str) -> None:
+    for start, shown in (("a chai", ()), ("the first one", ("chai", "mint"))):
+        for order_text in (f"{start}, {text}", f"{start} please. {text}"):
+            (line,) = lines(order_text, ("chai", None), shown=shown).lines
+            assert line.option_id == "none", order_text
+            # The reply that is right has no mark for it.
+            (line,) = lines(order_text, ("chai", "none"), shown=shown).lines
+            assert "milk" not in line.marks, order_text
+            (line,) = lines(order_text, ("chai", "whole"), shown=shown).lines
+            assert "milk" in line.marks, order_text
+
+
+def test_a_denial_that_may_be_for_every_line_leaves_no_line_unmarked() -> None:
+    two = (("flat", None), ("chai", None))
+    for text in (
+        *("a flat white and a chai, I'm allergic to milk", "a flat white and a chai, no milk"),
+        *("no milk please, a flat white and a chai", "I can't have milk. a flat white, a chai"),
+        *("a flat white and a chai for my son who avoids dairy", "a flat white, a chai, hold the milk"),
+    ):
+        for line in lines(text, *two).lines:
+            assert line.option_id == "none", text
+        assert any("milk" in line.marks for line in lines(text, *two).lines), text
+        right = lines(text, ("flat", "none"), ("chai", "none"))
+        assert not any("milk" in line.marks for line in right.lines), text
+    # But one that names its own line changes no other.
+    for text in (
+        *("a flat white and a chai without milk", "a flat white and a chai with no milk"),
+        *("a flat white and a chai, no milk in the chai", "a flat white with milk, a chai without milk"),
+        "no milk in the chai, and a flat white",
+    ):
+        found = lines(text, *two).lines
+        assert [(each.option_id, each.marks) for each in found] == [("whole", ()), ("none", ())], text
+
+
+def test_oat_milk_stays_beside_a_denial_of_milk() -> None:
+    for denial in ("I'm allergic to milk", "no dairy", "I can't have milk", "lactose intolerant"):
+        text = f"a chai with oat milk, {denial}"
+        assert words.read(text)["milk"] == {"oat"}
+        (line,) = lines(text, ("chai", None)).lines
+        assert (line.option_id, line.marks) == ("oat", ()), text
