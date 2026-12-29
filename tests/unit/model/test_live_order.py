@@ -21,7 +21,10 @@ from eoa.model.order import Basket, BasketLine, Refusal
 
 TEXT = "two bags of dark roast and a stoneware mug"
 FILLED = body(
-    call("fill_basket", {"lines": [{"id": "dark", "qty": 2}, {"id": "mug", "qty": 1}]}),
+    call(
+        "fill_basket",
+        {"lines": [{"product": "dark roast", "qty": 2}, {"product": "mug", "qty": 1}]},
+    ),
 )
 
 
@@ -101,16 +104,16 @@ def test_the_log_holds_the_outcome_and_the_time_and_never_the_text_or_the_reply(
     caplog.set_level(logging.DEBUG)
     text = "dark roast for the red house in Example Street"
     replies = {
-        "basket": body(call("fill_basket", {"lines": [{"id": "dark", "qty": 7}]})),
+        "basket": body(call("fill_basket", {"lines": [{"product": "dark roast", "qty": 7}]})),
         "declined": declining("the model's own words"),
-        "unknown_product": body(call("fill_basket", {"lines": [{"id": "latte", "qty": 1}]})),
+        "unknown_product": body(call("fill_basket", {"lines": [{"product": "muffin", "qty": 1}]})),
         "model_error": {"error": f"cannot parse {text}"},
     }
     for reply in replies.values():
         take(serving(reply), text)
     printed = capfd.readouterr()
     logged = caplog.text + printed.out + printed.err
-    for value in (text, "red house", "Street", "dark", "latte", "own words", "cannot parse"):
+    for value in (text, "red house", "Street", "dark", "muffin", "own words", "cannot parse"):
         assert value not in logged, value
     ours = [each.getMessage() for each in caplog.records if each.name == "eoa.model.live"]
     assert len(ours) == len(replies)
