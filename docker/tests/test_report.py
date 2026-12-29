@@ -465,7 +465,13 @@ class SectionsTest(unittest.TestCase):
         # The maintainer, 2026-12-30: what the course asks for, the numbers of the decisions and
         # the versions belong to the documents of the repository.
         report = read("report.md")
-        for words in (r"ADR", r"course guide", r"docs/", r"[Vv]ersion \d+\.\d+\.\d", r"\| [RS]\d \|"):
+        for words in (
+            r"ADR",
+            r"course guide",
+            r"docs/",
+            r"[Vv]ersion \d+\.\d+\.\d",
+            r"\| [RS]\d \|",
+        ):
             with self.subTest(words):
                 self.assertNotRegex(report, words)
 
@@ -508,9 +514,7 @@ class SectionsTest(unittest.TestCase):
             re.M,
         ).group(1)
         words = {"3": "three"}[attempts]
-        self.assertRegex(
-            found["Experimental Setup"], rf"retry policy[^#]*at most {words} times"
-        )
+        self.assertRegex(found["Experimental Setup"], rf"retry policy[^#]*at most {words} times")
         self.assertIn("retry policy of the workload", found["Evaluation"])
 
 
@@ -576,7 +580,9 @@ class ApplicationTest(unittest.TestCase):
         alone = re.findall(
             r"^- \*\*Wishes that the .* read right.*\*\*: (\d+) of", text_of(CAFE), re.M
         )
-        self.assertRegex(self.application, rf"Our code alone[^.]* understood {alone[0]} of the 25 wishes")
+        self.assertRegex(
+            self.application, rf"Our code alone[^.]* understood {alone[0]} of the 25 wishes"
+        )
         self.assertRegex(self.application, rf"keywords of the model alone {alone[1]}\b")
         (median,) = re.findall(r"median ([\d.]+),", text_of(CAFE))
         self.assertIn(f"{median} s", self.application)
