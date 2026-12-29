@@ -23,7 +23,7 @@ The shop is now a café with a barista, a language model on your own machine, an
 - **README**: a section leads from the submitted archive to the application and the experiment on Linux, and `CITATION.cff` says how to cite the project (#19)
 - **Report**: `docs/design/design.md` is the design documentation of the application of v0.3.0, and `bash docs/design/build.sh` builds its PDF in Docker (#249)
 - **Application**: the shop is a café with 20 drinks, pastries, beans and gear; a drink comes with whole, oat or no milk at no extra cost, and every order shows which (#241)
-- **Application**: a barista answers a wish with up to three products and the reason for each, and reads orders and follow-ups; a wish that denies milk or caffeine in words it knows is not offered them (#242)
+- **Application**: a barista answers a wish with up to three products and their reasons, and reads orders and follow-ups; a wish that denies milk or caffeine in words it knows is offered none (#242)
 - **Application**: the barista's panel beside the menu shows what it understood as labels to remove, with a clock, Stop and Undo; a wish alone adds nothing to the basket (#244)
 - **ADRs**: ADR 0014 (the café and its barista) is accepted, and ADR 0013 is amended for the parts that it replaces (#241, #242)
 
