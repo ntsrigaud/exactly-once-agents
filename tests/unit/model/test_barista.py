@@ -649,6 +649,30 @@ def test_a_follow_up_names_products_by_place_and_by_what_was_shown(
     assert marks(text, *lines, shown=shown) == [()] * len(lines)
 
 
+@pytest.mark.parametrize(
+    ("text", "milk", "marked"),
+    [
+        ("the first one please", "whole", ()),
+        ("the first one with whole milk please", "whole", ()),
+        ("the first one, with DAIRY", "whole", ()),
+        ("the first one, but the regular kind", "whole", ()),
+        ("the first one, just black", "whole", ()),
+        ("the first one, plain", "whole", ()),
+        ("the first one with milk", "whole", ()),
+        ("the first one with soy", "whole", ("milk",)),
+        ("the first one with oatmilk", "oat", ()),
+        ("the first one, I am lactose intolerant", "none", ()),
+    ],
+)
+def test_a_follow_up_is_read_without_the_milk_of_what_was_shown(
+    text: str, milk: str, marked: tuple[str, ...]
+) -> None:
+    """The server hears which products were shown, and not with which milk. The page keeps that,
+    and `page_harness.js` answers its follow-ups with these lines."""
+    (line,) = basket(text, ("flat", 1), shown=("flat", "mint")).lines
+    assert (line.product_id, line.option_id, line.marks) == ("flat", milk, marked)
+
+
 def test_a_place_or_a_word_that_the_products_shown_do_not_settle_is_marked() -> None:
     assert marks("the first one", ("siesta", 1), shown=("flat", "siesta")) == [
         ("product", "missing")
