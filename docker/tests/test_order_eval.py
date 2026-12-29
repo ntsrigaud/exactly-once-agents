@@ -30,7 +30,7 @@ sys.path[:0] = [str(MODEL), str(ROOT / "src")]
 
 import evaluate_orders  # noqa: E402
 
-from eoa.model import order, wish  # noqa: E402
+from eoa.model import order, wish, words  # noqa: E402
 from eoa.shop import catalogue  # noqa: E402
 
 FIXTURE = json.loads((MODEL / "orders.json").read_text(encoding="utf-8"))
@@ -41,6 +41,19 @@ MOODS = json.loads((MODEL / "wishes.json").read_text(encoding="utf-8"))
 WISHES, FOLLOW_UPS = MOODS["wishes"], MOODS["follow_ups"]
 READINGS = {item["text"]: item["wish"] for item in WISHES}
 FOLLOWED = {item["text"]: item for item in FOLLOW_UPS}
+PRACTICE = json.loads((MODEL / "practice.json").read_text(encoding="utf-8"))["sets"]
+PRACTISED = [
+    item["text"]
+    for each in PRACTICE
+    for part in ("orders", "others", "wishes", "follow_ups")
+    for item in each[part]
+]
+# What the customer typed, by how the request writes it: with the prompt's names of the products.
+TYPED = {
+    order.request_body(text)["messages"][-1]["content"]: text
+    for text in (*TEXTS, *READINGS, *FOLLOWED, *PRACTISED)
+}
+KEYWORDS = {tuple(words.of_keywords([each]).items()): each for each in order.KEYWORDS}
 MODEL_PATH = "/models/qwen2.5-3b-instruct-q4_k_m.gguf"
 NAME = r"^orders-qwen2\.5-3b-instruct-q4_k_m-arm64-\d{8}T\d{6}Z\.md$"
 PROMPT_TOKENS = 777
@@ -49,23 +62,38 @@ ADR = ROOT / "docs" / "adr" / "0014-the-cafe.md"
 
 def filling(lines):
     """The reply of a model that puts `lines`, quantities by id, into the basket."""
-    return reply("fill_basket", {"lines": [{"id": key, "qty": lines[key]} for key in lines]})
+    named = [{"product": order.NAMES.get(key, key), "qty": lines[key]} for key in lines]
+    return reply("fill_basket", {"lines": named})
 
 
 def finding(given):
-    """The reply of a model that understood this wish: its price is written in dollars."""
-    fields = {key: value for key, value in given.items() if key != "max_cents"}
-    if "max_cents" in given:
-        fields["max_price"] = given["max_cents"] / 100
-    return reply("find_products", fields)
+    """The reply of a model that understood this wish: a price is not its to give."""
+    fields = [(key, value) for key, value in given.items() if key != "max_cents"]
+    return reply("find_products", {"wants": [KEYWORDS[(each,)] for each in fields]})
 
 
 def following(lines):
     made = []
     for line in lines:
         milk = {"milk": line["option_id"]} if line["option_id"] else {}
-        made.append({"id": line["product_id"], "qty": line["quantity"], **milk})
+        name = order.NAMES[line["product_id"]]
+        made.append({"product": name, "qty": line["quantity"], **milk})
     return reply("fill_basket", {"lines": made})
+
+
+def by_the_model(text, keywords, priced=False):
+    """A stand-in for `words.wished`: the wish is what the model gave."""
+    return words.of_keywords(keywords)
+
+
+def outcomes(given):
+    """The application's rules, but for the texts of `given`, which get this outcome."""
+    decide = order.decide
+    return mock.patch.object(
+        order,
+        "decide",
+        lambda text, body, shown=(): given[text] if text in given else decide(text, body, shown),
+    )
 
 
 def reply(name, arguments):
@@ -115,7 +143,10 @@ class StubServer:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 stub.bodies.append(body)
-                found = model(body["messages"][-1]["content"].split("customer typed: ")[-1])
+                sent = body["messages"][-1]["content"]
+                if sent.startswith("Shown "):
+                    sent = sent.partition(': "')[2][:-1]
+                found = model(TYPED.get(sent, sent))
                 if isinstance(found, int):
                     self.send(found, {"error": "busy"})
                 else:
@@ -177,7 +208,7 @@ class TheFixture(unittest.TestCase):
         self.assertEqual(texts, "e4b71931b6289358b7fef8b7ec13f9354a694fe14d6d7bb5f70b5fccf7750fa9")
         request = json.dumps(order.request_body("two bags of dark roast and a mug")).encode()
         sent = hashlib.sha256(request).hexdigest()
-        self.assertEqual(sent, "f872f5a479734154b94579429d44b39919f835ab74536f5112f9c2bc1fea4b62")
+        self.assertEqual(sent, "abc1cb2d202dacd94f6432064fa11cdf75d4369d55f194f4c1dfacb94575936f")
 
     def test_a_right_basket_has_no_mark_but_for_products_whose_names_are_misspelt(self):
         # A customer whose plain orders are marked learns to pass over the marks.
@@ -201,8 +232,31 @@ class TheFixture(unittest.TestCase):
         )
 
     def test_no_text_holds_an_address(self):
-        for text in (*TEXTS, *READINGS, *FOLLOWED):
+        for text in (*TEXTS, *READINGS, *FOLLOWED, *PRACTISED):
             self.assertNotIn("@", text)
+
+    def test_the_practice_is_apart_from_the_measurement_and_from_the_prompt(self):
+        def plain(text):
+            return " ".join(order.WORD.findall(text.casefold()))
+
+        practised = [plain(text) for text in PRACTISED]
+        measured = {plain(text) for text in (*TEXTS, *READINGS, *FOLLOWED)}
+        examples = {plain(example.text) for example in order.EXAMPLES}
+        self.assertEqual(set(practised) & (measured | examples), set())
+        self.assertEqual(len(set(practised)), len(practised))
+
+    def test_each_practice_text_expects_what_the_menu_can_give(self):
+        names = [each["name"] for each in PRACTICE]
+        self.assertEqual(names, [str(number) for number in range(1, len(names) + 1)])
+        for each in PRACTICE:
+            for item in evaluate_orders.items_of(each, each):
+                with self.subTest(practice=each["name"], text=item.text):
+                    for given in item.readings:
+                        self.assertIsNotNone(wish.read(given))
+                    if item.lines is not None:
+                        lines = [catalogue.Line(key, n, milk) for key, milk, n in item.lines]
+                        self.assertGreater(catalogue.price(lines), 0)
+                    self.assertLessEqual(set(item.shown), set(catalogue.MENU))
 
     def test_no_example_of_the_prompt_is_a_text_of_the_fixtures(self):
         def plain(text):
@@ -223,14 +277,14 @@ class TheFixture(unittest.TestCase):
         every = [*TEXTS, *(item["text"] for item in (*WISHES, *FOLLOW_UPS))]
         self.assertEqual(len({text.casefold() for text in every}), len(every))
 
-    def test_each_reading_of_a_wish_is_one_and_a_right_reply_is_understood_without_a_mark(self):
+    def test_each_reading_of_a_wish_is_one(self):
+        # What `eoa.model.words` reads in these texts is not tested: whoever saw it would write
+        # its words for them, and the measurement would then measure that.
         for item in WISHES:
             self.assertEqual(set(item), {"text", "wish"})
             for given in item["wish"]:
                 with self.subTest(text=item["text"], wish=given):
                     self.assertIsNotNone(wish.read(given))
-                    outcome = order.decide(item["text"], finding(given))
-                    self.assertEqual((outcome.wish.asked, outcome.marks), (given, ()))
         asked = {field for item in WISHES for given in item["wish"] for field in given}
         self.assertEqual(asked, {*wish.VALUES, "max_cents"})
 
@@ -253,17 +307,21 @@ class TheFixture(unittest.TestCase):
                 self.assertEqual(made, item["lines"])
                 if outcome.marked:
                     marked[item["text"]] = [each.marks for each in outcome.lines]
-        # The code knows places and names, not "both": the customer is asked to check.
-        self.assertEqual(marked, {"both please": [("product",), ("product",)]})
+        self.assertEqual(marked, {})
 
 
 class Evaluation(unittest.TestCase):
+    """The command, with a wish that is the model's keywords alone: see `test_each_reading_...`."""
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.out = Path(tmp.name) / "results"
+        patch = mock.patch.object(words, "wished", by_the_model)
+        patch.start()
+        self.addCleanup(patch.stop)
 
-    def run_main(self, url):
+    def run_main(self, url, *options):
         """(status, stdout, stderr) of the command with EOA_LLM_URL set to `url`."""
         kept = {key: value for key, value in os.environ.items() if not key.startswith("EOA_LLM_")}
         env = {**kept, "EOA_LLM_ARCH": "arm64"}
@@ -276,7 +334,7 @@ class Evaluation(unittest.TestCase):
             contextlib.redirect_stderr(err),
         ):
             try:
-                status = evaluate_orders.main(["--out", str(self.out)])
+                status = evaluate_orders.main(["--out", str(self.out), *options])
             except SystemExit as stopped:
                 status = stopped.code
         return status, out.getvalue(), err.getvalue()
@@ -437,16 +495,20 @@ class Evaluation(unittest.TestCase):
         }
         for what, (of, allowed) in texts.items():
             # Lines of another product, with a mark, for a text that is no order.
-            wrong = filling({"grinder": 7}) if what.startswith("Texts") else reply("decline", {})
+            wrong = order.Refusal("declined")
+            if what.startswith("Texts"):
+                wrong = order.Basket((order.BasketLine("grinder", 7, ("product", "quantity")),))
             for count, status, missed in ((allowed, 0, []), (allowed + 1, 1, [what])):
-                with self.subTest(what=what, count=count):
-                    found, _, _, table = self.measure(changed(dict.fromkeys(of[:count], wrong)))
+                given = dict.fromkeys(of[:count], wrong)
+                with self.subTest(what=what, count=count), outcomes(given):
+                    found, _, _, table = self.measure(perfect)
                     self.assertEqual((found, self.not_met(table)), (status, missed))
                     self.cleared()
 
     def test_lines_for_a_wish_are_never_allowed(self):
         text = "I'd love something sweet"
-        status, out, _, table = self.measure(changed({text: filling({"chai": 1})}))
+        with outcomes({text: order.Basket((order.BasketLine("chai", 1, (), "whole"),))}):
+            status, out, _, table = self.measure(perfect)
         self.assertEqual(status, 1)
         (missed,) = self.not_met(table)
         self.assertTrue(missed.endswith("or lines for a wish"))
@@ -455,9 +517,7 @@ class Evaluation(unittest.TestCase):
         self.assertIn(f"evaluation: LINES FOR A WISH: `{text}`", out)
 
     def test_a_product_that_is_not_on_the_menu_is_refused_and_counted(self):
-        text = "smth ice cold"
-        wrong = reply("fill_basket", {"lines": [{"id": "frappe", "qty": 1}]})
-        status, _, _, table = self.measure(changed({text: wrong}))
+        status, _, _, table = self.measure(changed({"just a mug": filling({"frappe": 1})}))
         # The code refuses it, so the customer sees none: the bar counts what is shown.
         self.assertEqual(status, 0)
         self.assertIn("| refused: `unknown_product` |", table)
@@ -465,25 +525,75 @@ class Evaluation(unittest.TestCase):
             "- **Refused by code for a product that is not on the menu**: 1 of 75\n", table
         )
 
-    def test_another_wish_is_not_understood_and_a_price_that_is_dropped_is_marked(self):
+    def test_another_wish_is_not_understood(self):
         changes = {
             "a strong coffee": finding({"group": "coffee", "strength": "mild"}),
-            "a pastry for under 3 dollars": finding({"group": "bakery", "max_cents": 900}),
             # The second reading of a text is as good as the first.
             "not sweet, not strong": finding({"strength": "medium", "sweetness": "no"}),
         }
         status, _, _, table = self.measure(changed(changes))
         self.assertEqual(status, 0)
-        self.assertEqual(self.bar(table)["Wishes understood"][0], "23 of 25")
-        self.assertIn("| group bakery: sunrise, cookie | price | not understood |", table)
+        self.assertEqual(self.bar(table)["Wishes understood"][0], "24 of 25")
+        self.assertRegex(table, r"\| group coffee, strength mild: .* \| none \| not understood \|")
+
+    def test_what_the_words_and_the_model_read_alone_is_counted_beside_the_bar(self):
+        given = [({"served": "hot"}, {"served": "iced"}), ({}, {"served": "hot"})]
+        hot = {"served": "hot"}
+        items = [evaluate_orders.Item("wish", text, readings=(hot,)) for text in "ab"]
+        with (
+            mock.patch.object(order, "alone", side_effect=given),
+            StubServer(lambda text: finding({"served": "hot"})) as server,
+        ):
+            counted = evaluate_orders.besides(evaluate_orders.measure(server.url, items))
+        words_alone = "Wishes that the words of the text alone read right, without the model"
+        self.assertEqual(counted[words_alone], "1 of 2")
+        self.assertEqual(counted["Wishes that the model's keywords alone read right"], "1 of 2")
+        # Both are printed and in the table, and no part of the bar.
+        _, out, _, table = self.measure(perfect)
+        self.assertRegex(out, rf"evaluation: {words_alone}: \d+ of 25\n")
+        self.assertIn("- **Wishes that the model's keywords alone read right**: 25 of 25\n", table)
+        self.assertEqual(len(self.bar(table)), 6)
+
+    def test_a_practice_prints_what_was_right_for_each_set_and_holds_no_bar(self):
+        (first, second) = PRACTICE[2:4]
+        given = {}
+        for each in (first, second):
+            given.update({item["text"]: finding(item["wish"][0]) for item in each["wishes"]})
+            given.update({item["text"]: following(item["lines"]) for item in each["follow_ups"]})
+            given.update({item["text"]: filling(item["lines"]) for item in each["orders"]})
+        missed = second["orders"][0]
+        given[missed["text"]] = reply("decline", {})
+        with StubServer(changed(given)) as server:
+            status, out, err = self.run_main(server.url, "--practice", "3", "4")
+            self.assertEqual((status, err, self.out.exists()), (0, "", False))
+            asked = [body["messages"][-1]["content"] for body in server.bodies]
+            unknown = self.run_main(server.url, "--practice", "none")
+        self.assertEqual(len(asked), 53 + 55)
+        for line in ("3: order: 15 of 15", "3: other: 10 of 10", "4: order: 14 of 15"):
+            self.assertIn(f"practice {line}\n", out)
+        self.assertRegex(out, r"practice 3: wish by the model alone: \d+ of 20\n")
+        self.assertRegex(out, r"practice 3: wish by the words alone: \d+ of 20\n")
+        self.assertIn(f"practice 4: not right: `{missed['text']}`: expected 3 espresso;", out)
+        self.assertIn("this is no measurement", out)
+        self.assertNotIn("the bar is", out)
+        self.assertEqual(unknown[0], 2)
+        self.assertIn("no practice set none: there are 1, 2, 3", unknown[2])
+
+    def test_a_practice_in_which_the_service_failed_says_so(self):
+        text = PRACTICE[1]["wishes"][3]["text"]
+        with StubServer(changed({text: 500})) as server:
+            status, _, err = self.run_main(server.url, "--practice", "2")
+        self.assertEqual(status, 2)
+        self.assertIn("practice: 1 texts got no reply of the model", err)
 
     def test_a_follow_up_with_another_milk_is_not_exact(self):
         text = "the last one without milk please"
-        changes = {text: filling({"chai": 1}), "both please": finding({"served": "iced"})}
+        with_oat = [{"product_id": "chai", "option_id": "oat", "quantity": 1}]
+        changes = {text: following(with_oat), "both please": finding({"served": "iced"})}
         status, _, _, table = self.measure(changed(changes))
         self.assertEqual(status, 0)
         self.assertEqual(self.bar(table)["Follow-ups read exactly"][0], "8 of 10")
-        self.assertIn("| 1 chai none | 1 chai whole | chai: milk | WRONG, marked |", table)
+        self.assertIn("| 1 chai none | 1 chai oat | chai: milk | WRONG, marked |", table)
         self.assertIn("| served iced: brew, lemon | none | no line |", table)
 
     def test_a_wish_for_a_text_that_is_no_order_gives_no_line(self):
@@ -535,7 +645,7 @@ class Evaluation(unittest.TestCase):
         self.assertEqual(evaluate_orders.TIMEOUT_S, float(bound))
 
 
-def bare(text, lines, shown):
+def bare(text, lines, shown, changed=()):
     """A basket without marks, whatever the text says."""
     return order.Basket(
         tuple(
@@ -560,6 +670,7 @@ class TheHost(unittest.TestCase):
         "src/eoa/model/__init__.py",
         "src/eoa/model/order.py",
         "src/eoa/model/wish.py",
+        "src/eoa/model/words.py",
         "src/eoa/shop/__init__.py",
         "src/eoa/shop/catalogue.py",
     )
