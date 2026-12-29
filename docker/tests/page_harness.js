@@ -923,6 +923,99 @@ const SCENARIOS = {
     assert.deepEqual(asked(ASSISTANT).at(-1).body, { text: "a mug" });
   },
 
+  // The server hears no milk in "the first one please", so it answers with the default and no mark:
+  // test_a_follow_up_is_read_without_the_milk_of_what_was_shown in test_barista.py, which has the
+  // lines of the texts in the next scenario too.
+  async a_product_that_was_shown_is_added_with_the_milk_of_its_card() {
+    const first = [200, { lines: [{ ...line("flat", 1, [], "whole"), others: [] }] }];
+    const undone = () => presses(turns().at(-1), "Undo");
+    adds("mug");
+    const before = basket();
+    for (const [option, name] of [["oat", "oat milk"], ["none", "no milk"], ["whole", "whole milk"]]) {
+      replies[ASSISTANT] = wished({ products: [found("flat", option), found("mint")] });
+      await types("something hot");
+      replies[ASSISTANT] = first;
+      await types("the first one please");
+      assert.deepEqual(asked(ASSISTANT).at(-1).body.shown, ["flat", "mint"], "the server gets the ids alone");
+      assert.deepEqual(basket()[1], [`Flat White with ${name}`, 1, "$4.60", []]);
+      assert.match(told(), new RegExp(`1 × Flat White with ${name}\\.`));
+      assert.deepEqual(checks(), []);
+      undone();
+      assert.deepEqual(basket(), before);
+    }
+    // Other milk adds a drink and leaves the card as it is, so the card's milk still counts.
+    replies[ASSISTANT] = wished({ wish: { served: "hot", milk: "oat" }, products: [found("flat", "oat")] });
+    await types("something hot with oat milk");
+    presses(cards()[0], "Other milk");
+    ticks("choice-options", "no milk");
+    $("choice-form").fire("submit");
+    replies[ASSISTANT] = first;
+    await types("the first one please");
+    assert.deepEqual(quantities(), { "Stoneware Mug": 1, "Flat White with no milk": 1, "Flat White with oat milk": 1 });
+    undone();
+    // What is neither on a card nor a drink with a milk stays as the server gave it, marks and all.
+    replies[ASSISTANT] = [200, { lines: [line("siesta", 1, [], "whole"), line("mint", 2, ["quantity"])] }];
+    await types("a decaf latte and some mint tea");
+    assert.deepEqual(quantities(), { "Stoneware Mug": 1, "Flat White with no milk": 1, "Decaf Latte with whole milk": 1, "Mint Tea": 2 });
+    assert.deepEqual(basket().map(([, , , marks]) => marks.length), [0, 0, 0, 1]);
+    undone();
+    // The products are chosen again without the label: the cards say another milk now.
+    replies[ASSISTANT] = wished({ wish: { served: "hot" }, products: [found("flat", "whole")] });
+    await removesLabel("oat milk", turns().at(-3));
+    replies[ASSISTANT] = first;
+    await types("the first one please");
+    assert.equal(quantities()["Flat White with whole milk"], 1);
+    assert.deepEqual(checks(), []);
+  },
+
+  async another_milk_than_that_of_the_card_is_to_be_checked() {
+    const toCheck = /check the milk of Flat White with (?:whole|oat|no) milk/;
+    const answers = async (card, text, option, marks = []) => {
+      replies[ASSISTANT] = wished({ products: [found("flat", card), found("mint")] });
+      await types("something hot");
+      replies[ASSISTANT] = [200, { lines: [{ ...line("flat", 1, marks, option), others: [] }] }];
+      await types(text);
+    };
+    const names = { whole: "whole milk", oat: "oat milk", none: "no milk" };
+    for (const [card, text, option, marks] of [
+      ["oat", "the first one with whole milk please", "whole"],
+      ["oat", "the first one, with DAIRY", "whole"],
+      ["oat", "the first one, but the regular kind", "whole"],
+      ["oat", "the first one, just black", "whole"],
+      ["oat", "the first one, plain", "whole"],
+      ["oat", "the first one, I am lactose intolerant", "none"],
+      ["oat", "the first one with soy", "whole", ["milk"]],
+      ["none", "the first one with milk", "whole"],
+      ["none", "the first one with oatmilk", "oat"],
+      ["whole", "the first one with oat milk", "oat"],
+      // No word of milk that the page knows, but the server or the model had a reason.
+      ["oat", "the first one please", "none", ["milk"]],
+      ["oat", "the first one please", "whole", ["milk"]],
+    ]) {
+      await answers(card, text, option, marks);
+      assert.equal(basket().length, 1);
+      assert.equal(basket()[0][0], `Flat White with ${names[option]}`, text);
+      assert.equal(basket()[0][3].length, 1, `one mark: ${text}`);
+      assert.match(basket()[0][3][0], /milk may not be the one you asked for/);
+      assert.match(checks().join(), toCheck);
+      assert.match($("assistant-said").textContent, toCheck, "it is read out too");
+      presses(turns().at(-1), "Undo");
+      assert.deepEqual(basket(), []);
+    }
+    // The milk of the card is named: there is nothing to check.
+    await answers("oat", "the first one with oat milk", "oat");
+    assert.deepEqual(checks(), []);
+    // Nothing of a card is left for the next user, who gets what the server gives.
+    replies[ASSISTANT] = wished({ products: [found("flat", "oat")] });
+    await types("something hot with oat milk");
+    await logsOut();
+    await logsIn("bob");
+    replies[ASSISTANT] = [200, { lines: [{ ...line("flat", 1, [], "whole"), others: [] }] }];
+    await types("a flat white");
+    assert.deepEqual(asked(ASSISTANT).at(-1).body, { text: "a flat white" });
+    assert.deepEqual(basket(), [["Flat White with whole milk", 1, "$4.60", []]]);
+  },
+
   async the_changed_basket_is_shown_beside_what_was_added_and_can_be_undone() {
     const now = (turn = turns().at(-1)) => wordsIn("now-line", turn);
     adds("mug");
