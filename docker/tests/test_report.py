@@ -558,7 +558,9 @@ class ApplicationTest(unittest.TestCase):
 
         self.assertEqual(len(texts(CAFE)), 75)
         self.assertEqual(texts(EARLIER_FORM), texts(CAFE))
-        (wishes,) = re.findall(r"^\| Wishes understood \| (\d+) of 25 ", text_of(EARLIER_FORM), re.M)
+        (wishes,) = re.findall(
+            r"^\| Wishes understood \| (\d+) of 25 ", text_of(EARLIER_FORM), re.M
+        )
         self.assertRegex(self.application, r"present form was measured once, with 75 typed texts")
         self.assertRegex(self.application, rf"earlier form[^#]*only {wishes} of the 25 wishes")
         limits = self.found["Limits of the Whole"]
