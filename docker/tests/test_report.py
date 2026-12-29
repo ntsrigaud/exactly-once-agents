@@ -1,4 +1,4 @@
-"""The report, `docs/report/` (ticket 6.3, #217).
+"""The report, `docs/report/` (#217 for the experiment, #20 for the rest).
 
 The PDF itself is built by `docs/report/build.sh`, which needs Docker and the network; no test
 builds it. What is held here is what a reader could not see in the PDF: the tools are pinned,
@@ -22,32 +22,38 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 REPORT = ROOT / "docs" / "report"
 FIGURES = ROOT / "experiments" / "figures"
-sys.path[:0] = [str(FIGURES), str(ROOT / "src")]
+sys.path[:0] = [str(FIGURES), str(ROOT / "src"), str(ROOT / "docker" / "tests")]
 
 import frozen  # noqa: E402
+from test_design import text_of, too_wide  # noqa: E402
 
+from eoa.app import consent  # noqa: E402
 from eoa.checker.stats import wilson  # noqa: E402
 from eoa.services.contract import DURABILITIES, FAULTS, FIXES  # noqa: E402
+from eoa.shop import catalogue  # noqa: E402
 
 CLASSES = frozen.CLASSES
 PLACEHOLDER = "[AUTHOR NAME AND STUDENT NUMBER: TO BE FILLED IN]"
-WAITS = "This section waits for the application"
+# The barista's evaluation, and that of the version before it.
+MEASURED = "experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-"
+CAFE = f"{MEASURED}20261229T051018Z.md"
+VERSION_0_3_0 = f"{MEASURED}20261227T152805Z.md"
 
-# The sections in their order. False: a heading only, which says that ticket 7.2 (#20) writes it.
-SECTIONS = {
-    "Introduction": False,
-    "Background": True,
-    "Problem and Research Questions": True,
-    "Coverage of the Project Proposal": True,
-    "Harness and Docker Design": True,
-    "The Fix": True,
-    "Evaluation": True,
-    "The Application": False,
-    "Related Work": True,
-    "Threats to Validity of the Experiment": True,
-    "Limits of the Whole": False,
-    "Conclusion": False,
-}
+# The sections in their order.
+SECTIONS = (
+    "Introduction",
+    "Background",
+    "Problem and Research Questions",
+    "Coverage of the Project Proposal",
+    "Harness and Docker Design",
+    "The Fix",
+    "Evaluation",
+    "The Application",
+    "Related Work",
+    "Threats to Validity of the Experiment",
+    "Limits of the Whole",
+    "Conclusion",
+)
 
 # The references as checked on 2026-12-27: key, full title, where it is found.
 REFERENCES = {
@@ -336,6 +342,20 @@ class BuildTest(unittest.TestCase):
         done = subprocess.run(command, capture_output=True, text=True, check=False)
         self.assertEqual(done.returncode, 2)
 
+    def test_a_search_of_the_log_that_fails_is_no_pass(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "build.log"
+            log.write_text("a log\n", encoding="utf-8")
+            grep = Path(directory) / "bin" / "grep"
+            grep.parent.mkdir()
+            grep.write_text("#!/bin/sh\nexit 2\n", encoding="utf-8")
+            grep.chmod(0o755)
+            env = {**os.environ, "PATH": f"{grep.parent}{os.pathsep}{os.environ['PATH']}"}
+            command = ["bash", str(REPORT / "check_log.sh"), str(log)]
+            done = subprocess.run(command, capture_output=True, text=True, check=False, env=env)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("could not be searched", done.stderr)
+
     def test_the_build_checks_its_log(self):
         dockerfile = read("Dockerfile")
         self.assertIn('SHELL ["/bin/bash", "-euo", "pipefail", "-c"]', dockerfile)
@@ -360,6 +380,18 @@ class BuildTest(unittest.TestCase):
         shown = re.findall(r"!\[[^\]]*\]\(([^)]+)\)", read("report.md"))
         found = [(REPORT / target).resolve() for target in shown]
         self.assertEqual(sorted(found), sorted(FIGURES.glob("*.svg")))
+
+    def test_nothing_in_the_text_stops_the_build(self):
+        # A price without its backslash starts a formula, and a name too wide for its column of a
+        # table leaves the page. Either is seen only when somebody builds the PDF.
+        report = read("report.md")
+        plain = re.sub(r"`[^`\n]+`", "", report)
+        self.assertNotRegex(plain, r"(?<!\\)\$")
+        self.assertEqual(too_wide(report), [])
+        labels = re.findall(r"\\label\{([^}]+)\}|\{#(sec:[^}]+)\}", report)
+        labels = [first or second for first, second in labels]
+        self.assertEqual(len(labels), len(set(labels)))
+        self.assertEqual(set(re.findall(r"\\ref\{([^}]+)\}", report)) - set(labels), set())
 
     def build(self, report):
         """`build.sh` on a copy that holds `report`, with a docker that only succeeds."""
@@ -394,20 +426,25 @@ class BuildTest(unittest.TestCase):
 
 
 class SectionsTest(unittest.TestCase):
-    """AC2: what is written, and what waits for the shop."""
+    """AC2: every section is there and written."""
 
     def test_the_sections_are_there_in_their_order(self):
         self.assertEqual(list(sections(read("report.md"))), [*SECTIONS, "References"])
 
-    def test_a_section_is_written_or_says_that_it_waits(self):
+    def test_every_section_is_written(self):
         found = sections(read("report.md"))
-        for title, written in SECTIONS.items():
+        for title in SECTIONS:
             with self.subTest(title):
-                if written:
-                    self.assertGreater(len(found[title].split()), 150)
-                    self.assertNotIn(WAITS, found[title])
-                else:
-                    self.assertIn(WAITS, found[title])
+                self.assertGreater(len(found[title].split()), 150)
+        self.assertNotRegex(read("report.md"), r"(?i)section waits|ticket \d")
+
+    def test_each_machine_has_one_name(self):
+        # ADR 0004 has the two laptops; other documents call one of them by its processor.
+        report = read("report.md")
+        for name, processor in (("Dell Inspiron 5566", "i7-7500U"), ("ThinkPad X270", "i5-6300U")):
+            with self.subTest(name):
+                self.assertRegex(report, rf"{name} \(Intel Core {processor}\)")
+                self.assertEqual(report.count(processor), 1)
 
     def test_each_hypothesis_is_stated_as_registered_and_then_answered(self):
         found = sections(read("report.md"))
@@ -446,6 +483,114 @@ class SectionsTest(unittest.TestCase):
             found["Harness and Docker Design"], rf"retry policy[^#]*at most {words} times"
         )
         self.assertIn("retry policy of the workload", found["Evaluation"])
+
+
+class ApplicationTest(unittest.TestCase):
+    """#20, AC4 and AC5: the shop, with the numbers of the recorded files."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.report = read("report.md")
+        cls.found = sections(cls.report)
+        cls.application = cls.found["The Application"]
+
+    def test_the_shop_is_the_one_of_the_code(self):
+        self.assertIn(f"{len(catalogue.MENU)} invented products", self.application)
+        self.assertIn(f"version {consent.VERSION}", self.application)
+        self.assertIn("Qwen2.5-3B-Instruct", self.application)
+
+    def test_the_live_model_reads_and_the_scripted_one_is_the_control(self):
+        self.assertRegex(self.application, r"No language model is asked inside a run")
+        self.assertRegex(self.application, r"scripted model[^#]*control[^#]*ADR 0006")
+
+    def test_one_order_is_shown_as_it_was_recorded(self):
+        page = text_of("docs/app/recorded-run.md")
+        recorded = re.findall(
+            r"^\| (The .*) \| (Off|On) \| (\d) \| \$(\S+) \| (\d) \| yes \|$", page, re.M
+        )
+        shown = [
+            [cell.replace("\\$", "") for cell in row] for row in table(self.report, "recorded")
+        ]
+        self.assertEqual(shown[1:], [list(row) for row in recorded])
+        self.assertEqual([row[2] for row in shown[1:]], ["2", "1", "2", "1"])
+        (typed,) = re.findall(r"^- \*\*Typed to the barista\*\*: (I'd .*)$", page, re.M)
+        (total,) = re.findall(r"^- \*\*The price, .*: \$(\S+)$", page, re.M)
+        sums = re.search(r"The orders cost \$(\S+), and \$(\S+) was charged\.", page).groups()
+        self.assertIn(typed, self.application)
+        for amount in (total, *sums):
+            self.assertIn(rf"\${amount}", self.application)
+        crash = page.split("### Crash, With the Fix Off", 1)[1].split("###", 1)[0]
+        for time in re.findall(r"^\| (\S+) \| The card was charged", crash, re.M):
+            self.assertIn(time, self.application)
+
+    def test_the_barista_is_said_to_be_as_good_as_it_was_measured(self):
+        counted = dict(
+            re.findall(r"^\| (.+?) \| (\d+ of \d+) \| at least \d+ \|", text_of(CAFE), re.M)
+        )
+        bars = dict(
+            re.findall(r"^\| (.+?) \| \d+ of \d+ \| at least (\d+) \|", text_of(CAFE), re.M)
+        )
+        self.assertEqual(
+            [row[1:] for row in table(self.report, "barista")[1:]],
+            [
+                [counted[name], bars[name]]
+                for name in (
+                    "Orders read exactly",
+                    "Wishes understood",
+                    "Follow-ups read exactly",
+                    "Texts that are no order: no line given",
+                )
+            ],
+        )
+        alone = re.findall(
+            r"^- \*\*Wishes that the .* read right.*\*\*: (\d+) of", text_of(CAFE), re.M
+        )
+        self.assertRegex(self.application, rf"alone gave {alone[0]} of the 25")
+        self.assertRegex(self.application, rf"keywords alone {alone[1]}\b")
+        (median,) = re.findall(r"median ([\d.]+),", text_of(CAFE))
+        self.assertIn(f"{median} s", self.application)
+        self.assertIn("missed by one", self.application)
+
+    def test_what_the_version_before_read_better_is_said(self):
+        def verdicts(path):
+            rows = re.findall(r"^\| \d+ \| order \| `(.+?)` \|.* \| (.+?) \| \S+ \|$", path, re.M)
+            return dict(rows)
+
+        now, before = verdicts(text_of(CAFE)), verdicts(text_of(VERSION_0_3_0))
+        missed = [text for text, verdict in now.items() if verdict != "exact"]
+        self.assertEqual((len(now), len(missed)), (30, 4))
+        self.assertEqual([before[text] for text in missed], ["exact"] * 4)
+        self.assertRegex(self.application, r"Version 0\.3\.0[^.]*read all four")
+
+    def test_the_guide_is_traced_as_in_its_own_document(self):
+        # The requirement's own words, and only files that the longer table names for it too.
+        guide = {
+            row[0]: row
+            for line in text_of("docs/guide-traceability.md").splitlines()
+            if re.match(r"\| [RS]\d \| ", line)
+            for row in [[cell.strip() for cell in line.strip("|").split(" | ")]]
+        }
+        rows = table(self.report, "guide")[1:]
+        self.assertEqual([row[0] for row in rows], list(guide))
+        self.assertEqual(len(rows), 4 + 7)
+        for number, asked, met in rows:
+            with self.subTest(number):
+                self.assertIn(asked.strip('"'), guide[number][1])
+                for path in re.findall(r"`([^`]+)`", met):
+                    self.assertTrue((ROOT / path).exists(), path)
+                    self.assertIn(path, " ".join(guide[number]))
+
+    def test_the_limits_of_the_whole_name_the_weak_points(self):
+        limits = self.found["Limits of the Whole"]
+        for words in (
+            r"[Nn]o payment of the café was made on an x86_64 machine",
+            r"late commit",
+            r"service that restarts",
+            r"26 of the 30",
+            r"allerg",
+        ):
+            with self.subTest(words):
+                self.assertRegex(limits, words)
 
 
 class ReferencesTest(unittest.TestCase):
