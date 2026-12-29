@@ -1,4 +1,35 @@
-% What the report adds to pandoc's LaTeX template (report.yaml).
+% What the two PDFs add to pandoc's LaTeX template (report.yaml): the look of a paper.
+% The head of the first page (title-block.lua): a centred title, then the fields with their colons
+% in one column. The running header has the title at the left, the name and the number at the right.
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\runningtitle}
+\fancyhead[R]{\small\runningauthor}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\fancypagestyle{plain}{\fancyhf{}\fancyfoot[C]{\small\thepage}\renewcommand{\headrulewidth}{0pt}}
+\newcommand{\runningtitle}{}
+\newcommand{\runningauthor}{}
+\newcommand{\reporttitle}[3]{%
+  \gdef\runningtitle{#1}%
+  \gdef\runningauthor{#2 \textperiodcentered{} #3}%
+  \thispagestyle{plain}%
+  \begin{center}\Large\bfseries #1\end{center}}
+\newcommand{\reportfields}[1]{%
+  \par\noindent\begin{tabular}{@{}l@{\hspace{1em}}l@{\hspace{0.5em}}l@{}}#1\end{tabular}\par
+  \vspace{4pt}}
+% Headings in the face of the text, bold, close to what follows them.
+\usepackage{titlesec}
+\titleformat{\section}{\large\bfseries}{\thesection.}{0.5em}{}
+\titleformat{\subsection}{\normalsize\bfseries}{\thesubsection}{0.5em}{}
+\titlespacing*{\section}{0pt}{11pt plus 2pt minus 1pt}{4pt}
+\titlespacing*{\subsection}{0pt}{8pt plus 2pt minus 1pt}{3pt}
+% Paragraphs apart from each other instead of indented.
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{4.5pt plus 1pt minus 0.5pt}
+% The room that keep-tables.lua asks for before a table.
+\usepackage{needspace}
 % A figure goes to the top of a page or to a page of figures, never on the spot: on a page with
 % a longtable, the tables of pandoc, one set on the spot ran off the page and took text with it.
 \usepackage{float}
@@ -8,18 +39,12 @@
 \renewcommand{\floatpagefraction}{0.8}
 \setlength{\textfloatsep}{10pt plus 2pt minus 2pt}
 \setlength{\floatsep}{8pt plus 2pt minus 2pt}
-% Headings close to their text.
-\RedeclareSectionCommand[beforeskip=12pt plus 2pt, afterskip=4pt]{section}
-\RedeclareSectionCommand[beforeskip=9pt plus 2pt, afterskip=3pt]{subsection}
 % Captions apart from the text.
-\setkomafont{caption}{\small}
-\setkomafont{captionlabel}{\small\bfseries}
-\setlength{\abovecaptionskip}{4pt}
-\setlength{\belowcaptionskip}{4pt}
+\usepackage[font=small,labelfont=bf,skip=4pt]{caption}
 % Tables in a smaller face, with room between their rows.
 \AtBeginEnvironment{longtable}{\small}
 \renewcommand{\arraystretch}{1.08}
-\AtBeginDocument{\setlength{\LTpre}{4pt plus 2pt}\setlength{\LTpost}{0pt plus 2pt}}
+\AtBeginDocument{\setlength{\LTpre}{4pt plus 2pt}\setlength{\LTpost}{2pt plus 2pt}}
 % The list of references in a smaller face, one entry close to the next. Pandoc's environment
 % sets its own space, so it is set again before each entry.
 \AtBeginEnvironment{CSLReferences}{%
