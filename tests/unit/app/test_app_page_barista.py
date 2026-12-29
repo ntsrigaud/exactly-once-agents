@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+from html.parser import HTMLParser
 
 from app_page import ADR, Page, scripts_of, sentences, styles_of, text_of
 
@@ -112,6 +113,18 @@ def test_the_talk_is_a_part_of_the_page_and_scrolls_with_it() -> None:
     assert not re.search(r"\b(?:overflow(?:-[xy])?|max-height|overscroll-behavior): ", css)
 
 
+def test_what_an_answer_holds_stands_apart_and_the_white_cup_on_a_ground() -> None:
+    rules = re.findall(r"^([^@{}\n]+) \{([^}]*)\}", text_of("barista.css"), re.M)
+    look = dict(rules)
+    # The cards and the labels are lists, right in `.rest`, which gives each of its parts the gap.
+    assert "margin: 1rem 0 0" in look[".rest > *"]
+    lists = [body for names, body in rules if ".talk ul" in names.split(", ")]
+    assert lists and not any("margin" in body for body in lists), "it would win over the gap"
+    # The cup is white, as the card is that the greeting stands on.
+    greeting = look[".greeting svg"]
+    assert "background: var(--tint)" in greeting and "border-radius: 50%" in greeting
+
+
 def test_the_dots_move_by_the_style_sheet_alone_and_stand_still_for_who_asks() -> None:
     css = text_of("barista.css")
     assert re.search(r"^\.dots span \{[^}]*animation: ", css, re.M)
@@ -133,20 +146,49 @@ def test_nothing_that_was_typed_to_the_barista_comes_back_with_the_page(shop: Pa
 def test_the_page_says_of_the_barista_what_it_is(shop: Page) -> None:
     # Beside the field, so it is in sight whenever something can be typed.
     form = text_of("index.html").partition('id="assistant-form"')[2].partition("</form>")[0]
-    about = form.partition('id="assistant-about">')[2].partition("<")[0]
-    for words in ("An AI", "on this computer", "can be wrong", "never pays"):
-        assert words in about, words
-    assert len(about.split()) <= 12
+    about = form.partition('id="assistant-about">')[2].partition("</p>")[0]
+    first, _, later = about.partition("<")
+    for words in ("AI ", "on this computer", "can be wrong"):
+        assert words in first, words
+    # That it never pays is said once the talk has begun, when there is something to pay for.
+    assert "It never pays." in later and "hidden" in shop.by_id()["assistant-never"]
     assert shop.by_id()["assistant-text"].get("aria-describedby") == "assistant-about"
 
 
-def test_the_talk_begins_with_one_question(shop: Page) -> None:
-    part = text_of("index.html").partition('class="card assistant"')[2].partition("</section>")[0]
+class _First(HTMLParser):
+    """The words of the barista's part that are seen before anything is said. They are counted as
+    `test_app_page.py` counts those of the whole first screen (#269)."""
+
+    def __init__(self, part: str) -> None:
+        super().__init__()
+        self.open: list[bool] = []
+        self.words: list[str] = []
+        self.feed(part)
+        assert not self.open, "each element of the part is closed"
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        given = dict(attrs)
+        seen = "hidden" not in given and "unseen" not in str(given.get("class")).split()
+        self.open.append(seen and all(self.open))
+
+    def handle_endtag(self, tag: str) -> None:
+        self.open.pop()
+
+    def handle_data(self, data: str) -> None:
+        if all(self.open):
+            self.words += [each for each in data.split() if re.search(r"\w", each)]
+
+
+def test_the_talk_begins_with_one_question_and_few_words() -> None:
+    part = text_of("index.html").partition('<section class="card assistant"')[2]
+    part = part.partition(">")[2].partition("</section>")[0]
     assert '<h2 id="assistant-title">What are you in the mood for?</h2>' in part
-    # Before anything is said there is little else to read: the examples are the script's.
-    said = re.sub(r"<!--.*?-->|<[^>]+>", " ", part.partition(">")[2], flags=re.S)
-    assert len(said.split()) <= 28, said
-    assert "hidden" in shop.by_id()["assistant-waiting"]
+    block = text_of("barista.js").partition("\nconst EXAMPLES = [\n")[2].partition("\n];\n")[0]
+    examples = " ".join(re.findall(r'^  "(.*)",$', block, re.M)).split()
+    first = _First(part).words
+    assert first[:7] == "What are you in the mood for?".split() and "Send" in first
+    # Of the 45 words of the first screen, the rest of the page has the others.
+    assert len(examples) >= 6 and len(first + examples) <= 28, first + examples
 
 
 def test_the_barista_s_notes_and_the_registration_share_no_look() -> None:
