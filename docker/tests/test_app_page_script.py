@@ -40,6 +40,8 @@ MENU = (
 )
 BARISTA = (
     "an_answer_is_one_short_sentence_whatever_was_asked",
+    "no_sentence_is_said_twice_in_a_row",
+    "every_thing_to_check_is_asked_in_words_that_fit_the_product",
     "every_product_and_quantity_is_said_as_at_a_counter",
     "a_wish_is_refined_with_one_press",
     "a_product_that_was_added_is_named_with_what_to_do_next",
