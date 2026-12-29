@@ -695,7 +695,7 @@ def test_the_products_shown_can_be_named_together(
             ("flat", "chai", "mint"),
             [("flat", 1), ("chai", 1, "none"), ("mint", 1)],
         ),
-        ("the first two and a mug", ("shot", "mint", "chai"), [("shot", 1), ("mint", 1), ("mug", 1)]),
+        ("the first two, a mug", ("shot", "mint", "chai"), [("shot", 1), ("mint", 1), ("mug", 1)]),
         ("a cookie and both of them", ("shot", "mint"), [("cookie", 1), ("shot", 1), ("mint", 1)]),
         ("all of them, the chai with oat", ("mint", "chai"), [("mint", 1), ("chai", 1, "oat")]),
     ],
@@ -715,8 +715,8 @@ def test_both_and_all_beside_a_name_can_be_said_of_something_else() -> None:
     both = [("flat", 1, "oat"), ("chai", 1, "oat")]
     assert marks("a flat white and a chai, both with oat milk", *both, shown=shown) == [(), ()]
     for text in (
-        *("the first one, that's all", "the first one, that will be all", "all right, the first one"),
-        *("not both, the first one", "the first one, not all of them"),
+        *("the first one, that's all", "the first one, that will be all"),
+        *("all right, the first one", "not both, the first one", "the first one, not all of them"),
     ):
         assert marks(text, ("mint", 1), shown=shown) == [()], text
 
