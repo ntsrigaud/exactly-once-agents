@@ -19,7 +19,7 @@ from app_fakes import Api
 
 from eoa.app import proposals, timeline, web
 from eoa.app.operations import FAULTS, FIXES
-from eoa.model import order
+from eoa.model import order, wish
 from eoa.services import contract
 from eoa.shop import catalogue
 
@@ -423,15 +423,30 @@ def test_each_of_the_three_examples_has_an_answer_without_a_mark() -> None:
         ),
         ("find_products", {"wants": ["iced", "no caffeine"]}),
     )
+    # What the labels say of each: the price is the text's own, and the model gives none.
+    understood = [{"served": "hot", "strength": "mild", "max_cents": 500}]
+    understood += [{}, {"served": "iced", "caffeine": "no"}]
     assert len(examples) == len(calls) == 3
-    for example, (tool, arguments) in zip(examples, calls, strict=True):
+    for example, (tool, arguments), asked in zip(examples, calls, understood, strict=True):
         call = {"function": {"name": tool, "arguments": json.dumps(arguments)}}
         decided = order.decide(example, {"choices": [{"message": {"tool_calls": [call]}}]})
         if isinstance(decided, order.Choice):
+            assert decided.wish.asked == asked, example
             assert decided.products and not decided.marks and decided.left_out is None, example
         else:
             assert isinstance(decided, order.Basket), example
             assert not decided.marked, example
+
+
+def test_the_menu_has_words_for_every_value_that_a_label_can_show() -> None:
+    # A label is written from the menu that the page reads: a fact's words, a group's or a milk's.
+    menu = web.catalogue_json()
+    words = {**menu["facts"], "group": {each["group_id"]: each["name"] for each in menu["groups"]}}
+    options = [option for product in menu["products"] for option in product["options"]]
+    milks = {each["option_id"]: each["option_name"] for each in options}
+    for field, values in wish.VALUES.items():
+        for value in values:
+            assert words[field].get(value) or milks.get(value), (field, value)
 
 
 def test_every_field_of_a_wish_that_can_be_left_out_has_words() -> None:
