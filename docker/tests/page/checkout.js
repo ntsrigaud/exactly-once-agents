@@ -97,7 +97,7 @@ scenarios({
     replies[ASSISTANT] = [200, { lines: [line("flat", 1, ["milk"], "whole")] }];
     await types("a flat white");
     assert.deepEqual(quantities(), { "Flat White with oat milk": 2, "Flat White with whole milk": 2 });
-    assert.match(told(), /1 × Flat White with whole milk/);
+    assert.match(told(), /One Flat White with whole milk/);
     assert.match(basket()[1][3][0], /milk may not be the one you asked for/);
     const stored = { total_cents: 460, lines: [line("flat", 1, undefined, "whole")] };
     replies[ORDER] = [201, order(stored)];
