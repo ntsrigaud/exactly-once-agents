@@ -3,6 +3,7 @@
 **Date**: 2026-12-27
 **Status**: Accepted
 **Amended**: 2026-12-28 (ticket 5d.4, #210): the sentence of `started` (Table 9); two more cases of `events_incomplete` (Table 10); what the `product` mark covers (Table 2); the final sentences of the five notes and of the three marks (Tables 14 and 15); which time names an order on both pages, and the words of the operations page (Section 12)
+**Amended**: 2026-12-29 (ticket 6c.2, #242): the maintainer accepted [ADR 0014](./0014-the-cafe.md), the café, which replaces the parts of this record that its Section 11 lists (Table 10 there). The text below is as it was, since tests compare it with the code; what that table does not name stands
 
 ## Context
 

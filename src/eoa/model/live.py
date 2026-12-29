@@ -1,10 +1,11 @@
-"""The live chat model: a typed order in, lines of the catalogue or a refusal out (ADR 0012).
+"""The live chat model: a typed order or wish in, products of the menu or a refusal out (ADR 0012;
+ADR 0014, Sections 5 and 6).
 
 `LiveChatModel` asks the model service of the application's stack (llama.cpp's server, `eoa-llm`)
 over its OpenAI-compatible HTTP interface, with `httpx`. It is asked for a customer's typed text,
 before any run and outside any graph: a run is driven by `ScriptedChatModel` alone (ADR 0006).
 
-`take_order` is the shop's ordering assistant. `eoa.model.order` has the request sent and the
+`take_order` is the café's barista. `eoa.model.order` has the request sent and the
 rules its reply must pass. This module adds the transport, the codes of a service that fails, and
 the bounds: `CONNECT_TIMEOUT_S` to connect and `TOTAL_TIMEOUT_S` for the whole call, with no
 retry. The whole call is bounded by a deadline of its own (`asyncio.timeout`), since a client's
@@ -13,8 +14,8 @@ read timeout starts again with each read.
 `warm_up` sends the assistant's request once at the application's start, with a fixed text and
 an answer of one token, so that the server has read the part all orders share before a user asks.
 
-It logs the outcome (`basket`, or the refusal's code) and the time taken, never the request or
-the model's reply (ADR 0012, Section 6).
+It logs the outcome (`basket`, `choice`, or the refusal's code) and the time taken, never the
+request or the model's reply (ADR 0012, Section 6).
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -29,6 +31,7 @@ import httpx
 
 from eoa.model import order
 from eoa.model.order import Basket, Refusal
+from eoa.model.wish import Choice
 
 # ADR 0012, Section 11: about three times the slowest first request measured on an idle laptop,
 # 61.4 s. `docker/tests/test_model_eval.py` holds what else waits for the model to this value.
@@ -54,26 +57,30 @@ class LiveChatModel:
     transport: httpx.AsyncBaseTransport | None = None
     """What stands in place of the network: the tests' stub server."""
 
-    async def take_order(self, text: str) -> Basket | Refusal:
-        """The basket the ordering assistant proposes for the customer's `text`, or a refusal.
+    async def take_order(self, text: str, shown: Sequence[str] = ()) -> Basket | Choice | Refusal:
+        """What the barista makes of the customer's `text`, typed after the page has `shown`
+        these products: a basket, products chosen for a wish, or a refusal.
 
         One request, never sent again.
         """
         started = time.monotonic()
-        outcome = await self._ask_for_lines(text)
-        name = outcome.code if isinstance(outcome, Refusal) else "basket"
+        outcome = await self._ask(text, shown)
+        if isinstance(outcome, Refusal):
+            name = outcome.code
+        else:
+            name = "basket" if isinstance(outcome, Basket) else "choice"
         log.info("order %s seconds=%.3f", name, time.monotonic() - started)
         return outcome
 
-    async def _ask_for_lines(self, text: str) -> Basket | Refusal:
-        response = await self._send(order.request_body(text), self.total_timeout_s)
+    async def _ask(self, text: str, shown: Sequence[str]) -> Basket | Choice | Refusal:
+        response = await self._send(order.request_body(text, shown), self.total_timeout_s)
         if isinstance(response, Refusal):
             return response
         try:
             body = response.json()
         except (ValueError, RecursionError):
             return Refusal("model_error")
-        return order.decide(text, body)
+        return order.decide(text, body, shown)
 
     async def warm_up(self) -> None:
         """Have the server read, before the first user asks, the prompt all orders share.

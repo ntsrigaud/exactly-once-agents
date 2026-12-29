@@ -21,9 +21,10 @@ from eoa.app import consent, sessions
 from eoa.app.passwords import Hasher
 from eoa.app.store import MemoryStore
 from eoa.app.web import create_app
+from eoa.model import order
 from eoa.model.live import LiveChatModel
 from eoa.services.contract import RunConfig
-from eoa.shop.catalogue import CATALOGUE
+from eoa.shop.catalogue import MENU
 
 HOST = "127.0.0.1:8000"
 # An order: 2 x 1450 and 1 x 1200 cents, 4100 in all.
@@ -116,7 +117,9 @@ def tool_reply(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
 def filling(text: str) -> dict[str, Any]:
     """The assistant's reply with a line for each `<number> <product id>` of the text."""
     found = re.findall(r"(\d+) (\w+)", text)
-    lines = [{"id": name, "qty": int(number)} for number, name in found if name in CATALOGUE]
+    lines = [
+        {"product": order.NAMES[name], "qty": int(number)} for number, name in found if name in MENU
+    ]
     return tool_reply("fill_basket", {"lines": lines}) if lines else tool_reply("decline", {})
 
 

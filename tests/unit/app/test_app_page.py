@@ -393,7 +393,7 @@ def test_the_scripts_do_not_copy_the_refusals_the_server_words() -> None:
 
 def test_the_example_is_an_order_without_a_mark() -> None:
     (example,) = re.findall(r'^const EXAMPLE = "(.*)";$', text_of("shop.js"), re.M)
-    arguments = {"lines": [{"id": "dark", "qty": 2}, {"id": "mug", "qty": 1}]}
+    arguments = {"lines": [{"product": "dark roast", "qty": 2}, {"product": "mug", "qty": 1}]}
     call = {"function": {"name": "fill_basket", "arguments": json.dumps(arguments)}}
     decided = order.decide(example, {"choices": [{"message": {"tool_calls": [call]}}]})
     assert isinstance(decided, order.Basket)

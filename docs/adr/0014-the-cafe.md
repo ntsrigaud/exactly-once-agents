@@ -1,7 +1,8 @@
 # 0014: The Café: a Menu with Facts and Milk, and a Barista That Only Says What Was Asked For
 
 **Date**: 2026-12-28
-**Status**: Proposed
+**Status**: Accepted
+**Amended**: 2026-12-29 (ticket 6c.2, #242): the results of both measurements, and the maintainer's decision to accept the barista with 26 of the 30 orders, one below the bar, which is not changed (Section 9)
 
 ## Context
 
@@ -60,8 +61,8 @@ The menu is code, `eoa.shop.catalogue`: 20 products in four groups. The ten prod
 | `travel` | Comet Travel Mug | steel mug with a lid, 400 ml | 2400 | beans | none | none | no | no | no |
 
 - **The products are invented, and so are their facts.** They are for a choice by taste and say nothing about allergies. The page makes no such promise.
-- **`decaf` is a value of its own**, because decaffeinated coffee is not free of caffeine. A wish for no caffeine fits `no` and `decaf`, and the words say which of the two it is. The description of the bag `decaf` still says "without caffeine", because it is part of the measured prompt; #242 may correct it when it measures again.
-- **In the code the menu is `MENU`.** `CATALOGUE` holds the ten products of v0.3.0 and is what the assistant knows until #242. Its prompt is built from `CATALOGUE`, so its request stays byte for byte the measured one. #242 lets the assistant know `MENU` and removes `CATALOGUE`.
+- **`decaf` is a value of its own**, because decaffeinated coffee is not free of caffeine. A wish for no caffeine fits `no` and `decaf`, and the words say which of the two it is. The description of the bag `decaf` still says "without caffeine". It was a part of the prompt that v0.3.0 measured; since #242 no description is in the prompt, so the text can be corrected without a new measurement.
+- **In the code the menu is `MENU`.** Until #242 the assistant knew `CATALOGUE`, the ten products of v0.3.0, so that its request stayed byte for byte the measured one. #242 let it know `MENU` and removed `CATALOGUE`.
 
 ### 2. The milk of a drink
 
@@ -133,11 +134,13 @@ The card statement and the timeline name an order and no product, so their repli
 
 **The server stores no conversation.** The page sends what it has shown, and a follow-up that is a wish stands alone: it is not joined to the wish before it. The browser forgets everything with the page.
 
-**The model gives exactly one call**, with short arguments:
+**The model gives exactly one call**, with short arguments. Their form was changed on 2026-12-29, after the first measurement (Section 9):
 
-- `fill_basket` with `{"lines": [{"id", "qty", "milk"}]}`, for an order. `milk` is an `option_id` and may be left out.
-- `find_products` with the fields of Table 7 that the text speaks of, for a wish. Its price is `max_price`, a number of dollars.
+- `fill_basket` with `{"lines": [{"product", "qty", "milk"}]}`, for an order. `product` is a name as a customer would say it, "cold brew" or "decaf beans", and not an id. `milk` is an `option_id` and may be left out.
+- `find_products` with `{"wants": [...]}`, for a wish: a list of keywords such as "hot", "mild" and "no milk". It has no price.
 - `decline` with no argument, for everything else.
+
+**No price ever comes from the model.** The highest price of a wish is read by code from the customer's text (Section 6), and a price in the model's reply refuses the reply.
 
 **Table 7, a wish.** Each field may be left out.
 
@@ -152,10 +155,11 @@ The card statement and the timeline name an order and no product, so their repli
 | `max_cents` | A whole number, 1 to 1,000,000 | whose price is at most that |
 
 - **The schemas list no values and no bounds as rules of a grammar**, for the reason `eoa.model.order` gives: a wrong value must reach the code, which refuses it.
-- **A field with the value `any` is read as left out**, since a small model tends to fill every field. Another value that is not in Table 7 refuses the reply with `argument_types`, as any other form does.
+- **A name is resolved to the menu by code**: a name of the prompt or the menu, a word of the menu, the longest name that is inside it ("medium roast beans"), or a close spelling. Any other name refuses the reply with `unknown_product`. The list of keywords is read by code as a text is, so one that says nothing of Table 7 is passed over. Any other form of the arguments is refused with `argument_types`.
 - **`milk` `none` for a product without options is read as no option.** Another option that the product does not have is refused with `unknown_option`.
-- **The prompt gives the model the ids and names of the menu, the values of Table 7 and the examples, and no price.** Its fixed part is at most 800 tokens, held by a test of #242.
-- **For a follow-up, the last message** is `The customer was just shown: 1. flat, 2. siesta.`, a line break, and `The customer typed: ` with the text. Without `shown` it is the text alone, as before. So the fixed part is the same for every request, and the warm-up reads it once.
+- **The prompt gives the model one plain name for each product, the keywords and the examples, and no price of the menu.** Its fixed part is at most 800 tokens, held by a test of #242.
+- **The shop's own names in a text are sent as the prompt writes them**, since the prompt does not have them: "2 Harbour Flat White" is sent as "2 flat white". Nothing else of the text is changed.
+- **For a follow-up, the last message** is `Shown 1. flat white, 2. decaf latte: "..."` with the text between the quotes. Without `shown` it is the text alone, as before. So the fixed part is the same for every request, and the warm-up reads it once.
 
 ### 6. What code decides, and the replies
 
@@ -181,12 +185,28 @@ A reply with status 200 has exactly one of the fields `lines`, `wish` and `refus
 - **`products`** holds at most three, in the order of the menu, and `more` says how many others there are like them. `option_id` is `oat` when the wish asks for it, and otherwise the product's default or `null`. The page adds a product with that option, or lets the customer choose another.
 - **Without a `group`, beans and gear are never chosen**, since somebody in the mood for something wants to eat or drink. The bakery is left out too when the wish has `served`, `strength`, `caffeine` or `milk`.
 - **`reason`** is written by code from the product's own values: the words of each field of the wish in the order of Table 7, "with oat milk" for `oat`, and "within" the highest price. They are joined by commas, with a capital first letter. The model's words are never shown.
-- **The highest price of a `{"text"}` request must stand in the text**, in digits or in words. If it does not, it is not applied, the wish has no `max_cents`, and `marks` holds `price`. The mark is also given when the text names an amount of money and the call has none.
-- **A wish that is then empty is refused** with `empty_wish`: when the call has no field, when every field is `any`, and when its only field was a price that does not stand in the text. With no field left, code would choose the first three products of the menu for no reason, and the refusal's sentence asks for what is missing, a highest price among it.
+- **The highest price of a `{"text"}` request is read from the text by code**, in digits or in words. When the text names money that is not clearly one highest price, as two amounts, another currency or "over $5", none is applied, the wish has no `max_cents`, and `marks` holds `price`.
+- **A wish that is then empty is refused** with `empty_wish`: when neither the text nor the keywords give a field, as for "something cheap". With no field left, code would choose the first three products of the menu for no reason, and the refusal's sentence asks for what is missing, a highest price among it.
 - **When nothing fits, one wish is left out.** Code drops one field alone, in this order: `sweetness`, `strength`, `served`, `group`, `max_cents`. The first that gives products is named in `left_out`, and `products` holds the nearest: by price, the lowest first, for `max_cents`, and in the order of the menu otherwise. `caffeine` and `milk` are never left out, since a customer may have a reason not to drink them. If no single field helps, `products` is empty and `left_out` is `null`.
 - **The reason of a nearest product gives its own value for the field that was left out**, in that field's place. When the value is `none`, which has no words, the reason leaves that part out. For `max_cents` it says "above", the highest price asked for, "at" and the product's own price. `wish` still holds the field.
 - **What is left out of the menu follows the wish as asked**, not what remains of it. A customer who asks for something iced wants a drink, also when `served` is dropped, so the bakery stays out. `group` is the one exception: once it is dropped, the wish is read as one without a group, so beans and gear stay out. Otherwise a wish for a coffee without milk or caffeine, which nothing fits, would get a bag of beans beside the mint tea and the lemonade.
 - **The page must not show nearest products as a fit.** With `left_out` it says first that nothing on the menu is all of what was asked for, and names the field that was left out.
+
+**How the wish of a text is put together** (2026-12-29). The model says that the text is a wish, and gives keywords. Code also reads the words of the text itself, with a list of words for the values of Table 7 and what denies them: no, not, without, free, "can't have", "leave out" and others, also over "or" and "and" (`eoa.model.words`). For each field, the first rule that decides counts:
+
+1. **A denial of caffeine or milk wins**, whether the text or the model makes it, when the text speaks of caffeine or milk at all. Somebody who avoids one of them must not be offered it. No list of phrases is complete, so the rule needs no grammar: when the text also holds, anywhere, a word of denial, inability, avoidance or health ("not", "can't", "avoid", "allergic", "stomach" and others), the value is `no`. Only a few plain forms keep the wish, in which that word is clearly said of something else: "not too sweet, with milk", "no sugar but milk please", "with milk, nothing over $5", "I don't know. A drink with milk", "I can't start the day without caffeine". Other spellings of a plain denial are written as one before the words are read: "w/out milk", "0 milk", "milkfree", "I donot want milk", "take the milk and sugar out". "Plant-based" is read as "vegan". Where `no` is wrong, the customer sees the label and removes it: nothing is left out silently.
+2. **What the text says counts**, whatever the model says. When it says two values of one field, the model decides between them, and without its word the field is left out.
+3. **A keyword for which the text has no word is left out**, since a small model adds some that nobody said. There are two exceptions. When the text has no word of a wish and no price, as "I came in from the snow", only the model can have understood it, and its keywords count, unless they only repeat an example of the prompt. And "no caffeine" counts when the text speaks of the night or of sleep. Neither ever adds a wish for caffeine or milk.
+
+**What code repairs in a reply** (2026-12-29), only where the text settles it:
+
+- Lines for a text that names no product and speaks of a wish are read as that wish, and so are several calls for such a text.
+- Keywords that are products which the text names are read as lines of one each. The mark `quantity` asks the customer to check when the text says another number.
+- A product that the reply gives twice is one line when the text says how many are wanted. Otherwise it is refused with `repeated_product`, as before.
+- A line without a milk gets the one that the text gives to its product. When the text denies milk by the rule above, the line gets `none`, and never whole milk. It has the mark `milk` when the denial may be meant for another line, or may be none. "No milk" beside one product is that product's; "I can't have milk" holds for all of them, and marks a croissant or a cookie, which has milk and no choice of it. A milk that the reply gave stays, and is marked when it is another.
+- Lines of which the text says nothing at all are refused with `declined`.
+- After products were shown: "both", "all three" and "the first two" name them together, also beside one that is named again, as in "both, and no milk in the chai", and each of them without a line gives the mark `missing`; a line that the text does not support is left out when it supports another one; a quantity above 1 for which the text has no number becomes 1, with the mark `quantity`; and a `decline` beside another call is passed over.
+- A `decline` alone, or no call, stays a refusal, also when the text has words of a wish: a question such as "is your coffee organic?" has them too.
 
 **Removing a label: a `{"wish"}` request** gets the same reply, without the model. Its `max_cents` is applied as it is, and no text is looked for: the price was accepted for an earlier reply, or the customer has set it. So `marks` is always empty in this reply. A wish without a field is `invalid_wish` (Section 5), so when the last label is removed the page asks nothing and shows no products.
 
@@ -194,11 +214,11 @@ A reply with status 200 has exactly one of the fields `lines`, `wish` and `refus
 
 | Request | The call | Reply |
 |---|---|---|
-| `{"text": "something cheap"}` | `max_price` 5 | The price is not in the text and nothing else is asked: `{"refusal": "empty_wish", "reason": ...}` |
+| `{"text": "something cheap"}` | `wants` "under $5" | No price is in the text and nothing else is asked: `{"refusal": "empty_wish", "reason": ...}` |
 | `{"wish": {"served": "hot", "max_cents": 500}}`: the label "mild" of the wish above was removed | None | `marks` is `[]`, and `products` are `flat`, `shot` and `siesta`, with `more` 2. The reason of each is "Hot, within $5.00" |
-| `{"text": "something iced for at most $3"}` | `served` `iced`, `max_price` 3 | `left_out` is `served`, and `products` is `shot` alone: "Hot, within $3.00". The cookie, at $2.90, is not shown |
-| `{"text": "a warm pastry"}` | `group` `bakery`, `served` `hot` | `left_out` is `served`, and `products` are `sunrise` and `cookie`. Their `served` is `none`, so the reason of each is "Bakery" |
-| `{"text": "a pastry under $2"}` | `group` `bakery`, `max_price` 2 | `left_out` is `max_cents`, and `products` are `cookie`, "Bakery, above $2.00 at $2.90", and `sunrise`, "Bakery, above $2.00 at $3.40" |
+| `{"text": "something iced for at most $3"}` | `wants` "iced" | `left_out` is `served`, and `products` is `shot` alone: "Hot, within $3.00". The cookie, at $2.90, is not shown |
+| `{"text": "a warm pastry"}` | `wants` "bakery", "hot" | `left_out` is `served`, and `products` are `sunrise` and `cookie`. Their `served` is `none`, so the reason of each is "Bakery" |
+| `{"text": "a pastry under $2"}` | `wants` "bakery" | `left_out` is `max_cents`, and `products` are `cookie`, "Bakery, above $2.00 at $2.90", and `sunrise`, "Bakery, above $2.00 at $3.40" |
 
 **A refusal: `{"refusal", "reason"}`**, with the codes and sentences of `eoa.model.order`. Two codes are new: `unknown_option`, from the menu, and `empty_wish`: "Please say a little more: hot or iced, mild or strong, sweet or not, or a highest price."
 
@@ -215,11 +235,11 @@ A reply with status 200 has exactly one of the fields `lines`, `wish` and `refus
 |---|---|---|
 | `which` | The text's word names more than one product | Your text may mean another product with this name. Please check it. |
 | `milk` | The line's milk is not the one the text names, or the text names none and the line's is not the default | The milk may not be the one you asked for. Please check it. |
-| `price` | The highest price does not stand in the text, or the text has one that was not understood | The highest price in your text may not have been understood, so none was used. Please check it. |
+| `price` | The text names money that is not clearly one highest price | The highest price in your text may not have been understood, so none was used. Please check it. |
 
 The marks of a basket line stand in this order: `product`, `quantity`, `missing`, `which`, `milk`. The page shows them so too.
 
-The page holds the sentences of all six marks from #241 on. `MARKS` of `eoa.model.order` has the first three until #242 adds its own, and a test holds every sentence there equal to the page's.
+The page holds the sentences of all six marks from #241 on. `MARKS` of `eoa.model.order` had the first three until #242 added its own, and a test holds every sentence there equal to the page's.
 
 **No log line holds** a text, a fact, a wish, an option or a product. The assistant's line is `assistant: user <id> has a basket`, `assistant: user <id> has a choice of products` or `assistant: user <id> was refused, <code>`.
 
@@ -263,10 +283,69 @@ The bar is set here, before the prompt is written. The texts are written before 
 - **A wish is understood** when `wish` has exactly the fields and values that the file expects. A text that can be read in two ways lists both.
 - **An order or a follow-up is read exactly** when the product, the option and the quantity of every line are the expected ones, and no line is missing or too many. So 27 means as many right as in the recorded table.
 - **The mark `which` makes no line exact.** "espresso x2" was written when the shop sold only the beans. If the line's own product is the drink, the text is not read exactly, also when `others` holds the beans. It is a wrong basket with a mark. The table counts apart how many of these have the expected product in `others`, and that number is in no bar.
+- **A reply that names a product outside the menu is refused by code**, so the last row counts what a customer is shown, and the number of replies refused for it is printed beside the bar.
 - **The time of each text is recorded**, and no bar is set for it.
 - **If the wishes miss their bar after two rounds on the prompt**, the typed wish is given up: the page offers the values of Table 7 as choices to click, which it sends as `{"wish"}`, and typing stays for orders.
 
-The measured result is added here by #242.
+**The first round, 2026-12-29: the bar was not met.** The maintainer measured commit `b95a511` with Qwen2.5-3B (Q4_K_M) on a MacBook (arm64), in one run. The table is `experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261229T011352Z.md`.
+
+| Counted | Found | Needed |
+|---|---|---|
+| Orders read exactly | 26 of 30 | 27 |
+| Wrong baskets without a mark | 0 | 0 |
+| Texts that are no order: no line given | 10 of 10 | 10 |
+| Wishes understood | 1 of 25 | 20 |
+| Follow-ups read exactly | 7 of 10 | 8 |
+| A product that is not on the menu, or lines for a wish | 0 | 0 |
+
+The prompt had 763 tokens, and the median time of a text was 2.28 s.
+
+**Why the form of the call was changed.** The first form gave the model a field for each fact and one for the price. A model of this size fills the fields that it is offered: it gave values that nobody had asked for, and a wish is understood only when all of it is right. It also had to write ids, such as `shot` and `siesta`, which say little of the product. So the second round offers one list instead of fields, names products as customers do, and leaves to code what the text says in plain words: the facts, what denies them, and the price. The model still decides what kind of text it is, which products are ordered, how many, and which of those shown are meant.
+
+**What the second form was tried on.** `experiments/model/practice.json` holds seven sets of texts that are apart from the measurement. All were written by the author of the rules, and ran on a development machine (arm64, not the MacBook). The prompt and the rules were changed after the replies to sets 1 to 5 were read. Set 6 was written after that and sent once, and its first result stands for the commit it ran on, `b23a170`. A review then found denials of milk and caffeine that were read as wishes, so the rules for them, and for products named together, were changed for safety; the prompt was not. The figures for sets 1 to 6 with those rules are therefore tuned ones and say little. Set 7 was written when the rules were finished, committed (`4285c4a`), and sent once. A third of its texts deny something. After it the rules were changed for two more reviews, and the prompt was not: for other spellings of a denial of milk or caffeine, "plant-based" among them, for more kinds of milk that the shop does not have, and for the mark of a milk asked for beside a denial of something else. The replies to all seven sets, judged again, gave the same results.
+
+| Right in the practice | Set 6, its first result | Sets 1 to 6, tuned | Set 7 |
+|---|---|---|---|
+| Orders | 11 of 12 | 67 of 69 | 4 of 6 |
+| Texts that are no order | 8 of 8 | 46 of 46 | 4 of 4 |
+| Wishes | 20 of 22 | 121 of 126 | 9 of 10 |
+| Follow-ups | 7 of 8 | 44 of 44 | 5 of 6 |
+| Wishes, by the words of the text alone | 21 of 22 | 123 of 126 | 10 of 10 |
+| Wishes, by the model's keywords alone | 14 of 22 | 85 of 126 | 4 of 10 |
+
+- **The words alone read the wishes as well as both together.** What the model adds is the kind of the text: the words alone would find a wish in "is the coffee fair trade?". The evaluation prints both counts beside the bar.
+- **One wrong basket of set 6 had no mark** in its first result: for "both, and no milk in the chai" after a chai and a mint tea it held the chai alone. It is right with the rules of today.
+- **One text of set 6 was replaced after its first result**, because it began like a text of `orders.json`. The new one, "where do I send a broken kettle", was sent once with the other texts of the set for the tuned figures.
+- **What was not right in set 7**: an order and a follow-up that give a reason against milk were taken for wishes, and got products without milk; "two bags of dark roast" became two bags of decaf, with the marks `product` and `missing`; and a wish was declined. No wrong basket was without a mark, and nobody who denied milk or caffeine was offered it.
+
+**The second round, 2026-12-29: the bar was not met, by one order.** The maintainer measured commit `c7040c2` with Qwen2.5-3B (Q4_K_M) on a MacBook (arm64), in one run. The table is `experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261229T051018Z.md`.
+
+| Counted | Found | Needed |
+|---|---|---|
+| Orders read exactly | 26 of 30 | 27 |
+| Wrong baskets without a mark | 0 | 0 |
+| Texts that are no order: no line given | 10 of 10 | 10 |
+| Wishes understood | 23 of 25 | 20 |
+| Follow-ups read exactly | 9 of 10 | 8 |
+| A product that is not on the menu, or lines for a wish | 0 | 0 |
+
+The prompt had 744 tokens, and the median time of a text was 2.32 s. The words of the text alone, without the model, read 24 of 25 wishes right, and the model's keywords alone 14 of 25.
+
+The seven texts that were not read right, by their number in the table. The first four are the missed orders.
+
+| Text | Typed | What became of it |
+|---|---|---|
+| 8 | `espresso x2` | 2 of the espresso drink instead of 2 bags of espresso beans, with the mark `which` |
+| 10 | `can i have six stoneware mugs` | Declined by the model |
+| 21 | `1 travel mug and 1 stoneware mug` | Declined by the model |
+| 22 | `2 espreso, 1 french pres` | 2 of the espresso drink instead of 2 bags of espresso beans, and the french press; both lines with the mark `product` |
+| 49 | `I don't want coffee, just something hot` | Declined by the model |
+| 58 | `something with caffeine to wake me up, but I can't stand milk` | Read as no caffeine and no milk. The safe rule of Section 6 takes the "can't" for the caffeine too |
+| 75 | `Could I have the flat white with normal milk and two chais with oat milk, thank you` | Refused by code with `unknown_option` |
+
+Two of the four missed orders are the espresso drink. This section counted that as a miss before the measurement, and it stays one.
+
+**The decision, 2026-12-29.** The row of the orders was missed by one: 26 of 30, where 27 are needed. The maintainer accepted the barista as it is ([#242](https://github.com/ntsrigaud/exactly-once-agents/issues/242#issuecomment-8175151245)). The bar was not changed: it is 27, and it is not met. There is no further round and no second run. The wishes met their bar, so the typed wish stays.
 
 ### 10. What is not built
 
@@ -276,6 +355,8 @@ Stock, sizes, extra shots and prices for options; a wish joined to the one befor
 
 ADR 0013 is not edited by this record, since tests compare its tables and text with the code. When the maintainer accepts this record, a dated note there points here. Everything else of ADR 0013 stands.
 
+**Its sentence that no price or address ever comes from the model stands** (Consequences there). A row of Table 10 replaced it until 2026-12-29, when the model still gave a highest price. That row is removed with the price.
+
 **Table 10, the parts of ADR 0013 that are replaced.**
 
 | Section | What it says | Replaced by | From |
@@ -283,7 +364,7 @@ ADR 0013 is not edited by this record, since tests compare its tables and text w
 | Context | New tables need no migration, since the database goes with the stack | Section 3: `make restart` keeps the database, so the new columns are added at the start | #241 |
 | 1 | The basket is filled by typing or with Add buttons | Section 6: also from the products that the barista shows | #244 |
 | 2, Table 2, which products | The customer can change every quantity and remove every line | Section 7: and chooses the milk | #243 |
-| 2, Table 2, what a text means | The assistant proposes lines or refuses, and names no price | Sections 5 and 6: or says what is wished for, from which code chooses. It may name a highest price, which is used only when it stands in the text. It still names no price of a product | #242 |
+| 2, Table 2, what a text means | The assistant proposes lines or refuses, and names no price | Sections 5 and 6: or says what is wished for, from which code chooses. It still names no price | #242 |
 | 2, Table 2, whether a line is sure | Code marks three things | Section 6: also a word with two meanings and the milk | #242 |
 | 2, Table 2, every price | A price in a request is not read | Section 5: `max_cents` of a wish is read, as a limit for the choice. No price of a product is | #242 |
 | 2 | When the assistant proposes a product that is in the basket, the page adds the quantities | Section 7: only for the same product with the same option. Otherwise it is another line | #243 |
@@ -309,7 +390,9 @@ ADR 0013 is not edited by this record, since tests compare its tables and text w
 |---|---|
 | The model recommends products in its own words | At 0.3 to 7 tokens a second a sentence takes from seconds to minutes, and it can name a product or a price that does not exist |
 | The model picks the products and code writes the reasons | It would have to know every fact and price of the menu, which makes the prompt too long, and a wrong pick would look like a right one |
-| A search by the words of the text, without a model | "Not too strong" and "something warm" need more than words, and the course asks for AI in the application |
+| A search by the words of the text, without a model | Words do not tell an order, a wish and a question apart, and the course asks for AI in the application. This row also said that "not too strong" and "something warm" need more than words. That was wrong: a list of words with its denials reads them (Section 9) |
+| A field of the call for each fact, and one for the price | The first form, given up after its measurement: 1 wish of 25 was understood (Section 9) |
+| The model's keywords count also where the text has no word for them | It adds "no caffeine" or "coffee" that nobody said, and the reply would then hide what the customer may want |
 | The server keeps the conversation | It would store what was typed, which the consent says is not stored |
 | A milk is asked for, and an order without one is refused | The page of v0.3.0 would refuse every drink with milk until #243. The order names the milk before it is paid |
 | An option as a product of its own ("flat white with oat milk") | Four drinks would become twelve products, in the menu and in the prompt |
@@ -325,14 +408,18 @@ ADR 0013 is not edited by this record, since tests compare its tables and text w
 - The published experiment is not touched.
 
 **Negative / Trade-offs**:
+- The barista misses the bar for plain orders by one: it reads 26 of the 30, and 27 are needed (Section 9). A customer whose order it declines writes it in other words or adds the products by hand.
 - An account of v0.3.0 must be deleted and made again before it can order.
 - Some plain words now need a check by the customer: "espresso x2" gets a mark that it did not have.
+- The words are a list, in English. A text that denies milk or caffeine without any word of denial, avoidance or health that the list has can still be read as a wish for it. The labels show what was understood, and nothing here is a promise about allergies (Section 1): "no milk" is a fact of the menu's recipe, and no advice.
+- The safe rule for milk and caffeine is wrong at times: "I'm not a morning person, so a coffee with milk" is read as no milk, and the customer has to remove the label or change the line.
+- "Medium beans" is read as one bag of the medium roast, though it may be a wish, since "medium" is a word of that product.
 - The barista knows five facts. A wish for something else, as "something fruity", is declined or partly understood, and the labels show it.
 - Between #241 and #242 the page sells drinks that the assistant does not know, and it declines them. Between #242 and #243 the old page cannot show the reply to a wish, and orders every drink with its default milk. All are on one sprint branch, and neither state is released.
 
 ## Validation
 
 - #241: Tables 1 to 5 and the consent block are what the code does; an order keeps its milk and shows it; a wrong option stores nothing; a database of v0.3.0 is read as before; the assistant's request is unchanged, byte for byte.
-- #242: no reply of the model shows a product, a price or a reason that is not of the menu; Table 9 is measured and recorded.
+- #242: no reply of the model shows a product, a price or a reason that is not of the menu; Table 9 is measured and recorded. It is, and its row of the orders is not met (Section 9).
 - #243 and #244: every state of Section 6 has a scenario of the page, and the maintainer orders through the barista.
 - The smoke matrix gives the verdicts it gave before.

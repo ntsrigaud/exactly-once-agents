@@ -13,6 +13,7 @@ use.
 - AC7: a database of the version before starts, keeps its accounts, and stores nothing new for them.
 - Ticket 6c.1 (#241): the milk of a drink is stored with its line, and a database made by v0.3.0
   is read as before.
+- Ticket 6c.2 (#242): a wish and a follow-up are answered from the menu and stored nowhere.
 - AC9: a customer's way from the registration to the deletion leaves no value in the output of
   the process nor in Postgres's own log, which is read where `test_app_accounts.py` reads it; and
   Postgres is set to log no statement and no parameter, on every launcher.
@@ -157,6 +158,39 @@ def test_ac1_the_assistant_answers_from_the_catalogue_and_no_table_holds_the_tex
     reply = app.request("POST", "/api/assistant", {"text": f"2 dark, {marker}"}, user)
     (line,) = reply.json()["lines"]
     assert (line["product_id"], line["quantity"], line["line_cents"]) == ("dark", 2, 2900)
+    assert tables_holding(app.dsn, marker) == {}
+    assert query(app.dsn, PROPOSALS_OF, (user_id_of(app.dsn, user),)) == [(0,)]
+
+
+def test_a_wish_gets_products_of_the_menu_and_nothing_is_stored(app: App) -> None:
+    """Ticket 6c.2 (#242), AC1, AC3: the wish of an earlier reply, which needs no model."""
+    user, asked = app.user(), len(app.model.texts)
+    wished = {"wish": {"served": "hot", "max_cents": 500}}
+    reply = app.request("POST", "/api/assistant", wished, user)
+    assert reply.status_code == 200, reply.text
+    shown = reply.json()
+    assert set(shown) == {"wish", "marks", "products", "more", "left_out"}
+    assert [each["product_id"] for each in shown["products"]] == ["flat", "shot", "siesta"]
+    assert (shown["more"], shown["left_out"]) == (2, None)
+    # Nothing on the menu is all of it: the wish that was left out is named.
+    pastry = {"wish": {"group": "bakery", "served": "hot"}}
+    assert app.request("POST", "/api/assistant", pastry, user).json()["left_out"] == "served"
+    assert len(app.model.texts) == asked
+    assert query(app.dsn, PROPOSALS_OF, (user_id_of(app.dsn, user),)) == [(0,)]
+
+
+def test_a_follow_up_gives_lines_with_a_milk_and_no_table_holds_the_conversation(app: App) -> None:
+    """Ticket 6c.2 (#242), AC4."""
+    # One word of letters, since a digit in it could be read as a quantity.
+    user, marker = app.user(), "".join(chr(ord("a") + int(each, 16)) for each in uuid.uuid4().hex)
+    body = {"text": f"2 flat white and 1 mint tea, {marker}", "shown": ["flat", "mint"]}
+    reply = app.request("POST", "/api/assistant", body, user)
+    lines = [
+        (line["product_id"], line["option_id"], line["quantity"], line["marks"], line["others"])
+        for line in reply.json()["lines"]
+    ]
+    assert lines == [("flat", "whole", 2, [], []), ("mint", None, 1, [], [])]
+    assert app.model.texts[-1] == f'Shown 1. flat white, 2. mint tea: "{body["text"]}"'
     assert tables_holding(app.dsn, marker) == {}
     assert query(app.dsn, PROPOSALS_OF, (user_id_of(app.dsn, user),)) == [(0,)]
 
@@ -573,7 +607,7 @@ FORMS = (
     r"register: an account was created",
     r"login: user \d+",
     r"order [a-z_]+ seconds=\d+\.\d{3}",
-    r"assistant: user \d+ (?:has a basket|was refused, [a-z_]+)",
+    r"assistant: user \d+ (?:has a basket|has a choice of products|was refused, [a-z_]+)",
     r"order: user \d+ has an order",
     r"settings: user \d+ changed them",
     rf"confirm: user \d+ started run {RUN}",
@@ -589,6 +623,9 @@ def shopping(app: App) -> list[str]:
     user, text = app.user(), f"7 travel for {uuid.uuid4().hex}"
     asked = app.request("POST", "/api/assistant", {"text": text}, user).json()["lines"]
     assert [line["quantity"] for line in asked] == [7]
+    wished = {"wish": {"served": "iced", "strength": "strong"}}
+    chosen = app.request("POST", "/api/assistant", wished, user).json()["products"]
+    assert [each["product_id"] for each in chosen] == ["brew"]
     made = order(app, user, ("travel", 7), ("press", 1))
     order(app, user)  # one that is never confirmed
     bad = {"lines": [{"product_id": text, "quantity": 7}], "recipient": made["recipient"]}
@@ -605,6 +642,8 @@ def shopping(app: App) -> list[str]:
     values = [user.username, user.password, text, made["recipient"], made["order_id"]]
     for line in (*made["lines"], *asked):
         values += [line["product_id"], line["name"], line["price_cents"], line["line_cents"]]
+    for each in chosen:  # not its price, whose three digits a time in the log may have
+        values += [each["product_id"], each["name"], each["reason"], "iced", "strong"]
     return [str(value) for value in (*values, made["total_cents"])]
 
 

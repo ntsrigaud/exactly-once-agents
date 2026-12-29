@@ -5,18 +5,17 @@
 whole US cents, or raises `LinesError` with one code. Whoever fills the lines, the ordering
 assistant (`eoa.model.order`) or the customer, no price or total is taken from them.
 
-Each product has a group and five facts, from which code will choose for a customer's wish (#242).
-A drink with milk has the options `MILKS`: a choice costs nothing, and is a part of what a line is.
+Each product has a group and five facts, from which `eoa.model.wish` chooses for a customer's
+wish. A drink with milk has the options `MILKS`: a choice costs nothing, and is a part of what a
+line is.
 
-`CATALOGUE` is the ten products of v0.3.0, which are what the assistant knows until #242: its
-prompt is made of them, and its measurement holds for that prompt only.
-
-An id is one short word, since the assistant writes it on machines that give 1.3 to 1.7 tokens a
-second. `words` are the words and phrases by which a customer's text names the product, for the
-marks of `eoa.model.order`. They are narrow on purpose: a word that could mean something else
-("cup", "beans", "roast") is left out, because a line whose product the text does not name is
-only marked for the customer to check, and a mark too many costs less than one too few. A few
-words name two products of the menu, as "decaf" does; ADR 0014, Section 6, says how each is read.
+An id is one short word. The assistant does not write it: its prompt has a plain name for each
+product (`eoa.model.order.NAMES`). `words` are the words and phrases by which a customer's text
+names the product, for the marks of `eoa.model.order`. They are narrow on purpose: a word that
+could mean something else ("cup", "beans", "roast") is left out, because a line whose product the
+text does not name is only marked for the customer to check, and a mark too many costs less than
+one too few. A few words name two products of the menu, as "decaf" does; ADR 0014, Section 6, says
+how each is read.
 
 Standard library only, as `eoa.model.order`: the evaluation of the assistant
 (`experiments/model/evaluate_orders.py`) runs on a host without the project's dependencies.
@@ -125,105 +124,7 @@ class Line:
 
 _GEAR: Final = Facts("none", "none", "no", "no", "no")
 
-CATALOGUE: Final[Mapping[str, Product]] = MappingProxyType(
-    {
-        product.product_id: product
-        for product in (
-            Product(
-                "dark",
-                "Lantern Dark Roast",
-                "whole beans, smoky and strong, 250 g bag",
-                1450,
-                ("lantern", "dark"),
-                "beans",
-                Facts("none", "strong", "yes", "no", "no"),
-            ),
-            Product(
-                "medium",
-                "Orchard Medium Roast",
-                "whole beans, round and sweet, 250 g bag",
-                1350,
-                ("orchard", "medium"),
-                "beans",
-                Facts("none", "medium", "yes", "no", "little"),
-            ),
-            Product(
-                "decaf",
-                "Siesta Decaf",
-                "whole beans without caffeine, 250 g bag",
-                1500,
-                ("siesta", "decaf", "decafs", "decaffeinated"),
-                "beans",
-                Facts("none", "mild", "decaf", "no", "no"),
-            ),
-            Product(
-                "espresso",
-                "Anvil Espresso Grind",
-                "finely ground coffee for espresso, 250 g bag",
-                1400,
-                ("anvil", "espresso", "espressos"),
-                "beans",
-                Facts("none", "strong", "yes", "no", "no"),
-            ),
-            Product(
-                "ground",
-                "Meadow Ground Coffee",
-                "ground coffee for filter machines, 250 g bag",
-                1250,
-                ("meadow", "ground", "filter coffee"),
-                "beans",
-                Facts("none", "medium", "yes", "no", "no"),
-            ),
-            Product(
-                "press",
-                "Pebble French Press",
-                "glass coffee press, 1 litre",
-                3200,
-                ("pebble", "press", "presses", "french press", "french presses"),
-                "beans",
-                _GEAR,
-            ),
-            Product(
-                "filters",
-                "Cloud Paper Filters",
-                "pack of 100 paper filters",
-                650,
-                ("cloud", "filter", "filters"),
-                "beans",
-                _GEAR,
-            ),
-            Product(
-                "grinder",
-                "Acorn Hand Grinder",
-                "hand grinder for whole beans",
-                4500,
-                ("acorn", "grinder", "grinders"),
-                "beans",
-                _GEAR,
-            ),
-            Product(
-                "mug",
-                "Hearth Stoneware Mug",
-                "stoneware mug for the table, 350 ml",
-                1200,
-                ("hearth", "mug", "mugs"),
-                "beans",
-                _GEAR,
-            ),
-            Product(
-                "travel",
-                "Comet Travel Mug",
-                "steel mug with a lid, 400 ml",
-                2400,
-                ("comet", "travel", "travel mug", "travel mugs"),
-                "beans",
-                _GEAR,
-            ),
-        )
-    }
-)
-
-_MADE_HERE: Final = (
+_PRODUCTS: Final = (
     Product(
         "flat",
         "Harbour Flat White",
@@ -314,11 +215,101 @@ _MADE_HERE: Final = (
         "bakery",
         Facts("none", "none", "no", "yes", "sweet"),
     ),
+    Product(
+        "dark",
+        "Lantern Dark Roast",
+        "whole beans, smoky and strong, 250 g bag",
+        1450,
+        ("lantern", "dark"),
+        "beans",
+        Facts("none", "strong", "yes", "no", "no"),
+    ),
+    Product(
+        "medium",
+        "Orchard Medium Roast",
+        "whole beans, round and sweet, 250 g bag",
+        1350,
+        ("orchard", "medium"),
+        "beans",
+        Facts("none", "medium", "yes", "no", "little"),
+    ),
+    Product(
+        "decaf",
+        "Siesta Decaf",
+        "whole beans without caffeine, 250 g bag",
+        1500,
+        ("siesta", "decaf", "decafs", "decaffeinated"),
+        "beans",
+        Facts("none", "mild", "decaf", "no", "no"),
+    ),
+    Product(
+        "espresso",
+        "Anvil Espresso Grind",
+        "finely ground coffee for espresso, 250 g bag",
+        1400,
+        ("anvil", "espresso", "espressos"),
+        "beans",
+        Facts("none", "strong", "yes", "no", "no"),
+    ),
+    Product(
+        "ground",
+        "Meadow Ground Coffee",
+        "ground coffee for filter machines, 250 g bag",
+        1250,
+        ("meadow", "ground", "filter coffee"),
+        "beans",
+        Facts("none", "medium", "yes", "no", "no"),
+    ),
+    Product(
+        "press",
+        "Pebble French Press",
+        "glass coffee press, 1 litre",
+        3200,
+        ("pebble", "press", "presses", "french press", "french presses"),
+        "beans",
+        _GEAR,
+    ),
+    Product(
+        "filters",
+        "Cloud Paper Filters",
+        "pack of 100 paper filters",
+        650,
+        ("cloud", "filter", "filters"),
+        "beans",
+        _GEAR,
+    ),
+    Product(
+        "grinder",
+        "Acorn Hand Grinder",
+        "hand grinder for whole beans",
+        4500,
+        ("acorn", "grinder", "grinders"),
+        "beans",
+        _GEAR,
+    ),
+    Product(
+        "mug",
+        "Hearth Stoneware Mug",
+        "stoneware mug for the table, 350 ml",
+        1200,
+        ("hearth", "mug", "mugs"),
+        "beans",
+        _GEAR,
+    ),
+    Product(
+        "travel",
+        "Comet Travel Mug",
+        "steel mug with a lid, 400 ml",
+        2400,
+        ("comet", "travel", "travel mug", "travel mugs"),
+        "beans",
+        _GEAR,
+    ),
 )
 
 # All that the shop sells, in the order a customer reads it.
 MENU: Final[Mapping[str, Product]] = MappingProxyType(
-    {**{product.product_id: product for product in _MADE_HERE}, **CATALOGUE}
+    {product.product_id: product for product in _PRODUCTS}
 )
 
 # Why lines are refused, each with the one fixed sentence the customer sees.
@@ -363,7 +354,7 @@ def option_of(product: Product, option_id: object) -> Option | None:
     raise LinesError("unknown_option")
 
 
-def price(lines: Sequence[Line], products: Mapping[str, Product] = CATALOGUE) -> int:
+def price(lines: Sequence[Line], products: Mapping[str, Product] = MENU) -> int:
     """The total of `lines` in whole cents, or `LinesError`.
 
     The values of a line are checked and not trusted: they may come from a request or a model.
