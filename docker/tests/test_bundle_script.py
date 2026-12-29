@@ -715,6 +715,15 @@ class TheStudentNumber(Bundle):
         del self.options["--student-number"]
         self.refused(self.build(), "give --student-number <file>")
 
+    def test_ac6_a_number_typed_behind_an_equals_sign_is_not_repeated(self) -> None:
+        for option in ("--student-number", "--number"):
+            typed = f"{option}={NUMBER}=1"
+            for words in ([typed], [typed, "--image", IMAGE]):
+                with self.subTest(words=len(words), option=option):
+                    done = self.bundle(TAG, *words)
+                    self.refused(done, f"{option} needs a value, as a word of its own")
+                    self.said(done)
+
     def test_ac6_its_file_may_have_blanks_and_the_line_ends_of_windows(self) -> None:
         (self.given / "number").write_bytes(f"\ufeff {NUMBER} \t\r\n\r\n".encode())
         self.built()
