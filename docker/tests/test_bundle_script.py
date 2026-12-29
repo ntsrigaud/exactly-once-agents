@@ -34,6 +34,8 @@ TAG = "v9.8.7"
 NAME = "eoa-submission-9.8.7"
 IMAGE = "ghcr.io/ntsrigaud/eoa-app@sha256:" + "b" * 64
 PRIVATE = "Zebra-" + "Host-77"
+# No student has this number.
+NUMBER = "000-Made-Up-" + "000"
 SUITES = ("unit-property-coverage", "integration", "docker")
 # What the bundle takes from the commit; the design is another ticket's (#249) until it is there.
 COPIED = (
@@ -63,6 +65,7 @@ GUIDE = {
         "experiments/results/SHA256SUMS",
         "experiments/matrix.yaml",
         "experiments/model/orders.json",
+        "experiments/model/wishes.json",
         "experiments/model/results",
     ),
     "Any other resources needed to run your project": (
@@ -143,10 +146,13 @@ class Bundle(unittest.TestCase):
         self.program("pdftotext", 'cat "$1"')
         self.program("pdfinfo", "echo 'Pages: 12'")
         for name in ("report", "design"):
-            (self.given / f"{name}.pdf").write_text(f"%PDF-1.7 the {name}\n", encoding="utf-8")
+            (self.given / f"{name}.pdf").write_text(
+                f"%PDF-1.7 the {name}\nA. Student ({NUMBER})\n", encoding="utf-8"
+            )
         for suite in SUITES:
             self.results(suite)
         (self.given / "private").write_text(f"# a comment\n\n{PRIVATE}\n", encoding="utf-8")
+        (self.given / "number").write_text(f"{NUMBER}\n", encoding="utf-8")
         self.env = os.environ | {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}
         self.options = {
             "--image": IMAGE,
@@ -155,6 +161,7 @@ class Bundle(unittest.TestCase):
             "--results": str(self.given / "results"),
             "--video": "https://video.example.org/watch",
             "--private": str(self.given / "private"),
+            "--student-number": str(self.given / "number"),
         }
         self.out = self.here / "out" / NAME
 
@@ -638,6 +645,98 @@ class TheContentCheck(Bundle):
         for path in self.out.rglob("*"):
             if path.is_file():
                 self.assertNotIn(PRIVATE.encode(), path.read_bytes(), path.name)
+
+
+class TheStudentNumber(Bundle):
+    """#20, AC6: the number on the title pages of the two PDFs, and nowhere else."""
+
+    def said(self, done: subprocess.CompletedProcess[str]) -> str:
+        """Everything the script printed, which never holds the number."""
+        printed = done.stdout + done.stderr
+        self.assertNotIn(NUMBER.lower(), printed.lower())
+        return printed
+
+    def test_ac6_it_is_in_the_two_pdfs_alone(self) -> None:
+        done = self.build()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.said(done)
+        held = {
+            str(path.relative_to(self.out))
+            for path in self.out.rglob("*")
+            if path.is_file() and NUMBER.encode() in path.read_bytes()
+        }
+        self.assertEqual(held, {"documents/report.pdf", "documents/design.pdf"})
+
+    def test_ac6_any_other_file_that_holds_it_is_named(self) -> None:
+        for path, held in {
+            "docs/report/report.md": f"author: A. Student ({NUMBER})\n",
+            "docs/more.md": f"it is {NUMBER.lower()}, then\n",
+            "docs/wide.txt": NUMBER.encode("utf-16"),
+        }.items():
+            with self.subTest(path):
+                done = self.build(tree=self.changed(path, held))
+                self.refused(done, f"{path}: holds the student number")
+                self.said(done)
+        with self.subTest("a name"):
+            done = self.build(tree=self.changed(f"docs/{NUMBER}.md", "its name alone"))
+            self.refused(done, "docs/: has a file or directory whose name holds the student number")
+            self.said(done)
+
+    def test_ac6_the_results_and_the_address_of_the_video_are_searched_too(self) -> None:
+        self.options["--video"] = f"https://video.example.org/{NUMBER}"
+        done = self.build()
+        self.refused(done, "video/PLACE.md: holds the student number")
+        self.said(done)
+        self.options["--video"] = "https://video.example.org/watch"
+        path = self.given / "results" / "docker.txt"
+        path.write_text(f"{path.read_text(encoding='utf-8')}{NUMBER}\n", encoding="utf-8")
+        done = self.build()
+        self.refused(done, "test-results/docker.txt: holds the student number")
+        self.said(done)
+
+    def test_ac6_what_is_private_is_still_refused_in_the_pdfs(self) -> None:
+        path = self.given / "design.pdf"
+        path.write_text(f"{path.read_text(encoding='utf-8')}{PRIVATE}\n", encoding="utf-8")
+        self.refused(self.build(), "documents/design.pdf: holds a private word")
+
+    def test_ac6_without_the_number_nothing_is_built(self) -> None:
+        # The number typed in place of its file is not repeated either.
+        self.options["--student-number"] = NUMBER
+        done = self.build()
+        self.refused(done, "give --student-number <file>")
+        self.said(done)
+        for held in ("", "# nothing yet\n", f"{NUMBER}\n{NUMBER}-2\n"):
+            with self.subTest(held):
+                (self.given / "number").write_text(held, encoding="utf-8")
+                self.options["--student-number"] = str(self.given / "number")
+                done = self.build()
+                self.refused(done, "must hold one line, the number")
+                self.said(done)
+        del self.options["--student-number"]
+        self.refused(self.build(), "give --student-number <file>")
+
+    def test_ac6_its_file_may_have_blanks_and_the_line_ends_of_windows(self) -> None:
+        (self.given / "number").write_bytes(f"\ufeff {NUMBER} \t\r\n\r\n".encode())
+        self.built()
+
+    def test_ac6_a_number_the_pdfs_do_not_show_is_refused(self) -> None:
+        # A number with a wrong digit would be looked for, and the right one be found nowhere.
+        for name in ("report", "design"):
+            with self.subTest(name):
+                path = self.given / f"{name}.pdf"
+                before = path.read_text(encoding="utf-8")
+                path.write_text(f"%PDF-1.7 the {name}\n", encoding="utf-8")
+                done = self.build()
+                self.refused(done, f"documents/{name}.pdf does not show the student number")
+                self.said(done)
+                path.write_text(before, encoding="utf-8")
+
+    def test_ac6_a_number_that_is_in_the_private_list_too_is_refused(self) -> None:
+        # It would be refused in the two PDFs, with a reason that does not lead to the list.
+        (self.given / "private").write_text(f"{PRIVATE}\n{NUMBER}\n", encoding="utf-8")
+        done = self.build()
+        self.refused(done, "--private", "take the student number out of it")
+        self.said(done)
 
 
 if __name__ == "__main__":
