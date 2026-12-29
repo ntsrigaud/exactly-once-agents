@@ -54,6 +54,7 @@
 .total { display: flex; justify-content: space-between; align-items: baseline; margin: 1rem 0; font-size: 1.2rem; }
 .total strong { font-size: 1.5rem; }
 
+#undo-here { margin-top: 0.75rem; }
 #orders-hint { margin-top: 1rem; }
 .address { overflow-wrap: anywhere; }
 
