@@ -6,6 +6,9 @@
   <title>Exactly-Once Café</title>
   <link rel="stylesheet" href="/app.css">
   <script src="/app.js" defer></script>
+  <script src="/menu.js" defer></script>
+  <script src="/barista.js" defer></script>
+  <script src="/checkout.js" defer></script>
   <script src="/shop.js" defer></script>
 </head>
 <body>
@@ -242,7 +245,7 @@
   </main>
 
   <!-- The drawings. The first part holds the shapes that several of them share; then each product has
-       one, called by its id, which `shop.js` copies into the card. -->
+       one, called by its id, which `menu.js` copies into the card. -->
   <svg hidden aria-hidden="true">
     <defs>
       <ellipse id="shape-shadow" cx="48" cy="86" rx="32" ry="5" fill="#b9c9bf"/>

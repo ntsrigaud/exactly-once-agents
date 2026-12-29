@@ -31,7 +31,8 @@ exception from the guard, and the caller's session from `authenticate`.
   user's settings, and the failure is used up.
 - `GET /api/statement`: 200 `{"lines": [statement line], "total_cents"}`.
 - `GET /` and `GET /operations`: the shop's page and the operations page (`static/`), with their
-  files `GET /app.js`, `GET /shop.js`, `GET /operations.js` and `GET /app.css`.
+  files `GET /app.js`, `GET /menu.js`, `GET /barista.js`, `GET /checkout.js`, `GET /shop.js`,
+  `GET /operations.js` and `GET /app.css`.
 - `GET /api/operations/settings`: 200 `{"fix", "next_fault"}`, the caller's.
 - `PATCH /api/operations/settings` `{"fix"}`, `{"next_fault"}` or both: 200 as above; 422
   `consent_required`, `invalid_request`, `invalid_fix` or `invalid_fault`.
@@ -111,6 +112,9 @@ PAGE = {
     "/": ("index.html", "text/html"),
     "/operations": ("operations.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
+    "/menu.js": ("menu.js", "text/javascript"),
+    "/barista.js": ("barista.js", "text/javascript"),
+    "/checkout.js": ("checkout.js", "text/javascript"),
     "/shop.js": ("shop.js", "text/javascript"),
     "/operations.js": ("operations.js", "text/javascript"),
     "/app.css": ("app.css", "text/css"),
