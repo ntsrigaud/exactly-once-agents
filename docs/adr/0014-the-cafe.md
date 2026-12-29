@@ -249,6 +249,7 @@ The page holds the sentences of all six marks from #241 on. `MARKS` of `eoa.mode
 
 - **It follows the maintainer's drawing** of 2026-12-28: a menu of cards with groups to filter by, the basket always in reach, and the barista beside the menu.
 - **A line of the basket is a product with its option.** From #243 on, when the page first offers a choice, it finds, adds to, takes out and compares with the order by both. It adds up quantities only for the same product with the same option, so an oat flat white never joins the line of a whole one.
+- **The milk of a product that the barista showed** (2026-12-29, #266): the page keeps the milk on each card and sends only the ids (Section 5), so when a follow-up's line for a product shown has another milk than its card, the line takes the card's milk if the text has no word of milk and the server gave the unmarked default, and otherwise stays as the server gave it with the mark `milk`.
 - **The steps of an order are the recorded ones only**: order made, paid, receipt sent, or stopped. The drawing's "Being made" and "Ready at the counter" are not built, since nobody makes a drink.
 - **"No caffeine" as a filter** shows `no` and `decaf`, as for a wish, and the card says which.
 - **The page says of the barista** that an AI answers, that it runs on this computer and can be wrong, and that it never pays.
