@@ -155,7 +155,7 @@ class TheSettings(unittest.TestCase):
         # One that the Makefile gives a default, or reads and never sets, is the shell's to change.
         assigned = {*re.findall(r"(?m)^(?:[a-z][a-z ]*: |override )?([A-Z]\w*) *:?=", self.code)}
         settable = {*re.findall(r"(?m)^([A-Z]\w*) *\?=", self.code)}
-        read = {*re.findall(r"(?<!\$)\$\((?:value )?([A-Z]\w*)", self.code)}
+        read = {*re.findall(r"(?<!\$)\$\((?:value )?([A-Z]\w*)\)", self.code)}
         by_the_shell = {*re.findall(r"\$\$\{?([A-Z]\w+)", self.code)}
         found = (settable | (read - assigned) | by_the_shell) - self.KNOWN
         self.assertLessEqual({"IT_ID", "PYTEST_ARGS", "RUN_PREFIX"}, found)
