@@ -645,7 +645,7 @@ class Evaluation(unittest.TestCase):
         self.assertEqual(evaluate_orders.TIMEOUT_S, float(bound))
 
 
-def bare(text, lines, shown, changed=()):
+def bare(text, lines, *_):
     """A basket without marks, whatever the text says."""
     return order.Basket(
         tuple(
