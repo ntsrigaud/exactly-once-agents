@@ -236,7 +236,7 @@ make status
 make logs SERVICE=web
 ```
 
-`make restart` builds the application only if its files have changed, then replaces its four services. The model and Postgres go on running, so the accounts, orders and payments stay; an order that is being paid at that moment is cut off. `make up` does the same and builds the model's image too when its files have changed; when nothing has changed, it builds and replaces nothing. `make status` lists the containers and says whether each image is up to date, and `make logs` prints the latest lines, of one service when you name it.
+`make restart` builds the application only if its files have changed, then replaces its four services. The model and Postgres go on running, so the accounts, orders and payments stay; an order that is being paid at that moment is cut off. It leaves the model as it is, even when the model's files have changed: `make up` builds and replaces both, each only when its files have changed, and also keeps the accounts. `make status` lists the containers and says whether each image is up to date, and `make logs` prints the latest lines, of one service when you name it.
 
 ### If the Application Runs on Another Machine
 
