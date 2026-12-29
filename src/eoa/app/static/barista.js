@@ -361,8 +361,9 @@ function checkControls(turn, check) {
       (value) => choose(turn, check, { quantity: Number(value) }));
     return [check.picker.node];
   }
-  if (mark === "which") {
-    return (line.others || []).filter((id) => shop.products.has(id)).map((id) =>
+  const others = mark === "which" ? (line.others || []).filter((id) => shop.products.has(id)) : [];
+  if (others.length) {
+    return others.map((id) =>
       chip(`Take ${shop.products.get(id).name} instead`, () => takeOther(turn, at, id), unseen(`of ${named(line)}`)));
   }
   if (mark === "milk" && milksOf(line).length) {
