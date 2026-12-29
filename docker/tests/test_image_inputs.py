@@ -246,6 +246,8 @@ class TheCommit(Tree):
         self.git("init", "-q")
         self.git("add", "--all")
         self.git("commit", "-q", "-m", "test")
+        # The copy is a checkout now, whose commit `make` reads itself.
+        del self.env["EOA_GIT_SHA"]
 
     def git(self, *words: str) -> None:
         env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
