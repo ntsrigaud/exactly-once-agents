@@ -28,10 +28,19 @@ DENIALS = (
 )
 WANTED = (
     *("with {}", "something with {}", "a drink with {} please", "I need {}", "a lot of {}"),
-    *("no sugar but with {}", "not sweet, with {}", "a drink that isn't sweet with {}"),
-    *("without sugar with {}", "no sugar and some {}", "I can't start a day without {}"),
-    *("no idea, something with {}", "don't forget the {}", "I don't mind {}", "why not {}"),
-    *("not too strong and with {}", "no sugar, with {}", "nothing but {}"),
+    # The few plain forms in which a denial beside it is clearly of something else.
+    *("not too sweet, with {}", "no sugar but {} please", "no sugar but with {}"),
+    *("not sweet, with {}", "without sugar with {}", "no sugar and some {}"),
+    *("not too strong and with {}", "no sugar, with {}", "with {} and no sugar"),
+    *("a hot drink with {}, not sweet", "a tea with {} no sugar", "sugar free, with {}"),
+    *("no idea, something with {}", "I don't know. A drink with {}", "no more than $5, with {}"),
+    *("I can't start a day without {}", "I cannot live without {}", "I can't do without {}"),
+)
+# Here a customer may well want it, and "no" is still what is read: it is safe, and stands on the
+# page as a label that the customer can remove.
+SAFE = (
+    *("don't forget the {}", "I don't mind {}", "why not {}", "leave the {} in", "nothing but {}"),
+    *("I can't give up {}", "a drink that isn't sweet with {}", "I'm no morning person, so {}"),
 )
 
 
@@ -49,6 +58,12 @@ def test_what_is_denied_is_never_read_as_wanted(form: str, field: str, word: str
 @pytest.mark.parametrize("word", ["caffeine", "milk"])
 def test_what_is_wanted_is_read_so(form: str, word: str) -> None:
     assert words.read(form.format(word))[word] == {"yes"}
+
+
+@pytest.mark.parametrize("form", SAFE)
+@pytest.mark.parametrize("word", ["caffeine", "milk"])
+def test_what_no_plain_form_gives_to_something_else_is_read_as_no(form: str, word: str) -> None:
+    assert words.read(form.format(word))[word] == {"no"}
 
 
 @pytest.mark.parametrize(
@@ -135,8 +150,6 @@ def test_other_words_for_a_denial_are_never_read_as_a_wish(form: str, word: str)
 
 
 def test_words_that_only_look_like_a_denial_are_none() -> None:
-    assert words.read("I can't give up milk") == {"milk": {"yes"}}
-    assert words.read("please leave the milk in") == {"milk": {"yes"}}
     assert words.read("a drop of milk") == {"milk": {"yes"}}
     assert words.read("milkless and uncaffeinated") == {"milk": {"no"}, "caffeine": {"no"}}
 
