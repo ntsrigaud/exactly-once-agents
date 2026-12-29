@@ -315,6 +315,24 @@ class AppTargets(AppStub):
         self.assertEqual([call for call in calls if call.startswith("build ")], [])
         self.assertEqual(self.replaced(before), [*APP_SERVICES])
 
+    def test_after_an_image_without_labels_the_shop_is_built_and_started(self) -> None:
+        # `make image` and `make it` give the commit's tag to an image without the label.
+        unlabelled = "that image does not say what it was built from"
+        self.app("image")
+        for target in ("up", "restart"):
+            with self.subTest(target):
+                result, _ = self.app("status")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"eoa-app: to be built: {unlabelled}", result.lines)
+                self.log.unlink()
+                result, calls = self.app(target)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"build: eoa-app:stub is built: {unlabelled}", result.stderr)
+                self.assertIn(" up --detach ", calls[-1])
+                self.assertEqual({*self.stack()}, {*SERVICES})
+                self.assertNotEqual(self.stack()["web"]["image"], "sha256:no-label")
+                self.app("image")
+
     def test_restart_keeps_the_port_the_shop_was_started_with(self) -> None:
         self.app("up", "", "EOA_APP_PORT=9100")
         result, _ = self.app("restart", STUB_PORTS="127.0.0.1:9100->8000/tcp")
