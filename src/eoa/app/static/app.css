@@ -120,6 +120,16 @@ body {
   .basket-link { white-space: nowrap; }
   .said { top: 5rem; }
 }
+/* Just above that width there is less room: the basket's words take two lines, and the rest is
+   closer together, so that some of a long name is left. */
+@media (min-width: 70rem) and (max-width: 80rem) {
+  .top-inner { gap: 1rem; }
+  .top h1 { font-size: 1.2rem; }
+  .top-user { gap: 0.6rem; }
+  .top-nav { gap: 0.8rem; }
+  .bar { align-items: center; }
+  .basket-link { width: 10.5rem; padding: 0.2rem 0.5rem; line-height: 1.2; white-space: normal; }
+}
 
 /* --- the page --- */
 
@@ -203,10 +213,6 @@ button.small { margin-top: 0; padding: 0.35rem 1rem; font-size: 0.95rem; }
 button.wide { width: 100%; }
 button:disabled { opacity: 0.6; cursor: progress; }
 .actions { display: flex; flex-wrap: wrap; gap: 0 0.75rem; align-items: center; }
-.example { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; align-items: center; margin-top: 0.4rem; }
-.next a { color: inherit; font-weight: 600; }
-/* The basket stands beside the answer there. */
-@media (min-width: 70rem) { .next { display: none; } }
 
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 
@@ -247,7 +253,66 @@ button:disabled { opacity: 0.6; cursor: progress; }
 .notice.said { margin: 0.5rem 1rem; }
 @media (min-width: 78rem) { .notice.said { margin: 0.5rem auto; } }
 
-/* The assistant is reading: words, and a ring that turns. */
+/* --- the barista beside the menu --- */
+
+/* What was said has a height of its own, so a long talk does not push the basket away. */
+.talk { position: relative; max-height: min(36rem, 65vh); margin: 0.75rem -0.5rem 0; padding: 0 0.5rem; overflow: auto; overscroll-behavior: contain; }
+.talk ol, .talk ul { margin: 0; padding: 0; list-style: none; }
+.turn { padding: 0.25rem 0 0.75rem; }
+.mine {
+  width: fit-content;
+  max-width: 85%;
+  margin: 0 0 0.75rem auto;
+  padding: 0.6rem 0.9rem;
+  border-radius: 1.1rem 1.1rem 0.3rem;
+  background: var(--action);
+  color: var(--on-action);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.words { margin: 0; overflow-wrap: anywhere; }
+.rest > *, .notes > * { margin: 0.6rem 0 0; }
+.rest > :empty { display: none; }
+.check, .mark { padding: 0.4rem 0.7rem; border-left: 0.25rem solid; border-radius: 0.4rem; background: var(--wait-ground); color: var(--wait); font-size: 0.95rem; overflow-wrap: anywhere; }
+.looked .hint { margin: 0; }
+.labels, .others, .examples { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.talk .labels { padding-top: 0.35rem; }
+.label { min-height: 2.25rem; margin: 0; padding: 0.2rem 0.8rem; border-color: var(--edge); background: var(--tint); color: var(--action); font-size: 0.95rem; }
+.label:hover { background: var(--card); }
+/* The cross is for the eye: the button's name says that it removes. */
+.label::after { content: "\00d7" / ""; margin-left: 0.4rem; font-weight: 700; }
+.pick {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0.25rem 0.75rem;
+  align-items: start;
+  margin: 0.6rem 0 0;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.9rem;
+}
+.pick .art { width: 3.5rem; padding: 0; border-radius: 0.6rem; }
+.pick .art svg { width: 3.5rem; height: 3.5rem; }
+.pick-what > * { margin: 0; line-height: 1.35; }
+.pick-what .hint:empty { display: none; }
+.count { font-size: 0.95rem; font-weight: 600; color: var(--action); }
+.count:not(:empty)::before { content: "\2713  " / ""; }
+.pick-do { grid-column: 2 / -1; display: flex; flex-flow: row-reverse wrap; gap: 0.5rem; }
+.now { padding: 0.75rem 0.9rem; border-radius: 0.9rem; background: var(--paper); }
+.now-line { display: flex; justify-content: space-between; gap: 0.75rem; padding: 0.2rem 0; overflow-wrap: anywhere; }
+.now-line > :last-child { flex: none; }
+.now-line:last-child { margin-top: 0.3rem; padding-top: 0.5rem; border-top: 1px solid var(--edge); font-weight: 700; }
+.now .actions { margin-top: 0.5rem; }
+.now a { display: inline-flex; align-items: center; min-height: 2.75rem; font-weight: 600; }
+.examples { margin: 0.5rem 0 0; }
+.examples button { text-align: left; font-weight: 400; }
+.waiting { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; margin-top: 0.6rem; font-variant-numeric: tabular-nums; }
+.send { display: flex; gap: 0.75rem; align-items: center; justify-content: space-between; margin-top: 0.5rem; }
+.send .hint { margin: 0; }
+.send button { flex: none; margin: 0 0 0 auto; }
+@media (pointer: coarse) { .send .hint { display: none; } } /* a phone's keyboard has no Shift and Enter */
+
+/* The barista is thinking: words, and a ring that turns. */
 .working { display: flex; gap: 0.75rem; align-items: center; margin: 1rem 0 0; }
 .working:empty { margin: 0; }
 .working:not(:empty)::before {
@@ -301,7 +366,7 @@ dialog legend { padding: 0 0 0.6rem; }
 .line-quantity select { width: auto; padding: 0.3rem 0.5rem; }
 .marks { grid-column: 1 / -1; }
 .marks:empty { display: none; }
-.mark { margin: 0.25rem 0 0; padding: 0.4rem 0.7rem; border-left: 0.25rem solid; border-radius: 0.4rem; background: var(--wait-ground); color: var(--wait); font-size: 0.95rem; }
+.mark { margin: 0.25rem 0 0; }
 .total { display: flex; justify-content: space-between; align-items: baseline; margin: 1rem 0; font-size: 1.2rem; }
 .total strong { font-size: 1.5rem; }
 
