@@ -131,7 +131,7 @@ function addsOf(id) {
   const at = known().menu.products.findIndex(({ product_id }) => product_id === id);
   all($("products").children[at], "button")[0].fire("click");
 }
-const LONG = "The assistant found no order in your text. Name products of this shop, with how many of each, or add the products yourself.";
+const LONG = "The barista found no order in your text. Name products of this shop, with how many of each, or add the products yourself.";
 const DECLINED = [200, { refusal: "declined", reason: LONG }];
 
 // The scenarios on the whole menu.
@@ -222,7 +222,7 @@ scenarios({
 
   async no_sentence_is_said_twice_in_a_row() {
     countsOpenings();
-    const long = "The assistant found no order in your text. Name products of this shop, with how many of each, or add the products yourself.";
+    const long = "The barista found no order in your text. Name products of this shop, with how many of each, or add the products yourself.";
     const said = (turn) => [told(turn), question(turn), ...checks(turn)].join(" ").split(/(?<=[.?!]) /).filter(Boolean);
     const talks = async () => {
       const heard = [];
@@ -1336,7 +1336,7 @@ scenarios({
   },
 
   async a_text_that_cannot_be_used_is_answered_with_one_question() {
-    const reason = "The assistant found no order in your text. Name products of this shop, with how many of each, or add the products yourself.";
+    const reason = "The barista found no order in your text. Name products of this shop, with how many of each, or add the products yourself.";
     replies[ASSISTANT] = [200, { refusal: "declined", reason }];
     await types("is your coffee organic?");
     assert.equal(told(), "", "a long reason is no answer at a counter");
@@ -2081,7 +2081,8 @@ scenarios({
       await settled();
       assert.deepEqual([thinking(), $("assistant-waiting").hidden], [false, true]);
       assert.equal($("assistant-status").textContent, "");
-      assert.match(told(), /You stopped.*next answer can take longer/);
+      assert.match(told(), /You stopped.*may still be busy with that question/);
+      assert.match(told(), /Wait some minutes before you ask again.*the menu works/);
       assert.equal($("assistant-said").textContent, told());
       assert.equal($("assistant-text").value, "two dark roasts", "it can be worded anew");
       assert.equal(focused, $("assistant-text"), "the focus is not lost with the button");
@@ -2107,9 +2108,40 @@ scenarios({
     assert.match(told(), /Stoneware Mug/, "there is nothing to stop any more");
   },
 
+  async after_a_stop_and_after_a_long_wait_the_page_says_to_wait_and_to_use_the_menu() {
+    const says = (words) => {
+      assert.match(words, /busy/, "why the next answer would not come either");
+      assert.match(words, /(?:some minutes.*(?:ask again|before you))|(?:ask again.*some minutes)/i, words);
+      assert.match(words, /menu/, "what works meanwhile");
+      for (const sentence of words.split(/(?<=[.?!]) /)) {
+        assert.ok(wordCount(sentence) <= LONGEST_ANSWER, sentence);
+      }
+    };
+    const stopped = [];
+    for (let times = 0; times < 3; times += 1) {
+      const model = later(ASSISTANT);
+      await types("two dark roasts");
+      $("assistant-stop").fire("click");
+      await settled();
+      says(told());
+      assert.ok(!stopped.includes(told()), "no answer is that of the one before");
+      stopped.push(told());
+      model.answer(LOST);
+      await settled();
+    }
+    // The server's reason, which `test_order.py` holds to its words, stands before the way by hand.
+    const reason = "The barista took too long to answer and may still be busy with that question. Wait some minutes before you ask again.";
+    for (let times = 0; times < 3; times += 1) {
+      replies[ASSISTANT] = [200, { refusal: "model_timeout", reason }];
+      await types("two dark roasts");
+      assert.ok(told().startsWith(reason), told());
+      says(told());
+    }
+  },
+
   async without_the_assistant_an_order_is_made_by_hand() {
     for (const [answer, words] of [
-      [[200, { refusal: "model_unavailable", reason: "The assistant is not available right now." }], /^The barista is not available right now\./],
+      [[200, { refusal: "model_unavailable", reason: "The barista is not available right now." }], /^The barista is not available right now\./],
       [[200, { refusal: "model_timeout", reason: "It took too long." }], /It took too long\./],
       [LOST, /did not answer/],
       [DOWN, /database/],
