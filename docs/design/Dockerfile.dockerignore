@@ -4,4 +4,5 @@
 !environment.yml
 !tools/pandoc/
 !docs/design/design.md
+!docs/design/figures/
 !docs/report/check_log.sh
