@@ -56,11 +56,19 @@ BARISTA = (
     "a_refusal_is_read_wherever_the_server_reads_one",
     "a_refused_milk_holds_until_it_is_taken_back",
     "a_refused_caffeine_holds_until_it_is_taken_back",
+    "no_text_takes_a_refusal_back_and_the_label_is_pointed_to",
+    "what_is_kept_after_a_failure_holds_every_refusal",
+    "a_choice_on_a_card_refuses_nothing_for_the_talk",
+    "an_older_card_of_what_is_refused_since_cannot_be_added",
+    "what_is_read_as_a_refusal_at_first_goes_when_the_server_reads_none",
     "a_refusal_holds_while_the_barista_thinks_and_when_it_is_stopped",
     "an_order_after_a_refused_milk_is_to_be_checked",
+    "an_order_after_a_refused_caffeine_is_to_be_checked",
     "what_a_price_button_says_is_what_is_shown",
     "a_decaf_is_never_said_to_be_without_caffeine",
     "a_typed_no_answers_the_question_that_was_asked",
+    "a_typed_no_takes_out_only_what_the_text_added",
+    "a_typed_no_to_an_offer_does_not_end_the_order",
     "the_basket_opens_with_the_function_of_checkout",
     "a_quantity_that_fits_in_part_is_said_as_it_is",
     "what_does_not_fit_the_new_label_goes_at_once",
@@ -248,6 +256,9 @@ WISHES = (
     "something hot without milk",
     "something with caffeine",
     "something hot with oat milk, I am allergic to dairy",
+    "something hot, I am allergic to dairy",
+    "something warm and creamy",
+    "something hot, does it have milk?",
     "something sweet, I can't have dairy",
     "a little sweet, no caffeine",
     "something hot, no caffeine",
@@ -277,6 +288,31 @@ REFUSALS = (
     *("allergic to milk and want oat milk", "a chai with oat milk, no dairy", "no caffeine, milk"),
     *("not sweet, oat milk, no milk", "oat milk, not sweet, I avoid dairy", "no hot milk"),
 )
+# Here the page is to read just what the server reads: a "no" ends with what it is said of.
+EXACT = (
+    *("something warm, not too strong, under $5", "a flat white with oat milk", "no sugar please"),
+    *("a latte with milk please", "two bags of dark roast and a mug", "something with caffeine"),
+    *("an oat milk latte for me", "a flat white with whole milk, no sugar", "oat milk, no caffeine"),
+    *("something hot with oat milk, not too sweet please", "a flat white with milk and no sugar"),
+    *("something hot with oat milk, not too sweet", "no sugar and a flat white with milk"),
+    *("not too sweet, with milk", "no sugar but milk please", "a latte with milk, nothing over $5"),
+    *("a flat white with milk, no more than 5 dollars", "I'm not sure. A flat white with milk"),
+    *("I don't know, a drink with milk", "a flat white with milk, sugar-free", "no sugar, oat milk"),
+    *("it shouldn't be too sweet, with milk", "a latte with milk, not very hot thanks"),
+    *("a flat white with milk, no caffeine", "an espresso without milk, with caffeine"),
+    *("no sugar, milk", "no caffeine, milk", "no sugar or milk", "no milk, sugar or caffeine"),
+    *("a chai with milk, no sugar\ntwo mugs", "a flat white, no milk", "not too sweet and no milk"),
+    *("not too sweet, with milk, but I am allergic to caffeine", "a mint tea, no milk please"),
+)
+
+
+def read_of(text: str) -> list[str]:
+    """What the server's code reads as refused in `text`, also the cow's milk beside oat milk."""
+    read = words.read(text)
+    refused = [field for field in ("caffeine", "milk") if read.get(field) == {"no"}]
+    if words.refusal(text) and "milk" not in refused:
+        refused.append("milk")
+    return refused
 
 
 def for_the_barista() -> dict[str, object]:
@@ -287,15 +323,7 @@ def for_the_barista() -> dict[str, object]:
         for sentence in SENTENCES
         for thing in THINGS
     ]
-    readings = []
-    for text in (*texts, *REFUSALS):
-        read, denied = words.read(text), bool(words.refusal(text))
-        oat = read.get("milk") == {"oat"}
-        refused = [field for field in ("caffeine", "milk") if read.get(field) == {"no"}]
-        if denied and "milk" not in refused:
-            refused.append("milk")
-        if refused:
-            readings.append({"text": text, "refused": refused, "oat": oat and denied})
+    readings = [{"text": text, "refused": read_of(text)} for text in (*texts, *REFUSALS)]
     return {
         "menu": {
             "groups": [{"group_id": each, "name": name} for each, name in catalogue.GROUPS.items()],
@@ -322,7 +350,8 @@ def for_the_barista() -> dict[str, object]:
             "max_quantity": catalogue.QUANTITY_MAX,
         },
         "wishes": {text: words.wished(text, ()) for text in WISHES},
-        "readings": readings,
+        "readings": [each for each in readings if each["refused"]],
+        "exact": [{"text": text, "refused": read_of(text)} for text in EXACT],
     }
 
 
