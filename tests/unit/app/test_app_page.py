@@ -328,12 +328,15 @@ def test_ac3_a_short_and_true_summary_stands_before_the_whole_text_and_the_box()
         ("this computer only", "stores information about you on this computer only"),
         ("your account", "your username; a one-way hash of your password"),
         ("orders", "it stores the products and the options you choose for them"),
-        ("payment records", "the records the agent and its services keep of its payment"),
-        ("email address", "the email address you give for the receipt"),
+        ("payments", "the records the agent and its services keep of its payment"),
+        ("receipt email address", "the email address you give for the receipt"),
         ("settings", "It stores your settings of the operations page"),
-        ("What you type to the barista is not stored", "The application does not store it"),
-        ("delete all of it", "delete your account, and your orders and settings go with it"),
-        ("not during a payment", "Deletion is refused while a payment is running"),
+        ("delete it all", "delete your account, and your orders and settings go with it"),
+        ("not during", "Deletion is refused while a payment is running"),
+        ("or just after payments", "and for one minute after it ends"),
+        # It promises no more than the text: nothing is saved, and yet something may be kept.
+        ("The barista saves nothing you type", "The application does not store it"),
+        ("may remember your last text", "the model may keep the last text it read in its memory"),
     ):
         assert said in " ".join(words), said
         assert full in consent.TEXT, full
@@ -370,6 +373,10 @@ def test_ac6_the_page_fits_a_narrow_window_and_its_header_stays_in_sight() -> No
     assert re.search(r"^\.cafe \.top \{[^}]*position: sticky", css, re.M), "at every width"
     # What takes the focus stands clear of the header that stays.
     assert re.search(r"^html:has\(> \.cafe\) \{ scroll-padding: \d", css, re.M)
+    # And so does a notice that stays in sight, which would hide the header's buttons.
+    header = re.search(r"^\.cafe \.top-inner \{[^}]*min-height: ([\d.]+)rem", css, re.M)
+    notices = re.search(r"^\.cafe \.notices \{ top: ([\d.]+)rem; \}", css, re.M)
+    assert header and notices and float(notices[1]) > float(header[1])
     menu = text_of("menu.css")
     # The parts of the menu are one row, which scrolls by itself and never the page.
     row = re.search(r"^\.filters \{([^}]*)\}", menu, re.M)
@@ -380,6 +387,14 @@ def test_ac6_the_page_fits_a_narrow_window_and_its_header_stays_in_sight() -> No
             assert "100%" in columns, (name, columns)
     # What is pressed is large enough for a finger.
     assert re.search(r"^\.milk select \{[^}]*min-height: 2\.75rem", menu, re.M)
+
+
+def test_every_rule_for_the_shop_alone_is_for_something_that_the_shop_has(shop: Page) -> None:
+    css = re.sub(r"/\*.*?\*/", "", text_of("app.css"), flags=re.S)
+    rules = [each for each in re.findall(r"^\s*([^@{}\n]+) \{", css, re.M) if ".cafe" in each]
+    named = {name for each in rules for name in re.findall(r"\.([a-z][\w-]*)", each)}
+    used = {name for _, attrs in shop.elements for name in str(attrs.get("class")).split()}
+    assert "assistant" in named and named <= used, named - used
 
 
 def test_the_operations_page_offers_the_fix_and_each_failure_with_what_it_does(
