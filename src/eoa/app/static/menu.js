@@ -3,8 +3,8 @@
 // The menu of the shop's page (ADR 0014, Sections 2, 4 and 7): the products and their cards, with
 // the milk of a drink, and what narrows them. `shop.js` says how the parts go together.
 //
-// - The other parts use from here: `readProducts`, `drawing` and `askMilk`; `shop.js` also
-//   `menuState` and `forgetMenu`.
+// - The other parts use from here: `readProducts` and `drawing`; `shop.js` also `menuState` and
+//   `forgetMenu`.
 // - This part uses from `checkout.js`: `addByHand`, with which a card puts a product into the
 //   basket. It reads `shop.basket`, and looks again each time the basket's total is written.
 
@@ -15,8 +15,6 @@ const menuState = {
   products: new Map(), // by its id, each product of the menu with the elements of its card
   words: {}, // the menu's words for each value of a fact, and the names of its groups
   filters: [], // the boxes and radios that narrow the menu
-  choosing: null, // the drink whose milk is asked for
-  milks: [], // the radios of that question
 };
 
 // --- the menu ---------------------------------------------------------------------------------
@@ -154,29 +152,6 @@ async function readProducts() {
   }
 }
 
-// --- the milk of a drink that the barista shows ---------------------------------------------------
-
-// Ask for the milk before the drink is added. The first is the default, for each drink anew;
-// `milk` is another to begin with.
-function askMilk(product, milk = product.options[0].option_id) {
-  shop.choosing = product;
-  const milks = product.options.map(({ option_id: id, option_name: name }) => pill("radio", "milk", id, name));
-  shop.milks = milks.map(({ input }) => input);
-  shop.milks.forEach((input) => { input.checked = input.value === milk; });
-  $("choice-title").textContent = product.name;
-  $("choice-about").textContent = `${money(product.price_cents)}, with any of them.`;
-  $("choice-options").replaceChildren(...milks.map(({ node }) => node));
-  $("choice").showModal();
-}
-
-function addWithMilk(event) {
-  event.preventDefault();
-  const { choosing: product, milks } = shop;
-  const chosen = milks.findIndex(({ checked }) => checked);
-  $("choice").close(); // the browser gives the focus back to the button that asked
-  addByHand({ ...product, ...product.options[chosen] });
-}
-
 // --- what each control does, and what goes with the user --------------------------------------------
 
 $("nav-menu").addEventListener("click", showAll);
@@ -184,14 +159,11 @@ $("show-all").addEventListener("click", () => {
   showAll();
   goTo($("products-title")); // the button is gone
 });
-$("choice-form").addEventListener("submit", addWithMilk);
-$("choice-cancel").addEventListener("click", () => $("choice").close());
 
 // Every change of the basket writes its total, whoever made it.
 new MutationObserver(showHeld).observe($("basket-total"), { childList: true });
 
 function forgetMenu() {
-  $("choice").close();
   shop.products.forEach(resetMilk);
   showAll();
 }
