@@ -212,6 +212,20 @@ scenarios({
     assert.equal($("deleted").hidden, true, "a logout deletes nothing");
   },
 
+  async a_wrong_password_at_the_deletion_is_said_to_be_that() {
+    replies["DELETE /api/account"] = [401, { error: "invalid_credentials" }];
+    $("delete-password").value = "another password";
+    await $("delete-form").fire("submit");
+    assert.equal(message(), "The password is wrong. Nothing was deleted.", "no username was asked for");
+    assert.equal($("signed-in").hidden, false);
+    assert.equal($("delete-password").value, "");
+    // A login does not say which of the two is wrong.
+    await logsOut();
+    replies["POST /api/login"] = [401, { error: "invalid_credentials" }];
+    await $("login-form").fire("submit");
+    assert.equal(message(), "The username or the password is wrong.");
+  },
+
   async what_another_tab_s_user_ordered_is_not_shown_under_the_old_name() {
     for (const change of [LIST, "GET /api/statement"]) {
       await lists(paid());
