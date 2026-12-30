@@ -22,6 +22,7 @@ RUN set -eux; \
 FROM tools AS pdf
 COPY tools/pandoc/ /design/tools/pandoc/
 COPY docs/design/design.md /design/docs/design/
+COPY docs/design/figures/ /design/docs/design/figures/
 COPY docs/report/check_log.sh /design/docs/design/
 WORKDIR /design/docs/design
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
