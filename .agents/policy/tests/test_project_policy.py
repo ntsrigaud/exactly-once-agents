@@ -1355,9 +1355,10 @@ class ComposeQuotedOptionValueTest(ProjectPolicyTestCase):
 
 
 class MakefileFormsTest(ProjectPolicyTestCase):
-    """Ticket #89: the Compose commands the `Makefile` writes (`make it`, `make it-up`,
-    `make it-down`, `make matrix`, `make cell`) stay allowed, one test per form: every one is
-    `$(COMPOSE)`, which names an `eoa-` project and `deploy/compose.yaml`."""
+    """Ticket #89: the Compose commands the `Makefile` writes for the experiment (`make it`,
+    `make it-up`, `make it-down`, `make matrix`, `make cell`) stay allowed, one test per form:
+    every one is `$(COMPOSE)`, which names an `eoa-` project and `deploy/compose.yaml`. The
+    application's targets write a second form, `$(APP_COMPOSE)`, since PR #184."""
 
     IT = "EOA_GIT_SHA=6b2aa2a EOA_TAG=6b2aa2a docker compose -p eoa-it-local -f deploy/compose.yaml"
     MX = ("EOA_GIT_SHA=6b2aa2a EOA_TAG=6b2aa2a docker compose -p eoa-mx-local-1of4 "
