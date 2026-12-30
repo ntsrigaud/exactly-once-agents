@@ -5,6 +5,7 @@
 **Amended**: 2026-12-29 (ticket 6c.2, #242): the results of both measurements, and the maintainer's decision to accept the barista with 26 of the 30 orders, one below the bar, which is not changed (Section 9)
 **Amended**: 2026-12-30 (ticket 6d.1, #269): the new flow of the page, from the account to the payment, one press of Pay, a refused milk or caffeine that holds for the whole talk, and why code writes the barista's sentences (Section 7); two more rows of Table 10
 **Amended**: 2026-12-30 (ticket 6d.4, #284): a wish after products were shown, and a refusal beside a `decline` (two clauses of Section 6)
+**Amended**: 2026-12-30 (ticket 6e.1, #272): the description of the decaf beans, which are not free of caffeine (Section 1)
 
 ## Context
 
@@ -24,7 +25,7 @@ We give each product facts, choose products from the facts in code, and let the 
 
 ### 1. The menu
 
-The menu is code, `eoa.shop.catalogue`: 20 products in four groups. The ten products of v0.3.0 keep their ids, names, descriptions and prices. A product has an id of one short word, a name, a one-line description, a price in whole cents, the words that name it, a group and five facts.
+The menu is code, `eoa.shop.catalogue`: 20 products in four groups. The ten products of v0.3.0 keep their ids, names, descriptions and prices, but for the description of `decaf` (below Table 2). A product has an id of one short word, a name, a one-line description, a price in whole cents, the words that name it, a group and five facts.
 
 **Table 1, the groups and the facts.** Every product has a value for each. `none` means that the question does not apply, and has no words.
 
@@ -53,7 +54,7 @@ The menu is code, `eoa.shop.catalogue`: 20 products in four groups. The ten prod
 | `cookie` | Dune Ginger Cookie | crisp cookie with ginger and brown sugar | 290 | bakery | none | none | no | yes | sweet |
 | `dark` | Lantern Dark Roast | whole beans, smoky and strong, 250 g bag | 1450 | beans | none | strong | yes | no | no |
 | `medium` | Orchard Medium Roast | whole beans, round and sweet, 250 g bag | 1350 | beans | none | medium | yes | no | little |
-| `decaf` | Siesta Decaf | whole beans without caffeine, 250 g bag | 1500 | beans | none | mild | decaf | no | no |
+| `decaf` | Siesta Decaf | decaffeinated whole beans, 250 g bag | 1500 | beans | none | mild | decaf | no | no |
 | `espresso` | Anvil Espresso Grind | finely ground coffee for espresso, 250 g bag | 1400 | beans | none | strong | yes | no | no |
 | `ground` | Meadow Ground Coffee | ground coffee for filter machines, 250 g bag | 1250 | beans | none | medium | yes | no | no |
 | `press` | Pebble French Press | glass coffee press, 1 litre | 3200 | beans | none | none | no | no | no |
@@ -63,7 +64,7 @@ The menu is code, `eoa.shop.catalogue`: 20 products in four groups. The ten prod
 | `travel` | Comet Travel Mug | steel mug with a lid, 400 ml | 2400 | beans | none | none | no | no | no |
 
 - **The products are invented, and so are their facts.** They are for a choice by taste and say nothing about allergies. The page makes no such promise.
-- **`decaf` is a value of its own**, because decaffeinated coffee is not free of caffeine. A wish for no caffeine fits `no` and `decaf`, and the words say which of the two it is. The description of the bag `decaf` still says "without caffeine". It was a part of the prompt that v0.3.0 measured; since #242 no description is in the prompt, so the text can be corrected without a new measurement.
+- **`decaf` is a value of its own**, because decaffeinated coffee is not free of caffeine. A wish for no caffeine fits `no` and `decaf`, and the words say which of the two it is. The description of the bag `decaf` said "without caffeine" until 2026-12-30 (#272), and now says "decaffeinated". Since #242 no description is in the prompt, so this needed no new measurement.
 - **In the code the menu is `MENU`.** Until #242 the assistant knew `CATALOGUE`, the ten products of v0.3.0, so that its request stayed byte for byte the measured one. #242 let it know `MENU` and removed `CATALOGUE`.
 
 ### 2. The milk of a drink
