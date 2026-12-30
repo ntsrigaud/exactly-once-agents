@@ -8,6 +8,7 @@ evaluation is computed again from the frozen files of `experiments/results/`.
 Standard library only, as the other tests of this directory are.
 """
 
+import json
 import math
 import os
 import re
@@ -434,12 +435,27 @@ class BuildTest(unittest.TestCase):
         abstract = read("report.md").split("abstract: |\n", 1)[1].split("\n---\n", 1)[0]
         self.assertTrue(120 <= len(abstract.split()) <= 220, len(abstract.split()))
 
-    def test_the_abstract_holds_only_numbers_of_the_evaluation(self):
+    def test_the_abstract_and_the_conclusion_hold_only_measured_numbers(self):
         report = read("report.md")
         abstract = report.split("abstract: |\n", 1)[1].split("\n---\n", 1)[0]
-        evaluation = NUMBER.findall(sections(report)["Evaluation"])
-        known = {*evaluation, *REGISTERED, *(number.split(".")[0] for number in evaluation)}
-        self.assertEqual(sorted(set(NUMBER.findall(abstract)) - known), [])
+        found = sections(report)
+        known = {*NUMBER.findall(found["Evaluation"]), *REGISTERED}
+        # The added time alone is rounded to a millisecond, and only in its own sentence.
+        times = re.search(
+            r"added about (\d+) ms to a call on a workstation and (\d+) ms on a laptop", abstract
+        )
+        expected = Expected()
+        for name, shown in zip(CLASSES, times.groups(), strict=True):
+            self.assertEqual(
+                shown, f"{expected.p50(name, 'both') - expected.p50(name, 'none'):.0f}"
+            )
+        rest = abstract.replace(times.group(), "")
+        self.assertEqual(sorted(set(NUMBER.findall(rest)) - known), [])
+        # The conclusion adds the two sums of the recorded order.
+        known.update(NUMBER.findall(" ".join(table(report, "recorded")[1][3:4])))
+        known.update(NUMBER.findall(" ".join(table(report, "recorded")[2][3:4])))
+        conclusion = found["Conclusion"].replace("\\$", "$")
+        self.assertEqual(sorted(set(NUMBER.findall(conclusion)) - known), [])
 
     def test_the_options_name_files_that_are_there(self):
         options = (ROOT / "tools" / "pandoc" / "report.yaml").read_text(encoding="utf-8")
@@ -474,6 +490,18 @@ class SectionsTest(unittest.TestCase):
         ):
             with self.subTest(words):
                 self.assertNotRegex(report, words)
+
+    def test_the_benchmark_is_said_to_be_of_one_laptop(self):
+        # `versions.json` names one host: the job ran on one of the two, and which is not recorded.
+        text = (ROOT / "experiments" / "results" / "bench-amd64" / "versions.json").read_text()
+        self.assertIsInstance(json.loads(text)["host"], str)
+        report = read("report.md")
+        self.assertIn("on the workstation and on one of the two laptops", report)
+        self.assertNotRegex(report, r"\d ms\)? on (?:the|two) laptops|on the laptops \(\d")
+
+    def test_the_design_document_names_a_section_that_is_there(self):
+        (title,) = re.findall(r'in its section "([^"]+)"', read("../design/design.md"))
+        self.assertIn(title, SECTIONS)
 
     def test_each_machine_has_one_name(self):
         # ADR 0004 has the two laptops; other documents call one of them by its processor.
@@ -715,7 +743,7 @@ class NumbersTest(unittest.TestCase):
             f" {ratio['amd64']:.1f} times",
             f"between {min(steady):.1f} and {max(steady):.1f} ms in all five repetitions",
             f"between {min(others):.1f} and {max(others):.1f} ms in four of them",
-            f"on the workstation ({more['arm64']:.1f} ms), not on the laptops"
+            f"on the workstation ({more['arm64']:.1f} ms), not on the laptop"
             f" ({more['amd64']:.1f} ms)",
         ):
             with self.subTest(words):
