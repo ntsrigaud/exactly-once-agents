@@ -794,6 +794,10 @@ def test_after_products_were_shown_several_calls_for_a_wish_are_that_wish() -> N
         calls_of(finding("sweet"), CROISSANT),
         calls_of(CROISSANT, filling(("cookie", 1, "none"))),
         calls_of(DECLINE, finding("milk"), finding("sweet")),
+        # A `decline` beside one call makes several too, whatever that call is.
+        calls_of(DECLINE, finding("sweet")),
+        calls_of(DECLINE, filling(("flat", 1))),
+        calls_of(filling(("cookie", 1)), DECLINE),
     ):
         for shown in ((), ("flat",), SWEET_ONES):
             assert decide(ALLERGIC, reply, shown) == SWEET_WITHOUT_MILK, (reply, shown)
@@ -835,6 +839,31 @@ def test_several_calls_for_a_text_that_points_at_products_shown_add_nothing_refu
         outcome = decide(text, calls_of(DECLINE, filling(("flat", 1))), shown)
         assert isinstance(outcome, Basket)
         assert outcome.order_lines == (Line("flat", 1, "none"),)
+
+
+def test_beside_a_decline_oat_milk_is_added_unless_the_text_refuses_it() -> None:
+    reply, shown = calls_of(DECLINE, filling(("flat", 1, "oat"))), ("flat", "mint")
+    for denial in ("no oat milk", "I can't have oats", "without oatmilk", "no milk"):
+        assert code(decide(f"the first one, {denial}", reply, shown)) == "no_single_call", denial
+    for denial in ("I am allergic to dairy", "no dairy", "no cow's milk", "no whole milk"):
+        outcome = decide(f"the first one, {denial}", reply, shown)
+        assert isinstance(outcome, Basket), denial
+        assert outcome.order_lines == (Line("flat", 1, "oat"),)
+
+
+def test_beside_a_decline_a_milk_refused_for_one_drink_is_not_for_the_other() -> None:
+    text, shown = "both, and no milk in the chai", ("flat", "chai")
+    outcome = decide(
+        text, calls_of(DECLINE, filling(("flat", 1, "whole"), ("chai", 1, "none"))), shown
+    )
+    assert isinstance(outcome, Basket)
+    assert outcome.order_lines == (Line("flat", 1, "whole"), Line("chai", 1, "none"))
+    assert not outcome.marked
+    wrong = calls_of(DECLINE, filling(("flat", 1, "none"), ("chai", 1, "whole")))
+    assert code(decide(text, wrong, shown)) == "no_single_call"
+    # Said of the customer, it holds for both.
+    right = calls_of(DECLINE, filling(("flat", 1, "whole"), ("chai", 1, "none")))
+    assert code(decide("both, I am allergic to dairy", right, shown)) == "no_single_call"
 
 
 def test_one_line_with_milk_or_caffeine_that_a_wish_refuses_is_read_as_the_wish() -> None:
