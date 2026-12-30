@@ -79,6 +79,33 @@ def test_the_orders_the_statement_and_the_end_of_the_account_are_in_the_other_sh
     assert "tr.bad td { color: var(--bad); font-weight: 600; }" in red
 
 
+def test_log_out_stands_beside_the_name_at_the_end_of_the_page_too() -> None:
+    foot = text_of("index.html").partition('<footer class="foot">')[2].partition("</footer>")[0]
+    after = foot.partition('id="who-name"')[2]
+    assert after.index('id="logout-here">Log out</button>') < after.index("Operations")
+
+
+def test_the_fields_of_a_line_stand_at_one_height() -> None:
+    # `menu.css` has a margin for every `.milk`, and the select of a line's milk has that class too.
+    assert re.search(r"^\.milk \{ margin: ", text_of("menu.css"), re.M)
+    assert re.search(r"^\.line-do select \{ margin: 0;", text_of("checkout.css"), re.M)
+
+
+def test_what_a_sheet_shows_by_itself_is_said_to_a_screen_reader_alone(shop: Page) -> None:
+    # "Dark Roast: 3 in your basket. Total $43.50." is what the line and the total show already.
+    assert "told-now" in str(shop.by_id()["basket-status"].get("class"))
+    css = text_of("checkout.css")
+    assert re.search(r"^\.notices \.told-now \{[^}]*clip-path: inset\(50%\)", css, re.M)
+    assert css.count(".told-now") == 1
+
+
+def test_what_was_refused_is_asked_about_with_one_sentence_and_one_control() -> None:
+    notices = text_of("index.html").partition('id="notices"')[2].partition("<main>")[0]
+    asked = notices.partition('id="left-out" hidden>')[2].partition("</div>")[0]
+    assert '<p id="left-out-text"></p>' in asked
+    assert re.findall(r"<button [^>]*>([^<]*)</button>", asked) == ["Take it out"]
+
+
 def test_each_sheet_is_a_dialog_with_a_name_that_fills_a_narrow_window(shop: Page) -> None:
     by_id = shop.by_id()
     for name in ("basket", "orders-sheet"):
