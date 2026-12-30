@@ -136,7 +136,7 @@ body {
 .cafe .top h1 { font-size: 1.05rem; white-space: nowrap; }
 .cafe .top-user { flex: 0 1 auto; gap: 0 1rem; margin-left: auto; }
 .cafe .top-nav { flex: none; gap: 0 1rem; margin: 0; }
-.cafe .said { top: 4.5rem; }
+.cafe .notices { top: 4.5rem; } /* what stays in sight does so below the header, not on it */
 @media (max-width: 30rem) { /* all of it in one row on a phone */
   .cafe .top-inner { gap: 0 0.75rem; }
   .cafe .top h1 { font-size: 0.95rem; }
@@ -166,13 +166,10 @@ h2 { margin: 0 0 0.75rem; font: 700 1.35rem/1.25 var(--display); letter-spacing:
 h3 { margin: 1rem 0 0.5rem; font-size: 1.05rem; line-height: 1.3; }
 a { color: var(--action); }
 
-.columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr)); gap: 0 1.25rem; align-items: start; }
-
 /* The shop, one part below the other: the barista in the middle, the menu over the full width, and
-   in the middle again the basket and all that follows it. */
+   in the middle again who is logged in. */
 .shop { display: grid; grid-template-columns: minmax(0, 1fr); }
-.cafe .columns { grid-template-columns: minmax(0, 1fr); }
-.cafe .assistant, .cafe .basket, .cafe #signed-in > :not(.shop, dialog) { width: 100%; max-width: 50rem; margin-inline: auto; }
+.cafe .assistant, .cafe .foot { width: 100%; max-width: 50rem; margin-inline: auto; }
 .foot { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; align-items: center; justify-content: center; padding-top: 0.5rem; }
 .foot-name { min-width: 0; overflow-wrap: anywhere; }
 
@@ -239,7 +236,6 @@ button.danger { background: var(--bad); border-color: var(--bad); color: var(--o
 button.small { margin-top: 0; padding: 0.35rem 1rem; font-size: 0.95rem; }
 button.wide { width: 100%; }
 button:disabled { opacity: 0.6; cursor: progress; }
-.actions { display: flex; flex-wrap: wrap; gap: 0 0.75rem; align-items: center; }
 
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 
