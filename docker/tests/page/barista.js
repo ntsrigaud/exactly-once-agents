@@ -119,8 +119,7 @@ const shownIn = (turn = last()) => cards(turn).map((card) => {
 const withCowsMilk = (turn) => shownIn(turn)
   .filter(({ facts, milk }) => facts.milk === "yes" && milk !== "oat" && milk !== "none").map(({ name }) => name);
 const withCaffeine = (turn) => shownIn(turn).filter(({ facts }) => facts.caffeine === "yes").map(({ name }) => name);
-// The labels of what is left out for the whole talk, one of them pressed, and what else says so.
-const standing = () => ($("assistant-refused").hidden ? [] : wordsIn("label", $("assistant-refused")));
+// A label of what is left out for the whole talk, pressed, and what else says so.
 async function takesBack(words) {
   presses($("assistant-refused"), `Remove ${words}`);
   await settled();
@@ -153,6 +152,9 @@ before({
   what_a_price_button_says_is_what_is_shown: wholeMenu,
   a_decaf_is_never_said_to_be_without_caffeine: wholeMenu,
   a_typed_no_answers_the_question_that_was_asked: wholeMenu,
+  what_is_left_out_has_one_label_and_each_way_to_remove_it_stays: wholeMenu,
+  a_refused_milk_that_was_picked_on_a_card_gives_way_to_one_that_fits: wholeMenu,
+  what_was_refused_is_asked_when_it_is_added_from_the_menu: wholeMenu,
 });
 
 const question = (turn = last()) => wordsIn("question", turn).join();
@@ -388,7 +390,7 @@ scenarios({
     assert.deepEqual(offered().filter((each) => !/^(?:Add|Remove)/.test(each)), ["Hot instead", "Up to $5"]);
     await refined("Up to $5", { served: "iced", strength: "mild", caffeine: "no", max_cents: 500 });
     assert.deepEqual(offered().filter((each) => !/^(?:Add|Remove)/.test(each)), ["Hot instead"]);
-    assert.equal(labels().length, 4, "and each can be removed again");
+    assert.equal(labels().length + standing().length, 4, "and each can be removed again");
     // A double click presses once: other words stand in the button's place.
     const requests = asked(ASSISTANT).length;
     press("Hot instead", last(), { detail: 2 });
@@ -411,7 +413,7 @@ scenarios({
     // One that failed leaves the answer as it was, and says why.
     replies[ASSISTANT] = DOWN;
     await refines("Iced instead");
-    assert.deepEqual(labels(), ["Remove hot", "Remove no caffeine", "Remove up to $5.00"]);
+    assert.deepEqual([labels(), standing()], [["Remove hot", "Remove up to $5.00"], ["Remove no caffeine"]]);
     assert.match(checks().join(), /database/);
     // What would change nothing is not offered: neither for the bakery, nor where nothing was found.
     replies[ASSISTANT] = wished({ wish: { group: "bakery" }, products: [found("cookie")] });
@@ -511,7 +513,7 @@ scenarios({
     replies[ASSISTANT] = wished({ wish: { served: "hot", milk: "no", caffeine: "no" }, products: [found("mint")] });
     await types("something hot, no caffeine and no milk");
     replies[ASSISTANT] = wished({ wish: { served: "hot", caffeine: "no" }, products: [found("mint")] });
-    await removesLabel("no milk");
+    await takesBack("no milk");
     await adds_();
     assert.deepEqual(sweet(), { caffeine: "no", group: "bakery" });
     // The text of an order can refuse it too.
@@ -582,15 +584,15 @@ scenarios({
         holds(`${text}: ${later_}`);
         assert.ok(shownIn().length, later_);
       }
-      assert.ok(labels().includes("Remove no milk"), "it is seen, and can be taken back");
+      assert.deepEqual(standing(), ["Remove no milk"], "it is seen, and can be taken back");
       await types("something hot with oat milk");
       await removesLabel("oat milk");
       holds(`${text}: without the label of the oat milk`);
-      assert.deepEqual(labels(), ["Remove hot", "Remove no milk"]);
+      assert.deepEqual(labels(), ["Remove hot"]);
       await refines("Iced instead");
       holds(`${text}: Iced instead`);
       // The label takes it back, wherever it was said.
-      await removesLabel("no milk");
+      await takesBack("no milk");
       await types("something hot");
       assert.ok(withCowsMilk().includes("Harbour Flat White"), text);
     }
@@ -610,7 +612,7 @@ scenarios({
     replies[ASSISTANT] = serving;
     await types(none);
     replies[ASSISTANT] = DOWN;
-    await removesLabel("no milk");
+    await takesBack("no milk");
     replies[ASSISTANT] = serving;
     await types("something hot");
     assert.deepEqual(withCowsMilk(), []);
@@ -628,7 +630,7 @@ scenarios({
       assert.deepEqual(withCaffeine(), [], text);
       assert.ok(shownIn().length, text);
     }
-    await removesLabel("no caffeine");
+    await takesBack("no caffeine");
     await types("something hot");
     assert.ok(withCaffeine().length);
     // The button refuses it as a text does.
@@ -683,7 +685,7 @@ scenarios({
     assert.ok(wordCount(stillOut().join()) <= LONGEST_ANSWER);
     // One press takes it back: the last answer is chosen again without it.
     await takesBack("no milk");
-    assert.deepEqual([standing(), labels()], [["Remove no caffeine"], ["Remove hot", "Remove no caffeine"]]);
+    assert.deepEqual([standing(), labels()], [["Remove no caffeine"], ["Remove hot"]]);
     await types("a croissant, please");
     await takesBack("no caffeine");
     assert.deepEqual([standing(), $("assistant-refused").hidden], [[], true]);
@@ -707,7 +709,7 @@ scenarios({
     await types(dairy);
     await fails(() => refines("Iced instead", first));
     assert.deepEqual(withCowsMilk(first), []);
-    assert.ok(labels(first).includes("Remove no milk"), "what is shown is without it");
+    assert.deepEqual(standing(), ["Remove no milk"], "what is shown is without it");
     assert.match(checks(first).join(), /did not work.*leave out milk.*database/);
     assert.doesNotMatch(checks(first).join(), /nothing has changed/);
     // A refusal whose press got no answer holds all the same, and that is said.
@@ -841,7 +843,7 @@ scenarios({
     await types("something hot");
     assert.deepEqual(withCowsMilk(), []);
     // What is refused while a choice is on its way counts for it too.
-    await removesLabel("no milk");
+    await takesBack("no milk");
     await types("something hot");
     const turn = last();
     let choice = null;
@@ -907,6 +909,100 @@ scenarios({
     assert.equal(quantities()["Night Shift Cold Brew"], undefined);
     await types("a decaf latte with oat milk");
     assert.deepEqual(checks(), [], "a decaf is offered to who refuses caffeine");
+  },
+
+  async what_was_refused_is_asked_when_it_is_added_from_the_menu() {
+    serves({ "I can't have dairy": DECLINED, "no caffeine please": DECLINED });
+    const cardOf_ = (id) => $("products").children[known().menu.products.findIndex(({ product_id }) => product_id === id)];
+    const marks = () => basket().map(([, , , each]) => each);
+    const milky = "Harbour Flat White has whole milk. Keep it?";
+    addsOf("flat");
+    assert.deepEqual([askedOf(), marks()], ["", [[]]], "nothing was refused");
+    $("undo").fire("click");
+    await types("I can't have dairy");
+    // It is added as it was chosen, and said where the customer is, with the milk of the card.
+    addsOf("flat");
+    assert.deepEqual(quantities(), { "Harbour Flat White with whole milk": 1 });
+    assert.equal(askedOf(), milky);
+    assert.ok(textOf("basket-status").endsWith(milky), "it is read out too");
+    assert.equal($("notices").parent, $("page-notices"), "in sight wherever on the page the button was");
+    // One press takes it out again, and the focus goes back to the button that added it.
+    $("left-out-away").fire("click");
+    assert.deepEqual([basket(), askedOf()], [[], ""]);
+    assert.equal(focused, all(cardOf_("flat"), "button")[0]);
+    assert.equal(hasFocus(), true);
+    // What does not have what was refused is added without a word.
+    for (const [id, milk] of [["mint"], ["shot"], ["chai", "oat milk"], ["siesta", "no milk"]]) {
+      if (milk) {
+        picks(cardOf_(id), "Milk of", milk);
+      }
+      addsOf(id);
+      assert.equal(askedOf(), "", id);
+    }
+    assert.deepEqual(marks(), [[], [], [], []]);
+    // A product that has no choice of milk is asked for in the words of the talk.
+    addsOf("sunrise");
+    assert.equal(askedOf(), "Sunrise Croissant is made with milk. Keep it?");
+    // The basket says it at the line, also after another change, and once.
+    setsQuantity(0, 2);
+    assert.equal(askedOf(), "");
+    $("basket-link").fire("click");
+    assert.deepEqual(marks().at(-1), ["Sunrise Croissant is made with milk. Keep it?"]);
+    removes(4);
+    $("basket").close();
+    await settled();
+    addsOf("cookie");
+    assert.notEqual(askedOf(), "");
+    $("basket-link").fire("click");
+    assert.equal(askedOf(), "", "the sheet has it at the line");
+    assert.equal(marks().at(-1).length, 1);
+    $("basket").close();
+    await settled();
+    assert.equal(askedOf(), "", "it was seen");
+    // Without the label nothing is asked any more.
+    await takesBack("no milk");
+    assert.deepEqual(marks().flat(), []);
+    $("undo").fire("click");
+    addsOf("sunrise");
+    assert.equal(askedOf(), "");
+    $("undo").fire("click");
+    // A label that goes while it is asked ends the question.
+    await types("no caffeine please");
+    addsOf("shot");
+    assert.equal(askedOf(), "Lantern Espresso has caffeine. Keep it?");
+    await takesBack("no caffeine");
+    assert.deepEqual([askedOf(), marks().flat()], ["", []]);
+    // Both at once are one question. Another milk, chosen in the basket, leaves what is still so.
+    await types("I can't have dairy");
+    await types("no caffeine please");
+    for (const at of [4, 3, 2, 1, 0].slice(5 - basket().length)) {
+      removes(at);
+    }
+    picks(cardOf_("matcha"), "Milk of", "whole milk");
+    addsOf("matcha");
+    assert.equal(askedOf(), "Fern Matcha Latte has caffeine and whole milk. Keep it?");
+    sets("milk", 0, "oat");
+    assert.deepEqual(marks(), [["Fern Matcha Latte has caffeine. Keep it?"]]);
+    // A decaf is offered to who refuses caffeine, so it is not asked about.
+    addsOf("decaf");
+    assert.equal(askedOf(), "");
+    // An earlier order is not put back without a word either.
+    replies[LIST] = listOf([paid({ lines: [{ ...lineOf("flat", { option: "whole" }), line_cents: 460 }] })]);
+    await $("orders-link").fire("click");
+    await settled();
+    presses($("orders").children[0], "Again");
+    await settled();
+    assert.deepEqual(marks().at(-1), ["Harbour Flat White has caffeine and whole milk. Keep it?"]);
+    // Nothing of it is left for the next user.
+    $("basket").close();
+    await settled();
+    addsOf("brew");
+    assert.notEqual(askedOf(), "");
+    await logsOut();
+    await logsIn("bob");
+    assert.equal(askedOf(), "");
+    addsOf("brew");
+    assert.deepEqual([askedOf(), marks()], ["", [[]]]);
   },
 
   async what_a_price_button_says_is_what_is_shown() {
@@ -1108,7 +1204,7 @@ scenarios({
     assert.match(told(), /^Hot\./);
     const next = later(ASSISTANT);
     await refines("No caffeine");
-    assert.deepEqual([labels(), cards()], [["Remove hot", "Remove no caffeine"], []]);
+    assert.deepEqual([labels(), standing(), cards()], [["Remove hot"], ["Remove no caffeine"], []]);
     next.answer(wished({ wish: { served: "hot", caffeine: "no" }, products: [found("mint")] }));
     await settled();
     assert.deepEqual([cards().length, thinking()], [1, false]);
@@ -1331,11 +1427,10 @@ scenarios({
       assert.equal(all(card, "button").length, 1, "one button");
     }
     assert.equal(all(cards()[0], "button")[0].textContent, "Add Flat White with whole milk");
-    assert.match(wordsIn("more", turns().at(-1)).join(), /2 more like these/);
+    // The reply has only the number of the others, so nothing could show them: they are not spoken of.
+    assert.doesNotMatch(last().textContent, /more like/);
     // One message for a screen reader, with what was found.
-    assert.deepEqual($("assistant-said").said, [
-      `${told()} Flat White with whole milk, Decaf Latte with whole milk and Mint Tea. There are 2 more like these.`,
-    ]);
+    assert.deepEqual($("assistant-said").said, [`${told()} Flat White with whole milk, Decaf Latte with whole milk and Mint Tea.`]);
     assert.deepEqual(quantities(), { "Stoneware Mug": 1 }, "nothing is added before a press");
     assert.equal($("undo").hidden, false, "and the last change is still the mug");
     // Every field of a wish has a label in the menu's words.
@@ -1344,8 +1439,9 @@ scenarios({
     });
     await types("something");
     assert.deepEqual(labels().map((each) => each.replace("Remove ", "")), [
-      "Tea and other drinks", "iced", "medium strength", "no caffeine", "no milk", "a little sweet", "up to $10.00",
+      "Tea and other drinks", "iced", "medium strength", "a little sweet", "up to $10.00",
     ]);
+    assert.deepEqual(standing(), ["Remove no caffeine", "Remove no milk"], "what is left out has its label above the field");
     assert.equal(turns().length, 2, "what was said before stays");
     // And so has every value of ADR 0014, Table 7: the server may read any of them from the text.
     for (const [field, values] of Object.entries({
@@ -1359,7 +1455,8 @@ scenarios({
       for (const [value, words] of Object.entries(values)) {
         replies[ASSISTANT] = wished({ wish: { [field]: value } });
         await types("something");
-        assert.deepEqual(labels(), [`Remove ${words}`], `${field} ${value}`);
+        const isAbove = value === "no" && field !== "sweetness";
+        assert.deepEqual(isAbove ? standing().filter((each) => each.endsWith(words)) : labels(), [`Remove ${words}`], `${field} ${value}`);
       }
     }
     assert.equal(asked(ORDER).length, 0);
@@ -1459,7 +1556,7 @@ scenarios({
     assert.deepEqual(labels(), ["Remove hot", "Remove up to $5.00"]);
     assert.match(cards().map(({ textContent }) => textContent).join(), /^Cold Brew/);
     assert.equal(focused, second, "the focus is on the next label");
-    assert.match($("assistant-said").textContent, /Cold Brew.*2 more/);
+    assert.match($("assistant-said").textContent, /Cold Brew\.$/);
     assert.equal(thinking(), false);
     // The next label moves to the place of the one that went: a double click does not take it too.
     presses(turns()[0], "Remove hot", { detail: 2 });
@@ -1468,7 +1565,7 @@ scenarios({
     replies[ASSISTANT] = wished({ wish: { served: "hot", caffeine: "no", max_cents: 500 } });
     await types("something warm without caffeine");
     const first = later(ASSISTANT);
-    await removesLabel("no caffeine");
+    await takesBack("no caffeine");
     const last = later(ASSISTANT);
     await removesLabel("up to $5.00");
     assert.deepEqual(asked(ASSISTANT).at(-1).body, { wish: { served: "hot" } });
@@ -1487,6 +1584,55 @@ scenarios({
     assert.equal(focused.textContent, told(), "the focus is not lost with the last label");
     assert.deepEqual(offered(), ["Something hot", "Something iced", "Something strong", "Something without caffeine"]);
     assert.deepEqual(basket(), []);
+  },
+
+  async what_is_left_out_has_one_label_and_each_way_to_remove_it_stays() {
+    serves();
+    await types("something hot, no caffeine");
+    const older = last();
+    assert.deepEqual([labels(), standing()], [["Remove hot"], ["Remove no caffeine"]], "it stands once");
+    // The next label takes the focus, and where the answer has none left, that above the field does.
+    await removesLabel("hot");
+    assert.deepEqual([labels(), standing()], [[], ["Remove no caffeine"]]);
+    assert.deepEqual([focused.textContent, hasFocus()], ["Remove no caffeine", true]);
+    await types("something iced");
+    assert.deepEqual(labels(), ["Remove iced"]);
+    // Taken back, it is still a part of the older answer, which has its own label for it then.
+    await takesBack("no caffeine");
+    assert.deepEqual([labels(older), standing()], [["Remove no caffeine"], []]);
+    assert.deepEqual([labels(), hasFocus()], [["Remove iced"], true]);
+    await removesLabel("no caffeine", older);
+    assert.deepEqual([labels(older), cards(older)], [[], []]);
+    assert.equal(hasFocus(), true);
+    // The button that refuses it is gone with its press: the focus goes to the label above the field.
+    await refines("No caffeine");
+    assert.deepEqual([labels(), standing()], [["Remove iced"], ["Remove no caffeine"]]);
+    assert.deepEqual([focused.textContent, hasFocus()], ["Remove no caffeine", true]);
+  },
+
+  async a_refused_milk_that_was_picked_on_a_card_gives_way_to_one_that_fits() {
+    serves({ "I can't have dairy": DECLINED });
+    await types("something hot with oat milk");
+    const turn = last();
+    const flat = () => cards(turn).find((card) => wordsIn("pick-name", card)[0] === "Harbour Flat White");
+    picks(flat(), "Milk of Harbour Flat White", "whole milk");
+    await types("I can't have dairy");
+    await refines("Up to $5", turn);
+    assert.equal(picker(flat(), "Milk").value, "oat", "the card stays, with the milk that was asked for");
+    assert.ok(offered(flat()).includes("Add Harbour Flat White with oat milk"));
+    // The same where the products of before are shown again, which had the refused milk themselves.
+    await takesBack("no milk");
+    await types("something hot");
+    const plain = last();
+    const first = () => cards(plain)[0];
+    picks(first(), "Milk of Harbour Flat White", "no milk");
+    picks(first(), "Milk of Harbour Flat White", "whole milk");
+    await types("I can't have dairy");
+    const serving = replies[ASSISTANT];
+    replies[ASSISTANT] = DOWN;
+    await refines("Iced instead", plain);
+    replies[ASSISTANT] = serving;
+    assert.deepEqual([wordsIn("pick-name", first()), picker(first(), "Milk").value], [["Harbour Flat White"], "oat"]);
   },
 
   async a_label_that_could_not_be_removed_comes_back_with_the_reason() {
@@ -1960,7 +2106,7 @@ scenarios({
 
   async without_the_assistant_an_order_is_made_by_hand() {
     for (const [answer, words] of [
-      [[200, { refusal: "model_unavailable", reason: "It is not available." }], /It is not available\./],
+      [[200, { refusal: "model_unavailable", reason: "The assistant is not available right now." }], /^The barista is not available right now\./],
       [[200, { refusal: "model_timeout", reason: "It took too long." }], /It took too long\./],
       [LOST, /did not answer/],
       [DOWN, /database/],
