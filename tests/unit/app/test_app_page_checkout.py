@@ -99,11 +99,12 @@ def test_what_a_sheet_shows_by_itself_is_said_to_a_screen_reader_alone(shop: Pag
     assert css.count(".told-now") == 1
 
 
-def test_what_was_refused_is_asked_about_with_one_sentence_and_one_control() -> None:
+def test_what_was_refused_is_asked_about_with_one_sentence_and_its_two_answers() -> None:
     notices = text_of("index.html").partition('id="notices"')[2].partition("<main>")[0]
     asked = notices.partition('id="left-out" hidden>')[2].partition("</div>")[0]
     assert '<p id="left-out-text"></p>' in asked
-    assert re.findall(r"<button [^>]*>([^<]*)</button>", asked) == ["Take it out"]
+    # "Keep it?" is answered with either (#295).
+    assert re.findall(r"<button [^>]*>([^<]*)</button>", asked) == ["Take it out", "Keep it"]
 
 
 def test_each_sheet_is_a_dialog_with_a_name_that_fills_a_narrow_window(shop: Page) -> None:
