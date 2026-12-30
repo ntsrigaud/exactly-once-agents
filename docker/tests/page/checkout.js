@@ -637,6 +637,25 @@ scenarios({
     }
   },
 
+  async an_earlier_payment_that_is_refused_while_the_next_order_is_made_is_named() {
+    for (const [answer, words] of [
+      [[503, { error: "busy" }], /^Your earlier order of \$12\.50: Nothing was started/],
+      [[409, { error: "not_confirmable" }], /^Your earlier order of \$12\.50: This order .* too old/],
+    ]) {
+      await logsIn("alice");
+      const start = await leavesPaying();
+      const made = later(ORDER);
+      await pays();
+      assert.equal(face(), "paying", "the next order is being made");
+      start.answer(answer);
+      await settled();
+      assert.match(message(), words);
+      made.answer([201, order(SECOND)]);
+      await settled();
+      await logsOut();
+    }
+  },
+
   async an_earlier_payment_that_is_answered_while_the_next_order_is_made_comes_first() {
     const start = await leavesPaying();
     const made = later(ORDER);
@@ -851,6 +870,41 @@ scenarios({
     assert.deepEqual([$("orders-sheet").open, $("basket").open], [false, true]);
     page.openBasket();
     assert.equal(focused, $("basket-title"));
+  },
+
+  async no_press_that_takes_its_own_control_away_loses_the_focus() {
+    // What the user has looked at goes: on the page, and in a sheet.
+    for (const [open, next] of [["", "basket-link"], ["basket-link", "basket-title"], ["orders-link", "orders-title"]]) {
+      await losesConfirmation();
+      await $("cancel").fire("click");
+      await ordersAnother();
+      await $("cancel").fire("click");
+      $("basket").close();
+      await settled();
+      if (open) {
+        await $(open).fire("click");
+      }
+      focused = $("unanswered-seen");
+      assert.equal(hasFocus(), true);
+      $("unanswered-seen").fire("click");
+      assert.equal(warned(), "");
+      assert.deepEqual([focused, hasFocus()], [$(next), true]);
+      $("basket").close();
+      $("orders-sheet").close();
+      await settled();
+    }
+    // A sheet gives the focus back to the button that opened it, unless that is gone by then.
+    replies[ASSISTANT] = [200, { lines: [line("dark", 2, ["quantity"])] }];
+    await types("some dark roast");
+    adds("mug");
+    const look = all(turns().at(-1), "button").find(({ textContent }) => textContent === "Change it in the basket");
+    focused = look;
+    look.fire("click");
+    setsQuantity(basket().findIndex(([name]) => name === "Dark Roast"), 1);
+    assert.equal(look.hidden, true);
+    $("basket-close").fire("click");
+    await settled();
+    assert.deepEqual([focused, hasFocus()], [$("basket-link"), true]);
   },
 
   async the_orders_and_the_statement_have_a_sheet_of_their_own() {

@@ -8,10 +8,10 @@
 // writes none of them, so they cannot name a product or a price that the menu does not have.
 //
 // - `checkout.js` uses from here: `talk`, `showChange` and `takenBack`, since the talk shows the
-//   basket too; `shop.js` uses `forgetTalk`.
+//   basket too, and `refusedOf` and `keepWords` for what is added by hand; `shop.js` uses `forgetTalk`.
 // - This part uses from `menu.js`: `readProducts` and `drawing`.
 // - It uses from `checkout.js`: `addByHand`, `putAll`, `undo`, `restore`, `lineFor`, `isAlike`,
-//   `sayLeft`, `changeQuantity`, `removeByHand`, `showBasket` and `openBasket`.
+//   `sayLeft`, `changeQuantity`, `removeByHand`, `showBasket`, `showNotes`, `ASKED` and `openBasket`.
 // - It uses from `shop.js`: `MARKS` and `listed`.
 
 const CLOCK_MS = 1000; // how often the page writes for how long the barista has been thinking
@@ -236,13 +236,26 @@ function refused() {
   return Object.fromEntries(Object.keys(REFUSABLE).filter((field) => talk.refused[field]).map((field) => [field, "no"]));
 }
 
-// The label of each stands above the field, whatever the last answer is.
+// The label of each stands above the field, whatever the last answer is, and there alone.
 function showRefused() {
   for (const { field, button } of standing) {
     button.hidden = !(field in talk.refused);
   }
   $("assistant-refused").hidden = !Object.keys(talk.refused).length;
+  talk.turns.filter(({ labels }) => labels).forEach(hideLabels);
   talk.turns.forEach(showChange); // no card has a button for what is refused
+  showNotes();
+}
+
+// Whether a part of a wish has its label above the field, and not at the answer.
+function isAbove(field, wish) {
+  return wish[field] === "no" && field in talk.refused;
+}
+
+function hideLabels({ wish, labels }) {
+  for (const { field, item } of labels) {
+    item.hidden = !(field in wish) || isAbove(field, wish);
+  }
 }
 
 // Leave out what a wish refuses, from now on. `by` is the turn whose text says so, or true.
@@ -663,6 +676,20 @@ function checkWords(line, mark) {
   return isMadeWithMilk(line) ? `${name} is made with milk. Keep it?` : `No milk comes with ${name}. Is that right?`;
 }
 
+// The same for a product that was added by hand, or "" when it has nothing that was refused: the milk
+// is the one that was chosen on its card.
+function keepWords(line) {
+  const has = refusedOf(line);
+  if (!has.length) {
+    return "";
+  }
+  const { name, options } = shop.products.get(line.product_id);
+  const milk = options.find(({ option_id: id }) => id === line.option_id);
+  return has.join() === "milk" && !milk
+    ? checkWords({ ...line, name }, "milk")
+    : `${name} has ${joined(has.map((field) => (field === "milk" && milk ? milk.option_name : field)))}. Keep it?`;
+}
+
 // What the row says once the customer has chosen. The answer above names the whole line again.
 function chosenWords(line, mark) {
   const { name, quantity, option_name: option } = line;
@@ -870,7 +897,7 @@ function answerNo(text) {
     turn.checks = turn.checks.filter((each) => !open.includes(each));
     if (quantity < held.quantity) {
       changeQuantity(held, held.quantity - quantity);
-      held.marks = held.marks.filter((mark) => !open.some((each) => each.mark === mark));
+      held.marks = held.marks.filter((mark) => mark !== ASKED && !open.some((each) => each.mark === mark));
       showBasket();
     } else {
       removeByHand(held);
@@ -992,8 +1019,8 @@ function refinement(field, { wish, kept, unsure }) {
 // Show the labels of the wish as it is now, and what could be asked for beside it.
 function showLabels(turn) {
   const { wish, labels, refinements, price, kept, unsure } = turn;
-  for (const { field, item, words, about } of labels) {
-    item.hidden = !(field in wish);
+  hideLabels(turn);
+  for (const { field, words, about } of labels) {
     if (field in wish) {
       words.textContent = wordsOf(field, wish[field]);
       about.textContent = field === kept.left_out ? ", left out" : "";
@@ -1052,8 +1079,17 @@ function addFromCard(product) {
   turn.node.scrollIntoView({ block: "nearest" });
 }
 
-function moreOf({ more }) {
-  return more ? `There ${more === 1 ? "is" : "are"} ${more} more like these.` : "";
+// A milk that was chosen on a card and is refused by now gives way to one that is not: the product's
+// own, or else the first that fits. The card stays.
+function changeMilks({ kept, milks }) {
+  for (const product of kept.products) {
+    const { product_id: id } = product;
+    const fits = ({ option_id }) => !refusedOf({ product_id: id, option_id }).length;
+    const next = [product, ...milksOf(product)].find(fits);
+    if (next && milks.has(id) && !fits(milks.get(id))) {
+      milks.set(id, { option_id: next.option_id, option_name: next.option_name });
+    }
+  }
 }
 
 // Show the products of the last answer to the wish, and say it. `trouble` is why the wish could not
@@ -1061,13 +1097,13 @@ function moreOf({ more }) {
 function showProducts(turn, trouble = "") {
   const { wish, kept } = turn;
   const none = !Object.keys(wish).length;
+  changeMilks(turn);
   const products = none ? [] : kept.products.filter((each) => !refusedOf({ ...each, ...turn.milks.get(each.product_id) }).length);
   const said = saidBeside(turn);
   // The server has not said that there is nothing where only what was kept is all left out.
   const isAnswered = products.length > 0 || !kept.products.length;
   const asked = isAnswered ? wishWords({ ...kept, wish, products }, said) : "";
   const words = none ? freshest(WAYS.open, said) : asked;
-  const more = none || !isHeeded(kept.wish) ? "" : moreOf(kept);
   turn.asks = products.length > 0;
   turn.words.textContent = words;
   turn.dots.hidden = true;
@@ -1077,12 +1113,11 @@ function showProducts(turn, trouble = "") {
   turn.questions.hidden = !none;
   turn.cards = products.map((product) => wishCard(turn, product));
   turn.list.replaceChildren(...turn.cards.map(({ node }) => node));
-  turn.more.textContent = more;
   showLabels(turn);
   showChange(turn);
   talk.shown = turn.cards.map(({ chosen }) => chosen);
   const names = products.length ? `${listed(talk.shown.map(named))}.` : "";
-  tell([words, names, more, turn.price.note.textContent, trouble].filter(Boolean).join(" "));
+  tell([words, names, turn.price.note.textContent, trouble].filter(Boolean).join(" "));
 }
 
 // The elements of an answer to a wish. They are made once, a label for every field there is, so
@@ -1101,9 +1136,8 @@ function makeWish(turn) {
   turn.price = { ...checkRow("", [cheap]), words: cheap.children[0] };
   turn.trouble = make("p", "check-note", "");
   turn.list = make("ul", "picks");
-  turn.more = make("p", "hint more", "");
   turn.questions = make("div", "chips", ...answersToPress());
-  turn.rest.replaceChildren(turn.trouble, turn.price.node, turn.list, turn.more, turn.questions,
+  turn.rest.replaceChildren(turn.trouble, turn.price.node, turn.list, turn.questions,
     make("ul", "chips", ...[...turn.labels, ...turn.refinements].map(({ item }) => item)));
 }
 
@@ -1120,8 +1154,8 @@ function showWish(turn, answer, out = []) {
   showProducts(turn, stillOut(out, saidBeside(turn)));
 }
 
-// Choose again without one part of the wish: the focus goes to the label beside it. What it refused
-// is taken back with it, for the whole talk.
+// Choose again without one part of the wish: the focus goes to the label beside it, or when the answer
+// has no other, to one above the field. What it refused is taken back with it, for the whole talk.
 function removeLabel(turn, field) {
   const { [field]: gone, ...wish } = turn.wish;
   if (gone === "no" && talk.refused[field]) {
@@ -1129,7 +1163,9 @@ function removeLabel(turn, field) {
     turn.taken.push(field);
   }
   const left = FIELDS.filter((each) => each in wish);
-  return chooseAgain(turn, wish, left.find((each) => FIELDS.indexOf(each) > FIELDS.indexOf(field)) || left.at(-1));
+  const here = left.filter((each) => !isAbove(each, wish));
+  const next = here.find((each) => FIELDS.indexOf(each) > FIELDS.indexOf(field));
+  return chooseAgain(turn, wish, next || here.at(-1) || left.at(-1));
 }
 
 // The label above the field was pressed. An answer that stands last without it is chosen again.
@@ -1165,12 +1201,11 @@ async function chooseAgain(turn, wish, next) {
   }
   // What stands there was chosen for other labels than are shown now.
   turn.words.textContent = "";
-  turn.more.textContent = "";
   turn.list.replaceChildren();
   turn.cards = [];
   talk.shown = [];
   turn.dots.hidden = false;
-  turn.labels.find(({ field }) => field === next).button.focus();
+  (isAbove(next, turn.wish) ? standing : turn.labels).find(({ field }) => field === next).button.focus();
   try {
     const answer = await chosenFor(wish);
     if (asked === turn.asked) { // nothing else was pressed meanwhile
@@ -1279,7 +1314,7 @@ function showAnswer(turn, answer, shown, out) {
   if (answer.refusal) {
     giveBack(turn.text);
     if (answer.refusal.startsWith("model_")) { // the barista's failure, not the text's
-      answerFailed(turn, answer.reason);
+      answerFailed(turn, answer.reason.replace(/^The assistant\b/, "The barista")); // its name on this page
     } else {
       askBack(turn, answer);
     }
@@ -1313,7 +1348,7 @@ async function askBarista(text) {
       if (answer.wish && !isHeeded(answer.wish)) { // the server does not know what was refused before
         const { wish } = answer;
         out = Object.keys(refused()).filter((field) => wish[field] === "yes");
-        answer ={ ...await chosenFor(answer.wish), marks: answer.marks };
+        answer = { ...await chosenFor(answer.wish), marks: answer.marks };
       }
     }
   } catch (error) {
