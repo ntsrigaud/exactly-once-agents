@@ -323,8 +323,12 @@ take_video() {
       ;;
     *)
       readable "$video" && [ -s "$video" ] || fail 'what is given with --video is no video that can be read, and no https address'
-      case ${video##*/} in *.*) ;; *) fail 'the file --video has no ending that names its form, such as .mp4' ;; esac
-      cp "$video" "$stage/video/demonstration.${video##*.}"
+      name=$(printf '%s\n' "${video##*/}" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+      case $name in
+        *.mp4 | *.mov | *.m4v | *.webm | *.mkv) ;;
+        *) fail 'the file --video has none of the endings .mp4, .mov, .m4v, .webm and .mkv' ;;
+      esac
+      cp "$video" "$stage/video/demonstration.${name##*.}"
       ;;
   esac
 }
