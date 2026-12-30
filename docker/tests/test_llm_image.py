@@ -30,6 +30,7 @@ import clean_environment  # noqa: F401
 ROOT = Path(__file__).resolve().parents[2]
 LLM = ROOT / "docker" / "llm"
 DOCKERFILE = LLM / "Dockerfile"
+NO_CACHE = shutil.ignore_patterns("__pycache__")
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 TARGETS = ("llm-pins", "llm-image", "llm-eval-orders", "llm-retention")
 
@@ -545,7 +546,7 @@ class TheMakeTargets(unittest.TestCase):
         shutil.copy(ROOT / "Makefile", self.root / "Makefile")
         for name in ("pull.sh", "image_inputs.py"):
             shutil.copy2(ROOT / "docker" / name, self.root / "docker" / name)
-        shutil.copytree(LLM, self.root / "docker" / "llm")
+        shutil.copytree(LLM, self.root / "docker" / "llm", ignore=NO_CACHE)
         self.log = Path(tmp.name) / "docker.log"
         bin_dir = Path(tmp.name) / "bin"
         bin_dir.mkdir()
