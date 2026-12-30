@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="454pt" height="372pt" viewBox="0 0 454 372" font-family="sans-serif">
+  <title>The path of an order, from the typed text to the receipt</title>
+  <desc>Three columns: the customer with the page, the web application, and the other services. The arrows follow the order in time.</desc>
+  <defs>
+    <marker id="ink" viewBox="0 0 8 8" refX="7.5" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0 0.5 L8 4 L0 7.5 Z" fill="#1a1a1a"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="454" height="372" fill="#ffffff"/>
+  <text x="70" y="12" font-size="9.5" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Customer and page</text>
+  <text x="227" y="12" font-size="9.5" text-anchor="middle" font-weight="bold" fill="#1a1a1a">web</text>
+  <text x="384" y="12" font-size="9.5" text-anchor="middle" font-weight="bold" fill="#1a1a1a">Other services</text>
+  <line x1="4" y1="20" x2="450" y2="20" stroke="#c8c8c8" stroke-width="0.6"/>
+  <g id="types">
+    <rect x="4" y="32" width="132" height="36" fill="#ffffff" stroke="#1a1a1a" stroke-width="0.8"/>
+    <text x="70" y="47" font-size="8.5" text-anchor="middle" fill="#1a1a1a">1. Types an order</text>
+    <text x="70" y="59" font-size="8.5" text-anchor="middle" fill="#1a1a1a">or a wish</text>
+  </g>
+  <g id="asks">
+    <rect x="161" y="32" width="132" height="36" fill="#ffffff" stroke="#1a1a1a" stroke-width="0.8"/>
+    <text x="227" y="53" font-size="8.5" text-anchor="middle" fill="#1a1a1a">Asks the model once</text>
+  </g>
+  <g id="means">
+    <rect x="318" y="32" width="132" height="36" fill="#ffffff" stroke="#1a1a1a" stroke-width="0.8"/>
+    <text x="384" y="47" font-size="8.5" text-anchor="middle" font-weight="bold" fill="#1a1a1a">llm</text>
+    <text x="384" y="59" font-size="8.5" text-anchor="middle" fill="#1a1a1a">says what is meant</text>
+  </g>
+  <g id="chooses">
+    <rect x="161" y="88" width="132" height="36" fill="#ffffff" stroke="#1a1a1a" stroke-width="0.8"/>
+    <text x="227" y="103" font-size="8.5" text-anchor="middle" fill="#1a1a1a">2. Checks it, chooses</text>
+    <text x="227" y="115" font-size="8.5" text-anchor="middle" fill="#1a1a1a">products, sets prices</text>
+  </g>
+  <g id="basket">
+    <rect x="4" y="88" width="132" height="36" fill="#ffffff" stroke="#1a1a1a" stroke-width="0.8"/>
+    <text x="70" y="103" font-size="8.5" text-anchor="middle" fill="#1a1a1a">Checks the basket,</text>
+    <text x="70" y="115" font-size="8.5" text-anchor="middle" fill="#1a1a1a">then presses Pay</text>
+  </g>
+  <g id="makes">
+    <rect x="161" y="144" width="132" height="36" fill="#ffffff" stroke="#1a1a1a" stroke-width="0.8"/>
+    <text x="227" y="159" font-size="8.5" text-anchor="middle" fill="#1a1a1a">3. Makes the order at</text>
+    <text x="227" y="171" font-size="8.5" text-anchor="middle" fill="#1a1a1a">the menu's prices</text>
+  </g>
+  <g id="stored">
+    <rect x="318" y="144" width="132" height="36" fill="#ffffff" stroke="#1a1a1a" stroke-width="0.8"/>
+    <text x="384" y="159" font-size="8.5" text-anchor="middle" font-weight="bold" fill="#1a1a1a">postgres</text>
+    <text x="384" y="171" font-size="8.5" text-anchor="middle" fill="#1a1a1a">stores the order</text>
+  </g>
+  <g id="compares">
+    <rect x="4" y="200" width="132" height="48" fill="#ffffff" stroke="#1a1a1a" stroke-width="0.8"/>
+    <text x="70" y="215" font-size="8.5" text-anchor="middle" fill="#1a1a1a">4. The page compares.</text>
+    <text x="70" y="227" font-size="8.5" text-anchor="middle" fill="#1a1a1a">If the order is not</text>
+    <text x="70" y="239" font-size="8.5" text-anchor="middle" fill="#1a1a1a">what it showed, it asks</text>
+  </g>
+  <g id="confirms">
+    <rect x="161" y="206" width="132" height="36" fill="#ffffff" stroke="#1a1a1a" stroke-width="0.8"/>
+    <text x="227" y="221" font-size="8.5" text-anchor="middle" fill="#1a1a1a">5. Confirms the order,</text>
+    <text x="227" y="233" font-size="8.5" text-anchor="middle" fill="#1a1a1a">starts one run</text>
+  </g>
+  <g id="worker">
+    <rect x="318" y="206" width="132" height="36" fill="#ffffff" stroke="#1a1a1a" stroke-width="0.8"/>
+    <text x="384" y="221" font-size="8.5" text-anchor="middle" font-weight="bold" fill="#1a1a1a">agent-host</text>
+    <text x="384" y="233" font-size="8.5" text-anchor="middle" fill="#1a1a1a">starts a worker</text>
+  </g>
+  <g id="charges">
+    <rect x="318" y="268" width="132" height="36" fill="#223344" stroke="#223344" stroke-width="0.8"/>
+    <text x="384" y="283" font-size="8.5" text-anchor="middle" font-weight="bold" fill="#ffffff">payments</text>
+    <text x="384" y="295" font-size="8.5" text-anchor="middle" fill="#ffffff">6. Charges the card</text>
+  </g>
+  <g id="sends">
+    <rect x="318" y="330" width="132" height="36" fill="#223344" stroke="#223344" stroke-width="0.8"/>
+    <text x="384" y="345" font-size="8.5" text-anchor="middle" font-weight="bold" fill="#ffffff">email</text>
+    <text x="384" y="357" font-size="8.5" text-anchor="middle" fill="#ffffff">7. Sends the receipt</text>
+  </g>
+  <g id="reads">
+    <rect x="161" y="330" width="132" height="36" fill="#ffffff" stroke="#1a1a1a" stroke-width="0.8"/>
+    <text x="227" y="345" font-size="8.5" text-anchor="middle" fill="#1a1a1a">8. Reads the order</text>
+    <text x="227" y="357" font-size="8.5" text-anchor="middle" fill="#1a1a1a">and the ledgers</text>
+  </g>
+  <g id="result">
+    <rect x="4" y="330" width="132" height="36" fill="#ffffff" stroke="#1a1a1a" stroke-width="0.8"/>
+    <text x="70" y="345" font-size="8.5" text-anchor="middle" fill="#1a1a1a">Sees the result and the</text>
+    <text x="70" y="357" font-size="8.5" text-anchor="middle" fill="#1a1a1a">card statement</text>
+  </g>
+  <path d="M136 50 H160" fill="none" stroke="#1a1a1a" stroke-width="0.8" marker-end="url(#ink)"/>
+  <path d="M293 50 H317" fill="none" stroke="#1a1a1a" stroke-width="0.8" marker-end="url(#ink)"/>
+  <path d="M384 68 V106 H294" fill="none" stroke="#1a1a1a" stroke-width="0.8" marker-end="url(#ink)"/>
+  <path d="M161 106 H137" fill="none" stroke="#1a1a1a" stroke-width="0.8" marker-end="url(#ink)"/>
+  <path d="M70 124 V162 H160" fill="none" stroke="#1a1a1a" stroke-width="0.8" marker-end="url(#ink)"/>
+  <path d="M293 162 H317" fill="none" stroke="#1a1a1a" stroke-width="0.8" marker-end="url(#ink)"/>
+  <path d="M227 180 V190 H70 V199" fill="none" stroke="#1a1a1a" stroke-width="0.8" marker-end="url(#ink)"/>
+  <path d="M136 224 H160" fill="none" stroke="#1a1a1a" stroke-width="0.8" marker-end="url(#ink)"/>
+  <path d="M293 224 H317" fill="none" stroke="#1a1a1a" stroke-width="0.8" marker-end="url(#ink)"/>
+  <path d="M384 242 V267" fill="none" stroke="#1a1a1a" stroke-width="0.8" marker-end="url(#ink)"/>
+  <path d="M384 304 V329" fill="none" stroke="#1a1a1a" stroke-width="0.8" marker-end="url(#ink)"/>
+  <path d="M318 348 H294" fill="none" stroke="#1a1a1a" stroke-width="0.8" marker-end="url(#ink)"/>
+  <path d="M161 348 H137" fill="none" stroke="#1a1a1a" stroke-width="0.8" marker-end="url(#ink)"/>
+  <rect x="313" y="258" width="0.8" height="56" fill="#223344"/>
+  <text x="306" y="283" font-size="8.5" text-anchor="end" fill="#1a1a1a">A crash or a lost reply here</text>
+  <text x="306" y="295" font-size="8.5" text-anchor="end" fill="#1a1a1a">is where a second charge can arise</text>
+</svg>

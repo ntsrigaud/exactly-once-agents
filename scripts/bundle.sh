@@ -225,6 +225,10 @@ without_names() {
 
 # --- What is given -------------------------------------------------------------------------------
 
+# The student number can stand in any word through a slip. So a message names the option and never
+# what was given with it. A file is first tried here, since a tool that cannot read it names it.
+readable() { [ -f "$1" ] && [ -r "$1" ]; }
+
 lacks() { printf '  %s\n' "$*" >> "$work/missing"; }
 
 find_commit() {
@@ -234,7 +238,7 @@ find_commit() {
     commit=$tagged
     return
   fi
-  commit=$(in_git rev-parse --verify --quiet "$wanted^{commit}") || fail "$wanted is no commit"
+  commit=$(in_git rev-parse --verify --quiet "$wanted^{commit}") || fail 'what is given with --commit is no commit'
   [ -z "$tagged" ] || [ "$tagged" = "$commit" ] || fail "the tag $tag names $tagged, not $commit"
 }
 
@@ -242,18 +246,19 @@ is_released() {
   printf '%s\n' "$1" | grep -Eqx '[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}'
 }
 
-take_pdf() { # <file> <name>
+take_pdf() { # <file> <name, which is the option's too>
   [ -n "$1" ] || return 0
-  [ -f "$1" ] || fail "there is no file $1"
-  [ "$(head -c 5 "$1")" = %PDF- ] || fail "$1 is no PDF"
+  readable "$1" || fail "there is no file that can be read at the place given with --$2"
+  [ "$(head -c 5 "$1")" = %PDF- ] || fail "the file --$2 is no PDF"
   mkdir -p "$stage/documents" "$work/text/documents"
-  cp "$1" "$stage/documents/$2.pdf"
-  pdftotext "$1" - > "$work/text/documents/$2.pdf" ||
-    fail "the text of $1 could not be read with pdftotext, so it is not known what it holds. Install poppler-utils (Ubuntu) or poppler (Homebrew)"
+  copy=$stage/documents/$2.pdf
+  cp "$1" "$copy"
+  pdftotext "$copy" - > "$work/text/documents/$2.pdf" ||
+    fail "the text of the file --$2 could not be read with pdftotext, so it is not known what it holds. Install poppler-utils (Ubuntu) or poppler (Homebrew)"
   LC_ALL=C grep -aq '[^[:space:]]' "$work/text/documents/$2.pdf" ||
-    fail "$1 has no text that pdftotext can read, as when its pages are pictures, so it cannot be searched"
-  pdfinfo "$1" >> "$work/text/documents/$2.pdf" ||
-    fail "the author and the title of $1 could not be read with pdfinfo, which comes with pdftotext"
+    fail "the file --$2 has no text that pdftotext can read, as when its pages are pictures, so it cannot be searched"
+  pdfinfo "$copy" >> "$work/text/documents/$2.pdf" ||
+    fail "the author and the title of the file --$2 could not be read with pdfinfo, which comes with pdftotext"
 }
 
 # The lines of a list, without its comments and without what an editor may add unseen, which no file
@@ -268,13 +273,14 @@ lines_of() { # <file>
 
 take_private() {
   [ -f "$private" ] || fail 'give --private <file>, which lists what may not be handed in, one on each line, such as the names of the machines'
-  lines_of "$private" > "$work/words" || fail "$private, the file --private, could not be read"
-  [ -s "$work/words" ] || fail "$private, the file --private, lists nothing"
+  readable "$private" || fail 'the file --private could not be read'
+  lines_of "$private" > "$work/words" || fail 'the file --private could not be read'
+  [ -s "$work/words" ] || fail 'the file --private lists nothing'
 }
 
-# No message here says what was given: it may be the number itself, in place of its file.
 take_number() {
   [ -f "$number" ] || fail 'give --student-number <file>, a file that holds the student number alone, which the title pages of the two PDFs show'
+  readable "$number" || fail 'the file --student-number could not be read'
   lines_of "$number" > "$work/number" || fail 'the file --student-number could not be read'
   [ "$(wc -l < "$work/number")" -eq 1 ] || fail 'the file --student-number must hold one line, the number'
   ! LC_ALL=C grep -qiF -f "$work/words" "$work/number" ||
@@ -299,6 +305,7 @@ take_results() {
   for each in $SUITES; do
     file=$given_results/$each.txt
     [ -f "$file" ] || continue
+    readable "$file" || fail "$each.txt, of the directory --results, could not be read"
     [ "$(head_of Commit "$file")" = "$commit" ] || fail "$each.txt is of another commit than $commit"
     [ "$(head_of Result "$file")" = passed ] || fail "$each.txt does not say that they passed"
     [ -n "$(head_of Machine "$file")" ] || fail "$each.txt does not name its machine"
@@ -315,8 +322,8 @@ take_video() {
       printf '# The Demonstration Video\n\nThe video can be seen at <%s>.\n' "$video" > "$stage/video/PLACE.md"
       ;;
     *)
-      [ -s "$video" ] || fail "there is no video $video"
-      case ${video##*/} in *.*) ;; *) fail "$video has no ending that names its form, such as .mp4" ;; esac
+      readable "$video" && [ -s "$video" ] || fail 'what is given with --video is no video that can be read, and no https address'
+      case ${video##*/} in *.*) ;; *) fail 'the file --video has no ending that names its form, such as .mp4' ;; esac
       cp "$video" "$stage/video/demonstration.${video##*.}"
       ;;
   esac
@@ -327,11 +334,11 @@ take_images() {
   [ -n "$images" ] || return 0
   mkdir "$stage/images"
   for file in "$images"/*; do
-    [ -f "$file" ] || fail "there is no image in $images"
+    readable "$file" || fail 'there is no image that can be read in what is given with --images'
     name=${file##*/}
     case $name in
       eoa-app-arm64.tar.gz | eoa-app-amd64.tar.gz) ;;
-      *) fail "$file may not be in the bundle: only eoa-app-arm64.tar.gz and eoa-app-amd64.tar.gz go in" ;;
+      *) fail "the directory --images has another file, which may not be in the bundle: only eoa-app-arm64.tar.gz and eoa-app-amd64.tar.gz go in" ;;
     esac
     class=${name#eoa-app-}
     class=${class%.tar.gz}
@@ -366,7 +373,7 @@ take_commit() {
 
 take_image() {
   [ -n "$image" ] || return 0
-  is_released "$image" || fail "$image does not name one image by its digest, <name>@sha256:<64 hexadecimal digits>"
+  is_released "$image" || fail 'what is given with --image does not name one image by its digest, <name>@sha256:<64 hexadecimal digits>'
   printf '%s\n' "$image" > "$stage/IMAGE"
   [ -f "$stage/README.md" ] || return 0
   [ "$(grep -cxF "$DIGEST_LINE" "$stage/README.md")" = 1 ] ||
@@ -583,22 +590,24 @@ build() {
   private=
   number=
   while [ $# -gt 0 ]; do
-    # What was typed behind a `=` may be the student number, so it is not repeated.
-    if [ $# -lt 2 ] || [ "${1%%=*}" != "$1" ]; then
-      refuse "${1%%=*} needs a value, as a word of its own"
-    fi
-    case $1 in
-      --commit) wanted=$2 ;;
-      --image) image=$2 ;;
-      --images) images=${2%/} ;;
-      --report) report=$2 ;;
-      --design) design=$2 ;;
-      --results) given_results=${2%/} ;;
-      --video) video=$2 ;;
-      --private) private=$2 ;;
-      --student-number) number=$2 ;;
-      *) refuse "there is no option $1" ;;
+    option=${1%%=*}
+    value=${2-}
+    # This is the list of the options. Only a word that is in it is named by a message.
+    case $option in
+      --commit) wanted=$value ;;
+      --image) image=$value ;;
+      --images) images=${value%/} ;;
+      --report) report=$value ;;
+      --design) design=$value ;;
+      --results) given_results=${value%/} ;;
+      --video) video=$value ;;
+      --private) private=$value ;;
+      --student-number) number=$value ;;
+      *) refuse 'one of the words is no option, and is not repeated here' ;;
     esac
+    if [ $# -lt 2 ] || [ "$option" != "$1" ]; then
+      refuse "$option needs a value, as a word of its own"
+    fi
     shift 2
   done
   find_commit
@@ -658,6 +667,7 @@ case $tag in
     [ $# -eq 0 ] || refuse 'tests takes no argument'
     run_tests
     ;;
-  -* | .* | '' | *[!A-Za-z0-9._-]*) refuse 'the first argument is the tag of the version, such as v<major>.<minor>.<patch>' ;;
+  # A `v` and a digit come first in a tag. Any other word may be the student number, the tag forgotten.
+  '' | [!v]* | v | v[!0-9]* | *[!A-Za-z0-9._-]*) refuse 'the first argument is the tag of the version, such as v<major>.<minor>.<patch>' ;;
   *) build "$@" ;;
 esac
