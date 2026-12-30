@@ -39,12 +39,100 @@ async function waitsFor(ms) {
   return !$("assistant-waiting").hidden;
 }
 
-// The sheet with the basket is `checkout.js`'s (#271), so a stand-in counts how often it is opened.
+// The sheet with the basket is `checkout.js`'s (#271), and the page has it once `#basket` is a dialog.
+const hasSheet = () => $("basket").tag === "dialog";
+
+// Count how often the basket is opened. The page's own function runs where there is a sheet, so
+// one that is missing or has another name fails; only a page without a sheet has a stand-in.
 function countsOpenings() {
   const opened = { times: 0 };
-  page.openBasket = () => { opened.times += 1; };
+  const { openBasket: own } = page;
+  assert.equal(typeof own, hasSheet() ? "function" : "undefined", "openBasket of checkout.js");
+  page.openBasket = () => {
+    opened.times += 1;
+    if (own) {
+      own();
+    }
+  };
   return opened;
 }
+
+// What `test_app_page_script.py` wrote for these scenarios out of the server's own code: its `menu`,
+// the `wishes` that it reads in some texts, and in `readings` what many others refuse.
+const known = () => JSON.parse(fs.readFileSync(path.join(path.dirname(elements), "barista.json"), "utf8"));
+
+// Answer as `eoa.model.wish.choose` does, from the whole menu, so that a scenario can look at what
+// is offered. A text gets the reply in `given`, or the products for the wish that the server reads.
+function serves(given = {}) {
+  const { menu: { products }, wishes } = known();
+  const chosen = (wish) => {
+    const isDrink = ["served", "strength", "caffeine", "milk"].some((field) => field in wish);
+    const fits = (left) => products.filter(({ group, price_cents, facts, options }) => {
+      const wanted = Object.entries(wish).filter(([field]) => field !== left);
+      return (wanted.some(([field]) => field === "group") || group === "coffee" || group === "tea" || (group === "bakery" && !isDrink))
+        && wanted.every(([field, value]) => {
+          if (field === "group") {
+            return group === value;
+          }
+          if (field === "max_cents") {
+            return price_cents <= value;
+          }
+          if (field === "milk" && value === "oat") {
+            return options.length > 0;
+          }
+          return field === "caffeine" && value === "no" ? facts.caffeine !== "yes" : facts[field] === value;
+        });
+    });
+    const left_out = [null, "sweetness", "strength", "served", "group", "max_cents"]
+      .find((left) => (left === null || left in wish) && fits(left).length);
+    const all_ = left_out === undefined ? [] : fits(left_out);
+    return [200, {
+      wish,
+      marks: [],
+      products: all_.slice(0, 3).map(({ product_id, name, price_cents, options }) => ({
+        product_id, name, price_cents, option_id: null, option_name: null, reason: "",
+        ...(options.find(({ option_id }) => option_id === wish.milk) || options[0]),
+      })),
+      more: Math.max(all_.length - 3, 0),
+      left_out: left_out ?? null,
+    }];
+  };
+  replies[ASSISTANT] = ({ text, wish }) => {
+    assert.ok(wish || given[text] || wishes[text], `the server's reading of "${text}" is not known`);
+    return wish ? chosen(wish) : given[text] || chosen(wishes[text]);
+  };
+}
+
+// A basket line of the whole menu.
+function lineOf(id, { option = null, quantity = 1, marks = [] } = {}) {
+  const { product_id, name, price_cents, options } = known().menu.products.find((each) => each.product_id === id);
+  const milk = options.find(({ option_id }) => option_id === option) || { option_id: null, option_name: null };
+  return { product_id, name, price_cents, quantity, ...milk, marks, others: [] };
+}
+
+// The products that are on the cards of a turn, as the menu has them, each with its card's milk.
+const shownIn = (turn = last()) => cards(turn).map((card) => {
+  const [name] = wordsIn("pick-name", card);
+  const milk = picker(card, "Milk");
+  return { ...known().menu.products.find((each) => each.name === name), milk: milk ? milk.value : null };
+});
+const withCowsMilk = (turn) => shownIn(turn)
+  .filter(({ facts, milk }) => facts.milk === "yes" && milk !== "oat" && milk !== "none").map(({ name }) => name);
+const withCaffeine = (turn) => shownIn(turn).filter(({ facts }) => facts.caffeine === "yes").map(({ name }) => name);
+const LONG = "The assistant found no order in your text. Name products of this shop, with how many of each, or add the products yourself.";
+const DECLINED = [200, { refusal: "declined", reason: LONG }];
+
+// The scenarios on the whole menu.
+const wholeMenu = () => { replies["GET /api/catalogue"] = [200, known().menu]; };
+before({
+  a_refused_milk_holds_until_it_is_taken_back: wholeMenu,
+  a_refused_caffeine_holds_until_it_is_taken_back: wholeMenu,
+  a_refusal_holds_while_the_barista_thinks_and_when_it_is_stopped: wholeMenu,
+  an_order_after_a_refused_milk_is_to_be_checked: wholeMenu,
+  what_a_price_button_says_is_what_is_shown: wholeMenu,
+  a_decaf_is_never_said_to_be_without_caffeine: wholeMenu,
+  a_typed_no_answers_the_question_that_was_asked: wholeMenu,
+});
 
 const question = (turn = last()) => wordsIn("question", turn).join();
 const OFFERS = ["Something sweet", "That’s all", "Undo what was added by this answer"];
@@ -69,8 +157,10 @@ scenarios({
     const short = (text) => assert.ok(wordCount(text) <= LONGEST_ANSWER, `${wordCount(text)} words: ${text}`);
     const three = [found("flat", "whole"), found("siesta", "whole"), found("mint")];
     for (const wish of wishes) {
-      const { group, ...others } = Object.fromEntries(Object.entries(wish).map(([field, value]) => [field, SAID[field][value]]));
-      for (const products of [three, three.slice(0, 1)]) {
+      for (const products of [three, three.slice(2)]) {
+        // The decaf among the three is not said to be without caffeine.
+        const inWords = { ...SAID, caffeine: { ...SAID.caffeine, no: products === three ? "decaf or without caffeine" : "without caffeine" } };
+        const { group, ...others } = Object.fromEntries(Object.entries(wish).map(([field, value]) => [field, inWords[field][value]]));
         const text = page.wishWords({ wish, left_out: null, products });
         short(text);
         const [, head, tail] = text.match(/^(\$?[A-Z].*?)\. (I’d go for one of these|I’d go for this one|Try these|Try this)\.$/) || [];
@@ -260,7 +350,7 @@ scenarios({
   async a_wish_is_refined_with_one_press() {
     replies[ASSISTANT] = wished({ wish: { served: "hot", strength: "mild" } });
     await types("something warm, not too strong");
-    assert.deepEqual(offered().slice(3), ["Remove hot", "Remove mild", "Iced instead", "No caffeine", "Under $5"]);
+    assert.deepEqual(offered().slice(3), ["Remove hot", "Remove mild", "Iced instead", "No caffeine", "Up to $5"]);
     const refined = async (words, wish, more = {}) => {
       replies[ASSISTANT] = wished({ wish, ...more });
       await refines(words);
@@ -273,8 +363,8 @@ scenarios({
     assert.equal(focused.textContent, "Remove iced", "the focus is on what was chosen");
     assert.match($("assistant-said").textContent, /Iced and mild.*Cold Brew/);
     await refined("No caffeine", { served: "iced", strength: "mild", caffeine: "no" });
-    assert.deepEqual(offered().filter((each) => !/^(?:Add|Remove)/.test(each)), ["Hot instead", "Under $5"]);
-    await refined("Under $5", { served: "iced", strength: "mild", caffeine: "no", max_cents: 500 });
+    assert.deepEqual(offered().filter((each) => !/^(?:Add|Remove)/.test(each)), ["Hot instead", "Up to $5"]);
+    await refined("Up to $5", { served: "iced", strength: "mild", caffeine: "no", max_cents: 500 });
     assert.deepEqual(offered().filter((each) => !/^(?:Add|Remove)/.test(each)), ["Hot instead"]);
     assert.equal(labels().length, 4, "and each can be removed again");
     // A double click presses once: other words stand in the button's place.
@@ -288,7 +378,7 @@ scenarios({
     const first = later(ASSISTANT);
     await refines("No caffeine");
     const second = later(ASSISTANT);
-    await refines("Under $5");
+    await refines("Up to $5");
     const all_ = { served: "hot", caffeine: "no", max_cents: 500 };
     assert.deepEqual(asked(ASSISTANT).at(-1).body, { wish: all_ });
     second.answer(wished({ wish: all_, products: [found("mint")] }));
@@ -311,7 +401,7 @@ scenarios({
     // Bags have other prices than cups.
     replies[ASSISTANT] = wished({ wish: { group: "beans" }, products: [found("dark")] });
     await types("some beans");
-    assert.ok(offered().includes("Under $15"));
+    assert.ok(offered().includes("Up to $15"));
   },
 
   async a_product_that_was_added_is_named_with_what_to_do_next() {
@@ -384,7 +474,7 @@ scenarios({
     // The bakery bakes with milk, so without it something else is sweet.
     replies[ASSISTANT] = wished({ wish: { served: "hot", caffeine: "no", milk: "no" }, products: [found("mint")] });
     await types("something hot, no caffeine and no milk");
-    for (const [words, field] of [["Iced instead", "served"], ["Under $5", "max_cents"]]) {
+    for (const [words, field] of [["Iced instead", "served"], ["Up to $5", "max_cents"]]) {
       const { [field]: chosen, ...rest } = (await refines(words), sweet());
       assert.ok(chosen);
       assert.deepEqual([rest.caffeine, rest.milk], ["no", "no"], words);
@@ -421,6 +511,329 @@ scenarios({
     assert.deepEqual(sweet(), { group: "bakery" });
   },
 
+  async a_refusal_is_read_wherever_the_server_reads_one() {
+    const { readings } = known();
+    assert.ok(readings.length > 2000);
+    const missed = readings.filter(({ text, refused, oat }) => {
+      const read = page.refusedIn(text);
+      // Beside oat milk the server's wish does not say it, so the text is read once more.
+      return refused.some((field) => read[field] !== "no") || (oat && !page.refusedBesideOat(text));
+    });
+    assert.deepEqual(missed.map(({ text }) => text), []);
+    // And a plain text refuses nothing.
+    for (const text of [
+      "something warm, not too strong, under $5", "a flat white with oat milk", "a latte with milk please",
+      "two bags of dark roast and a mug", "no sugar please", "something with caffeine", "an oat milk latte for me",
+    ]) {
+      assert.deepEqual({ ...page.refusedIn(text) }, {}, text);
+    }
+    for (const text of ["something hot with oat milk, not too sweet", "oat milk, no caffeine", "warm, with oat milk"]) {
+      assert.equal(page.refusedBesideOat(text), false, text);
+    }
+  },
+
+  async a_refused_milk_holds_until_it_is_taken_back() {
+    const oat = "something hot with oat milk, I am allergic to dairy";
+    const mint = "a mint tea, milk upsets my stomach";
+    const wind = "milk gives me wind, what do you have?";
+    const none = "something hot without milk";
+    const given = { [mint]: [200, { lines: [lineOf("mint")] }], [wind]: DECLINED, "is it organic?": DECLINED };
+    const holds = (step) => {
+      for (const turn of turns()) {
+        assert.deepEqual(withCowsMilk(turn), [], step);
+      }
+    };
+    for (const text of [oat, mint, wind, none]) {
+      await logsOut();
+      await logsIn("alice");
+      serves(given);
+      await types(text);
+      holds(text);
+      if (text !== mint) {
+        if (text !== wind) {
+          await types("is it organic?");
+        }
+        await refines("Something hot");
+        holds(`${text}: Something hot`);
+        press("Add");
+      }
+      await refines("Something sweet");
+      holds(`${text}: Something sweet`);
+      assert.deepEqual(shownIn().map(({ product_id }) => product_id), ["lemon"], "the bakery bakes with milk");
+      // A later wish does not speak of milk, or asks for oat milk: neither takes anything back.
+      for (const later_ of ["something hot", "something hot with oat milk", "something to eat", "something hot"]) {
+        await types(later_);
+        holds(`${text}: ${later_}`);
+        assert.ok(shownIn().length, later_);
+      }
+      assert.ok(labels().includes("Remove no milk"), "it is seen, and can be taken back");
+      await types("something hot with oat milk");
+      await removesLabel("oat milk");
+      holds(`${text}: without the label of the oat milk`);
+      assert.deepEqual(labels(), ["Remove hot", "Remove no milk"]);
+      await refines("Iced instead");
+      holds(`${text}: Iced instead`);
+      // The label takes it back, wherever it was said.
+      await removesLabel("no milk");
+      await types("something hot");
+      assert.ok(withCowsMilk().includes("Harbour Flat White"), text);
+    }
+    // So does a wish for milk, and the next refusal counts again.
+    await types(none);
+    await types("something hot with milk");
+    assert.ok(withCowsMilk().length);
+    await types("something hot");
+    assert.ok(withCowsMilk().length);
+    // An answer from before the refusal does not bring the milk back when it is chosen again.
+    const old = last();
+    await types(none);
+    await refines("No caffeine", old);
+    assert.deepEqual(withCowsMilk(old), []);
+    // Nor does one that is lost: nothing is offered then.
+    const serving = replies[ASSISTANT];
+    replies[ASSISTANT] = (body) => (body.wish ? DOWN : serving(body));
+    await types("something hot");
+    assert.deepEqual(shownIn(), []);
+    assert.match(told(), /database.*by hand/);
+    // A label that could not be removed is not taken back.
+    replies[ASSISTANT] = serving;
+    await types(none);
+    replies[ASSISTANT] = DOWN;
+    await removesLabel("no milk");
+    replies[ASSISTANT] = serving;
+    await types("something hot");
+    assert.deepEqual(withCowsMilk(), []);
+  },
+
+  async a_refused_caffeine_holds_until_it_is_taken_back() {
+    const migraines = "caffeine gives me migraines, what do you have?";
+    serves({ [migraines]: DECLINED });
+    await types(migraines);
+    await refines("Something hot");
+    assert.deepEqual(withCaffeine(), []);
+    press("Add");
+    for (const text of ["something hot", "something hot with oat milk", "something strong"]) {
+      await types(text);
+      assert.deepEqual(withCaffeine(), [], text);
+      assert.ok(shownIn().length, text);
+    }
+    await removesLabel("no caffeine");
+    await types("something hot");
+    assert.ok(withCaffeine().length);
+    // The button refuses it as a text does.
+    await refines("No caffeine");
+    await types("something hot");
+    assert.deepEqual(withCaffeine(), []);
+    await types("something with caffeine");
+    await types("something hot");
+    assert.ok(withCaffeine().length);
+  },
+
+  async a_refusal_holds_while_the_barista_thinks_and_when_it_is_stopped() {
+    serves();
+    await types("something hot");
+    const [first] = turns();
+    const serving = replies[ASSISTANT];
+    let answer = null;
+    replies[ASSISTANT] = (body) => (body.wish ? serving(body) : new Promise((done) => { answer = done; }));
+    await types("something sweet, I can't have dairy");
+    await refines("No caffeine", first);
+    assert.deepEqual(withCowsMilk(first), []);
+    assert.equal(await waitsFor(6000), true);
+    $("assistant-stop").fire("click");
+    answer(DECLINED);
+    await settled();
+    replies[ASSISTANT] = serving;
+    await types("something hot");
+    assert.deepEqual(withCowsMilk(), []);
+    // What is refused while a choice is on its way counts for it too.
+    await removesLabel("no milk");
+    await types("something hot");
+    const turn = last();
+    let choice = null;
+    replies[ASSISTANT] = (body) => new Promise((done) => { choice = () => done(serving(body)); });
+    await refines("Up to $5", turn);
+    const early = choice;
+    await types("something hot without milk");
+    replies[ASSISTANT] = serving;
+    early();
+    await settled();
+    assert.deepEqual(withCowsMilk(turn), []);
+    choice();
+    await settled();
+    assert.deepEqual(withCowsMilk(), []);
+  },
+
+  async an_order_after_a_refused_milk_is_to_be_checked() {
+    // The server reads each text alone, so it gives the milk that the drink has by itself.
+    const [flat, croissant] = ["a flat white", "a croissant"];
+    serves({
+      [flat]: [200, { lines: [lineOf("flat", { option: "whole" })] }],
+      [croissant]: [200, { lines: [lineOf("sunrise")] }],
+      "a mint tea": [200, { lines: [lineOf("mint")] }],
+      "a chai with oat milk": [200, { lines: [lineOf("chai", { option: "oat" })] }],
+    });
+    await types(flat);
+    assert.deepEqual(checks(), []);
+    await types("something hot without milk");
+    await types(flat);
+    assert.deepEqual(checks(), ["Harbour Flat White with whole milk: is the milk right?"]);
+    await types(croissant);
+    assert.deepEqual(checks(), ["Sunrise Croissant is made with milk. Keep it?"]);
+    for (const text of ["a mint tea", "a chai with oat milk"]) {
+      await types(text);
+      assert.deepEqual(checks(), [], text);
+    }
+  },
+
+  async what_a_price_button_says_is_what_is_shown() {
+    serves();
+    const agrees = (words) => {
+      const [, how, dollars] = words.match(/^(Under|Up to) \$(\d+)$/);
+      const most = Number(dollars) * 100;
+      assert.ok(shownIn().length, words);
+      for (const { name, price_cents: cents } of shownIn()) {
+        assert.ok(how === "Under" ? cents < most : cents <= most, `${words}: ${name} at ${cents}`);
+      }
+      assert.ok(labels().includes(`Remove up to $${dollars}.00`), "the label says the same");
+    };
+    for (const text of ["some beans", "something hot", "something iced"]) {
+      await types(text);
+      const words = offered().find((each) => /\$/.test(each) && !/^Remove/.test(each));
+      await refines(words);
+      agrees(words);
+    }
+    // The bag at exactly the price is among them.
+    await types("some beans");
+    await refines("Up to $15");
+    assert.ok(shownIn().some(({ price_cents: cents }) => cents === 1500));
+    assert.match(told(), /up to \$15/);
+  },
+
+  async a_decaf_is_never_said_to_be_without_caffeine() {
+    serves();
+    const says = async (text, words) => {
+      await types(text);
+      assert.ok(told().toLowerCase().startsWith(words), told());
+      assert.ok($("assistant-said").textContent.startsWith(told()), "and so it is read out");
+      if (shownIn().some(({ facts }) => facts.caffeine === "decaf")) {
+        assert.match(told(), /decaf/i);
+      }
+    };
+    await says("a little sweet, no caffeine", "decaf and a little sweet.");
+    await says("something hot, no caffeine", "hot and decaf or without caffeine.");
+    await says("iced, no caffeine", "iced and without caffeine.");
+  },
+
+  async a_typed_no_answers_the_question_that_was_asked() {
+    const opened = countsOpenings();
+    const [one, two] = ["a croissant, I can't have milk", "a croissant and a mint tea, no milk"];
+    const croissant = lineOf("sunrise", { marks: ["milk"] });
+    serves({
+      [one]: [200, { lines: [croissant] }],
+      [two]: [200, { lines: [croissant, lineOf("mint")] }],
+      "some dark": [200, { lines: [lineOf("dark", { quantity: 3, marks: ["quantity"] })] }],
+      both: [200, { lines: [croissant, lineOf("dark", { marks: ["product"] })] }],
+      "a mint tea": [200, { lines: [lineOf("mint")] }],
+    });
+    for (const no of ["no", "No.", "no, thanks"]) {
+      await types(one);
+      assert.deepEqual(checks(), ["Sunrise Croissant is made with milk. Keep it?"]);
+      await types(no);
+      assert.deepEqual(basket(), [], no);
+      assert.match(told(), /^(?:Also t|T)aken back.*Sunrise Croissant/, no);
+      assert.equal(focused, $("assistant-text"), "the customer is typing");
+    }
+    await types(two);
+    await types("no");
+    assert.deepEqual(quantities(), { "Garden Mint Tea": 1 });
+    // After a change by hand it is taken out all the same, and that change stays.
+    await types(one);
+    setsQuantity(0, 2);
+    await types("no");
+    assert.deepEqual(quantities(), { "Garden Mint Tea": 2 });
+    assert.match(told(), /Sunrise Croissant/);
+    // Where a "no" does not say what to change, that is asked, and nothing is changed or opened.
+    for (const text of ["some dark", "both"]) {
+      await types(text);
+      const before_ = basket();
+      const requests = sent.length;
+      await types("no");
+      assert.deepEqual(basket(), before_, text);
+      assert.equal(sent.length, requests);
+      assert.match(told(), /choose/i);
+      $("undo").fire("click");
+    }
+    assert.equal(opened.times, 0);
+    // With nothing to check it is the end of the order.
+    await types("a mint tea");
+    await types("no");
+    assert.equal(opened.times, 1);
+  },
+
+  async the_basket_opens_with_the_function_of_checkout() {
+    // Here nothing stands in for it. While the page has no sheet there is nothing to open, and this
+    // scenario proves only that; it uses the sheet as soon as the page has one.
+    if (!hasSheet()) {
+      assert.equal(page.openBasket, undefined, "a page without a sheet cannot open it");
+      return;
+    }
+    const opens = async (how) => {
+      assert.equal($("basket").open, false);
+      await how();
+      assert.equal($("basket").open, true);
+      $("basket").close();
+      await settled();
+    };
+    replies[ASSISTANT] = [200, { lines: [line("dark", 2, ["quantity"])] }];
+    await types("some dark roast");
+    await opens(() => press("That’s all"));
+    adds("mug");
+    await opens(() => press("Change it in the basket"));
+    await opens(() => types("that's all"));
+    assert.equal(asked(ORDER).length, 0, "nothing is ordered by it");
+  },
+
+  async a_quantity_that_fits_in_part_is_said_as_it_is() {
+    for (let times = 0; times < 5; times += 1) {
+      adds("dark");
+    }
+    replies[ASSISTANT] = [200, { lines: [line("dark", 2, ["quantity"])] }];
+    await types("some dark roast");
+    picks(last(), "Quantity of Dark Roast", "10");
+    assert.equal(quantities()["Dark Roast"], 10);
+    assert.match(told(), /^Five Dark Roasts\./);
+    assert.deepEqual(wordsIn("checked", last()), ["Dark Roast: five it is."]);
+    assert.equal(picker(last(), "Quantity of Dark Roast").value, "5");
+    assert.match(checks().join(), /at most 10 of each product/);
+  },
+
+  async what_does_not_fit_the_new_label_goes_at_once() {
+    replies[ASSISTANT] = wished({ wish: { served: "hot" }, products: [found("flat", "whole")] });
+    await types("something hot");
+    const slow = later(ASSISTANT);
+    await refines("No caffeine");
+    assert.deepEqual(labels(), ["Remove hot", "Remove no caffeine"]);
+    assert.deepEqual([cards(), told(), thinking()], [[], "", true]);
+    slow.answer(DOWN);
+    await settled();
+    assert.deepEqual([cards().length, thinking()], [1, false], "without an answer all is as it was");
+    assert.match(told(), /^Hot\./);
+    const next = later(ASSISTANT);
+    await refines("No caffeine");
+    next.answer(wished({ wish: { served: "hot", caffeine: "no" }, products: [found("mint")] }));
+    await settled();
+    assert.deepEqual([cards().length, thinking()], [1, false]);
+  },
+
+  async a_milk_that_the_shop_does_not_have_is_said() {
+    replies[ASSISTANT] = [200, { refusal: "unknown_option", reason: "The order asks for a product in a way that this shop does not make it." }];
+    await types("a flat white with normal milk");
+    assert.equal(told(), "I could not match that milk. We have whole milk and oat milk.");
+    assert.ok(wordCount(told()) <= LONGEST_ANSWER);
+    assert.equal(question(), "Which of these comes closest?");
+  },
+
   async that_s_all_opens_the_basket_and_orders_nothing() {
     const opened = countsOpenings();
     await types("That's all.");
@@ -444,7 +857,7 @@ scenarios({
     replies[ASSISTANT] = wished();
     for (const text of ["no milk", "that's all the milk I want", "nothing else iced?", "is that all"]) {
       await types(text);
-      assert.equal(asked(ASSISTANT).at(-1).body.text, text);
+      assert.equal(asked(ASSISTANT).filter(({ body }) => body.text).at(-1).body.text, text);
     }
     assert.equal(opened.times, 9);
   },
@@ -697,14 +1110,14 @@ scenarios({
     assert.ok(wordCount(unsure) <= LONGEST_CHECK);
     assert.ok($("assistant-said").textContent.includes(unsure));
     const [row] = parts(last(), "check-row");
-    assert.deepEqual(offered(row), ["Under $5"]);
-    assert.equal(offered().filter((each) => each === "Under $5").length, 1, "it is there once");
+    assert.deepEqual(offered(row), ["Up to $5"]);
+    assert.equal(offered().filter((each) => each === "Up to $5").length, 1, "it is there once");
     // Another choice does not make the price understood; a price does.
     replies[ASSISTANT] = wished({ wish: { served: "iced" } });
     await refines("Iced instead");
     assert.deepEqual(checks(), [unsure]);
     replies[ASSISTANT] = wished({ wish: { served: "iced", max_cents: 500 } });
-    press("Under $5", row);
+    press("Up to $5", row);
     await settled();
     assert.deepEqual(asked(ASSISTANT).at(-1).body, { wish: { served: "iced", max_cents: 500 } });
     assert.deepEqual(checks(), []);
