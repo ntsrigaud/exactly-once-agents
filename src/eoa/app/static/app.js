@@ -142,8 +142,14 @@ function money(cents) {
   return `$${whole}.${String(cents % 100).padStart(2, "0")}`;
 }
 
+// The time of day, and before it the date when that was an earlier day.
 function clock(iso) {
-  return new Date(iso).toLocaleTimeString();
+  const [at, now] = [new Date(iso), new Date()];
+  const time = at.toLocaleTimeString();
+  if (at > now || at.toDateString() === now.toDateString()) {
+    return time;
+  }
+  return `${at.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}, ${time}`;
 }
 
 function pause(ms) {
