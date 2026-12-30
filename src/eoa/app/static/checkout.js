@@ -382,16 +382,19 @@ function mostLines() {
   return `An order holds at most ${shop.mostLines} different products, and a drink with another milk is one more`;
 }
 
-// Say what is not in the basket though it was asked for, or nothing.
-function sayLeft(text) {
-  $("basket-left").textContent = text;
-  $("basket-left").hidden = !text;
+// Say what is not in the basket though it was asked for, or nothing. `prices` is said of an order
+// placed again alone.
+function sayLeft(text, prices = "") {
+  for (const [id, words] of [["basket-left", text], ["basket-prices", prices]]) {
+    $(id).textContent = words;
+    $(id).hidden = !words;
+  }
 }
 
 // Say what has just changed in the basket, and what of it was left out.
-function announce(text, left = "") {
+function announce(text, left = "", prices = "") {
   $("basket-status").textContent = `${text} Total ${money(basketTotal())}.`;
-  sayLeft(left);
+  sayLeft(left, prices);
 }
 
 function addByHand(product) {
@@ -441,6 +444,7 @@ function putAll(lines) {
 }
 
 function changeQuantity(line, quantity) {
+  say(""); // it is about the basket as it was
   shop.before = asItIs();
   line.quantity = quantity;
   line.marks = line.marks.filter((each) => each !== "quantity"); // the customer has chosen it now
@@ -474,6 +478,7 @@ function changeMilk(line, product, milk) {
 
 function removeByHand(line) {
   const at = shop.basket.indexOf(line);
+  say("");
   shop.before = asItIs();
   drop(line);
   showBasket();
@@ -530,7 +535,9 @@ async function orderAgain(order) {
   showCheckout();
   announce(added.length
     ? `Added ${from}, at today's prices: ${someOf(added)}. Please check it.`
-    : `Nothing was added ${from}.`, [left, cut].filter(Boolean).join(" "));
+    : `Nothing was added ${from}.`,
+  [left, cut].filter(Boolean).join(" "),
+  added.length ? `Added ${from}, at today's prices. Please check it.` : "");
 }
 
 // --- the order, before it is paid ------------------------------------------------------------------
