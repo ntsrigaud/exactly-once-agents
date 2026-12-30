@@ -914,6 +914,10 @@ scenarios({
   async what_was_refused_is_asked_when_it_is_added_from_the_menu() {
     serves({ "I can't have dairy": DECLINED, "no caffeine please": DECLINED });
     const cardOf_ = (id) => $("products").children[known().menu.products.findIndex(({ product_id }) => product_id === id)];
+    const setsMilk = (id, words) => {
+      const [select] = all(cardOf_(id), "select");
+      select.value = all(select, "option").find(({ textContent }) => textContent === words).value;
+    };
     const marks = () => basket().map(([, , , each]) => each);
     const milky = "Harbour Flat White has whole milk. Keep it?";
     addsOf("flat");
@@ -934,7 +938,7 @@ scenarios({
     // What does not have what was refused is added without a word.
     for (const [id, milk] of [["mint"], ["shot"], ["chai", "oat milk"], ["siesta", "no milk"]]) {
       if (milk) {
-        picks(cardOf_(id), "Milk of", milk);
+        setsMilk(id, milk);
       }
       addsOf(id);
       assert.equal(askedOf(), "", id);
@@ -975,10 +979,9 @@ scenarios({
     // Both at once are one question. Another milk, chosen in the basket, leaves what is still so.
     await types("I can't have dairy");
     await types("no caffeine please");
-    for (const at of [4, 3, 2, 1, 0].slice(5 - basket().length)) {
-      removes(at);
+    while (basket().length) {
+      removes(0);
     }
-    picks(cardOf_("matcha"), "Milk of", "whole milk");
     addsOf("matcha");
     assert.equal(askedOf(), "Fern Matcha Latte has caffeine and whole milk. Keep it?");
     sets("milk", 0, "oat");
