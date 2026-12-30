@@ -125,6 +125,14 @@ before({
     runs(...THREE());
     view.location.hash = "#order=o2";
   },
+  a_tab_that_the_shop_opened_keeps_no_copy_of_the_basket() {
+    view.name = "eoa-operations"; // the browser gave it a copy of what the shop's tab keeps
+    stored.set("eoa-basket", "{}");
+  },
+  the_shop_s_own_tab_keeps_its_basket_until_the_logout() {
+    view.name = "eoa-shop"; // its address was changed by hand
+    stored.set("eoa-basket", "{}");
+  },
 });
 const THREE = () => [ran(1, "both", "T4"), ran(2, "none", "T3"), ran(3, "both", "none")];
 
@@ -314,6 +322,16 @@ scenarios({
 
   // The shop names an order by the time it was made (`checkout.js`: "Order of ..."). It is confirmed
   // and paid some seconds later, so those times alone would not lead from one page to the other.
+  async a_tab_that_the_shop_opened_keeps_no_copy_of_the_basket() {
+    assert.equal(stored.size, 0);
+  },
+
+  async the_shop_s_own_tab_keeps_its_basket_until_the_logout() {
+    assert.equal(stored.size, 1);
+    await logsOut();
+    assert.equal(stored.size, 0);
+  },
+
   async an_order_has_the_time_that_the_shop_gives_it() {
     await sees(ran(1, "none", "T4"), ran(2, "both", "T4"));
     const made = page.clock("2026-12-26T10:01:51Z");
