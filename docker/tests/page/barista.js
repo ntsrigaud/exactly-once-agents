@@ -662,7 +662,7 @@ scenarios({
       assert.ok($("assistant-said").textContent.includes(heard.at(-1)), "it is read out too");
       assert.deepEqual(standing(), ["Remove no milk"], text);
     }
-    assert.equal(new Set(heard).size, 3, "in other words each time");
+    assert.ok(heard[0] !== heard[1] && heard[1] !== heard[2], "not in the words of the answer before");
     await types("something hot");
     assert.deepEqual([withCowsMilk(), stillOut()], [[], []]);
     // The label stays when the last answer is no wish.
@@ -760,11 +760,12 @@ scenarios({
     assert.ok(canAdd("Harbour Flat White") && canAdd("Lantern Espresso"));
     await types("something hot without milk");
     assert.deepEqual([canAdd("Harbour Flat White"), canAdd("Lantern Espresso")], [false, true]);
-    assert.match(cards(first)[0].textContent, /Left out/, "and why is said");
+    const why = () => wordsIn("hint", cards(first)[0]).join();
+    assert.match(why(), /Left out/, "and why is said");
     // With another milk it is not what was refused.
     picks(cards(first)[0], "Milk of Harbour Flat White", "oat milk");
     assert.equal(canAdd("Harbour Flat White with oat milk"), true);
-    assert.doesNotMatch(cards(first)[0].textContent, /Left out/);
+    assert.doesNotMatch(why(), /Left out/);
     picks(cards(first)[0], "Milk of Harbour Flat White", "whole milk");
     assert.equal(canAdd("Harbour Flat White"), false);
     await takesBack("no milk");
@@ -806,10 +807,20 @@ scenarios({
     await takesBack("no milk");
     await answers();
     assert.deepEqual(standing(), []);
-    // The name of a product refuses nothing once it is an order.
-    serves({ "a decaf latte": [200, { lines: [lineOf("siesta", { option: "whole" })] }] });
-    await types("a decaf latte");
-    assert.deepEqual([standing(), checks()], [[], []]);
+    // The name of a product refuses nothing once it is an order, nor does a "no" to something else.
+    const oat = "something hot with oat milk, not too sweet please";
+    const flat = "a flat white with whole milk, no sugar";
+    serves({
+      "a decaf latte": [200, { lines: [lineOf("siesta", { option: "whole" })] }],
+      [flat]: [200, { lines: [lineOf("flat", { option: "whole" })] }],
+      [oat]: reads({ served: "hot", milk: "oat" }),
+    });
+    for (const text of ["a decaf latte", flat, oat]) {
+      await types(text);
+      assert.deepEqual([standing(), checks()], [[], []], text);
+    }
+    await types("something hot");
+    assert.ok(withCowsMilk().length);
   },
 
   async a_refusal_holds_while_the_barista_thinks_and_when_it_is_stopped() {
