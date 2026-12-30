@@ -6,6 +6,19 @@ before({
   a_payment_that_was_going_when_the_page_was_loaded_is_read_until_it_has_ended() {
     answersWith(paid(GOING, 0, 0));
   },
+  a_payment_that_ends_after_a_reload_is_said_as_without_it() {
+    answersWith(paid({ order_id: "o0", total_cents: 700 }), paid(GOING, 0, 0));
+  },
+  a_payment_that_ended_during_the_reload_is_said_too() {
+    loadedAt = new Date(EXPIRES).getTime() - 1; // it was still going when the page was left
+    answersWith(paid({}, 2));
+  },
+  each_payment_that_goes_on_after_a_reload_is_said() {
+    answersWith(paid(GOING, 0, 0), paid({ ...SECOND, ...GOING }, 0, 0));
+  },
+  a_confirmation_that_was_on_its_way_at_the_reload_is_said_once_it_shows() {
+    answersWith(unpaid({ created_at: new Date().toISOString() }));
+  },
 });
 
 // Wait until the page has ended its search for a payment, or given it up.
@@ -1322,6 +1335,52 @@ scenarios({
     const last = asked(LIST).length;
     await settled();
     assert.equal(asked(LIST).length, last);
+  },
+
+  async a_payment_that_ends_after_a_reload_is_said_as_without_it() {
+    // What `before` set: o1 was being paid when the page was loaded, and o0 had ended long before.
+    const news = () => $("basket-link").textContent;
+    assert.equal(warned(), "Your payment of $12.50 has started.");
+    assert.match(news(), /^Paying/);
+    assert.deepEqual([$("basket").open, focused], [false, null], "nothing takes the focus at a load");
+    answersWith(paid({ order_id: "o0", total_cents: 700 }), paid({}, 2));
+    await settled();
+    assert.equal(warned(), "Your payment of $12.50 was charged twice: you paid $25.00 instead of $12.50.");
+    assert.match(news(), /^You paid twice/);
+    $("basket-link").fire("click");
+    await settled();
+    assert.equal(outcome()[0], "You paid twice");
+    assert.equal(warned(), "", "its result is on the screen");
+    $("basket").close();
+    await settled();
+    assert.deepEqual([warned(), news()], ["", "Basket, empty"], "it is said once");
+    assert.equal(asked(CONFIRM).length, 0, "the page pays nothing");
+  },
+
+  async a_payment_that_ended_during_the_reload_is_said_too() {
+    assert.equal(warned(), "Your payment of $12.50 was charged twice: you paid $25.00 instead of $12.50.");
+    $("unanswered-seen").fire("click");
+    assert.equal(warned(), "");
+    // Only what was going at the load: a later look at the orders brings nothing back.
+    await $("orders-link").fire("click");
+    await settled();
+    assert.equal(warned(), "");
+  },
+
+  async each_payment_that_goes_on_after_a_reload_is_said() {
+    assert.match(warned(), /\$12\.50 has started\..*\$20\.00 has started\./);
+    answersWith(paid(), paid(SECOND, 2));
+    await settled();
+    assert.match(warned(), /\$12\.50 went through\./);
+    assert.match(warned(), /\$20\.00 was charged twice: you paid \$40\.00 instead of \$20\.00\./);
+  },
+
+  async a_confirmation_that_was_on_its_way_at_the_reload_is_said_once_it_shows() {
+    // The order was made a moment before the reload, and its payment starts only after the first list.
+    assert.equal(warned(), "");
+    answersWith(paid({ created_at: new Date().toISOString() }));
+    await settled();
+    assert.equal(warned(), "Your payment of $12.50 went through.");
   },
 
   async a_poll_that_finds_nothing_new_is_not_read_out() {
