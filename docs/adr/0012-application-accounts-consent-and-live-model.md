@@ -519,7 +519,7 @@ Each section above ends with what it rejected. The alternatives to the decision 
 - A user's deletion is one transaction over every table that holds something of theirs.
 
 **Negative / Trade-offs**:
-- The project has a second image, which holds about 1.9 GB of weights (amended 2026-12-26, Section 10: 2,104,932,768 bytes, about 2.1 GB), which no CI job builds and whose only test with real weights is run by the maintainer.
+- The project has a second image, which holds about 1.9 GB of weights (amended 2026-12-26, Section 10: 2,104,932,768 bytes, about 2.1 GB), which no CI job builds and whose only test with real weights no CI job runs: the maintainer decides who does (amended 2026-12-31, as Section 10 says).
 - The model refuses some clear requests (4 of 30 in the spike, measured before rules 10 and 11, which can add refusals), an amount written in words is always refused, and so is a request that names dollars and cents together.
 - A request that code reads wrongly, such as another currency or a decimal comma, is proposed wrongly, by up to the bound of 1000000 cents, and only the user's confirmation stops it (Sections 8 and 9; amended 2026-12-26, Section 10: these two are refused, and what is still read wrongly is listed there).
 - Accounts live as long as their stack: the cluster is on a tmpfs.
