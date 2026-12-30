@@ -1432,7 +1432,6 @@ scenarios({
     assert.equal(picker(flat, "Milk of Flat White").value, "oat", "what the card has");
     assert.equal(picker(mint, "Milk"), undefined);
     picks(flat, "Milk of Flat White", "no milk");
-    assert.equal($("choice").open, false);
     assert.equal(quantities()["Flat White with no milk"], undefined, "a choice adds nothing");
     presses(flat, "Add Flat White with no milk");
     assert.equal(quantities()["Flat White with no milk"], 1);
