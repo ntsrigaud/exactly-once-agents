@@ -176,9 +176,10 @@ scenarios({
         const asked_ = Object.values(others);
         const named_ = parts_.filter((each) => each !== "more");
         assert.deepEqual(named_, asked_.slice(0, named_.length), text);
-        // What there is no room for is not kept silent, and three parts always have room.
+        // What there is no room for is not kept silent, and three parts always have room, or two
+        // beside the four words that a decaf takes.
         assert.equal(parts_.includes("more"), named_.length < asked_.length, text);
-        assert.ok(named_.length >= Math.min(3, asked_.length), text);
+        assert.ok(named_.length >= Math.min(/^decaf/.test(others.caffeine) ? 2 : 3, asked_.length), text);
       }
       const none = page.wishWords({ wish, left_out: null, products: [] });
       assert.equal(none, "I have nothing like that. Take something off, or look at the menu.");
