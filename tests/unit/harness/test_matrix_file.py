@@ -91,9 +91,9 @@ def test_full_holds_baseline_as_its_cells_without_a_fix() -> None:
 
 def test_full_runs_in_10_shards_of_216_runs() -> None:
     # The count the matrix workflow takes from the file (ticket 4c.4, #163 AC2): 216 runs a
-    # shard, so that a shard job pays the image download, 20 to 27 minutes on the amd64 class,
-    # ten times and not 48, and still ends inside its 90 minutes there with every step at its
-    # slowest. The arithmetic is in the file; `docker/tests/test_workflow.py` holds the bound.
+    # shard, so that a shard job pays the image download ten times and not 48 (25 min 36 s was
+    # the slowest measured on the amd64 class, run 51354658844), and still ends inside its 90
+    # minutes there with every step at its slowest. The arithmetic is in the file; `docker/tests/test_workflow.py` holds the bound.
     full = matrix.load(FILE)["full"]
     assert full.shards == 10
     sizes = {
@@ -170,7 +170,8 @@ def test_smoke_has_a_cell_with_a_crash_fault_for_each_fix_value() -> None:
     assert {cell.fix for cell in with_a_fix} == set(contract.FIXES) - {"none"}
     for cell in with_a_fix:
         assert cell.fault in contract.WORKER_CRASH_POINTS, cell.label
-        # The same crash without a fix is the duplicate the fix removes.
+        # The same fault without a fix duplicates the charge. That cell is at durability `sync`
+        # whatever the durability of this one: smoke has no `none` cell for each.
         unfixed = smoke.expect[Cell(durability="sync", fix="none", fault=cell.fault)]
         assert unfixed.duplicates["payments.charge"] == 1, cell.label
         assert smoke.expect[cell].of_each_tool() == {"payments.charge": 0, "email.send": 0}
