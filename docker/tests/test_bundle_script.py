@@ -349,7 +349,7 @@ class TheImages(Bundle):
     def test_ac7_no_other_image_goes_in(self) -> None:
         self.archive("eoa-app-arm64.tar.gz", f"eoa-app:{self.commit[:12]}", "arm64")
         (self.given / "images" / "eoa-llm-arm64.tar.gz").write_bytes(b"x")
-        self.refused(self.build(), "eoa-llm-arm64.tar.gz")
+        self.refused(self.build(), "only eoa-app-arm64.tar.gz and eoa-app-amd64.tar.gz go in")
 
 
 class TheContents(Bundle):
@@ -419,7 +419,7 @@ class TheContents(Bundle):
 
     def test_ac4_a_file_that_is_no_pdf_is_not_the_report(self) -> None:
         (self.given / "report.pdf").write_text("<html>\n", encoding="utf-8")
-        self.refused(self.build(), "report.pdf is no PDF")
+        self.refused(self.build(), "the file --report is no PDF")
 
     def test_ac4_the_video_is_a_file_or_its_place(self) -> None:
         self.built()
@@ -590,7 +590,7 @@ class TheContentCheck(Bundle):
         self.program("pdfinfo", f"echo 'Author: {PRIVATE}'")
         self.refused(self.build(), "documents/report.pdf")
         self.program("pdfinfo", "exit 3")
-        self.refused(self.build(), "report.pdf", "pdfinfo")
+        self.refused(self.build(), "the file --report", "pdfinfo")
 
     def test_ac7_an_address_of_a_real_domain_is_no_example(self) -> None:
         for domain in ("test" + ".com", "example" + ".fr", "example.org" + ".uk"):
@@ -609,7 +609,7 @@ class TheContentCheck(Bundle):
 
     def test_ac7_a_pdf_without_text_is_refused(self) -> None:
         self.program("pdftotext", r"printf '\f\n'")
-        self.refused(self.build(), "report.pdf has no text")
+        self.refused(self.build(), "the file --report has no text")
 
     def test_ac7_a_picture_goes_in_searched_as_bytes_and_is_named_to_be_looked_at(self) -> None:
         picture = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01"
@@ -716,13 +716,79 @@ class TheStudentNumber(Bundle):
         self.refused(self.build(), "give --student-number <file>")
 
     def test_ac6_a_number_typed_behind_an_equals_sign_is_not_repeated(self) -> None:
-        for option in ("--student-number", "--number"):
+        for option, reason in (
+            ("--student-number", "--student-number needs a value, as a word of its own"),
+            ("--number", "is no option"),
+        ):
             typed = f"{option}={NUMBER}=1"
             for words in ([typed], [typed, "--image", IMAGE]):
                 with self.subTest(words=len(words), option=option):
                     done = self.bundle(TAG, *words)
-                    self.refused(done, f"{option} needs a value, as a word of its own")
+                    self.refused(done, reason)
                     self.said(done)
+
+    def test_ac6_a_number_typed_without_the_blank_before_it_is_not_repeated(self) -> None:
+        for option in self.options:
+            typed = f"{option}{NUMBER}"
+            for words in ([typed], [typed, "--image", IMAGE], [f"{typed}=1"]):
+                with self.subTest(words=words):
+                    done = self.bundle(TAG, *words)
+                    self.refused(done, "is no option", "usage: sh scripts/bundle.sh")
+                    self.said(done)
+
+    def test_ac6_a_number_typed_in_place_of_the_tag_is_not_repeated(self) -> None:
+        words = [word for pair in self.options.items() for word in pair]
+        for typed in (NUMBER, f"m{NUMBER}", f"v{NUMBER[3:]}"):
+            for more in ([], ["--commit", self.commit]):
+                with self.subTest(typed, more=len(more)):
+                    done = self.bundle(typed, *words, *more)
+                    self.refused(done, "the first argument is the tag of the version")
+                    self.said(done)
+
+    def test_ac6_a_number_typed_as_the_value_of_another_option_is_not_repeated(self) -> None:
+        given = dict(self.options)
+        for option in (*given, "--images", "--commit"):
+            with self.subTest(option):
+                self.options = given | {option: NUMBER}
+                done = self.build()
+                self.refused(done, option)
+                self.said(done)
+
+    def test_ac6_a_number_in_the_name_of_a_given_file_is_not_repeated(self) -> None:
+        given = dict(self.options)
+        for option, held, reason in (
+            ("--report", "no pdf", "is no PDF"),
+            ("--video", "a video", "has no ending"),
+            ("--private", "# nothing", "lists nothing"),
+            ("--images", "", "there is no image"),
+            ("--images", "a file", "only eoa-app-arm64.tar.gz"),
+            ("--report", f"%PDF- {NUMBER}", "pdfinfo"),
+        ):
+            with self.subTest(option, held=held):
+                path = Path(tempfile.mkdtemp(dir=self.given)) / NUMBER
+                if option == "--images":
+                    path.mkdir()
+                if held:
+                    (path / NUMBER if path.is_dir() else path).write_text(held, encoding="utf-8")
+                if reason == "pdfinfo":
+                    self.program("pdfinfo", 'echo "$1" >&2; exit 1')
+                self.options = given | {option: str(path)}
+                done = self.build()
+                self.refused(done, option, reason)
+                self.said(done)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads every file")
+    def test_ac6_a_number_in_the_name_of_a_file_that_cannot_be_read_is_not_repeated(self) -> None:
+        given = dict(self.options)
+        for option in ("--report", "--video", "--private", "--student-number"):
+            with self.subTest(option):
+                path = Path(tempfile.mkdtemp(dir=self.given)) / f"{NUMBER}.mp4"
+                path.write_text("%PDF-", encoding="utf-8")
+                path.chmod(0)
+                self.options = given | {option: str(path)}
+                done = self.build()
+                self.refused(done, option)
+                self.said(done)
 
     def test_ac6_a_number_typed_as_a_word_of_its_own_is_not_repeated(self) -> None:
         for words in ([NUMBER], [NUMBER, "--image", IMAGE], ["--image", IMAGE, NUMBER, "x"]):
