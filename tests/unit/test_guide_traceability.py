@@ -32,7 +32,7 @@ ROW = re.compile(r"^\| ([RS]\d) \| (.*) \|$", re.M)
 ADR = ROOT / "docs" / "adr" / "0014-the-cafe.md"
 # The café's third measurement, of the code that is handed in: the figures come from its table.
 MEASURED = "experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261231T030420Z.md"
-# The version handed in is the café's, and the milestone of what is left keeps its older name (#294).
+# The version handed in is the café's; the milestone of what is left keeps its older name (#294).
 HANDED_IN = "v0.4.0"
 MILESTONE = "M05 — Submission (v0.5.0)"
 # The tickets of that milestone that an archive may lack: the check on a clean machine and the
