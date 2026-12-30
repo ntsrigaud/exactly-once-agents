@@ -3,7 +3,8 @@
 **Date**: 2026-12-28
 **Status**: Accepted
 **Amended**: 2026-12-29 (ticket 6c.2, #242): the results of both measurements, and the maintainer's decision to accept the barista with 26 of the 30 orders, one below the bar, which is not changed (Section 9)
-**Amended**: 2026-12-30 (ticket 6d.1, #269): the new flow of the page, from the account to the payment, one press of Pay, and why code writes the barista's sentences (Section 7); two more rows of Table 10
+**Amended**: 2026-12-30 (ticket 6d.1, #269): the new flow of the page, from the account to the payment, one press of Pay, a refused milk or caffeine that holds for the whole talk, and why code writes the barista's sentences (Section 7); two more rows of Table 10
+**Amended**: 2026-12-30 (ticket 6d.4, #284): a wish after products were shown, and a refusal beside a `decline` (two clauses of Section 6)
 
 ## Context
 
@@ -126,14 +127,14 @@ The card statement and the timeline name an order and no product, so their repli
 |---|---|---|
 | `{"text"}` | An order, a wish, or anything else the customer types | Yes |
 | `{"text", "shown"}` | A follow-up. `shown` is the ids of the products the page has just shown, in their order | Yes |
-| `{"wish"}` | The wish of an earlier reply, from which the customer has removed or changed a part | No: code chooses again at once |
+| `{"wish"}` | A wish that the page puts together: that of an earlier reply with a part removed, added or changed, or with a refused milk or caffeine added (Section 7), or the one of a button such as "Something sweet" | No: code chooses again at once |
 
 - **`text`** is 1 to 500 characters, not blank, or 422 `invalid_text`, as before. A request with neither `text` nor `wish` is refused so too.
 - **`shown`** is a list of at most 3 ids of the menu, each once, or 422 `invalid_shown`. An empty list is as none.
 - **`wish`** is an object with at least one field of Table 7 and no other field, each with a value of that table, or 422 `invalid_wish`. So is a request with both `text` and `wish`.
 - **The checks run in this order**: `wish` beside `text`, `wish`, `text`, `shown`.
 
-**The server stores no conversation.** The page sends what it has shown, and a follow-up that is a wish stands alone: it is not joined to the wish before it. The browser forgets everything with the page.
+**The server stores no conversation.** The page sends what it has shown, and a follow-up that is a wish stands alone: it is not joined to the wish before it, but for a refused milk or caffeine, which the page adds to it (Section 7). The browser forgets everything with the page.
 
 **The model gives exactly one call**, with short arguments. Their form was changed on 2026-12-29, after the first measurement (Section 9):
 
@@ -201,15 +202,15 @@ A reply with status 200 has exactly one of the fields `lines`, `wish` and `refus
 
 **What code repairs in a reply** (2026-12-29), only where the text settles it:
 
-- Lines for a text that names no product and speaks of a wish are read as that wish, and so are several calls for such a text. After products were shown, a text that points at one of them, by name, by place or together, is no such text; and one call alone with lines for "the sweet one" keeps them, each with the mark `product`, unless the wish of the text is for no caffeine or no milk and a line has it.
+- Lines for a text that names no product and speaks of a wish are read as that wish, and so are several calls for such a text. After products were shown (amended 2026-12-30, #284), a text that points at one of them, by name, by place or together, is no such text; and one call alone with lines for "the sweet one" keeps them, each with the mark `product`, unless the wish of the text is for no caffeine or no milk and a line has it.
 - Keywords that are products which the text names are read as lines of one each. The mark `quantity` asks the customer to check when the text says another number.
 - A product that the reply gives twice is one line when the text says how many are wanted. Otherwise it is refused with `repeated_product`, as before.
 - A line without a milk gets the one that the text gives to its product. When the text denies milk by the rule above, the line gets `none`, and never whole milk. It has the mark `milk` when the denial may be meant for another line, or may be none. "No milk" beside one product is that product's; "I can't have milk" holds for all of them, and marks a croissant or a cookie, which has milk and no choice of it. A milk that the reply gave stays, and is marked when it is another.
 - Lines of which the text says nothing at all are refused with `declined`.
-- After products were shown: "both", "all three" and "the first two" name them together, also beside one that is named again, as in "both, and no milk in the chai", and each of them without a line gives the mark `missing`; a line that the text does not support is left out when it supports another one; a quantity above 1 for which the text has no number becomes 1, with the mark `quantity`; and a `decline` beside another call is passed over. For a text that points at none of them and only speaks of a wish, the call that is left is then read as that wish, also when it has lines. For any other text, the lines that are left are refused with `no_single_call` when one of them would have caffeine or milk and the text refuses that for whatever product: so the customer is asked again also for "both, and no milk in the chai" with whole milk in the other drink. When the text refuses milk in any way, "no dairy" too, a line may have oat milk only if the text asks for it. "Decaf" is a product there and refuses no caffeine. A wish that is left is refused too when the text points at one of the products shown.
+- After products were shown (amended 2026-12-30, #284): "both", "all three" and "the first two" name them together, also beside one that is named again, as in "both, and no milk in the chai", and each of them without a line gives the mark `missing`; a line that the text does not support is left out when it supports another one; a quantity above 1 for which the text has no number becomes 1, with the mark `quantity`; and a `decline` beside another call is passed over. For a text that points at none of them and only speaks of a wish, the call that is left is then read as that wish, also when it has lines. For any other text, the lines that are left are refused with `no_single_call` when one of them would have caffeine or milk and the text refuses that for whatever product: so the customer is asked again also for "both, and no milk in the chai" with whole milk in the other drink. When the text refuses milk in any way, "no dairy" too, a line may have oat milk only if the text asks for it. "Decaf" is a product there and refuses no caffeine. A wish that is left is refused too when the text points at one of the products shown.
 - A `decline` alone, or no call, stays a refusal, also when the text has words of a wish: a question such as "is your coffee organic?" has them too.
 
-**Removing a label: a `{"wish"}` request** gets the same reply, without the model. Its `max_cents` is applied as it is, and no text is looked for: the price was accepted for an earlier reply, or the customer has set it. So `marks` is always empty in this reply. A wish without a field is `invalid_wish` (Section 5), so when the last label is removed the page asks nothing and shows no products.
+**A `{"wish"}` request**, as when a label is removed, gets the same reply, without the model. Its `max_cents` is applied as it is, and no text is looked for: the price was accepted for an earlier reply, or the customer has set it. So `marks` is always empty in this reply. A wish without a field is `invalid_wish` (Section 5), so when the last label is removed the page asks nothing and shows no products.
 
 **Examples**, each worked out from Table 2.
 
@@ -260,10 +261,10 @@ The page holds the sentences of all six marks from #241 on. `MARKS` of `eoa.mode
 1. **The account** (#269). A visitor sees one form, to create an account or to log in, and one button that changes between them. A new account is asked for its consent in three steps in one place: a summary of at most 40 words, the full text of Section 8, which opens below it and comes from the server unchanged, and a box that is not ticked. The version that is sent is that of the text the page holds, and without that text the page sends no registration. The summary replaces nothing: what is agreed to is the full text.
 2. **The first screen** (#269). The barista's question and one field stand first, in the middle of the page, and the menu below them over the full width. Outside the products and the names of the menu's parts, at most 45 words are seen. A sentence that protects the customer stands where it matters: that no real card is charged, beside the button that pays; that the barista is an AI and can be wrong, beside its field; and what to do after a lost answer, when that happens.
 3. **The menu** (#269). A card has the drawing, the name, one line, the price and one button, and says how many of it are in the basket. The milk is chosen on the card. The line also says "decaf" or "no caffeine".
-4. **The talk** (#270). It is part of the page and has no scroll box of its own. To a wish the barista says in a few words what was understood, with products to add and presses that refine the choice. After something was added it says what, in one or more short sentences, and asks whether there is anything else.
+4. **The talk** (#270). It is part of the page and has no scroll box of its own. To a wish the barista says in a few words what was understood, with products to add and presses that refine the choice. After something was added it says what, in one or more short sentences, and asks whether there is anything else. A milk or caffeine that the customer refuses holds for every later wish of the talk, until they press its label. A wish for oat milk still gets oat milk. The page does this, by adding the refusal to the wish that it sends. The server still reads each text alone, without the texts before it.
 5. **The basket and the payment** (#271). They stand in one sheet at the side, with one button that names the amount. **One press of Pay places the order and confirms it only when the order that the server has stored has the same lines, milks and total as the sheet showed.** The press does not confirm the order when anything of it differs, when the basket or the address was changed after the press, or when an earlier payment is not known yet or has news that the customer has not seen. Nothing is then charged for this order, and the sheet shows it, as the server has stored it, for a second press. The server prices the order and starts at most one payment for it, as before. The result is shown in the same sheet, and the orders, the card statement, the logout and the deletion of the account in another.
 
-**The barista's sentences are written by code**, from what was understood and what was added, and so is every reason it gives. The model, its prompt and the rules of Sections 5 and 6 do not change, and neither does a request to it. So the measurement of 2026-12-29 (Section 9) stays valid, and a sentence can name no product or milk that is not on the menu, and no price but the menu's and the highest one that the customer gave.
+**The barista's sentences are written by code**, from what was understood and what was added, and so is every reason it gives. So a sentence can name no product or milk that is not on the menu, and no price but the menu's and the highest one that the customer gave. The flow (#269, #270 and #271) changes neither the model, its prompt, the requests to it nor the rules of Sections 5 and 6. On the same day #284 changed two clauses of Section 6, which act on the model's reply. The measurement of 2026-12-29 (Section 9) stays valid all the same: no rule for a text without products shown changed, and every follow-up of the evaluation still gives its basket when the model gives the right lines, also with a `decline` beside them. A test holds this.
 
 **Not built**: speech, since a browser may send the voice to another company's servers, while the consent says that what is typed goes to no other computer; and answers written by the model, which would be slower on the machines of the Context, could name what does not exist, and would need a new measurement.
 
@@ -363,7 +364,7 @@ Two of the four missed orders are the espresso drink. This section counted that 
 
 ### 10. What is not built
 
-Stock, sizes, extra shots and prices for options; a wish joined to the one before it; a memory of what a customer likes; anything about allergies; a drink's making or its collection; a route to agree to a new consent; an order made by the barista.
+Stock, sizes, extra shots and prices for options; a wish joined to the one before it, but for a refused milk or caffeine (Section 7); a memory of what a customer likes; anything about allergies; a drink's making or its collection; a route to agree to a new consent; an order made by the barista.
 
 ### 11. What this replaces in ADR 0013
 
