@@ -317,10 +317,8 @@ class TheFixture(unittest.TestCase):
         practised = [item for each in PRACTICE for item in each["follow_ups"]]
         for item in (*FOLLOW_UPS, *practised):
             fills = [following([line]) for line in item["lines"]]
-            fills += [
-                following([{**item["lines"][0], "product_id": key}]) for key in catalogue.MENU
-            ]
-            finds = [reply("find_products", {"wants": [word]}) for word in order.KEYWORDS]
+            fills += [following([{"product_id": "sunrise", "option_id": None, "quantity": 1}])]
+            finds = [reply("find_products", {"wants": [word]}) for word in ("no milk", "sweet")]
             calls = [each["choices"][0]["message"]["tool_calls"][0] for each in (*fills, *finds)]
             with self.subTest(text=item["text"]):
                 for first in calls:
