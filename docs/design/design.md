@@ -444,7 +444,7 @@ The application runs on one computer for one demonstration. Some protections tha
 
 ## What is not guaranteed
 
-- **A service that restarts during a run forgets that the fix is on.** It holds this in memory only. A repeated call is then performed again, although its table still has the key, and the customer can be charged twice with the fix on (ADR 0007, Section 7). The report names this limit in its section "Threats to Validity of the Experiment".
+- **A service that restarts during a run forgets that the fix is on.** It holds this in memory only. A repeated call is then performed again, although its table still has the key, and the customer can be charged twice with the fix on (ADR 0007, Section 7). The report names this limit in its section "Limitations".
 - **Once, or not at all.** The supervisor does not try for ever. After the last attempt a run ends as failed. With the fix on, and outside the case above, its order may have been charged once or never; with the fix off, also more than once. The fix prevents the second charge. It does not promise the first.
 - **An account can become impossible to delete.** When the `agent-host` container stops alone, its record of the runs is lost. A run that was at work can then never be shown to have ended. Its user cannot delete the account, and the run keeps one of the four places. The one remedy is to remove the application with all its data.
 - **A call of a dead worker can arrive very late.** If a service stands still for longer than the 60 seconds of Section \ref{sec:personal}, the row it then writes outlives the deleted account. With the fix on, it could even be a second charge, because the deletion also removed the key.
