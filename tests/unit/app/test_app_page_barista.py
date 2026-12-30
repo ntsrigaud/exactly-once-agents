@@ -172,8 +172,8 @@ def test_the_page_says_of_the_barista_what_it_is(shop: Page) -> None:
     form = text_of("index.html").partition('id="assistant-form"')[2].partition("</form>")[0]
     about = form.partition('id="assistant-about">')[2].partition("</p>")[0]
     first, _, later = about.partition("<")
-    for words in ("AI ", "on this computer", "can be wrong"):
-        assert words in first, words
+    for said in ("AI ", "on this computer", "can be wrong"):
+        assert said in first, said
     # That it never pays is said once the talk has begun, when there is something to pay for.
     assert "It never pays." in later and "hidden" in shop.by_id()["assistant-never"]
     assert shop.by_id()["assistant-text"].get("aria-describedby") == "assistant-about"
