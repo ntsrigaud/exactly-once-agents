@@ -197,6 +197,7 @@ class BenchEntries(unittest.TestCase):
             "interleaved by repetition",
             "rotated left by r",
             "repetition 4 as repetition 0",
+            "one of the four positions twice and each of the three others once",
             "`none` is first twice and `both` is last twice",
             "a multiple of four repetitions",
             "deterministic",
@@ -207,6 +208,9 @@ class BenchEntries(unittest.TestCase):
             "the intent log only under `client` and `both`",
         ]
         self.assertEqual(lacking(item, *wanted), [])
+        docstring = re.sub(r"\s+", " ", source.split('"""')[1])
+        same = "one of the four positions twice and each of the three others once"
+        self.assertEqual(lacking(docstring, same), [])
 
     def test_the_guide_says_how_the_overhead_is_read_from_the_csv(self):
         (item,) = [
@@ -221,8 +225,8 @@ class BenchEntries(unittest.TestCase):
             "1000 pooled calls",
             "not a median of paired differences",
             "The first timed call of each repetition is in the sample, 5 of the 1000",
-            "by at most 5 ranks",
-            "rank 990 of 1000",
+            "by at most 5 places",
+            "p99 is the 11th slowest of the 1000 times, so only 10 calls are slower",
             "The `arch` column holds the machine name (`aarch64`, `x86_64`)",
             "`arm64`, `amd64`",
         )
