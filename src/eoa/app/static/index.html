@@ -109,6 +109,10 @@
             <p class="hint"><span id="assistant-clock" role="timer"></span> <span id="assistant-longest"></span></p>
             <button type="button" class="plain small" id="assistant-stop">Stop<span class="unseen"> waiting for this answer</span></button>
           </div>
+          <!-- What the customer has refused, for the whole talk: only its label here, or on an answer, takes it back. -->
+          <div class="chips refused" id="assistant-refused" role="group" aria-labelledby="assistant-refused-title" hidden>
+            <span class="hint" id="assistant-refused-title">Left out for now:</span>
+          </div>
           <form id="assistant-form">
             <label class="unseen" for="assistant-text">Ask the barista</label>
             <div class="ask">
