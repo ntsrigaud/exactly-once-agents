@@ -30,14 +30,15 @@ const LONGEST = "It takes a few seconds, and up to three minutes on a slow machi
 // neither the answer before nor the one after has, so each needs three.
 const WAYS = {
   stopped: [
-    "You stopped this one. My next answer can take longer.",
-    "This one is stopped too. The next may need more time.",
-    "Stopped again. It can be a while until the next answer.",
+    // The model does not stop with the page, and until it has ended it reads nothing else (#201).
+    "You stopped this one, but I may still be busy with that question. Wait some minutes before you ask again. Meanwhile the menu works.",
+    "This one is stopped too. I may still be busy with that question, so ask again in some minutes. You can use the menu until then.",
+    "Stopped again. That question may still keep me busy: please ask again only in some minutes. The menu is open all the while.",
   ],
   byHand: [
     "You can still add products by hand, from the menu.",
     "The menu is there to add products by hand.",
-    "Until I can help, add products by hand.",
+    "Until I can help, add products by hand from the menu.",
   ],
   missing: [
     "Did I miss something? Tell me what else you would like.",
@@ -1314,7 +1315,7 @@ function showAnswer(turn, answer, shown, out) {
   if (answer.refusal) {
     giveBack(turn.text);
     if (answer.refusal.startsWith("model_")) { // the barista's failure, not the text's
-      answerFailed(turn, answer.reason.replace(/^The assistant\b/, "The barista")); // its name on this page
+      answerFailed(turn, answer.reason);
     } else {
       askBack(turn, answer);
     }
