@@ -66,9 +66,10 @@
 #   versions            print /etc/eoa/versions.json
 #   check               ruff on src, tests and docker (the Python under docker/, its tests
 #                       included, ticket 4a.4), its format check on them (a file ruff would
-#                       reformat fails, ticket 2b.1), then mypy on src/eoa, docker/hello.py and
-#                       docker/versions.py, never on the tests (ADR 0010; pyproject.toml
-#                       configures both); fails when any of the three fails
+#                       reformat fails, ticket 2b.1), then mypy on src/eoa, docker/hello.py,
+#                       docker/image_inputs.py and docker/versions.py, never on the tests
+#                       (ADR 0010; pyproject.toml configures both); fails when any of the
+#                       three fails
 #   unit [pytest args]  pytest on tests/unit, then on tests/property, one run per suite, so a
 #                       suite that collects no test fails (pytest exits 5); then the line and
 #                       branch coverage of eoa over those runs, failing under fail_under
