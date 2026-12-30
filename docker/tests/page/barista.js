@@ -987,6 +987,7 @@ scenarios({
     model.answer(wished());
     await settled();
     assert.equal(brought.length, 1, "the answer leaves the page where the customer has it");
+    replies[ASSISTANT] = wished(); // the products are gone until the next ones come
     await removesLabel("mild");
     assert.equal(brought.length, 1);
     const button = focused;
