@@ -31,7 +31,7 @@ scenarios({
     assert.equal($("orders").children.length, 1);
     assert.match($("orders").textContent, /1 × Ground Coffee/);
     assert.match($("orders").textContent, /\$12\.50/);
-    assert.match(all($("orders"), "button")[0].textContent, /^Show the order of \d/);
+    assert.match(all($("orders"), "button")[0].textContent, /^Show the order of \S.* \d+:10:00/);
     assert.equal(statement().length, 1);
     assert.equal(statement()[0][2], "$12.50");
     assert.equal($("statement-total").textContent, "$12.50");
