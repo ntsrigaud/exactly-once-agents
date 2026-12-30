@@ -294,19 +294,22 @@ def request_body(text: str, shown: Sequence[str] = ()) -> dict[str, Any]:
 # --- What comes out -------------------------------------------------------------------------------
 
 _UNREADABLE = (
-    "The assistant's answer could not be used. Please write your order in other words, or add the"
+    "The barista's answer could not be used. Please write your order in other words, or add the"
     " products yourself."
 )
 # The refusal codes, each with the one fixed sentence the customer sees. The first three are for a
 # service that fails; the last are the menu's, for the lines themselves.
 REASONS: Final[dict[str, str]] = {
-    "model_unavailable": "The assistant is not available right now. Please try again later.",
-    "model_timeout": "The assistant took too long to answer. Please try again.",
-    "model_error": "The assistant could not answer. Please try again.",
+    "model_unavailable": "The barista is not available right now. Please try again later.",
+    "model_timeout": (
+        "The barista took too long to answer and may still be busy with that question. Wait some"
+        " minutes before you ask again."
+    ),
+    "model_error": "The barista could not answer. Please try again.",
     "no_single_call": _UNREADABLE,
     "arguments_not_json": _UNREADABLE,
     "declined": (
-        "The assistant found no order in your text. Name products of this shop, with how many of"
+        "The barista found no order in your text. Name products of this shop, with how many of"
         " each, or add the products yourself."
     ),
     "unknown_tool": _UNREADABLE,
