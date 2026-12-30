@@ -54,7 +54,9 @@ const checkoutState = {
   bought: new Set(), // the ids of the orders whose products were taken out of the basket
   why: "", // what of the order on the screen was not as the sheet had shown it, or ""
   // The confirmations whose end the user has not seen. One that is not `found` has no answer, so it
-  // may have started a payment; a `found` one has started one, by its answer or by the list.
+  // may have started a payment; a `found` one has started one, by its answer or by the list. One that
+  // is `quiet` was dismissed while its order is still there: nothing is said of it, but the order does
+  // not say that it was charged nothing, and a list that shows the payment settles it.
   unanswered: [],
 };
 
@@ -192,7 +194,7 @@ function markSeen() {
 
 // What the header says of a payment, so that closing the sheet hides nothing of it.
 function newsOf() {
-  if (shop.unanswered.some(({ stage, found }) => stage !== SENT && !found)) {
+  if (shop.unanswered.some(({ stage, found, quiet }) => stage !== SENT && !found && !quiet)) {
     return "Payment not known";
   }
   if (faceNow() === "paying" || shop.unanswered.some(({ stage }) => stage === SENT)) {
@@ -656,6 +658,7 @@ function showOrder(order, why) {
 // Take the order off the screen, unless another one than `which` has replaced it there.
 function hideOrder(which = shop.order) {
   if (which === shop.order) {
+    shop.unanswered = shop.unanswered.filter(({ quiet, order }) => !quiet || order !== which);
     shop.order = null;
     $("order").hidden = true;
     warn(); // it does not speak of an order that is gone as if it could be confirmed
@@ -736,6 +739,7 @@ async function confirmOrder() {
   // second confirmation says nothing of the first.
   const before = shop.unanswered.find((each) => each.order === order);
   const mine = before || { order, stage: SENT, read: false, found: false, shown: "" };
+  mine.quiet = false; // what becomes of this press is said
   if (!before) {
     shop.unanswered.push(mine);
     warn(); // from here on the payment may have started
@@ -794,7 +798,7 @@ function showUnpaid(order) {
 
 // Whether a confirmation has no answer and its payment was not found: it may have started one.
 function maybeStarted() {
-  return shop.unanswered.some((each) => !each.found);
+  return shop.unanswered.some((each) => !each.found && !each.quiet);
 }
 
 // What became of this confirmation is known, or the user has looked.
@@ -870,15 +874,15 @@ function sentenceOf({ order, stage, read, found, lost, ...known }) {
 
 // Say it of every confirmation whose answer was lost, and of a payment that started without the user
 // having seen it, beside whatever else is on the page, until its payment is shown, or the user says
-// to have looked. That is offered once there is nothing else to wait for: its payment was found, or
-// another order was asked for. What `showEarlier` says of a payment is not said here too.
+// to have looked. That is offered once the page does not look for a payment any more. What
+// `showEarlier` says of a payment is not said here too.
 function showNotice() {
   const known = $("basket").open && faceNow() === "order" ? [] : untold();
-  const told = shop.unanswered.filter((each) => (each.found ? known.includes(each) : each.stage !== SENT));
+  const told = shop.unanswered.filter((each) => (each.found ? known.includes(each) : each.stage !== SENT && !each.quiet));
   const text = told.map(sentenceOf).join(" ");
   write("unanswered-text", text);
   $("unanswered").hidden = !text;
-  $("unanswered-seen").hidden = !told.every((each) => each.found || !isLatest(each.order));
+  $("unanswered-seen").hidden = told.some((each) => !each.found && each.stage === SEARCHED && isLatest(each.order));
 }
 
 // Say beside the button that pays the order what is known by now of a payment before it: that may
@@ -951,7 +955,7 @@ function recognise(orders) {
     each.found = orders.some((one) => one.order_id === each.order.order_id && one.run);
     each.read = !each.found;
     if (each.found) {
-      each.stage = LEFT;
+      Object.assign(each, { stage: LEFT, quiet: false });
       hideOrder(each.order);
       takeOut(each.order);
     }
@@ -1341,10 +1345,16 @@ $("left-out-keep").addEventListener("click", keepAsked);
 
 $("read-again").addEventListener("click", () => during($("read-again"), readAgain));
 
-// A confirmation that was only just sent stays: its answer may still be lost.
+// A confirmation that was only just sent stays: its answer may still be lost. So does, without a word, the
+// one of the order that is still there to be paid.
 $("unanswered-seen").addEventListener("click", () => {
   for (const each of shop.unanswered.filter(({ stage }) => stage !== SENT)) {
-    settle(each);
+    if (!each.found && each.order === shop.order) {
+      each.quiet = true;
+      warn();
+    } else {
+      settle(each);
+    }
   }
   if ($("unanswered").hidden) { // and the button with it
     $($("basket").open ? faceTitle(faceNow()) : $("orders-sheet").open ? "orders-title" : "basket-link").focus();
