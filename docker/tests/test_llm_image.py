@@ -1,10 +1,11 @@
 """The model service's image, `docker/llm/` (ticket 5.4, #168, AC1; ADR 0012, Section 9).
 
-No CI job and no agent can build `eoa-llm`: it needs the network, about 2.1 GB of weights and
-the server's image. So these tests check what is true without a build: the pins file and its
-checker, the Dockerfile's text, the build's download step, run by a shell against a server of
-the test, and the Makefile's targets against a stub `docker`. That the image builds,
-starts and answers is the maintainer's to show (docs/testing.md, The Model Service).
+No CI job builds `eoa-llm`: it needs the network, about 2.1 GB of weights and the server's image.
+The maintainer decides who does (ADR 0012, Section 10). So these tests check what is true without
+a build: the pins file and its checker, the Dockerfile's text, the build's download step, run by a
+shell against a server of the test, and the Makefile's targets against a stub `docker`. That the
+image builds, starts and answers is shown on a machine that has it (docs/testing.md, The Model
+Service).
 """
 
 import contextlib
