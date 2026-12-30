@@ -519,6 +519,21 @@ class TheDownloadStep(unittest.TestCase):
                 self.assertEqual(self.server.asked, [])
 
 
+class TheCopiesOfTheseTests(unittest.TestCase):
+    """Another test may write Python's cache while a directory is copied (#296)."""
+
+    def test_a_copy_of_the_repository_s_files_leaves_out_python_s_cache(self):
+        copies = [
+            words
+            for path in sorted(Path(__file__).parent.glob("test_*.py"))
+            for words in re.findall(
+                r"shutil\.copytree\(\s*((?:ROOT|LLM)\b.*)", path.read_text(encoding="utf-8")
+            )
+        ]
+        self.assertEqual(len(copies), 3, copies)
+        self.assertEqual([each for each in copies if "ignore=NO_CACHE" not in each], [])
+
+
 class TheMakeTargets(unittest.TestCase):
     """`make llm-image` and `make llm-pins` in a copy of the tree, against a stub `docker`."""
 
