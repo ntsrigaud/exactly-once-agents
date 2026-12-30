@@ -566,7 +566,9 @@ def _products_by_name() -> dict[str, tuple[str, ...]]:
 _NAME_ALIKE: Final = 0.85
 _WORD_ALIKE: Final = 0.8
 # The words of a wish for no caffeine that name products.
-_DECAF: Final = re.compile(r"\bdecaf(?:s|feinated)?\b", re.I)
+_DECAF: Final = re.compile(r"\bdecaf(?:s|f|feinated)?\b", re.I)
+# Denials that are said of the order, and of no milk: not in "nothing else with oat".
+_ASIDE: Final = re.compile(r"\b(?:nothing else|no rush)(?=\s*(?:[,.;!]|$))", re.I)
 # Words in the menu's names that many other things have too.
 _COMMON: Final = frozenset({"coffee", "tea", "beans", "cold", "night", "white", "hand"})
 
@@ -629,30 +631,20 @@ def _points(text: str, shown: Sequence[str]) -> bool:
     return any(not {*said.ids}.isdisjoint(shown) for said in named)
 
 
-def _refused(text: str, several: bool) -> set[str]:
-    """What `text` refuses, for whatever product: `caffeine`, `whole` milk and `oat` milk, which it
-    must name, or say "no milk". With `several` calls, the text may order: a "decaf" is a product
-    then, and dairy is refused beside "with oat milk" too."""
-    no_milk, denial = "no" in facts.read(text).get("milk", ()), facts.refusal(text)
-    words = {*WORD.findall(facts.spelled_out(text))}
-    any_milk = denial == "plain" and words.isdisjoint(_WHOLE_MILKS | {"dairy"})
-    refused = {"whole"} if no_milk or (several and denial) else set()
-    if no_milk and (any_milk or not words.isdisjoint(("oat", "oats", "oatmilk"))):
-        refused.add("oat")
-    if "no" in facts.read(_DECAF.sub("that", text) if several else text).get("caffeine", ()):
-        refused.add("caffeine")
-    return refused
-
-
 def _holds_refused(text: str, lines: Sequence[Line], shown: Sequence[str], several: bool) -> bool:
-    """Whether one of `lines`, with the milk it would get, has what `text` refuses."""
-    refused = _refused(text, several)
+    """Whether one of `lines`, with the milk it would get, has caffeine or milk that `text` refuses,
+    for whatever product. Of a text that refuses milk, only oat milk that it asks for is none. With
+    `several` calls the text may order: a "decaf" is a product then, and refuses no caffeine."""
+    no_milk = "no" in facts.read(text).get("milk", ()) or (several and facts.refusal(text) != "")
+    asks_oat = facts.read(_ASIDE.sub("", text)).get("milk") == {"oat"}
+    fine = {"none", "oat"} if asks_oat else {"none"}
+    caffeine = facts.read(_DECAF.sub("that", text) if several else text).get("caffeine", ())
     known = tuple(line for line in lines if line.product_id in MENU)
     for line in _with_milk(known, _read(text, shown, [each.product_id for each in known])):
         has = MENU[line.product_id].facts
-        if has.caffeine == "yes" and "caffeine" in refused:
+        if has.caffeine == "yes" and "no" in caffeine:
             return True
-        if has.milk == "yes" and (line.option_id or "whole") in refused:
+        if has.milk == "yes" and no_milk and line.option_id not in fine:
             return True
     return False
 
