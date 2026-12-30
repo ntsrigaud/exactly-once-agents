@@ -88,6 +88,21 @@ scenarios({
     assert.deepEqual(offered, ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]);
   },
 
+  async what_is_said_of_a_full_basket_goes_with_the_next_change() {
+    adds("flat", "whole milk");
+    for (const each of ["medium", "decaf", "ground", "filters"]) {
+      adds(each);
+    }
+    for (const change of [() => removes(4), () => setsQuantity(1, 2), () => sets("milk", 0, "oat")]) {
+      adds("mug");
+      assert.match(message(), /remove one before you add Stoneware Mug/);
+      change();
+      assert.equal(message(), "", "it is about the basket as it was");
+      $("undo").fire("click");
+      assert.equal(basket().length, 5);
+    }
+  },
+
   async the_same_drink_with_another_milk_is_another_line() {
     adds("flat", "oat milk");
     adds("flat", "whole milk");
@@ -208,6 +223,47 @@ scenarios({
     await logsOut();
     assert.equal($("basket-left").hidden, true);
     assert.equal($("basket-left").text, "");
+  },
+
+  async that_today_s_prices_apply_to_an_order_placed_again_can_be_seen() {
+    const again = async (at) => {
+      $("orders-link").fire("click");
+      await settled();
+      all($("orders").children[at], "button")[1].fire("click");
+      await settled();
+    };
+    const gone = { ...line("mug", 1), product_id: "gone", name: "Old Kettle" };
+    await lists(paid({ lines: [gone] }), paid({ ...SECOND, lines: [line("dark", 1), gone] }));
+    await again(0);
+    assert.equal(textOf("basket-prices"), `Added from your order of ${page.clock(EXPIRES)}, at today's prices. Please check it.`);
+    assert.match(textOf("basket-left"), /Old Kettle/, "beside what was left out");
+    // It is said of what was just added, and nothing of it stays for later.
+    setsQuantity(0, 2);
+    assert.equal($("basket-prices").hidden, true);
+    await again(1);
+    assert.match(textOf("basket-left"), /Old Kettle/);
+    assert.equal($("basket-prices").hidden, true, "nothing was added");
+    await again(0);
+    assert.equal($("basket-prices").hidden, false);
+    await logsOut();
+    assert.deepEqual([$("basket-prices").hidden, $("basket-prices").text], [true, ""]);
+  },
+
+  async an_order_of_an_earlier_day_has_its_date_beside_its_time() {
+    const now = new Date();
+    const time = (at) => new Date(at).toLocaleTimeString();
+    const [old, today] = [page.clock(EXPIRES), page.clock(now.toISOString())];
+    assert.equal(today, time(now), "of today the time is enough");
+    assert.ok(old.endsWith(`, ${time(EXPIRES)}`), old);
+    assert.match(old, /Dec.*26.*2026|26.*Dec.*2026/);
+    await lists(paid(), paid({ ...SECOND, created_at: now.toISOString() }));
+    const [newer, older] = inOrders(() => $("orders").children.map(({ textContent }) => textContent));
+    assert.ok(older.includes(`${old}, $12.50`), older);
+    assert.ok(newer.includes(`${today}, $20.00`), newer);
+    assert.deepEqual(statement().map(([at]) => at), [old, old], "each charge has its own");
+    await shows(1);
+    $("result-more").open = true;
+    assert.ok(textOf("result-details").startsWith(`Order of ${old}: `));
   },
 
   // --- the order ----------------------------------------------------------------------------------------
