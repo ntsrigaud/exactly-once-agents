@@ -11,7 +11,7 @@ link-citations: true
 abstract: |
   Software agents based on large language models now pay for things and send emails. The runtimes that execute them can resume an agent after a crash, but they restore only its state. If the crash comes just after a payment, the resumed agent may pay again. We measured how often this happens in LangGraph, a widely used runtime, and built a fix that works from outside it.
 
-  **Without the fix, the customer was charged twice in every run in which the agent crashed between the payment and its record, and in every run in which the reply of the payment service was lost.** We ran the experiment 4320 times on two processor architectures, with three ways of saving the state and five faults. With the fix, no run had a duplicate. It gives each step a key, writes down the intention to pay before paying, and lets the service recognise a payment it has already made. It added about 5 ms to a call on a workstation and 28 ms on two laptops.
+  **Without the fix, the customer was charged twice in every run in which the agent crashed between the payment and its record, and in every run in which the reply of the payment service was lost.** We ran the experiment 4320 times on two processor architectures, with three ways of saving the state and five faults. With the fix, no run had a duplicate. It gives each step a key, writes down the intention to pay before paying, and lets the service recognise a payment it has already made. It added about 5 ms to a call on a workstation and 28 ms on a laptop.
 
   We then used the fix in an online café, where customers order in their own words from an assistant that runs on a local language model. One order there is charged twice without the fix and once with it.
 ---
@@ -62,7 +62,7 @@ An action can therefore be executed twice. The documentation states that a node 
 
 ## Duplicates in other systems
 
-The Model Context Protocol (MCP) is a common way to connect agents to tools. Its version of 28 July 2026 removed the means to resume a broken stream. The change log states: "A broken response stream loses the in-flight request; clients **MUST** re-issue it as a new request with a new request ID" [@mcp-2026-07-28]. The server then receives what looks like a new request, and we found no key in the specification by which it could recognise the first one.
+The Model Context Protocol (MCP) is a common way to connect agents to tools. Its version of 28 July 2026 removed the means to resume a broken stream. The change log states: "A broken response stream loses the in-flight request; clients **MUST** re-issue it as a new request with a new request ID" [@mcp-2026-07-28]. The server then receives what looks like a new request, and in the pages we read we found no key by which it could recognise the first one.
 
 Li measured duplicate effects of LLM agents in LIMBO, a sandbox of simulated services that injects faults [@li2026exactlyonce]. With frontier models, 56% of the episodes in which a write committed late ended with a duplicate, and 74% of those in which a write was delivered twice. Over all the faults it compared, offering an idempotency key on every write lowered the duplicate rate from 28% to 4%. The author calls these last runs exploratory, since they were added after the hypotheses had been registered.
 
@@ -214,17 +214,17 @@ Zero in 30 runs does not prove a rate of zero. The Wilson interval for such a ce
 
 ![Runs with a duplicate effect under `sync`. The counts are those of `async`. \label{fig:sync}](../../experiments/figures/heatmap-sync.svg){width=72%}
 
-We measured the cost separately, by timing single calls of the payment tool without a fault, under `sync`. For each value of the fix we made 5 repetitions of 200 calls. Figures \ref{fig:arm64} and \ref{fig:amd64} show the median (p50) and the 99th percentile (p99).
+We measured the cost separately, by timing single calls of the payment tool without a fault, under `sync`. For each value of the fix we made 5 repetitions of 200 calls, on the workstation and on one of the two laptops. Figures \ref{fig:arm64} and \ref{fig:amd64} show the median (p50) and the 99th percentile (p99).
 
 ![Time of one call on the workstation (arm64). \label{fig:arm64}](../../experiments/figures/latency-arm64.svg){width=72%}
 
-![Time of one call on the laptops (amd64). The axis is not that of Figure \ref{fig:arm64}. \label{fig:amd64}](../../experiments/figures/latency-amd64.svg){width=72%}
+![Time of one call on a laptop (amd64). The axis is not that of Figure \ref{fig:arm64}. \label{fig:amd64}](../../experiments/figures/latency-amd64.svg){width=72%}
 
-**H2** is only partly confirmed. No cell with both halves had a duplicate, as we expected. We also expected the fix to add less than 10 ms to the median call. It added 5.0 ms on the workstation, but 28.4 ms on the laptops.
+**H2** is only partly confirmed. No cell with both halves had a duplicate, as we expected. We also expected the fix to add less than 10 ms to the median call. It added 5.0 ms on the workstation, but 28.4 ms on the laptop.
 
-Most of this gap comes from the laptops being slower. Even without a fix, a call takes 25.7 ms there, 4.2 times the 6.1 ms of the workstation. In relative terms the fix costs about the same: a call with both halves takes 1.8 times as long on the workstation and 2.1 times as long on the laptops. In hindsight, a limit in milliseconds made little sense without naming a machine.
+Much of this gap comes from the laptop being slower. Even without a fix, a call takes 25.7 ms there, 4.2 times the 6.1 ms of the workstation. In relative terms the two are closer: a call with both halves takes 1.8 times as long on the workstation and 2.1 times as long on the laptop. In hindsight, a limit in milliseconds made little sense without naming a machine.
 
-On the workstation, the added time was between 4.7 and 5.6 ms in all five repetitions. On the laptops it was between 28.5 and 28.8 ms in four of them. In the first repetition, the plain calls took 57.3 ms, about twice as long as later and even longer than those with both halves. We do not know what disturbed the machine at that moment. For the same reason we draw no conclusion from the p99 on the laptops, where a plain call (191.7 ms) looks slower than one with `server` (107.6 ms).
+On the workstation, the added time was between 4.7 and 5.6 ms in all five repetitions. On the laptop it was between 28.5 and 28.8 ms in four of them. In the first repetition, the plain calls took 57.3 ms, about twice as long as later and even longer than those with both halves. We do not know what disturbed the machine at that moment. For the same reason we draw no conclusion from the p99 on the laptop, where a plain call (191.7 ms) looks slower than one with `server` (107.6 ms).
 
 ## RQ3: necessity of each half
 
@@ -242,7 +242,7 @@ The counts are identical on both architectures in all 72 cells. This is partly b
 |--------------------|----------------------------------|
 | H1: when duplicates occur | Confirmed |
 | H2: no duplicate with both halves | Confirmed, with an upper bound of 11.4% on the rate of a cell |
-| H2: less than 10 ms added | Confirmed on the workstation (5.0 ms), not on the laptops (28.4 ms) |
+| H2: less than 10 ms added | Confirmed on the workstation (5.0 ms), not on the laptop (28.4 ms) |
 | H3: both halves together succeed | Confirmed, but so does each half alone |
 | H3: each half alone fails | Not measured |
 
@@ -260,7 +260,7 @@ For the demonstration, a user can switch the fix off and make the next order fai
 
 ## Accounts and personal information
 
-Each user has an account with a user name and a password. Passwords are stored only as salted hashes (scrypt), and users can see only their own orders. Before anything is stored, the registration page explains what information is kept and asks for consent. The server checks that consent was given to the current text and records it with the date. If the text changes, the user has to agree again before anything new is stored. Users can delete their account, which also removes their orders and what the services and the agent kept about their payments.
+Each user has an account with a user name and a password. Passwords are stored only as salted hashes (scrypt), and users can see only their own orders. Before anything is stored, the registration page explains what information is kept and asks for consent. The server checks that consent was given to the current text and records it with the date. If the text changes, an account that agreed to the old one can still be read and deleted, but nothing new is stored for it, and the user has to register again. Users can delete their account, which also removes their orders and what the services and the agent kept about their payments.
 
 The language model runs on the same computer as the café, so what a customer types is not sent to another company. The café accepts connections only from that computer, the database requires a password, and the logs contain no personal information.
 
@@ -304,7 +304,7 @@ We placed the same order four times on the MacBook, with the live model. The cus
 
 : One order with each failure, without the fix and with it. \label{tab:recorded}
 
-In the first case, a new worker started after the crash, knew nothing of the payment, and charged the card again 1.5 seconds after the first charge. With the fix, the new worker found the stored result and did not pay again. After a lost reply, the same worker tried again. Without the fix it paid twice, and with the fix it first asked the payment service and found the payment. In both cases without the fix, the customer still received only one receipt.
+In the first case, a new worker started after the crash, knew nothing of the payment, and charged the card again 1.5 seconds after the first charge. With the fix, the new worker found the stored result and did not pay again. After a lost reply, the same worker tried again. Without the fix it paid twice, and with the fix it first asked the payment service and found the payment. In both cases without the fix, the customer still received only one receipt. The last case is the weakest evidence, since with the fix the records look the same whether or not the reply was really lost.
 
 # Related Work
 
@@ -328,11 +328,11 @@ In the first case, a new worker started after the crash, knew nothing of the pay
 
 **At most one payment.** The fix prevents the second charge but does not guarantee the first. If the last attempt fails, the order may not have been paid.
 
-**Placement of the faults.** Each run has one fault, at a point we chose. The results therefore show what happens at these points, not how often a crash would hit them in practice. Because our runs repeat the same path by design, 30 equal results mainly show that the path is repeatable. We did not try two crashes in one run, a failure of Postgres, or a failure of the network between machines, and all runs of the experiment took place on a single host. To reach T5, the worker waits until its writes are saved. A real crash can come slightly earlier and then has the effect of T4.
+**Placement of the faults.** Each run has one fault, at a point we chose. The results therefore show what happens at these points, not how often a crash would hit them in practice. Because our runs repeat the same path by design, 30 equal results mainly show that the path is repeatable. We did not try two crashes in one run, a failure of Postgres, or a failure of the network between machines, and each run stayed within one machine. To reach T5, the worker waits until its writes are saved. A real crash can come slightly earlier and then has the effect of T4.
 
 **One runtime and one workload.** The results hold for LangGraph 1.3.4 and two tool calls in sequence. We did not try parallel branches or long runs. Two of the values in our key, the super-step and the path, are not documented as stable, so an upgrade of LangGraph would have to be tested. Our services are also simpler than real ones, many of which offer no way to look up a payment by its key.
 
-**Timing.** The machines were shared with other work, the benchmark covers one tool in one durability mode, and we did not test the differences for statistical significance. The two laptops are reported together, and the results do not record which of them made a run.
+**Timing.** The machines were shared with other work, the benchmark covers one tool in one durability mode, and we did not test the differences for statistical significance. The two laptops shared the runs, and the results do not record which of them made a run or which one was timed.
 
 **The café.** We tested the barista with our own texts only. It read 26 of the 30 orders correctly, and it should not be relied on for allergies. No payment of the café was made on an x86_64 machine: on the ThinkPad X270 we only started it and let the barista read two orders. All data of the café is held in memory and is lost when the containers are removed.
 
@@ -340,7 +340,7 @@ In the first case, a new worker started after the crash, knew nothing of the pay
 
 A runtime that saves the state of an agent does not save what the agent has already done. In our experiment, LangGraph repeated the payment in every run in which the worker was killed between the payment and its record, and no durability mode prevented it. A lost reply had the same result, through an ordinary retry policy.
 
-The fix needs no change to the runtime. Each step gets a key, the agent writes down its intention before it acts, and the service performs each key only once. With this, no run had a duplicate. It added 5.0 ms to a call on the workstation and 28.4 ms on the laptops, where we had aimed for less than 10 ms. In the café, the same crash costs the customer \$129.00 without the fix and \$64.50 with it.
+The fix needs no change to the runtime. Each step gets a key, the agent writes down its intention before it acts, and the service performs each key only once. With this, no run had a duplicate. It added 5.0 ms to a call on the workstation and 28.4 ms on the laptop, where we had aimed for less than 10 ms. In the café, the same crash costs the customer \$129.00 without the fix and \$64.50 with it.
 
 The next steps are to measure the late commit, to make the fix survive a restart of the service, and to repeat the experiment with a second runtime. A live model inside the run would be the most interesting extension, since a model that is asked again may change its mind.
 
