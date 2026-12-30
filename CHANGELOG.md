@@ -43,7 +43,7 @@ The shop is now a café with a barista, a language model on your own machine, an
 - **Application**: one press pays for just what the basket shows, and any difference asks for a second; the basket, its payment and the result share one sheet, and the orders have another (#271)
 - **Experiments**: `make llm-eval-orders` sends 75 texts; on arm64, 23 of 25 wishes, 9 of 10 follow-ups and 26 of 30 orders were read right, one order below the bar, which was accepted (#242)
 - **Experiments**: `experiments/model/record_run.py` also records a wish, and the recorded run is the café's, on arm64, again with 2, 1, 2 and 1 charges (#245)
-- **README**: the walk leads through the café, from a wish to both payment failures with the fix off and on, and says how a wish is understood and what the barista cannot do (#245, #273)
+- **README**: the walk leads through the café, from a wish to both payment failures with the fix off and on; two later parts say how a wish is understood and what the barista cannot do (#245, #273)
 - **Report**: the report is complete, with its introduction, the café, the limitations and the conclusion, and its PDF has the form of a paper, with an abstract (#20)
 
 ### Fixed
