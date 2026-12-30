@@ -101,18 +101,27 @@ function changeForm() {
   const [from, to] = $("login-part").hidden ? ["register", "login"] : ["login", "register"];
   $(`${to}-username`).value = $(`${from}-username`).value;
   forgetPasswords();
-  say(""); // what was refused was the other form's
+  if (!$("message").textContent.includes(ENDED_UNANSWERED)) {
+    say(""); // what was refused was the other form's, but a payment that may have started is nobody's form's
+  }
   showForm(to);
   $(`${to}-title`).focus();
 }
 
-$("consent-again").addEventListener("click", () => during($("consent-again"), showConsent));
+$("consent-again").addEventListener("click", () => during($("consent-again"), async () => {
+  await showConsent();
+  $("register-consent").focus(); // the button is gone
+}));
 $("account-swap").addEventListener("click", changeForm);
+$("logout-here").addEventListener("click", () => logOut($("logout-here")));
 $("sign-art").append(drawing({ product_id: "flat" }));
 
-// Who had a session here has an account.
+// Who had a session here has an account, and what they had the focus on is gone.
 function welcome() {
   showForm(shop.hasAccount ? "login" : "register");
+  if (shop.hasAccount) {
+    $("login-title").focus();
+  }
   return showConsent();
 }
 
@@ -138,6 +147,7 @@ onSubmit($("delete-form"), $("delete-button"), async () => {
   shop.hasAccount = false;
   const shown = signedOut();
   $("deleted").hidden = false;
+  $("register-title").focus({ preventScroll: true });
   window.scrollTo(0, 0);
   await shown;
 });
@@ -171,5 +181,6 @@ start({
   forget: forgetShop,
   show: showShop,
   loginRefused: forgetPasswords,
+  loggedIn: () => $("assistant-title").focus({ preventScroll: true }),
   unsettled: () => (maybeStarted() ? ENDED_UNANSWERED : ""),
 });
