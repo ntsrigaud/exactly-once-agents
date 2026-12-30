@@ -12,7 +12,7 @@ from html.parser import HTMLParser
 from app_page import ADR, Page, scripts_of, sentences, styles_of, text_of
 
 from eoa.app import web
-from eoa.model import order, wish
+from eoa.model import order, wish, words
 from eoa.shop import catalogue
 
 
@@ -78,6 +78,30 @@ def test_the_barista_s_own_words_for_a_wish_are_for_values_that_it_can_have() ->
     assert own["group"] == list(wish.VALUES["group"]), "its name on the menu is a heading's"
     for field, values in own.items():
         assert set(values) <= set(wish.VALUES[field]), field
+
+
+def test_what_refuses_milk_or_caffeine_has_the_words_of_the_server() -> None:
+    # `for_the_barista` in docker/tests/test_app_page_script.py holds what the page reads with them
+    # to what the server reads. Here no word of the server's lists is missing, and none is added.
+    script = text_of("barista.js")
+
+    def listed(name: str) -> set[str]:
+        block = re.search(rf"^const {name} = new Set\(`([^`]*)`", script, re.M)
+        assert block, name
+        return set(block[1].split())
+
+    assert listed("REFUSING") == words._REFUSING
+    assert listed("NOT_AGAINST") == words._NOT_AGAINST
+    assert listed("OF_ME") == words._ME
+    health = re.search(r"^const HEALTH = /\^\(\?:(.*)\)/;$", script, re.M)
+    assert health and health[1] == words._HEALTH.pattern
+    others = re.search(r"^const OTHER_MILKS = \"(.*)\";$", script, re.M)
+    assert others and set(others[1].split("|")) == words.OTHER_MILKS
+
+
+def test_the_milks_that_the_barista_names_are_those_of_the_menu() -> None:
+    asked = [option.name for option in catalogue.MILKS if option.option_id != "none"]
+    assert f"We have {' and '.join(asked)}." in text_of("barista.js")
 
 
 def test_a_bag_and_a_pack_of_the_menu_are_said_so() -> None:
