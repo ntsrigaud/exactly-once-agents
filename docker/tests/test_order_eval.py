@@ -332,6 +332,21 @@ class TheFixture(unittest.TestCase):
                     outcome = order.decide(item["text"], each, item["shown"])
                     self.assertNotIsInstance(outcome, wish.Choice)
 
+    def test_a_decline_beside_the_right_lines_of_a_follow_up_changes_nothing(self):
+        practised = [item for each in PRACTICE for item in each["follow_ups"]]
+        for item in (*FOLLOW_UPS, *practised):
+            with self.subTest(text=item["text"]):
+                right = following(item["lines"])
+                calls = [reply("decline", {}), right]
+                calls = [each["choices"][0]["message"]["tool_calls"][0] for each in calls]
+                both = {"choices": [{"message": {"tool_calls": calls}}]}
+                outcome = order.decide(item["text"], both, item["shown"])
+                self.assertIsInstance(outcome, order.Basket)
+                self.assertEqual(outcome, order.decide(item["text"], right, item["shown"]))
+                made = [(each.product_id, each.option_id, each.quantity) for each in outcome.lines]
+                expected = [tuple(line.values()) for line in item["lines"]]
+                self.assertEqual(made, expected)
+
 
 class Evaluation(unittest.TestCase):
     """The command, with a wish that is the model's keywords alone: see `test_each_reading_...`."""
