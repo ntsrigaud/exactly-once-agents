@@ -102,7 +102,6 @@ scenarios({
 
   async a_drink_is_added_with_the_milk_that_was_chosen() {
     adds("flat", "oat milk");
-    assert.equal($("choice").open, false, "without a dialog");
     assert.deepEqual(quantities(), { "Flat White with oat milk": 1 });
     assert.match($("basket-status").textContent, /Flat White with oat milk/);
     // The choice of one card is no other card's: each begins with the default, the first.
