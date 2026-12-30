@@ -23,12 +23,18 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from html.parser import HTMLParser
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE.parents[1] / "src")]
+
+from eoa.model import words  # noqa: E402
+from eoa.shop import catalogue  # noqa: E402
+
 STATIC = HERE.parents[1] / "src" / "eoa" / "app" / "static"
 HARNESS = HERE / "page_harness.js"
 NODE = shutil.which("node")
@@ -47,6 +53,18 @@ BARISTA = (
     "a_product_that_was_added_is_named_with_what_to_do_next",
     "something_sweet_is_chosen_without_the_model",
     "what_was_refused_is_not_offered_again",
+    "a_refusal_is_read_wherever_the_server_reads_one",
+    "a_refused_milk_holds_until_it_is_taken_back",
+    "a_refused_caffeine_holds_until_it_is_taken_back",
+    "a_refusal_holds_while_the_barista_thinks_and_when_it_is_stopped",
+    "an_order_after_a_refused_milk_is_to_be_checked",
+    "what_a_price_button_says_is_what_is_shown",
+    "a_decaf_is_never_said_to_be_without_caffeine",
+    "a_typed_no_answers_the_question_that_was_asked",
+    "the_basket_opens_with_the_function_of_checkout",
+    "a_quantity_that_fits_in_part_is_said_as_it_is",
+    "what_does_not_fit_the_new_label_goes_at_once",
+    "a_milk_that_the_shop_does_not_have_is_said",
     "that_s_all_opens_the_basket_and_orders_nothing",
     "each_mark_is_said_beside_a_control_that_changes_it",
     "a_milk_for_which_there_is_no_room_leaves_the_answer_as_it_was",
@@ -218,6 +236,94 @@ PAGES = {
     "operations.html": {"operations": OPERATIONS},
 }
 
+# The texts of the barista's scenarios on the whole menu that are wishes.
+WISHES = (
+    "something hot",
+    "something iced",
+    "something strong",
+    "something to eat",
+    "some beans",
+    "something hot with oat milk",
+    "something hot with milk",
+    "something hot without milk",
+    "something with caffeine",
+    "something hot with oat milk, I am allergic to dairy",
+    "something sweet, I can't have dairy",
+    "a little sweet, no caffeine",
+    "something hot, no caffeine",
+    "iced, no caffeine",
+)
+# Words for a denial beside those of `eoa.model.words`: of health, and misspelt or in two words.
+DENIALS = (
+    *("allergic", "alergic", "intolerant", "intolerent", "sick", "pregnant", "stomac", "migraine"),
+    *("whitout", "nothin", "can't", "can`t", "don\u2019t", "can t", "donot", "havenot", "w/o"),
+    *("w/out", "with-out", "sans", "0", "0%", "nil", "instead of", "anything but", "too much"),
+    *("gave up", "done with", "as little"),
+)
+SENTENCES = (
+    *("something warm, {0} {1}", "{1} {0}", "{1}? {0} thanks", "{0} nuts, eggs and {1}"),
+    *("I {0} to have {1}, what is there", "my wife said {0}. a tea with {1}, not too sweet"),
+)
+THINGS = ("milk", "lactose", "creamy", "oat milk", "caffeine")
+REFUSALS = (
+    *("milk gives me wind", "milk turns me into a balloon", "caffeine keeps me up", "vegan please"),
+    *("a milkfree tea", "a dairy-free cake", "nondairy", "nomilk", "a lactosfree drink"),
+    *("a plant-based cake", "a plant based cake", "black coffee", "a black cofee", "soy milk"),
+    *("almond-milk", "goat's milk", "a nut based milk", "take the milk out", "keep out the milk"),
+    *("milk? keep it out", "take the sugar and milk out", "too milky for me", "no sugar, milk"),
+    *("no caffiene", "without cafeine", "uncaffeinated", "something decaf", "a dcaf tea", "no mlik"),
+    *("no diary", "I am lactos intolerant", "milk is bad for me", "milk makes tea worse"),
+    *("allergic to milk and want oat milk", "a chai with oat milk, no dairy", "no caffeine, milk"),
+    *("not sweet, oat milk, no milk", "oat milk, not sweet, I avoid dairy", "no hot milk"),
+)
+
+
+def for_the_barista() -> dict[str, object]:
+    """What the server's own code says of the menu, of `WISHES` and of what many texts refuse."""
+    texts = [
+        sentence.format(denial, thing)
+        for denial in (*sorted(words._REFUSING), *DENIALS)
+        for sentence in SENTENCES
+        for thing in THINGS
+    ]
+    readings = []
+    for text in (*texts, *REFUSALS):
+        read, denied = words.read(text), bool(words.refusal(text))
+        oat = read.get("milk") == {"oat"}
+        refused = [field for field in ("caffeine", "milk") if read.get(field) == {"no"}]
+        if denied and "milk" not in refused:
+            refused.append("milk")
+        if refused:
+            readings.append({"text": text, "refused": refused, "oat": oat and denied})
+    return {
+        "menu": {
+            "groups": [{"group_id": each, "name": name} for each, name in catalogue.GROUPS.items()],
+            "facts": {
+                fact: {value: said for value, said in values.items() if said}
+                for fact, values in catalogue.FACTS.items()
+            },
+            "products": [
+                {
+                    "product_id": each.product_id,
+                    "name": each.name,
+                    "description": each.description,
+                    "price_cents": each.price_cents,
+                    "group": each.group,
+                    "facts": {fact: getattr(each.facts, fact) for fact in catalogue.FACTS},
+                    "options": [
+                        {"option_id": option.option_id, "option_name": option.name}
+                        for option in each.options
+                    ],
+                }
+                for each in catalogue.MENU.values()
+            ],
+            "max_lines": catalogue.LINES_MAX,
+            "max_quantity": catalogue.QUANTITY_MAX,
+        },
+        "wishes": {text: words.wished(text, ()) for text in WISHES},
+        "readings": readings,
+    }
+
 
 VOID = {"br", "hr", "img", "input", "link", "meta"}  # they hold nothing and have no end
 
@@ -294,6 +400,9 @@ class PageScript(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             elements = Path(folder) / "elements.json"
             elements.write_text(json.dumps(page.found), encoding="utf-8")
+            if "barista" in PAGES[name]:
+                given = json.dumps(for_the_barista())
+                (Path(folder) / "barista.json").write_text(given, encoding="utf-8")
             for part, scenarios in PAGES[name].items():
                 for scenario in scenarios:
                     with self.subTest(scenario, part=part):
