@@ -313,7 +313,8 @@ class TheFixture(unittest.TestCase):
 
     def test_no_reply_turns_a_follow_up_into_a_wish_that_code_reads(self):
         # The tables hold no raw reply, so this holds for any (#284): several calls are refused,
-        # and one that fills the basket is never read as a wish.
+        # and one that fills the basket is never read as a wish. Lines beside keywords may be one
+        # plain order (#299), which then gives the right lines, whatever the two calls hold.
         practised = [item for each in PRACTICE for item in each["follow_ups"]]
         for item in (*FOLLOW_UPS, *practised):
             fills = [following([line]) for line in item["lines"]]
@@ -325,6 +326,18 @@ class TheFixture(unittest.TestCase):
                     for then in calls:
                         both = {"choices": [{"message": {"tool_calls": [first, then]}}]}
                         outcome = order.decide(item["text"], both, item["shown"])
+                        names = {each["function"]["name"] for each in (first, then)}
+                        if len(names) == 2 and isinstance(outcome, order.Basket):
+                            made = [
+                                {
+                                    "product_id": each.product_id,
+                                    "option_id": each.option_id,
+                                    "quantity": each.quantity,
+                                }
+                                for each in outcome.lines
+                            ]
+                            self.assertEqual((made, outcome.marked), (item["lines"], False))
+                            continue
                         self.assertEqual(outcome, order.Refusal("no_single_call"))
                 for each in fills:
                     outcome = order.decide(item["text"], each, item["shown"])
