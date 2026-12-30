@@ -832,6 +832,11 @@ function lowPrice({ group }) {
   return group === "beans" ? 1500 : 500;
 }
 
+// "Up to" and not "under": a product at exactly that price is among those that are shown for it.
+function priceWords(wish) {
+  return `Up to ${dollars(lowPrice(wish))}`;
+}
+
 // What one press would change in the wish of a turn, or null where that would change nothing. No
 // press takes back what was refused: only the customer does, with its label.
 function refinement(field, { wish, kept, unsure }) {
@@ -848,7 +853,7 @@ function refinement(field, { wish, kept, unsure }) {
     return { value: "no", words: capital(shop.words.caffeine.no) };
   }
   if (field === "max_cents" && !wish.max_cents && !unsure && group !== "bakery") {
-    return { value: lowPrice(wish), words: `Under ${dollars(lowPrice(wish))}` };
+    return { value: lowPrice(wish), words: priceWords(wish) };
   }
   return null;
 }
@@ -871,7 +876,7 @@ function showLabels(turn) {
   }
   price.node.hidden = none || !unsure || "max_cents" in wish;
   price.note.textContent = price.node.hidden ? "" : freshest(WAYS.price, saidBeside(turn));
-  price.words.textContent = `Under ${dollars(lowPrice(wish))}`;
+  price.words.textContent = priceWords(wish);
 }
 
 // The card of a product. Its milk is chosen on it, and what it says then is what is added, and what
