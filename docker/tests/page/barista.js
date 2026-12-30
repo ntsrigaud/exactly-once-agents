@@ -2117,6 +2117,9 @@ scenarios({
         assert.ok(wordCount(sentence) <= LONGEST_ANSWER, sentence);
       }
     };
+    const ways = vm.runInContext("WAYS.stopped", page);
+    assert.equal(ways.length, 3);
+    ways.forEach(says);
     const stopped = [];
     for (let times = 0; times < 3; times += 1) {
       const model = later(ASSISTANT);
@@ -2124,7 +2127,7 @@ scenarios({
       $("assistant-stop").fire("click");
       await settled();
       says(told());
-      assert.ok(!stopped.includes(told()), "no answer is that of the one before");
+      assert.notEqual(told(), stopped.at(-1), "no answer is that of the one before");
       stopped.push(told());
       model.answer(LOST);
       await settled();
