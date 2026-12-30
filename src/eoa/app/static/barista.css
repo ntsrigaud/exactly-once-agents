@@ -50,6 +50,9 @@
    browser that does not know the second form, and would show nothing. */
 .label::after { content: "\00d7"; content: "\00d7" / ""; margin-left: 0.4rem; font-weight: 700; }
 
+/* What is left out for the whole talk, right above the field. */
+.refused { align-items: center; }
+
 /* The products: three beside each other, or on a phone each as a row with its drawing at the side. */
 .picks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.9rem; }
 .pick { display: flex; flex-direction: column; min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 1.3rem; }
