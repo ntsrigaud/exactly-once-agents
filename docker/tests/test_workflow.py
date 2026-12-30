@@ -724,11 +724,9 @@ class MatrixWorkflow(unittest.TestCase):
         days = self.workflow["env"]["IMAGE_RETENTION_DAYS"]
         first_pass = self.slowest_first_pass()
         self.assertAlmostEqual(first_pass, 706.4)
-        day = 24 * 60
-        self.assertLessEqual(first_pass, day)
-        self.assertLessEqual(day + first_pass, days * day)
-        self.assertGreater(day + first_pass, (days - 1) * day)
-        self.assertEqual(days, 2)
+        self.assertEqual(days, self.days_kept(first_pass))
+        # The rule itself: a first pass of a whole day still fits in two, and a longer one not.
+        self.assertEqual([self.days_kept(minutes) for minutes in (1, 1440, 1441)], [2, 2, 3])
 
     def test_the_expiry_check_passes_a_re_run_the_day_after_at_the_workflows_retention(self):
         # Ticket 4c.4 (#163), AC3. The check of each job that downloads the image, run with
