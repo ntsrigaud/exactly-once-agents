@@ -127,7 +127,7 @@ The card statement and the timeline name an order and no product, so their repli
 |---|---|---|
 | `{"text"}` | An order, a wish, or anything else the customer types | Yes |
 | `{"text", "shown"}` | A follow-up. `shown` is the ids of the products the page has just shown, in their order | Yes |
-| `{"wish"}` | The wish of an earlier reply, from which the customer has removed or changed a part | No: code chooses again at once |
+| `{"wish"}` | A wish that the page puts together: that of an earlier reply with a part removed, added or changed, or with a refused milk or caffeine added (Section 7), or the one of a button such as "Something sweet" | No: code chooses again at once |
 
 - **`text`** is 1 to 500 characters, not blank, or 422 `invalid_text`, as before. A request with neither `text` nor `wish` is refused so too.
 - **`shown`** is a list of at most 3 ids of the menu, each once, or 422 `invalid_shown`. An empty list is as none.
@@ -210,7 +210,7 @@ A reply with status 200 has exactly one of the fields `lines`, `wish` and `refus
 - After products were shown (amended 2026-12-30, #284): "both", "all three" and "the first two" name them together, also beside one that is named again, as in "both, and no milk in the chai", and each of them without a line gives the mark `missing`; a line that the text does not support is left out when it supports another one; a quantity above 1 for which the text has no number becomes 1, with the mark `quantity`; and a `decline` beside another call is passed over. For a text that points at none of them and only speaks of a wish, the call that is left is then read as that wish, also when it has lines. For any other text, the lines that are left are refused with `no_single_call` when one of them would have caffeine or milk and the text refuses that for whatever product: so the customer is asked again also for "both, and no milk in the chai" with whole milk in the other drink. When the text refuses milk in any way, "no dairy" too, a line may have oat milk only if the text asks for it. "Decaf" is a product there and refuses no caffeine. A wish that is left is refused too when the text points at one of the products shown.
 - A `decline` alone, or no call, stays a refusal, also when the text has words of a wish: a question such as "is your coffee organic?" has them too.
 
-**Removing a label: a `{"wish"}` request** gets the same reply, without the model. Its `max_cents` is applied as it is, and no text is looked for: the price was accepted for an earlier reply, or the customer has set it. So `marks` is always empty in this reply. A wish without a field is `invalid_wish` (Section 5), so when the last label is removed the page asks nothing and shows no products.
+**A `{"wish"}` request**, as when a label is removed, gets the same reply, without the model. Its `max_cents` is applied as it is, and no text is looked for: the price was accepted for an earlier reply, or the customer has set it. So `marks` is always empty in this reply. A wish without a field is `invalid_wish` (Section 5), so when the last label is removed the page asks nothing and shows no products.
 
 **Examples**, each worked out from Table 2.
 
