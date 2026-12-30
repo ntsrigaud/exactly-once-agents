@@ -3,7 +3,8 @@
 
 The stand-in notes each call and the password Compose would read, so the tests show that one is
 made, that it is the same on a second start, and that it is never printed. No container is
-started: no CI job starts the real stack, and the maintainer decides who does (ADR 0012, Section 10).
+started: no CI job starts the real stack, and the maintainer decides who does (ADR 0012,
+Section 10).
 
 Run: make docker-test
 """
