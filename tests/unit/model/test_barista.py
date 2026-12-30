@@ -1173,6 +1173,20 @@ def test_two_calls_are_only_one_order_when_each_has_its_form() -> None:
         assert code(decide(OAT_AND_COOKIE, reply)) == "no_single_call"
 
 
+def test_the_model_alone_refuses_no_caffeine_and_no_milk() -> None:
+    for text in ("hello", "hi", "nice", "thank you", "I came in from the snow"):
+        for wants in (("no caffeine",), ("no milk",), ("no caffeine", "no milk")):
+            for shown in ((), THREE):
+                assert code(decide(text, finding(*wants), shown)) == "empty_wish", (text, wants)
+    assert choice("I came in from the snow", "hot", "no milk").wish == Wish(served="hot")
+    # A text that speaks of the night or of sleep has a ground for no caffeine, but not for no milk.
+    for text in (
+        *("I can't sleep", "it is for tonight", "I have been sleeping badly", "I slept badly"),
+        *("at midnight", "she never sleeps", "my nights are short"),
+    ):
+        assert choice(text, "no caffeine", "no milk").wish == Wish(caffeine="no"), text
+
+
 # --- The words of the record ----------------------------------------------------------------------
 
 
