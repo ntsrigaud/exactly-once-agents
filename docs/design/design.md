@@ -275,7 +275,7 @@ The pages show every value as plain text, so a name or an address that contains 
 
 ## Personal information
 
-The café is made for one computer. Whoever administers it can read everything, since nothing is encrypted, neither in the database nor on the connections between the browser and the services. All services that use the database share one user of it, so each could read every table.
+The café is made for one computer. Whoever administers it can read everything, since nothing is encrypted, neither in the database nor on the connections between the browser and the services. All services that use the database share one user of it, so each could read every table. The second network of `web` would let it open connections to the outside; our program opens none. Deleted rows stay in the memory of the database until their place is used again, and the computer may move memory to its disk.
 
 Login attempts are not limited; only the slow hash holds them back. The registration reveals whether a user name is taken. Email addresses are not verified and a forgotten password cannot be reset, as both would need real email. A cookie is not bound to a port, so another program on the same computer that the customer opens in the browser would receive it, and could act for the customer until the session ends. The model may keep the last text it read, which the deletion of an account does not reach.
 
