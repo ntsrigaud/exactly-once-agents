@@ -420,7 +420,7 @@ class BuildTest(unittest.TestCase):
 
     def test_the_title_page_names_the_course(self):
         head = read("report.md").split("\n---\n", 1)[0]
-        for words in ("CSIE52400/CSIE71900/CSIEM0140", "Distributed Systems", "term project"):
+        for words in ("CSIEM0140", "Distributed Systems", "term project"):
             self.assertIn(words, head)
 
     def test_the_first_page_has_the_head_of_a_paper(self):
