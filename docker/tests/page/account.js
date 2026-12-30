@@ -140,6 +140,55 @@ scenarios({
     assert.equal(asked("POST /api/register")[0].body.consent_version, "2");
   },
 
+  async a_logout_is_at_the_end_of_the_page_too() {
+    await logsIn("alice");
+    adds("mug");
+    focused = $("logout-here");
+    replies["POST /api/logout"] = DOWN;
+    await $("logout-here").fire("click");
+    assert.match(message(), /database/);
+    assert.deepEqual([$("signed-in").hidden, focused], [false, $("logout-here")]);
+    replies["POST /api/logout"] = [204, null];
+    await $("logout-here").fire("click");
+    await settled();
+    assert.equal(asked("POST /api/logout").length, 2);
+    assert.deepEqual([$("signed-in").hidden, $("who-name").textContent, basket()], [true, "", []]);
+  },
+
+  async what_is_said_of_a_payment_stays_when_the_form_changes() {
+    await losesConfirmation();
+    await logsOut();
+    const words = /may have started.*look at your orders/;
+    assert.match(message(), words);
+    for (let times = 0; times < 2; times += 1) {
+      $("account-swap").fire("click");
+      assert.match(message(), words);
+    }
+  },
+
+  async the_focus_is_not_lost_between_the_account_and_the_shop() {
+    assert.equal(hasFocus(), false, "a page that was just opened takes none");
+    await logsOut();
+    assert.equal(focused, $("login-title"));
+    // A refused login gives the focus back to its button, which was switched off meanwhile.
+    focused = $("login-button");
+    replies["POST /api/login"] = [401, { error: "invalid_credentials" }];
+    await $("login-form").fire("submit");
+    assert.equal(focused, $("login-button"));
+    assert.equal(hasFocus(), true);
+    await logsIn("alice");
+    assert.deepEqual([focused, hasFocus()], [$("assistant-title"), true]);
+    replies["DELETE /api/account"] = [204, null];
+    $("orders-link").fire("click");
+    await $("delete-form").fire("submit");
+    await settled();
+    assert.deepEqual([focused, hasFocus()], [$("register-title"), true]);
+    // The button that reads the text again goes with what it was for.
+    replies["GET /api/consent"] = [200, { version: "3", text: "the new text" }];
+    await $("consent-again").fire("click");
+    assert.deepEqual([focused, hasFocus()], [$("register-consent"), true]);
+  },
+
   async an_account_is_deleted_with_its_password() {
     replies["DELETE /api/account"] = [409, { error: "run_in_flight" }];
     $("delete-password").value = "a long password";
