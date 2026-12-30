@@ -268,6 +268,10 @@ The web application (ADR 0012, #169) is `eoa-app` in its role `app`, `python -m 
 
 [docs/app/recorded-run.md](./app/recorded-run.md) holds one wish and one order of the café, the order made four times with the real model: the crash just after the payment and the lost reply, each with the fix off and with it on. It was recorded on 2026-12-29 at `6bd2c96` on the Mac (arm64). The wish was understood as in the measurement, and the charges were the expected 2, 1, 2 and 1. The page of version 0.3.0, the same order at `44287e6` with the same charges, is in the commit `ff01f91`.
 
+**What it covers.** The script uses the application's HTTP API and not its page, so the run speaks for the program behind the page: `src/eoa/app/orders.py`, `src/eoa/app/operations.py`, `src/eoa/app/timeline.py`, `src/eoa/model/`, `src/eoa/runtime/`, `src/eoa/effects/`, `src/eoa/services/`, `src/eoa/workloads/`, `deploy/compose.app.yaml` and `docker/llm/`. When #273 was written, on 2026-12-30, none of them had changed since `6bd2c96`, and neither had the script. Two files beside them had: `src/eoa/app/web.py` serves the page's new files, with the same routes under `/api/`, and `src/eoa/shop/catalogue.py` describes the decaf beans in other words, with the same prices. So the recording stays, and no new one was made.
+
+**What it does not cover.** The page, `src/eoa/app/static/`, which was made anew after it, and a text that is typed after products were shown: the script sends none, and how such a text is read was changed later (#284). The new page was tried by hand: on 2026-12-30 the maintainer made the four cases on the MacBook (arm64) with the real model, at `336578a`, with 2, 1, 2 and 1 charges of $4.60 each ([#283](https://github.com/ntsrigaud/exactly-once-agents/pull/283)). That is no recorded run: it has no page of its own.
+
 `experiments/model/record_run.py` makes the recording on the maintainer's machine. It needs Docker, git and `python3`, a checkout of the commit to record (a detached one is enough) with no change to a file git follows, and port 8000 of the loopback address free. It records only when the image of each container was built from this commit's files: it compares the image's label `eoa.inputs` with the fingerprint of the files, and refuses a file that an image takes and git does not have. The label is trusted, so change no file while the images are built. When the shop already runs from an earlier commit and `eoa-app` has changed since, `make up` leaves Postgres on the older image, and the script says so and stops: run `make down`, then `make up`. The script does not look at `deploy/compose.app.yaml`: after a change of that file, also run `make down`, then `make up`, before you record.
 
 ```sh
@@ -331,7 +335,7 @@ done
 - In the log of the model service, the `prompt eval time` lines give the tokens the model read for each request: the whole prompt for the warm-up, and few for the two orders after it when the shared part of the prompt was reused. The second order is a different one to show that.
 - `vmstat` prints the load without a request: `id` is the idle share of the CPU. Its first line is the average since the machine started, so read the other two.
 
-**The café on a laptop**, on 2026-12-29 at `686a93f` on a ThinkPad X270 (x86_64, 7.6 GB of memory for Docker): one start, whose six services were healthy after 83.6 s, with the weights in the build cache. The first order took 8.3 s and the second 16.4 s, both read correctly ([#242](https://github.com/ntsrigaud/exactly-once-agents/issues/242#issuecomment-8176113882)).
+**The café on a laptop**, on 2026-12-29 at `686a93f` on a ThinkPad X270 (i5-6300U, x86_64, 7.6 GB of memory for Docker, the laptop that is called the i5-6300U below): one start, whose six services were healthy after 83.6 s, with the weights in the build cache. The first order took 8.3 s and the second 16.4 s, both read correctly ([#242](https://github.com/ntsrigaud/exactly-once-agents/issues/242#issuecomment-8176113882)).
 
 **The shop of version 0.3.0 on a laptop**, on 2026-12-28 at `44287e6` on the i5-6300U: three runs of the script in one start of the application, which took 100.7 s with the images' layers in the build cache. All six orders were read correctly, each within the bound of 180 s.
 
@@ -351,7 +355,7 @@ The shared part of the prompt was reused, and the time of run 1 went into writin
 
 ### Checking the Shop by Hand
 
-The README's walk (Start the Application, steps 4 to 6) makes one order without a failure and the first two orders of this check. The whole check is four orders on one new account, with the shop in one tab and the Operations page in another. Order the same product each time, so that two orders can be compared.
+The README's walk (Start the Application, steps 4 to 6) makes one order without a failure and then the four orders of this check. The check alone is these four orders on one new account, with the shop in one tab and the Operations page in another. Order the same product each time, so that two orders can be compared: **Again**, beside an order under **Orders**, puts it into the basket once more.
 
 | Order | The fix | The failure | The shop says | The step that shows why, on the Operations page |
 |---|---|---|---|---|
@@ -371,7 +375,7 @@ Then look at these:
 
 ### Where the Application Has Run
 
-The runs of the whole application that the README rests on; none is in CI. Both laptops have 2 cores with 4 threads and run Ubuntu 26.04.1. The records of the runs, the times and the sizes are in the comments of #190 and of the pull requests #195, #196, #197, #199, #225, #234, #235 and #259; those of the café on the Mac are in the table below.
+The runs of the whole application that the README rests on; none is in CI. Both laptops have 2 cores with 4 threads and run Ubuntu 26.04.1. The records of the runs, the times and the sizes are in the comments of #190, #242 and #245 and of the pull requests #195, #196, #197, #199, #225, #234, #235 and #259, and in the text of the pull request #283.
 
 **The café** has taken payments on the Mac only. On x86_64 it has started and its barista has read orders:
 
@@ -380,8 +384,9 @@ The runs of the whole application that the README rests on; none is in CI. Both 
 | Mac, arm64, Docker Desktop | `c7040c2` | The barista was measured (Measuring the Barista, above) |
 | Mac, arm64, Docker Desktop | `6bd2c96` | With both images built, `make up` had the web service healthy after 45.9 s |
 | Mac, arm64, Docker Desktop | `6bd2c96` | The recorded run: a wish that was understood, then 2, 1, 2 and 1 charges |
-| Mac, arm64, Docker Desktop | `6bd2c96` | The README's steps 4 to 6, on 2026-12-29: nothing differed from the text. The three typed texts were read right, the wish in about 3.6 s. 3 orders and 4 charges: the orders cost $60.50, and $72.50 was charged. The two orders with the crash took 1.9 s (fix off) and 3.5 s (fix on) |
-| ThinkPad X270, x86_64, 7.6 GB for Docker | `686a93f` | The application started in 83.6 s, and two orders of two were read correctly (The First Request After a Start, above). No payment was made there |
+| Mac, arm64, Docker Desktop | `336578a` | The new page with the real model, by hand on 2026-12-30: the four orders of the check above gave 2, 1, 2 and 1 charges |
+| Mac, arm64, Docker Desktop | `6bd2c96` | The steps 4 to 6 that the README had then, on the page before the new one, on 2026-12-29: nothing differed from the text. The three typed texts were read right, the wish in about 3.6 s. 3 orders and 4 charges: the orders cost $60.50, and $72.50 was charged. The two orders with the crash took 1.9 s (fix off) and 3.5 s (fix on) |
+| ThinkPad X270 (i5-6300U), x86_64, 7.6 GB for Docker | `686a93f` | The application started in 83.6 s, and two orders of two were read correctly (The First Request After a Start, above). No payment was made there |
 
 **The shop of version 0.3.0** has taken payments on the Mac only. On x86_64 it has started and its model has read orders:
 
