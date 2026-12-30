@@ -442,7 +442,9 @@ class BuildTest(unittest.TestCase):
         ]
 
     def says_the_times(self, conclusion, times):
-        return all(f"{time} ms" in conclusion for time in times)
+        workstation, laptop = times
+        words = f"{workstation} ms to a call on the workstation and {laptop} ms on the laptop"
+        return words in conclusion
 
     def test_the_abstract_and_the_conclusion_hold_only_measured_numbers(self):
         report = read("report.md")
