@@ -21,6 +21,8 @@ const state = {
 // - `show()` reads and shows what the user has, once they are logged in;
 // - `unsettled()` is what is said when the session ends while something of the user is not known
 //   to have ended, without a value of theirs, or "";
+// - `emptied()`, which may be left out, is what is said of the basket when the session ends by itself,
+//   or "" when there is none;
 // - `loginRefused()`, which may be left out, does what the page does beside saying why;
 // - `loggedIn()`, which may be left out too, takes the focus on from the form that is gone.
 let own = null;
@@ -207,11 +209,11 @@ async function explain(error) {
   try {
     const text = messageOf(error);
     const { session } = state;
-    const open = own.unsettled();
+    const lost = [own.unsettled(), basketLost()];
     if (endsSession(error)) {
       await first(readSession);
     }
-    say(open && session !== state.session ? `${text} ${open}` : text);
+    say(session !== state.session ? [text, ...lost].filter(Boolean).join(" ") : text);
   } catch (other) {
     if (!(other instanceof Dropped)) {
       throw other;
@@ -302,6 +304,30 @@ function titleOf(status, charges) {
   return charges === 1 && status === "run_complete" ? "Paid" : "The payment failed";
 }
 
+// --- what the browser keeps of the basket ---------------------------------------------------
+
+// The shop's basket is there again after a reload (ADR 0014, Section 7): the browser keeps it for this
+// tab alone, under this name, until the session ends. `checkout.js` says what of it is kept.
+const BASKET = "eoa-basket";
+
+// Do `work` with what the browser keeps for this tab. A browser can be set to refuse that, and then
+// the basket ends with the page, as if nothing was kept: null.
+function withTab(work) {
+  try {
+    return work(window.sessionStorage);
+  } catch {
+    return null;
+  }
+}
+
+function dropBasket() {
+  withTab((kept) => kept.removeItem(BASKET));
+}
+
+function basketLost() {
+  return own.emptied ? own.emptied() : "";
+}
+
 // --- the session --------------------------------------------------------------------------
 
 // Take everything of the user off the page. What is on its way for them is dropped (`api`).
@@ -314,6 +340,7 @@ function forget() {
 
 async function signedOut() {
   forget();
+  dropBasket();
   $("who").hidden = true;
   $("signed-in").hidden = true;
   $("signed-out").hidden = false;
@@ -385,8 +412,14 @@ function logOut(button) {
 }
 $("logout").addEventListener("click", () => logOut($("logout")));
 
-// Called once, by the page's own script, when all of it is declared.
+// Called once, by the page's own script, when all of it is declared. A basket that is still kept is of
+// a session that nobody has ended here: when it is over by now, that is said.
 function start(given) {
   own = given;
-  readSession().catch(explain);
+  const lost = basketLost();
+  readSession().then(() => {
+    if (lost && !state.csrf) {
+      say(`${MESSAGES.unauthenticated} ${lost}`);
+    }
+  }).catch(explain);
 }
