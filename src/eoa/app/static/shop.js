@@ -150,7 +150,9 @@ function forgetShop() {
   forgetCheckout();
   $("deleted").hidden = true;
   forgetPasswords();
-  $("delete-password").value = "";
+  for (const id of ["login-username", "register-username", "delete-password"]) {
+    $(id).value = "";
+  }
   $("register-consent").checked = false;
 }
 
