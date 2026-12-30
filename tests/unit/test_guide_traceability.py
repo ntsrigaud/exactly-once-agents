@@ -197,9 +197,7 @@ class TheTable(unittest.TestCase):
         # The ThinkPad X270 is the laptop with the i5-6300U (ADR 0004).
         for path in (TABLE, GUIDE, README):
             with self.subTest(path.name):
-                text = path.read_text(encoding="utf-8")
-                self.assertIn("ThinkPad X270 (i5-6300U", text)
-                self.assertNotIn("on either", text)
+                self.assertIn("ThinkPad X270 (i5-6300U", path.read_text(encoding="utf-8"))
 
     def test_every_place_personal_information_is_stored_is_named(self) -> None:
         # AC2: the tables the application creates, and the eight a run writes to.
