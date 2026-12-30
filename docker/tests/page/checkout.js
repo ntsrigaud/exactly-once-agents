@@ -991,6 +991,17 @@ scenarios({
     assert.equal($("notices").parent, $("page-notices"));
   },
 
+  async see_what_happened_leads_to_the_very_order() {
+    await lists(paid({}, 2), paid(SECOND, 2));
+    for (const [at, id] of [[1, "o1"], [0, "o2"]]) {
+      await $("orders-link").fire("click");
+      await shows(at);
+      assert.equal(isShown($("result-why")), true);
+      // The id alone: the address of the receipt and the products stay out of an address.
+      assert.equal($("result-why").href, `/operations#order=${id}`);
+    }
+  },
+
   // --- what the order and its result show -----------------------------------------------------------------
 
   async the_milk_of_a_drink_is_shown_wherever_the_order_is() {
