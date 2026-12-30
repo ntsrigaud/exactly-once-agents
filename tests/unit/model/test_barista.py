@@ -966,6 +966,116 @@ def test_one_line_with_milk_or_caffeine_that_a_wish_refuses_is_read_as_the_wish(
     assert (found.order_lines, found.lines[0].marks) == ((Line("flat", 1, "none"),), ("product",))
 
 
+# --- Only what the customer named (#299) ----------------------------------------------------------
+
+THREE = ("siesta", "mint", "lemon")
+
+
+def held(outcome: object) -> list[tuple[Any, ...]] | str:
+    """The lines of a basket, the code of a refusal, or that products were chosen for a wish."""
+    if isinstance(outcome, Basket):
+        return [(each.product_id, each.quantity, each.option_id) for each in outcome.lines]
+    return outcome.code if isinstance(outcome, Refusal) else "a wish"
+
+
+def after(text: str, *lines: tuple[Any, ...], shown: tuple[str, ...] = THREE) -> Any:
+    """What `text` gives after products were shown, for a reply with a line for each of them."""
+    return held(decide(text, filling(*(lines or [(each, 1) for each in shown])), shown))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *("thank you", "how much is it?", "ok", "ok thanks", "hello", "nice", "no", "no thanks"),
+        *("maybe later", "wait a minute", "it is late", "that's all", "is that hot?", "not that"),
+        # None of these says which of the three.
+        *("that", "I'll take it", "that one please", "two of them", "another one", "yes, one"),
+        *("the cheaper one", "the same again", "both", "yes, what does it cost?", "yes?"),
+        # A place is one product, and here are three lines.
+        "wait a second",
+    ],
+)
+def test_a_text_that_points_at_no_product_shown_adds_none(text: str) -> None:
+    outcome = after(text)
+    assert outcome == ("a wish" if "hot" in text else "declined")
+    declined_too = calls_of(DECLINE, filling(*((each, 1) for each in THREE)))
+    assert not isinstance(decide(text, declined_too, THREE), Basket)
+
+
+@pytest.mark.parametrize(
+    ("text", "shown", "expected"),
+    [
+        ("the first one", THREE, ["siesta"]),
+        ("the last one", THREE, ["lemon"]),
+        ("both", ("flat", "mint"), ["flat", "mint"]),
+        ("all three", THREE, [*THREE]),
+        ("one of each", THREE, [*THREE]),
+        # What was shown is accepted as a whole.
+        *((text, THREE, [*THREE]) for text in ("yes", "yes please", "I'll take them", "those")),
+        # One product alone can be "it".
+        *((text, ("chai",), ["chai"]) for text in ("that", "I'll take it", "can I have that one?")),
+        ("I'll take it", ("chai", "mint"), "declined"),
+        # A word of a wish tells the one that has it. Two that have it are no "one".
+        ("the sweet one", THREE, ["lemon"]),
+        ("the iced one please", THREE, ["lemon"]),
+        ("the tea", ("flat", "mint"), ["mint"]),
+        ("the hot ones", THREE, ["siesta", "mint"]),
+        ("the hot one", THREE, "a wish"),
+        ("something sweet", THREE, "a wish"),
+        ("is the sweet one any good?", THREE, "a wish"),
+        # A product that is misspelt, but not a word that is only like one.
+        ("a lemonad please", THREE, ["lemon"]),
+        ("no lemonad", THREE, "declined"),
+        # What the text says that it does not want.
+        ("no lemonade", THREE, "declined"),
+        ("the mint tea, no lemonade", THREE, ["mint"]),
+    ],
+)
+def test_a_text_that_points_at_products_shown_gets_those_alone(
+    text: str, shown: tuple[str, ...], expected: Any
+) -> None:
+    found = after(text, shown=shown)
+    assert (found if isinstance(found, str) else [line[0] for line in found]) == expected
+
+
+def test_two_of_three_products_are_both_when_the_reply_says_which() -> None:
+    assert marks("both", ("mint", 1), ("lemon", 1), shown=THREE) == [("product",)] * 2
+
+
+def test_a_product_that_is_only_denied_is_not_added() -> None:
+    for shown in ((), ("sunrise", "cookie")):
+        for text in ("no croissant", "no croissant, thanks", "I don't want a croissant"):
+            assert after(text, ("sunrise", 1), shown=shown) == "declined", (text, shown)
+
+
+@pytest.mark.parametrize(
+    ("text", "shown", "expected"),
+    [
+        ("a mug", THREE, [("mug", 1, None)]),
+        ("two mugs, please", THREE, [("mug", 2, None)]),
+        ("a chai with oat milk", THREE, [("chai", 1, "oat")]),
+        # A word of the product shown is in the name of the other one.
+        ("a mug", ("travel",), [("mug", 1, None)]),
+        ("a dark roast", ("medium",), [("dark", 1, None)]),
+        ("a decaf latte", ("matcha",), [("siesta", 1, "whole")]),
+        # Only an order that is wholly clear is read without the model.
+        ("do you have mugs?", THREE, "declined"),
+        ("a mug and a muffin", THREE, "declined"),
+        ("a mug?", THREE, "declined"),
+        ("two or three mugs", THREE, "declined"),
+        ("a mug, and one more", THREE, "declined"),
+        ("a mug and another", THREE, "declined"),
+        ("a medium toast", THREE, "declined"),
+        # One of the lines is pointed at. That the mug is missing is marked.
+        ("a mug and the first one", THREE, [("siesta", 1, "whole")]),
+    ],
+)
+def test_another_product_than_those_shown_is_never_one_of_them(
+    text: str, shown: tuple[str, ...], expected: Any
+) -> None:
+    assert after(text, shown=shown) == expected
+
+
 # --- The words of the record ----------------------------------------------------------------------
 
 
