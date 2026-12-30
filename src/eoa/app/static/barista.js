@@ -23,6 +23,7 @@ const EXAMPLES = [
   "Something sweet",
 ];
 const THINKING = "The barista is thinking.";
+const UNKNOWN_MILK = "I could not match that milk. We have whole milk and oat milk."; // the server's reason has 16 words
 const LONGEST = "It takes a few seconds, and up to three minutes on a slow machine.";
 
 // The ways to say what can come up in one answer after the other. `freshest` takes the first that
@@ -1152,9 +1153,10 @@ function answersToPress() {
 }
 
 // The barista cannot use the text. The server's reason is said when it is short enough to say; a
-// long one is a manual, and the question alone does better.
-function askBack(turn, reason) {
-  const why = countWords(reason) <= MOST_WORDS ? reason : "";
+// long one is a manual, and the question alone does better, but for a milk that was not understood.
+function askBack(turn, { refusal, reason }) {
+  const short = countWords(reason) <= MOST_WORDS ? reason : "";
+  const why = refusal === "unknown_option" ? UNKNOWN_MILK : short;
   const said = saidBeside(turn);
   const question = [...(why ? [] : [freshest(WAYS.unclear, said)]), freshest(WAYS.closest, said)].join(" ");
   answerWith(turn, why, make("p", "question", question), make("div", "chips", ...answersToPress()));
@@ -1193,7 +1195,7 @@ function showAnswer(turn, answer, shown) {
     if (answer.refusal.startsWith("model_")) { // the barista's failure, not the text's
       answerFailed(turn, answer.reason);
     } else {
-      askBack(turn, answer.reason);
+      askBack(turn, answer);
     }
   } else if (answer.wish) {
     showWish(turn, answer);
