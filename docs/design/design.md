@@ -233,7 +233,7 @@ An order, a run or a setting is always looked up together with the user of the s
 
 ## Consent
 
-The first thing a person tells the café is a user name, so consent has to come before the registration. The form shows a text that names each kind of information that is stored, says that a language model on this computer reads what is typed, and says who can see the data and who cannot. The box below it is not ticked in advance. The server checks the consent before it looks at anything else in the request, and without it nothing is stored or logged.
+The first thing a person tells the café is a user name, so consent has to come before the registration. The form shows a short summary of what is stored, and the full text opens below it. The full text names each kind of information, says that a language model on this computer reads what is typed, and says who can see the data and who cannot. The box to agree is not ticked in advance. The server checks the consent before it looks at anything else in the request, and without it nothing is stored or logged.
 
 The account records which version of the text was accepted and when. If the text changes, an older account can still log in, read its orders and delete itself, but it can store no new order. To order again, the customer registers anew and reads the new text.
 
