@@ -10,8 +10,9 @@
 // order is shown, and it takes a second press to confirm it.
 //
 // - The other parts use from here: `addByHand`; the barista also `openBasket`, `putAll`, `undo`,
-//   `restore`, `lineFor`, `isAlike`, `basketTotal`, `sayLeft` and `showNotes`; `shop.js` uses `checkoutState`,
-//   `readOrders`, `maybeStarted`, `ENDED_UNANSWERED` and `forgetCheckout`.
+//   `restore`, `lineFor`, `isAlike`, `sayLeft`, `changeQuantity`, `removeByHand`, `showNotes`,
+//   `REFUSED_MILK`, and for what is asked of a line `KEPT`, `askedLines`, `keep` and `forgetKept`; `shop.js` uses
+//   `checkoutState`, `readOrders`, `maybeStarted`, `ENDED_UNANSWERED` and `forgetCheckout`.
 // - This part uses from `menu.js`: `readProducts` and `drawing`.
 // - It uses from `barista.js`: `talk`, `showChange` and `takenBack`, since an answer that filled the
 //   basket shows it, and says when that was undone; and `refusedOf` and `keepWords`, for a product
@@ -27,7 +28,8 @@ const ENDED_UNANSWERED = "The shop had not answered a payment made before that, 
 const checkoutState = {
   basket: [], // the lines, each with its own elements on the page
   before: null, // the lines as they were before the last change of the customer's, to undo it
-  asked: null, // the product that was added last from the menu and has what was refused in the talk
+  asked: null, // the product that was added last from the menu, for the question about it on the page
+  sight: -1, // how many turns the talk had when the basket's lines were last in sight, or -1
   changes: 0, // counts the changes of the basket: one between a press and its answer is a difference
   placing: null, // the press on Pay whose order the server has not answered yet
   direct: null, // the order that this press confirms, until that is answered or the answer is lost
@@ -56,9 +58,12 @@ const checkoutState = {
   unanswered: [],
 };
 
-// The mark of a line that had what was refused in the talk when it was added by hand. It is the page's
-// own beside `MARKS`, and is said only while that is so.
+// The page's own marks beside `MARKS`. A line that was added by hand is asked about while it has what is
+// refused in the talk, be it refused before or after that, until the customer keeps it all the same. The
+// mark `milk` that only a refusal gave to a line of the talk counts while that is refused.
 const ASKED = "asked";
+const KEPT = { milk: "keeps milk", caffeine: "keeps caffeine" }; // by what was refused
+const REFUSED_MILK = "refused milk";
 
 // How far the page is with a confirmation.
 const SENT = "sent"; // its answer may still come: the notice says nothing of it
@@ -166,6 +171,9 @@ function showFace() {
   if (face === "result" && $("basket").open && !$("result").hidden) {
     markSeen();
   }
+  if (face === "basket" && $("basket").open) {
+    shop.sight = talk.turns.length;
+  }
   showNotice();
   showEarlier();
   showHeader();
@@ -261,6 +269,9 @@ function basketLine(product) {
   line.remove = make("button", "plain small", make("span", "", "Remove"), unseen(name));
   line.remove.type = "button";
   line.remove.addEventListener("click", () => removeByHand(line));
+  line.keep = make("button", "plain small", make("span", "", "Keep it"), unseen(name));
+  line.keep.type = "button";
+  line.keep.addEventListener("click", () => keepAtLine(line));
   line.total = make("span", "line-total", "");
   line.notes = make("div", "marks");
   line.node = make("li", "line",
@@ -298,29 +309,70 @@ function showBasket() {
   talk.turns.forEach(showChange);
 }
 
+// What is asked of a line that was added by hand, or "".
+function askedAt(line) {
+  return line.marks.includes(ASKED) ? keepWords(line) : "";
+}
+
 // What is to be checked of each line. What was refused in the talk is asked at the line, which has its
-// own button to remove it, and on the page just after such a product was added there.
+// own button to remove it, and on the page while such a product is what was added there last.
 function showNotes() {
   for (const line of shop.basket) {
-    const notes = line.marks.filter((mark) => mark in MARKS).map((mark) => make("p", "mark", MARKS[mark]));
-    const keep = line.marks.includes(ASKED) ? keepWords(line) : "";
-    line.notes.replaceChildren(...notes, ...(keep ? [make("p", "mark", keep)] : []));
-    line.node.className = notes.length || keep ? "line to-check" : "line";
+    const isGone = (mark) => mark === "milk" && line.marks.includes(REFUSED_MILK) && !refusedOf(line).includes("milk");
+    const notes = line.marks.filter((mark) => mark in MARKS && !isGone(mark)).map((mark) => MARKS[mark]);
+    const keep = askedAt(line);
+    const told = [...notes, keep].join("\n");
+    if (line.told !== told) { // or a button that has the focus would lose it
+      line.told = told;
+      line.notes.replaceChildren(...[...notes, ...(keep ? [keep] : [])].map((words) => make("p", "mark", words)), ...(keep ? [line.keep] : []));
+      line.node.className = notes.length || keep ? "line to-check" : "line";
+    }
   }
   const { asked } = shop;
-  const words = asked && asked.before === shop.before ? keepWords(asked.product) : "";
+  const words = asked && asked.before === shop.before ? askedAt(lineFor(asked.product)) : "";
+  if (words && $("left-out").hidden) {
+    $("basket-status").textContent = words; // it is refused only now; `addByHand` says more
+  }
   $("left-out-text").textContent = words;
   $("left-out").hidden = !words;
 }
 
-// The marks of a line that is added by hand.
-function marksByHand(product) {
-  return refusedOf(product).length ? [ASKED] : [];
+// The customer has said that the line stays as it is: `settled` are its marks that this answers. What it has
+// of what was refused is asked no more, as long as that is refused, and an undo of `before` does not bring
+// it back.
+function keep(line, settled = [], before = shop.before || []) {
+  const kept = refusedOf(line).map((field) => KEPT[field]);
+  for (const each of [line, ...before.filter((held) => held.line === line)]) {
+    each.marks = [...new Set([...each.marks.filter((mark) => !settled.includes(mark)), ...kept])];
+  }
+  showNotes();
+}
+
+function keepAtLine(line) {
+  keep(line);
+  $("basket-status").textContent = `${line.name} stays in your basket.`;
+  line.remove.focus(); // the button is gone
+}
+
+// What was kept of it is asked again when it is refused another time.
+function forgetKept(field) {
+  for (const each of [...shop.basket, ...(shop.before || [])]) {
+    each.marks = each.marks.filter((mark) => mark !== KEPT[field]);
+  }
+}
+
+// The line that a typed "yes" or "no" is about: that of the question on the page or, when the talk has
+// not gone on since the basket was open, of the one in it. With more than one, only the customer can say.
+function askedLines() {
+  if (!$("left-out").hidden) {
+    return [lineFor(shop.asked.product)];
+  }
+  return shop.sight === talk.turns.length ? shop.basket.filter(askedAt) : [];
 }
 
 // The marks of both, in their order.
 function bothMarks(some, others) {
-  return [...Object.keys(MARKS), ASKED].filter((each) => some.includes(each) || others.includes(each));
+  return [...Object.keys(MARKS), REFUSED_MILK, ASKED, ...Object.values(KEPT)].filter((each) => some.includes(each) || others.includes(each));
 }
 
 // The lines as they are now. It is kept in `shop.before` once the customer has changed them.
@@ -399,7 +451,7 @@ function announce(text, left = "", prices = "") {
 
 function addByHand(product) {
   const [there, before, name] = [lineFor(product), asItIs(), named(product)];
-  if (!put(product, 1, marksByHand(product))) {
+  if (!put(product, 1, [ASKED])) {
     say(there ? `${mostOfOne()}: ${name} stays at ${there.quantity}.`
       : `${mostLines()}: remove one before you add ${name}.`);
     return;
@@ -409,13 +461,24 @@ function addByHand(product) {
   say("");
   showBasket();
   announce(`${name} added: ${there ? there.quantity : 1} in your basket.`);
-  $("basket-status").textContent += ` ${keepWords(product)}`.trimEnd();
+  $("basket-status").textContent += ` ${askedAt(lineFor(product))}`.trimEnd();
 }
 
-// Take out what was added last from the menu: the focus goes back to its button there.
-function takeOutAsked() {
+// Take out what was added last from the menu, or keep it: the focus goes back to its button there.
+function backToMenu() {
   const { add, node } = shop.products.get(shop.asked.product.product_id);
-  undo(node.hidden ? $("basket-link") : add);
+  return node.hidden ? $("basket-link") : add;
+}
+
+function takeOutAsked() {
+  undo(backToMenu());
+}
+
+function keepAsked() {
+  const line = lineFor(shop.asked.product);
+  keep(line);
+  $("basket-status").textContent = `${line.name} stays in your basket.`;
+  backToMenu().focus();
 }
 
 // Add as many of the lines as fit: what was added, and what is said of the rest. All of it is one
@@ -520,7 +583,7 @@ async function orderAgain(order) {
     if (product && (option || !line.option_id)) {
       const { product_id, name, price_cents, options } = product;
       const chosen = { product_id, name, price_cents, ...(option || options[0]) };
-      lines.push({ ...chosen, quantity: line.quantity, marks: marksByHand(chosen) });
+      lines.push({ ...chosen, quantity: line.quantity, marks: [ASKED] });
     } else {
       gone.push(named(line));
     }
@@ -1274,6 +1337,7 @@ for (const sheet of ["basket", "orders-sheet"]) {
 }
 
 $("left-out-away").addEventListener("click", takeOutAsked);
+$("left-out-keep").addEventListener("click", keepAsked);
 
 $("read-again").addEventListener("click", () => during($("read-again"), readAgain));
 
@@ -1295,6 +1359,7 @@ function forgetCheckout() {
   shop.basket = [];
   shop.before = null;
   shop.asked = null;
+  shop.sight = -1;
   shop.placing = null;
   shop.direct = null;
   shop.front = false;
