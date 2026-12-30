@@ -157,6 +157,11 @@ function textOf(id) {
 const browser = {
   hidden: false,
   listeners: {},
+  body: new Element("body"),
+  // As in a browser: what is not seen or is switched off has no focus, and then the body has it.
+  get activeElement() {
+    return focused && isShown(focused) && !focused.disabled ? focused : this.body;
+  },
   getElementById: (id) => byId[id] || null,
   createElement: (tag) => new Element(tag),
   addEventListener(kind, listener) {
@@ -464,6 +469,13 @@ const labels = (turn = turns().at(-1)) => wordsIn("label", turn);
 const cards = (turn = turns().at(-1)) => (turn ? parts(turn, "pick") : []);
 const thinks = () => !$("assistant-waiting").hidden;
 
+// The labels of what is left out for the whole talk, above the field.
+const standing = () => ($("assistant-refused").hidden ? [] : wordsIn("label", $("assistant-refused")));
+// What the page asks of a product that was just added from the menu; nothing when it asks nothing.
+const askedOf = () => ($("left-out").hidden ? "" : textOf("left-out-text"));
+// Whether the focus is on something that the customer can see and use.
+const hasFocus = () => browser.activeElement !== browser.body;
+
 // Press the button in `node` whose words begin so.
 function presses(node, words, event) {
   const button = all(node, "button").find((each) => !each.hidden && each.textContent.startsWith(words));
@@ -472,6 +484,7 @@ function presses(node, words, event) {
 }
 
 async function removesLabel(words, turn = turns().at(-1)) {
+  assert.ok(labels(turn).some((each) => each.startsWith(`Remove ${words}`)), `nobody sees a label ${words}`);
   presses(turn, `Remove ${words}`);
   await settled();
 }
