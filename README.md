@@ -189,29 +189,29 @@ How long it takes, as measured on the machines named at the end:
 Three orders show the whole project. The first one goes well.
 
 1. Open `http://127.0.0.1:8000` in a browser on the same machine.
-2. Under **Create an account**, make up a username in lower-case letters and a password of at least 12 characters. Read what is stored, tick **I have read this and I agree** and press **Create the account**.
-3. Make a wish: under **Ask the barista**, press the example **Something warm, not too strong, under $5**. The answer shows what was understood, as three labels: **hot**, **mild** and **up to $5.00**. Below them are products of the menu that fit, each with its reason: Harbour Flat White for $4.60, Siesta Decaf Latte for $4.70 and Garden Mint Tea for $3.50. In a window of usual size, you see the third one only after you scroll inside the barista's panel. Your basket is still empty.
+2. Under **Create an account**, make up a username in lower-case letters and a password of at least 12 characters. Read what is stored (**Read the full text** opens all of it), tick **I have read this and I agree** and press **Create the account**.
+3. Make a wish: under **What are you in the mood for?**, press the example **Something warm, not too strong, under $5**. The answer shows what was understood, as three labels: **hot**, **mild** and **up to $5.00**. Below them are products of the menu that fit, each with its reason: Harbour Flat White for $4.60, Siesta Decaf Latte for $4.70 and Garden Mint Tea for $3.50. Your basket is still empty.
 
    ![The barista's answer: the three labels hot, mild and up to $5.00, and below them the Harbour Flat White, the Siesta Decaf Latte and the Garden Mint Tea, each with its price, its reason and a button to add it](docs/app/cafe-barista.png)
 
 4. Press the label **mild** to remove it. The answer changes at once, since the model is not asked again. It now shows Harbour Flat White for $4.60, Lantern Espresso for $2.90 and Siesta Decaf Latte for $4.70, and says that there are 2 more.
-5. In the barista's answer, press **Add** at the **Harbour Flat White**. It comes with whole milk; **Other milk** gives you the choice. (The card of the same drink on the menu has the button **Choose** instead.)
+5. In the barista's answer, press **Add** at the **Harbour Flat White**. It comes with whole milk; the small list on its card gives you the choice, here and on the menu.
 6. Now a follow-up: type `ok I'll take the espresso` and press **Send**. The barista knows which products it has just shown, and adds one **Lantern Espresso**. That makes two drinks, for $7.50 in all.
 7. Then a plain order: type `two bags of dark roast please` and press **Send**. The barista adds two bags of **Lantern Dark Roast**.
-8. Under **Your basket**, look at the products and the quantities. Then type a made-up address such as `customer@example.org` under **Email address for the receipt**, and press **Review my order**.
-9. **Check your order** shows what you are about to pay. Press **Pay $36.50**.
+8. Press the button with the basket's total, $36.50. Under **Your basket**, look at the products and the quantities. Then type a made-up address such as `customer@example.org` under **Email address for the receipt**.
+9. Press **Pay $36.50**. One press is enough, as long as the order that the shop has stored is just what you see.
 
-The shop says **Paid**, and **Your card statement** has one line.
+The shop says **Paid**. Under **Orders**, **Your card statement** has one line.
 
 The barista read these three texts right when we went through these steps on the MacBook, and also in our measurement, where no products had been shown before the plain order. It can still get one wrong. Then press **Undo** and add the products from the menu, or go on with another basket: only the sums change.
 
 ### 5. The Agent Crashes, With the Fix Off
 
-1. Press **Operations** at the top of the shop. The page opens in another tab.
+1. Press **Operations** at the end of the shop's page. The page opens in another tab.
 2. Under **1. Choose what happens to the next order**, choose **Fix off** and **The agent crashes just after the payment**.
-3. Go back to the tab of the shop. This time fill the basket by hand: under **Our products**, press **Add** beside **Hearth Stoneware Mug**. The address is still there. Press **Review my order**, then **Pay $12.00**.
+3. Go back to the tab of the shop. This time fill the basket by hand: under **Menu**, press **Add** beside **Hearth Stoneware Mug**. Open the basket: the address is still there. Press **Pay $12.00**.
 
-The shop says **You paid twice**: $24.00 instead of $12.00. **Your card statement** has two lines for this order, the second one with the words "charged again for the same order".
+The shop says **You paid twice**: $24.00 instead of $12.00. Under **Orders**, **Your card statement** has two lines for this order, the second one with the words "charged again for the same order".
 
 The Operations tab says why, under **3. One order, step by step**. The card was charged and the agent crashed before it had saved that. It was started again, did not know of the payment, and paid again.
 
@@ -220,7 +220,7 @@ The Operations tab says why, under **3. One order, step by step**. The card was 
 ### 6. The Same Crash, With the Fix On
 
 1. On the Operations page, choose **Fix on**, and again **The agent crashes just after the payment**, since a failure is for one order only.
-2. In the shop, buy the same mug again: **Add**, **Review my order**, **Pay $12.00**. From **Review my order** until you pay, the red **You paid twice** of the order before is still shown below, with the words "This is an earlier order, not your latest one."
+2. In the shop, buy the same mug again: press **Add**, open the basket and press **Pay $12.00**.
 
 The shop says **Paid**: the card was charged once. The agent crashed all the same. On the Operations page, **4. The same failure with the fix off and on** shows the two orders side by side, with a mark at the **first difference**, step 5:
 
@@ -239,7 +239,7 @@ If you like, do the same two orders with the other failure, **The payment's repl
 make down
 ```
 
-This does the same as the `make down IT_ID=local` that the start printed. It removes the containers with every account, order and payment. The two images stay, so the next start is quicker. To remove your account alone, use **Delete my account** at the end of the shop's page, from about a minute after your last payment.
+This does the same as the `make down IT_ID=local` that the start printed. It removes the containers with every account, order and payment. The two images stay, so the next start is quicker. To remove your account alone, use **Delete my account** under **Orders** in the shop, from about a minute after your last payment.
 
 ### What the Barista Can and Cannot Do
 

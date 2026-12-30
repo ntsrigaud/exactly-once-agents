@@ -259,11 +259,11 @@ class TheReadme(unittest.TestCase):
         # of the two pages, and what is quoted is a text they show.
         walk = self.start.partition("\n### 4. ")[2].partition("\n### 7. Stop It\n")[0]
         static = ROOT / "src/eoa/app/static"
-        names = ("index.html", "operations.html", "shop.js", "operations.js", "app.js")
         shown = "\n".join(
             path.read_text(encoding="utf-8")
             for path in (
-                *(static / name for name in names),
+                *sorted(static.glob("*.html")),
+                *sorted(static.glob("*.js")),
                 ROOT / "src/eoa/app/timeline.py",
                 ROOT / "src/eoa/shop/catalogue.py",
             )
@@ -271,7 +271,8 @@ class TheReadme(unittest.TestCase):
         # What the page puts together from a text and a value.
         shown = shown.replace("${often(charges)}", "twice").replace("${money(value)}", "$5.00")
         labels = re.findall(r"\*\*(.+?)\*\*", walk)
-        for label in ("Ask the barista", "Add", "Fix off", "Fix on", "Your card statement"):
+        asked = "What are you in the mood for?"
+        for label in (asked, "Add", "Fix off", "Fix on", "Your card statement"):
             self.assertIn(label, labels)
         for each in (*labels, *re.findall(r'"([^"\n]+)"', walk)):
             with self.subTest(each):

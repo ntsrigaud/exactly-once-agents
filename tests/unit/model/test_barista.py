@@ -6,6 +6,7 @@ The rules and marks of a plain order are `test_order.py`; the choice of products
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import re
@@ -668,7 +669,7 @@ def test_a_follow_up_is_read_without_the_milk_of_what_was_shown(
     text: str, milk: str, marked: tuple[str, ...]
 ) -> None:
     """The server hears which products were shown, and not with which milk. The page keeps that,
-    and `page_harness.js` answers its follow-ups with these lines."""
+    and `docker/tests/page/barista.js` answers its follow-ups with these lines."""
     (line,) = basket(text, ("flat", 1), shown=("flat", "mint")).lines
     assert (line.product_id, line.option_id, line.marks) == ("flat", milk, marked)
 
@@ -773,6 +774,196 @@ def test_after_products_were_shown_a_decline_beside_a_call_is_passed_over() -> N
     assert isinstance(outcome, Basket)
     assert [(each.product_id, each.marks) for each in outcome.lines] == [("flat", ())]
     assert code(decide("a flat white", body(*calls))) == "no_single_call"
+
+
+def calls_of(*replies: dict[str, Any]) -> dict[str, Any]:
+    """One reply with the calls of all these."""
+    return body(*(each["choices"][0]["message"]["tool_calls"][0] for each in replies))
+
+
+DECLINE = body(call("decline", {}))
+CROISSANT = filling(("sunrise", 1))
+SWEET_ONES = ("matcha", "lemon", "cookie")
+ALLERGIC = "I am allergic to dairy, something sweet"
+SWEET_WITHOUT_MILK = wish.choose(Wish(milk="no", sweetness="sweet"))
+
+
+def test_after_products_were_shown_several_calls_for_a_wish_are_that_wish() -> None:
+    assert [each.product.product_id for each in SWEET_WITHOUT_MILK.products] == ["lemon"]
+    for reply in (
+        calls_of(finding("no milk"), finding("sweet")),
+        calls_of(finding("sweet"), CROISSANT),
+        calls_of(CROISSANT, filling(("cookie", 1, "none"))),
+        calls_of(DECLINE, finding("milk"), finding("sweet")),
+        # A `decline` beside one call makes several too, whatever that call is.
+        calls_of(DECLINE, finding("sweet")),
+        calls_of(DECLINE, filling(("flat", 1))),
+        calls_of(filling(("cookie", 1)), DECLINE),
+    ):
+        for shown in ((), ("flat",), SWEET_ONES):
+            assert decide(ALLERGIC, reply, shown) == SWEET_WITHOUT_MILK, (reply, shown)
+    iced = wish.choose(Wish(served="iced", caffeine="no"))
+    reply = calls_of(finding("iced"), filling(("brew", 1)))
+    assert decide("something cold, no caffeine", reply, ("brew", "shot")) == iced
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("the second one, no milk", ("flat", "sunrise")),
+        ("the 2nd, I am allergic to dairy", ("flat", "sunrise")),
+        ("the last one without milk", ("flat", "sunrise")),
+        ("both, and I am allergic to dairy", ("flat", "sunrise")),
+        ("all three, but no dairy", ("flat", "sunrise", "chai")),
+        ("the first two, no milk", ("flat", "sunrise", "mint")),
+        ("the croissant, no milk", ("flat", "sunrise")),
+        ("the latte, no milk", ("siesta", "sunrise")),
+        ("the first one, no caffeine", ("brew", "sunrise")),
+        ("both, but no caffeine", ("brew", "sunrise")),
+    ],
+)
+def test_several_calls_for_a_text_that_points_at_products_shown_add_nothing_refused(
+    text: str, shown: tuple[str, ...]
+) -> None:
+    refused = filling(("sunrise", 1), ("brew", 1), ("flat", 1, "whole"))
+    for reply in (
+        calls_of(finding("no milk"), finding("sweet")),
+        calls_of(finding("no milk", "no caffeine"), refused),
+        calls_of(refused, refused),
+        # A `decline` is passed over, but the one call that is left adds nothing refused either.
+        calls_of(DECLINE, finding("no milk", "no caffeine")),
+        calls_of(DECLINE, refused),
+    ):
+        assert code(decide(text, reply, shown)) == "no_single_call", reply
+    # What the text asks for can still be had.
+    if shown[0] == "flat" and text.startswith("both"):
+        outcome = decide(text, calls_of(DECLINE, filling(("flat", 1))), shown)
+        assert isinstance(outcome, Basket)
+        assert outcome.order_lines == (Line("flat", 1, "none"),)
+
+
+def test_beside_a_decline_oat_milk_is_added_to_a_refusal_only_when_it_is_asked_for() -> None:
+    reply, shown = calls_of(DECLINE, filling(("flat", 1, "oat"))), ("flat", "mint")
+    for text in (
+        *("the first one, no milk, nothing else", "the first one, no milk, no rush"),
+        *("the first one, no oat milk", "the first one, I can't have oats"),
+        # Nobody asked for oat milk, so the customer is asked.
+        *("I am allergic to dairy, the first one", "the first one, no whole milk"),
+    ):
+        assert code(decide(text, reply, shown)) == "no_single_call", text
+    for text in (
+        "the first one with oat milk, nothing else",
+        "the first one with oat milk, no dairy",
+        "no milk, the first one with oat milk",
+    ):
+        outcome = decide(text, reply, shown)
+        assert isinstance(outcome, Basket), text
+        assert outcome.order_lines == (Line("flat", 1, "oat"),)
+
+
+def test_beside_a_decline_a_refused_milk_is_refused_for_every_line() -> None:
+    # Code does not judge there for which drink it is refused: the customer is asked again.
+    text, shown = "both, and no milk in the chai", ("flat", "chai")
+    right = filling(("flat", 1, "whole"), ("chai", 1, "none"))
+    assert code(decide(text, calls_of(DECLINE, right), shown)) == "no_single_call"
+    outcome = decide(text, right, shown)  # one call alone is read as ever
+    assert isinstance(outcome, Basket)
+    assert outcome.order_lines == (Line("flat", 1, "whole"), Line("chai", 1, "none"))
+    assert not outcome.marked
+
+
+def test_beside_a_decline_a_decaf_refuses_no_caffeine() -> None:
+    for text, shown, lines in (
+        (
+            "the first one with oat milk, and the decaf too",
+            ("flat", "siesta", "matcha"),
+            [("flat", 1, "oat"), ("siesta", 1)],
+        ),
+        ("the decaf latte and the cold brew", ("siesta", "brew"), [("siesta", 1), ("brew", 1)]),
+        ("the decaff latte and the cold brew", ("siesta", "brew"), [("siesta", 1), ("brew", 1)]),
+    ):
+        reply = filling(*lines)
+        outcome = decide(text, calls_of(DECLINE, reply), shown)
+        assert isinstance(outcome, Basket) and not outcome.marked
+        assert outcome == decide(text, reply, shown)
+    both = calls_of(DECLINE, filling(("siesta", 1), ("brew", 1)))
+    text = "the decaf and the cold brew, but no caffeine"
+    assert code(decide(text, both, ("siesta", "brew"))) == "no_single_call"
+
+
+# What a text refuses. With `but oat` it asks for oat milk, and any other milk is refused.
+REFUSALS = {
+    "no milk in both": "milk",
+    "no milk in the first and the second one": "milk",
+    "both, and no milk in the second": "milk",
+    "both, but I can't have oat milk": "milk",
+    "both, I am allergic to dairy": "milk",
+    "both, leave the milk out": "milk",
+    "both, vegan please": "milk",
+    "both with oat milk, no dairy": "milk but oat",
+    "both with oat milk, nothing else": "milk but oat",
+    "both, no caffeine": "caffeine",
+    "both, caffeine free, and no milk": "caffeine, milk",
+    # Another order, a second denial, a reason, a misspelling.
+    "without any dairy, please, both of them": "milk",
+    "both. No sugar and no milk, thanks": "milk",
+    "both, no milk and no oat milk either": "milk",
+    "both, milk upsets my stomach": "milk",
+    "both, my son is alergic to mlik": "milk",
+    "I'll take both, but hold the cream, I'm not well": "milk",
+    "both, oat milk makes me sick": "milk",
+    "both, no milk please, nothing else with oat": "milk",
+    "both, no milk, oat milk instead": "milk but oat",
+    "coffee keeps me awake, so both without caffiene": "caffeine",
+    "no caffeine and no dairy for me, both": "caffeine, milk",
+}
+
+
+@pytest.mark.parametrize("text", REFUSALS)
+def test_beside_a_decline_no_basket_holds_what_the_text_refuses(text: str) -> None:
+    refused = REFUSALS[text]
+    fine = {"none", "oat"} if "but oat" in refused else {"none"}
+
+    def held(product_id: str, milk: str | None) -> bool:
+        has = MENU[product_id].facts
+        no_milk = "milk" in refused and has.milk == "yes" and milk not in fine
+        return no_milk or ("caffeine" in refused and has.caffeine == "yes")
+
+    # Milk to choose with caffeine and without, made with milk, caffeine alone, and neither.
+    kinds: dict[str, list[tuple[Any, ...]]] = {
+        key: [(key, 1), *((key, 1, option.option_id) for option in MENU[key].options)]
+        for key in ("flat", "siesta", "sunrise", "brew", "mint")
+    }
+    for shown in itertools.combinations(kinds, 2):
+        for lines in itertools.product(*(kinds[each] for each in shown)):
+            outcome = decide(text, calls_of(DECLINE, filling(*lines)), shown)
+            if isinstance(outcome, Basket):
+                assert not any(held(x.product_id, x.option_id) for x in outcome.lines), lines
+            else:
+                assert code(outcome) == "no_single_call"
+            # A milk that the reply leaves out is the text's, so only the others are foreseen.
+            if all(len(line) == 3 or not MENU[line[0]].options for line in lines):
+                wrong = any(held(line[0], line[2] if line[2:] else None) for line in lines)
+                assert isinstance(outcome, Refusal) == wrong, lines
+
+
+def test_one_line_with_milk_or_caffeine_that_a_wish_refuses_is_read_as_the_wish() -> None:
+    for text, given, shown in (
+        (ALLERGIC, ("sunrise", 1), ("sunrise", "cookie")),
+        ("the sweet one, no milk", ("matcha", 1, "whole"), SWEET_ONES),
+        ("the iced one, no caffeine", ("brew", 1), ("brew", "lemon")),
+    ):
+        outcome = decide(text, filling(given), shown)
+        assert isinstance(outcome, Choice), text
+        assert [each.product.product_id for each in outcome.products] == ["lemon"]
+    # In a wish a "decaf" is no product, but a wish for no caffeine.
+    outcome = decide("decaf and iced", filling(("brew", 1), ("iced", 1)), ("brew", "lemon"))
+    assert outcome == wish.choose(Wish(served="iced", caffeine="no"))
+    # Any other line stays, to be checked: the customer may mean what was shown.
+    for text, product_id in (("yes please", "flat"), ("the sweet one", "cookie")):
+        assert marks(text, (product_id, 1), shown=(product_id, "mint")) == [("product",)]
+    found = basket("the hot one, no milk", ("flat", 1), shown=("flat", "brew"))
+    assert (found.order_lines, found.lines[0].marks) == ((Line("flat", 1, "none"),), ("product",))
 
 
 # --- The words of the record ----------------------------------------------------------------------
