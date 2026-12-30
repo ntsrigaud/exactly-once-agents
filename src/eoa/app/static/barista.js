@@ -1041,6 +1041,13 @@ async function chooseAgain(turn, wish, next) {
     turn.words.focus();
     return;
   }
+  // What stands there was chosen for other labels than are shown now.
+  turn.words.textContent = "";
+  turn.more.textContent = "";
+  turn.list.replaceChildren();
+  turn.cards = [];
+  talk.shown = [];
+  turn.dots.hidden = false;
   turn.labels.find(({ field }) => field === next).button.focus();
   try {
     const answer = await chosenFor(wish);
@@ -1056,14 +1063,14 @@ async function chooseAgain(turn, wish, next) {
     }
     turn.wish = turn.kept.wish; // it is as it was before the first press without an answer
     noteWish(turn.wish); // and so is what it refuses, whose label is back
-    showLabels(turn);
+    const isEnded = endsSession(error); // then the page says why
+    showProducts(turn, isEnded ? "" : `That did not work, so nothing has changed. ${messageOf(error)}`);
     if (!(next in turn.wish)) {
       turn.words.focus(); // its label is gone
     }
-    if (endsSession(error)) {
+    if (isEnded) {
       throw error;
     }
-    showProducts(turn, `That did not work, so nothing has changed. ${messageOf(error)}`);
   }
 }
 
