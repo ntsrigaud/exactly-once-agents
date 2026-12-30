@@ -2,7 +2,7 @@
 title: "An Online Café Whose Payment Agent Pays Once"
 author: "[NAME: TO BE FILLED IN]"
 student-id: "[NUMBER: TO BE FILLED IN]"
-course: "CSIE52400/CSIE71900/CSIEM0140 Distributed Systems, National Dong Hwa University"
+course: "CSIEM0140 Distributed Systems, National Dong Hwa University"
 instructor: "Prof. Shiow-yang Wu"
 document: "Analysis and design documentation"
 date: "December 2026"
