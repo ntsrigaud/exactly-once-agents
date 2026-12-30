@@ -295,6 +295,20 @@ function spoken(field, value) {
   return (SPOKEN[field] || {})[value] || shop.words[field][value];
 }
 
+// What products are that were chosen for "no caffeine". A decaf is among them, and it is not free of
+// caffeine (ADR 0014, Section 1), so it is called what it is.
+function lessCaffeine(products) {
+  const all = (value) => products.every(({ product_id: id }) => {
+    const { facts = {} } = shop.products.get(id) || {};
+    return facts.caffeine === value;
+  });
+  const without = spoken("caffeine", "no");
+  if (all("no")) {
+    return without;
+  }
+  return all("decaf") ? shop.words.caffeine.decaf : `${shop.words.caffeine.decaf} or ${without}`;
+}
+
 // What the nearest products are not, or may be, when one field of the wish was left out.
 function leavingOut(field, value) {
   if (field === "max_cents") {
@@ -327,7 +341,7 @@ function wishWords({ wish, left_out: left, products }, said = "") {
   }
   const { group, max_cents: most } = wish;
   const like = FIELDS.filter((field) => field in wish && field !== "group" && field !== "max_cents")
-    .map((field) => spoken(field, wish[field]));
+    .map((field) => (field === "caffeine" && wish.caffeine === "no" ? lessCaffeine(products) : spoken(field, wish[field])));
   if (most) {
     like.push(`${products.some(({ price_cents: cents }) => cents === most) ? "up to" : "under"} ${dollars(most)}`);
   }
