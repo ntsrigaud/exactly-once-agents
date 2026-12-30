@@ -953,6 +953,9 @@ def test_one_line_with_milk_or_caffeine_that_a_wish_refuses_is_read_as_the_wish(
         outcome = decide(text, filling(given), shown)
         assert isinstance(outcome, Choice), text
         assert [each.product.product_id for each in outcome.products] == ["lemon"]
+    # In a wish a "decaf" is no product, but a wish for no caffeine.
+    outcome = decide("decaf and iced", filling(("brew", 1), ("iced", 1)), ("brew", "lemon"))
+    assert outcome == wish.choose(Wish(served="iced", caffeine="no"))
     # Any other line stays, to be checked: the customer may mean what was shown.
     for text, product_id in (("yes please", "flat"), ("the sweet one", "cookie")):
         assert marks(text, (product_id, 1), shown=(product_id, "mint")) == [("product",)]
