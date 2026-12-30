@@ -209,9 +209,17 @@ scenarios({
     $("assistant-text").value = "a text not sent";
     await orders();
     $("delete-password").value = "a long password";
-    page.askMilk(priced("flat")); // the page still asks for the milk when the session ends
+    // The browser keeps in the two forms what alice typed there, also while the shop is shown.
+    for (const id of ["login-username", "register-username", "login-password", "register-password"]) {
+      $(id).value = "alice";
+    }
     await logsOut();
-    assert.equal($("choice").open, false);
+    for (const id of ["login-username", "register-username", "login-password", "register-password"]) {
+      assert.equal($(id).value, "", id);
+    }
+    $("account-swap").fire("click");
+    assert.equal($("register-username").value, "", "nor does the other form say who was here");
+    $("account-swap").fire("click");
     // The next user's list does not come.
     replies[LIST] = DOWN;
     await logsIn("bob");
