@@ -5,9 +5,9 @@ An AI agent that crashes just after it charged a card, and is started again, can
 
 ## The Application
 
-You order in a small online café on your own machine. It sells drinks, pastries, coffee beans and gear. You can tell the barista, a language model, what you are in the mood for, or what you want to order; or you add the products by hand. Code chooses the products that fit a wish and sets every price. Nothing is charged until you have checked the order and paid. An agent then charges the card and sends the receipt.
+You order in a small online café on your own machine. It sells drinks, pastries, coffee beans and gear. You can tell the barista, a language model, what you are in the mood for, or what you want to order; or you add the products by hand. Code chooses the products that fit a wish and sets every price. Nothing is charged until you press Pay. An agent then charges the card and sends the receipt.
 
-![The café's page: cards of products with a picture, a price and a button, and beside them the barista's panel with three examples to press and the empty basket](docs/app/cafe-storefront.png)
+![The café's first page: the question What are you in the mood for? with one field to type in and three examples to press, and below it the menu, whose cards have a picture, a price and a button](docs/app/cafe-storefront.png)
 
 A second page, **Operations**, is for the person who runs the shop. There you make the agent crash just after a payment, or lose the payment's reply, with the fix off or on. Then you see step by step what the agent did, and what the customer paid.
 
@@ -186,52 +186,61 @@ How long it takes, as measured on the machines named at the end:
 
 ### 4. Ask the Barista, Then Order
 
-Three orders show the whole project. The first one goes well.
+First you order something as a customer, and all goes well. Then you buy a mug four times, and each time something goes wrong with the payment.
 
 1. Open `http://127.0.0.1:8000` in a browser on the same machine.
 2. Under **Create an account**, make up a username in lower-case letters and a password of at least 12 characters. Read what is stored (**Read the full text** opens all of it), tick **I have read this and I agree** and press **Create the account**.
-3. Make a wish: under **What are you in the mood for?**, press the example **Something warm, not too strong, under $5**. The answer shows what was understood, as three labels: **hot**, **mild** and **up to $5.00**. Below them are products of the menu that fit, each with its reason: Harbour Flat White for $4.60, Siesta Decaf Latte for $4.70 and Garden Mint Tea for $3.50. Your basket is still empty.
+3. Make a wish. Under **What are you in the mood for?**, press the example **Something warm, not too strong, under $5**. After some seconds the barista shows what fits: Harbour Flat White for $4.60, Siesta Decaf Latte for $4.70 and Garden Mint Tea for $3.50. Three labels below say what was understood: **hot**, **mild** and **up to $5.00**. Press one to remove it, if it is wrong. Your basket is still empty.
+4. Refuse something. Below the same answer, press **No caffeine**. The flat white goes, and what stays is Siesta Decaf Latte for $4.70 and Garden Mint Tea for $3.50. Above the field you now read "Left out for now:" and the label **no caffeine**. The barista keeps to it until you press that label. (You can also type such a thing, for example `no milk please`.)
 
-   ![The barista's answer: the three labels hot, mild and up to $5.00, and below them the Harbour Flat White, the Siesta Decaf Latte and the Garden Mint Tea, each with its price, its reason and a button to add it](docs/app/cafe-barista.png)
+   ![The barista's answer after No caffeine was pressed: the Siesta Decaf Latte and the Garden Mint Tea, each with a picture, its price, its reason and a button to add it; below them the labels hot, mild and up to $5.00, and above the field the words Left out for now with the label no caffeine](docs/app/cafe-barista.png)
 
-4. Press the label **mild** to remove it. The answer changes at once, since the model is not asked again. It now shows Harbour Flat White for $4.60, Lantern Espresso for $2.90 and Siesta Decaf Latte for $4.70, and says that there are 2 more.
-5. In the barista's answer, press **Add** at the **Harbour Flat White**. It comes with whole milk; the small list on its card gives you the choice, here and on the menu.
-6. Now a follow-up: type `ok I'll take the espresso` and press **Send**. The barista knows which products it has just shown, and adds one **Lantern Espresso**. That makes two drinks, for $7.50 in all.
-7. Then a plain order: type `two bags of dark roast please` and press **Send**. The barista adds two bags of **Lantern Dark Roast**.
-8. Press the button with the basket's total, $36.50. Under **Your basket**, look at the products and the quantities. Then type a made-up address such as `customer@example.org` under **Email address for the receipt**.
-9. Press **Pay $36.50**. One press is enough, as long as the order that the shop has stored is just what you see.
+5. Fill the basket. Press **Add** at the **Siesta Decaf Latte**. It comes with whole milk, and the small list on its card offers other milks. The barista says what it has added, and asks if you would like anything with it.
+6. Press **Something sweet**. You see Sunrise Croissant for $3.40 and Dune Ginger Cookie for $2.90. Now answer in your own words: type `two of the cookies` and press **Send**. The barista knows what it has just shown you, and adds two of the **Dune Ginger Cookie**.
+7. Press **That’s all**. The basket opens at the side, with one latte and two cookies. You can still change the milk and the quantities. Type a made-up address such as `customer@example.org` under **Email address for the receipt**.
+8. Press **Pay $10.50** once. The shop pays the order only if it is just what you saw. Otherwise it shows you the order and asks again.
 
-The shop says **Paid**. Under **Orders**, **Your card statement** has one line.
+The shop says **Paid**. Press **Done**, then **Orders** at the top: **Your card statement** has one line, $10.50. Press **Close**.
 
-The barista read these three texts right when we went through these steps on the MacBook, and also in our measurement, where no products had been shown before the plain order. It can still get one wrong. Then press **Undo** and add the products from the menu, or go on with another basket: only the sums change.
+The barista read both texts right in [our measurement](experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261229T051018Z.md), but it can still get one wrong. Then press **Undo** and add the products from the menu, or go on with another basket: only the sums change.
 
 ### 5. The Agent Crashes, With the Fix Off
 
-1. Press **Operations** at the end of the shop's page. The page opens in another tab.
+1. Press **Operations** at the end of the shop's page. It opens in another tab.
 2. Under **1. Choose what happens to the next order**, choose **Fix off** and **The agent crashes just after the payment**.
-3. Go back to the tab of the shop. This time fill the basket by hand: under **Menu**, press **Add** beside **Hearth Stoneware Mug**. Open the basket: the address is still there. Press **Pay $12.00**.
+3. Go back to the tab of the shop. Under **Menu**, find the **Hearth Stoneware Mug** and press its **Add**.
+4. Press **Basket** at the top. The address is still there. Press **Pay $12.00** once.
 
-The shop says **You paid twice**: $24.00 instead of $12.00. Under **Orders**, **Your card statement** has two lines for this order, the second one with the words "charged again for the same order".
+The shop says **You paid twice**: $24.00 instead of $12.00, for one mug and one press.
 
-The Operations tab says why, under **3. One order, step by step**. The card was charged and the agent crashed before it had saved that. It was started again, did not know of the payment, and paid again.
+![The shop after the crash with the fix off: at the side a red box says You paid twice, and below it that the card was charged twice for this one order, $24.00 instead of $12.00; under it the button See what happened](docs/app/cafe-paid-twice.png)
 
-![The shop after the crash with the fix off: a red box says You paid twice, $24.00 instead of $12.00, and the card statement has a second charge of $12.00 in red, charged again for the same order](docs/app/cafe-paid-twice.png)
+Press **See what happened**. The Operations tab tells it under **3. One order, step by step**: the card was charged, and the agent crashed before it had saved that. It was started again, did not know of the payment, and paid again. In the shop, **Your card statement** marks the second line with "charged again for the same order".
 
-### 6. The Same Crash, With the Fix On
+### 6. The Same Crash, With the Fix On, Then a Lost Reply
 
-1. On the Operations page, choose **Fix on**, and again **The agent crashes just after the payment**, since a failure is for one order only.
-2. In the shop, buy the same mug again: press **Add**, open the basket and press **Pay $12.00**.
+1. On the Operations page, choose **Fix on**, and again **The agent crashes just after the payment**: a failure is for one order only, while the fix stays as you set it.
+2. In the shop, press **Done**, then **Orders**. At the order of the mug, press **Again**: the same mug is in the basket. Press **Pay $12.00**.
 
-The shop says **Paid**: the card was charged once. The agent crashed all the same. On the Operations page, **4. The same failure with the fix off and on** shows the two orders side by side, with a mark at the **first difference**, step 5:
+The shop says **Paid**. The agent crashed all the same, but the card was charged once. On the Operations page, **4. The same failure with the fix off and on** shows both orders side by side, with a mark at the **first difference**, step 5:
 
 - With the fix off: "The card was charged again for the same order."
 - With the fix on: "The agent found the result of the payment in its own record and did not pay again."
 
-**2. What the orders cost, and what was charged** counts it all: 3 orders and 4 charges. The orders cost $60.50, and the customer paid $72.50.
-
-If you like, do the same two orders with the other failure, **The payment's reply is lost**. The agent does not crash then; it only never hears that it has paid.
-
 ![The Operations page with the two orders of the mug side by side: on the left, with the fix off, You paid twice; on the right, with the fix on, Paid; below each the seven steps of the agent, with step 5 marked as the first difference](docs/app/cafe-operations.png)
+
+Now do the same two orders with the other failure, **The payment's reply is lost**: first with **Fix off**, then with **Fix on**. This time the agent does not crash. It only never hears that it has paid. With the fix on, it asks: "The agent asked the payment service, found the earlier payment and did not pay again."
+
+These are the four cases, each for one mug of $12.00:
+
+| The fix | The failure | The shop says | Charges |
+|---|---|---|---|
+| Fix off | The agent crashes just after the payment | You paid twice | 2 |
+| Fix on | The agent crashes just after the payment | Paid | 1 |
+| Fix off | The payment's reply is lost | You paid twice | 2 |
+| Fix on | The payment's reply is lost | Paid | 1 |
+
+**2. What the orders cost, and what was charged** counts your first order too: 5 orders and 7 charges. The orders cost $58.50, and the customer paid $82.50.
 
 ### 7. Stop It
 
@@ -241,9 +250,19 @@ make down
 
 This does the same as the `make down IT_ID=local` that the start printed. It removes the containers with every account, order and payment. The two images stay, so the next start is quicker. To remove your account alone, use **Delete my account** under **Orders** in the shop, from about a minute after your last payment.
 
+### How a Wish Is Understood
+
+You type "something warm, not too strong, under $5" and get three drinks. This happens in between:
+
+1. **Your own words count first.** Code looks for words that it knows: "warm" means hot, "not too strong" means mild, and "under $5" is a highest price. When you refuse milk or caffeine, that wins over everything else.
+2. **Then the keywords of the language model count.** The model reads the whole text. It says if this is a wish, an order or something else, and names a few keywords. They count only where your own words leave it open: when you say two things at once, or use none of the words that the code knows. A keyword for something you did not mention is left out.
+3. **Code does the rest.** It chooses at most three products from the menu, writes every sentence and every reason you read, and takes the prices from the menu.
+
+So the barista can misunderstand you, but it cannot show a product or a price of its own.
+
 ### What the Barista Can and Cannot Do
 
-The barista is a small language model, Qwen2.5-3B-Instruct, that runs on your machine. It reads what you typed and says what it means. Everything else is code: which products fit, what they cost and what goes into the basket. Only you can order and pay.
+The barista is a small language model, Qwen2.5-3B-Instruct, that runs on your machine, and the code around it. The model reads what you typed and says what it means. It never sees a price of the menu, and only you can order and pay.
 
 Its present form was measured once, with 75 typed texts on a MacBook ([the table](experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261229T051018Z.md)):
 
@@ -295,15 +314,15 @@ With the submitted archive, use `sh scripts/reproduce.sh app` for `make up`, and
 | `up: port 8000 of 127.0.0.1 is in use by another program.` | Run the command that the message gives, with `sudo` before it if you use `sudo`. The page is then at the new port |
 | `up: ... did not become healthy, and is left as it is.` | Run `make down`, close other programs and start again. More causes are in [docs/testing.md](docs/testing.md), The Application |
 | `... comes from the environment: unset it` | Your shell exports the setting that the message names. Run `unset` with that name, and give the value with the command, as in `make up EOA_APP_PORT=9000` |
-| `The assistant took too long to answer. Please try again.` | Add the products by hand: that needs no model. Before you ask the barista again, wait a few minutes, since the model may still be busy with the text that was given up, and close what else is running |
+| `The barista took too long to answer. Please try again.` | Add the products by hand: that needs no model. Before you ask the barista again, wait a few minutes, since the model may still be busy with the text that was given up, and close what else is running |
 | The barista does not understand a clear order or a wish | It is a small model and sometimes declines. Write it in other words, or add the products by hand |
 
 ### Where It Has Run
 
-- **The café on x86_64**, a ThinkPad X270 with 7.6 GB of memory for Docker, at commit `686a93f`: the application started, and the barista read two orders of two correctly. No payment was made there.
-- **The café on arm64**, a MacBook with Docker Desktop, at commit `6bd2c96`: the [recorded run](docs/app/recorded-run.md) of four orders, each of the two failures with the fix off and on. Each failure charged twice with the fix off and once with it on. Steps 4 to 6 above were also followed there, and everything came out as they say. The barista was measured on the same MacBook, at commit `c7040c2`.
-- **The shop of version 0.3.0**, at commit `44287e6`: on the MacBook, the same four orders with the same charges. On x86_64, the i5-6300U laptop below, the application started, and the model read six orders of six correctly; no payment was made there.
-- **The version before the shop**, in which a user typed one payment, ran on a Mac too, and on x86_64: two laptops with Ubuntu 26.04.1, an Intel Core i5-6300U with 7.1 GiB of memory and an i7-7500U with 7.2 GiB. On all three, the crash charged twice with the fix off and once with it on. While the i7-7500U was busy with CI jobs, its first three requests to the model were not answered in time; with those jobs paused, the next three were.
+- **The café on arm64**, a MacBook with Docker Desktop, at commit `6bd2c96`: the [recorded run](docs/app/recorded-run.md) of four orders, each of the two failures with the fix off and on. The charges were 2, 1, 2 and 1. The page has changed since then. On the new page, at commit `336578a`, the same four cases were made by hand on the MacBook, with the same charges. What the recorded run still speaks for is in [docs/testing.md](docs/testing.md), The Recorded Run. The barista was measured on the same MacBook, at commit `c7040c2`.
+- **The café on x86_64**, a ThinkPad X270 (i5-6300U) with 7.1 GiB of memory, at commit `686a93f`: the application started, and the barista read two orders of two correctly. No payment was made there.
+- **The shop of version 0.3.0**, at commit `44287e6`: on the MacBook, the same four orders with the same charges. On the X270, the application started, and the model read six orders of six correctly; no payment was made there.
+- **The version before the shop**, in which a user typed one payment, ran on a Mac too, and on x86_64: two laptops with Ubuntu 26.04.1, the X270 and one with an i7-7500U and 7.2 GiB of memory. On all three, the crash charged twice with the fix off and once with it on. While the i7-7500U was busy with CI jobs, its first three requests to the model were not answered in time; with those jobs paused, the next three were.
 
 The details are in [docs/testing.md](docs/testing.md), Where the Application Has Run.
 
