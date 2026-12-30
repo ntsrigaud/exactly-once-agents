@@ -724,6 +724,13 @@ class TheStudentNumber(Bundle):
                     self.refused(done, f"{option} needs a value, as a word of its own")
                     self.said(done)
 
+    def test_ac6_a_number_typed_as_a_word_of_its_own_is_not_repeated(self) -> None:
+        for words in ([NUMBER], [NUMBER, "--image", IMAGE], ["--image", IMAGE, NUMBER, "x"]):
+            with self.subTest(words=len(words)):
+                done = self.bundle(TAG, *words)
+                self.refused(done, "is no option", "usage: sh scripts/bundle.sh")
+                self.said(done)
+
     def test_ac6_its_file_may_have_blanks_and_the_line_ends_of_windows(self) -> None:
         (self.given / "number").write_bytes(f"\ufeff {NUMBER} \t\r\n\r\n".encode())
         self.built()
