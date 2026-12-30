@@ -974,6 +974,7 @@ function showResult(order) {
   }
   showSteps(stepsOf(order));
   $("result-why").hidden = !title.startsWith("You paid");
+  $("result-why").href = `/operations#order=${order.order_id}`; // `operations.js` opens it
   $("result-details").textContent = `Order of ${clock(order.created_at)}: ${someOf(order.lines)}. Total ${money(order.total_cents)}. Receipt to ${order.recipient}.`;
   $("result").hidden = false;
 }
