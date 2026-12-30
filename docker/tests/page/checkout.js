@@ -19,7 +19,33 @@ before({
   a_confirmation_that_was_on_its_way_at_the_reload_is_said_once_it_shows() {
     answersWith(unpaid({ created_at: new Date().toISOString() }));
   },
+  the_basket_is_there_again_after_a_reload() {
+    holdsBasket(["dark", 2], ["flat", 1, "oat"]);
+  },
+  what_is_not_sold_any_more_is_left_out_of_a_kept_basket_and_said() {
+    holdsBasket(["chocolate", 1], ["flat", 1, "soy"], ["dark", 2]);
+  },
+  the_kept_basket_of_another_user_is_not_shown() {
+    holdsBasket(["dark", 2]);
+    replies["GET /api/session"] = [200, { username: "bob", csrf: "c5rf", expires_at: EXPIRES }];
+  },
+  a_basket_that_cannot_be_kept_does_not_break_the_page() {
+    // As a browser does whose settings block what a page keeps.
+    Object.defineProperty(view, "sessionStorage", { get() { throw new Error("SecurityError"); } });
+  },
 });
+
+// What the tab keeps of alice's basket, and what it keeps now: each line as its product, its quantity
+// and its option; null when it keeps nothing.
+function holdsBasket(...lines) {
+  stored.set("eoa-basket", JSON.stringify({
+    user: "alice", lines: lines.map(([product_id, quantity, option_id = null]) => ({ product_id, option_id, quantity })),
+  }));
+}
+function keptBasket() {
+  const held = stored.get("eoa-basket");
+  return held ? JSON.parse(held).lines.map(({ product_id, quantity, option_id }) => [product_id, quantity, option_id]) : null;
+}
 
 // Wait until the page has ended its search for a payment, or given it up.
 async function searched() {
@@ -1381,6 +1407,130 @@ scenarios({
     answersWith(paid({ created_at: new Date().toISOString() }));
     await settled();
     assert.equal(warned(), "Your payment of $12.50 went through.");
+  },
+
+  async the_basket_is_there_again_after_a_reload() {
+    assert.deepEqual(basket(), [["Dark Roast", 2, "$29.00", []], ["Flat White with oat milk", 1, "$4.60", []]]);
+    assert.equal(textOf("basket-link"), "Basket $33.60, 3 items");
+    assert.equal(message(), "");
+    assert.deepEqual([$("undo").hidden, focused], [true, null], "there is nothing to undo");
+    assert.deepEqual(keptBasket(), [["dark", 2, null], ["flat", 1, "oat"]]);
+    assert.equal(sent.filter(({ name }) => !name.startsWith("GET")).length, 0, "nothing is ordered by it");
+    // It is a basket as any other: it is paid with one press, at the prices of the menu.
+    replies[ORDER] = [201, order({ total_cents: 3360, lines: [line("dark", 2), line("flat", 1, undefined, "oat")] })];
+    servePaid(paid({ total_cents: 3360, lines: [line("dark", 2), line("flat", 1, undefined, "oat")] }));
+    await pays();
+    assert.equal(outcome()[0], "Paid");
+    assert.deepEqual([basket(), keptBasket()], [[], null]);
+  },
+
+  async only_the_product_its_option_and_the_quantity_are_kept_of_a_basket() {
+    adds("dark");
+    adds("dark");
+    adds("flat", "oat milk");
+    $("basket-link").fire("click");
+    $("recipient").value = "ada@example.org";
+    assert.deepEqual([...stored.keys()], ["eoa-basket"]);
+    assert.deepEqual(JSON.parse(stored.get("eoa-basket")), {
+      user: "alice",
+      lines: [{ product_id: "dark", option_id: null, quantity: 2 }, { product_id: "flat", option_id: "oat", quantity: 1 }],
+    });
+    setsQuantity(0, 5);
+    assert.deepEqual(keptBasket(), [["dark", 5, null], ["flat", 1, "oat"]]);
+    removes(0);
+    assert.deepEqual(keptBasket(), [["flat", 1, "oat"]]);
+    removes(0);
+    assert.equal(stored.size, 0, "an empty basket leaves nothing");
+  },
+
+  async what_is_not_sold_any_more_is_left_out_of_a_kept_basket_and_said() {
+    assert.deepEqual(basket(), [["Dark Roast", 2, "$29.00", []]]);
+    assert.equal(message(), "Something in your basket is not sold any more, so it was left out.");
+    assert.deepEqual(keptBasket(), [["dark", 2, null]]);
+  },
+
+  async a_kept_basket_that_cannot_be_read_is_dropped_without_a_word() {
+    const [good] = [{ product_id: "dark", option_id: null, quantity: 1 }];
+    for (const held of [
+      "{", "null", "[]", "7", '{"user":"alice"}', '{"user":"alice","lines":7}', '{"user":"alice","lines":[null]}',
+      ...[0, -1, 1.5, "2", null, 1e9].map((quantity) => JSON.stringify({ user: "alice", lines: [good, { ...good, quantity }] })),
+      JSON.stringify({ user: "alice", lines: [{ ...good, product_id: 7 }] }),
+      JSON.stringify({ user: "alice", lines: [{ ...good, option_id: 7 }] }),
+    ]) {
+      page.forgetCheckout();
+      stored.set("eoa-basket", held);
+      page.restoreBasket();
+      assert.deepEqual([basket(), message(), stored.size], [[], "", 0], held);
+    }
+    page.forgetCheckout();
+    holdsBasket(["dark", 1]);
+    page.restoreBasket();
+    assert.equal(basket().length, 1, "but one that can be read is there");
+  },
+
+  async the_kept_basket_of_another_user_is_not_shown() {
+    assert.equal($("who-name").textContent, "bob");
+    assert.deepEqual([basket(), message(), stored.size], [[], "", 0]);
+    adds("mug");
+    assert.equal(JSON.parse(stored.get("eoa-basket")).user, "bob");
+    // Another login takes the place of this one without a logout.
+    await logsIn("alice");
+    assert.deepEqual([basket(), stored.size], [[], 0]);
+  },
+
+  async what_was_paid_never_comes_back_into_a_kept_basket() {
+    // What a reload would find at each moment of a payment, with a mug that is for another order.
+    adds("ground");
+    adds("mug");
+    replies[ORDER] = [201, order()];
+    await orders();
+    assert.deepEqual(keptBasket(), [["ground", 1, null], ["mug", 1, null]], "nothing was sent to be paid yet");
+    servePaid(paid());
+    const start = later(CONFIRM);
+    $("confirm-form").fire("submit");
+    assert.deepEqual(keptBasket(), [["mug", 1, null]], "before the server can have read it");
+    await settled();
+    // Busy: nothing was started, so it is kept as before.
+    start.answer([503, { error: "busy" }]);
+    await settled();
+    assert.deepEqual(keptBasket(), [["ground", 1, null], ["mug", 1, null]]);
+    // Lost: it may have started, however the customer goes on.
+    replies[CONFIRM] = LOST;
+    replies[LIST] = NO_ORDERS;
+    await confirms();
+    await searched();
+    assert.equal(basket().length, 2, "the page itself still has it");
+    assert.deepEqual(keptBasket(), [["mug", 1, null]]);
+    $("unanswered-seen").fire("click");
+    await $("cancel").fire("click");
+    setsQuantity(1, 2);
+    assert.deepEqual(keptBasket(), [["mug", 2, null]]);
+    assert.equal(asked(CONFIRM).length, 2, "the page itself pays nothing again");
+  },
+
+  async what_was_found_to_be_paid_is_not_taken_out_of_the_kept_basket_twice() {
+    adds("ground");
+    adds("mug");
+    replies[ORDER] = [201, order()];
+    await orders();
+    replies[CONFIRM] = LOST;
+    answersWith(paid());
+    await confirms();
+    await searched();
+    assert.deepEqual([quantities(), keptBasket()], [{ "Stoneware Mug": 1 }, [["mug", 1, null]]]);
+    adds("ground");
+    assert.deepEqual(keptBasket(), [["mug", 1, null], ["ground", 1, null]], "this one is for the next order");
+  },
+
+  async a_basket_that_cannot_be_kept_does_not_break_the_page() {
+    adds("ground");
+    assert.equal(basket().length, 1);
+    replies[ORDER] = [201, order()];
+    servePaid(paid());
+    await pays();
+    assert.equal(outcome()[0], "Paid");
+    await logsOut();
+    assert.equal(message(), "");
   },
 
   async a_poll_that_finds_nothing_new_is_not_read_out() {
