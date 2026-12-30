@@ -122,6 +122,7 @@ class MutationObserver {
 
 let focused = null;
 let clockMs = 0; // what the browser's clock says: a scenario moves it on
+let loadedAt = Infinity; // when the page was loaded, in ms: nothing has ended since, unless `before` says so
 const scrolled = []; // where the page moved the window to, each as [x, y]
 const byId = {};
 for (const { id, tag, attrs, within } of elements ? JSON.parse(fs.readFileSync(elements, "utf8")) : []) {
@@ -170,8 +171,16 @@ const browser = {
 };
 let page = null;
 
-// The window, with the address of the page as far as its scripts read it: what stands after `#`.
+// The window, with the address of the page as far as its scripts read it: what stands after `#`. What
+// `stored` holds is the tab's own, and is there again after a reload.
+const stored = new Map();
 const view = {
+  name: "",
+  sessionStorage: {
+    getItem: (key) => stored.get(key) ?? null,
+    setItem: (key, value) => stored.set(key, String(value)),
+    removeItem: (key) => stored.delete(key),
+  },
   scrollTo: (...to) => scrolled.push(to),
   listeners: {},
   addEventListener(kind, listener) {
@@ -627,7 +636,7 @@ async function main() {
     window: view,
     fetch,
     MutationObserver,
-    performance: { now: () => clockMs },
+    performance: { now: () => clockMs, timeOrigin: loadedAt },
     // Every wait of the page is over soon, a longer one after a shorter one.
     setTimeout: waits,
   });
