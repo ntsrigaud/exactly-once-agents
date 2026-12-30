@@ -10,7 +10,7 @@
 // - This file uses from each part what the part holds in `shop`, and what takes the user off it:
 //   `menuState` and `forgetMenu`, `forgetTalk`, `checkoutState` and `forgetCheckout`. To show the
 //   shop it uses `readProducts` and `readOrders`, beside the account's form `drawing`, and at the
-//   end of a session `maybeStarted` and `ENDED_UNANSWERED`.
+//   end of a session `maybeStarted`, `ENDED_UNANSWERED` and `keptBasket`.
 //
 // The page decides nothing about money. The basket and its total are the page's own, for the
 // customer to look at; an order is made by the server, which prices it, and what is shown to be
@@ -189,4 +189,5 @@ start({
   loginRefused: forgetPasswords,
   loggedIn: () => $("assistant-title").focus({ preventScroll: true }),
   unsettled: () => (maybeStarted() ? ENDED_UNANSWERED : ""),
+  emptied: () => (shop.basket.length || (keptBasket() || []).length ? "Your basket was emptied." : ""),
 });
