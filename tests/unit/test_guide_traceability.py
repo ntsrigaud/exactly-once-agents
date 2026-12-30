@@ -271,7 +271,8 @@ class TheReadme(unittest.TestCase):
         # What the page puts together from a text and a value.
         shown = shown.replace("${often(charges)}", "twice").replace("${money(value)}", "$5.00")
         labels = re.findall(r"\*\*(.+?)\*\*", walk)
-        for label in ("Ask the barista", "Add", "Fix off", "Fix on", "Your card statement"):
+        asked = "What are you in the mood for?"
+        for label in (asked, "Add", "Fix off", "Fix on", "Your card statement"):
             self.assertIn(label, labels)
         for each in (*labels, *re.findall(r'"([^"\n]+)"', walk)):
             with self.subTest(each):
