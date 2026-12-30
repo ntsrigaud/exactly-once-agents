@@ -234,7 +234,7 @@ function noteBasket() {
 }
 
 // The answer to a text says more of what it refuses than its words did. A wish has the server's own
-// reading, but for the cow's milk beside oat milk. In an order, "decaf" is the name of a product.
+// reading, but for the cow's milk beside oat milk. In an order, a decaf is a product by its name.
 function hear({ act, text }, { wish, lines }) {
   if (wish) {
     for (const field of Object.keys(REFUSABLE).filter((each) => each in wish)) {
@@ -304,7 +304,7 @@ function spoken(field, value) {
   return (SPOKEN[field] || {})[value] || shop.words[field][value];
 }
 
-// What products are that were chosen for "no caffeine". A decaf is among them, and it is not free of
+// What products are that were chosen for who refuses caffeine. A decaf is among them, and it is not free of
 // caffeine (ADR 0014, Section 1), so it is called what it is.
 function lessCaffeine(products) {
   const all = (value) => products.every(({ product_id: id }) => {
