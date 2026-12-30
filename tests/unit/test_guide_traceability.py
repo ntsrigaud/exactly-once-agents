@@ -32,9 +32,12 @@ ROW = re.compile(r"^\| ([RS]\d) \| (.*) \|$", re.M)
 ADR = ROOT / "docs" / "adr" / "0014-the-cafe.md"
 # The café's third measurement, of the code that is handed in: the figures come from its table.
 MEASURED = "experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261231T030420Z.md"
-# The tickets of milestone M05 — Submission (v0.5.0) that are still to be done. The café, and with
-# it the report and the design documentation (#20), is M04 — Café (v0.4.0).
-M05 = ("#21", "#22", "#23")
+# The version handed in is the café's, and the milestone of what is left keeps its older name (#294).
+HANDED_IN = "v0.4.0"
+MILESTONE = "M05 — Submission (v0.5.0)"
+# The tickets of that milestone that an archive may lack: the check on a clean machine and the
+# public repository. Without the video (#21) `scripts/bundle.sh` builds none.
+M05 = ("#22", "#23")
 CRASH, LOST = "The agent crashes just after the payment", "The payment's reply is lost"
 # How README.md and the table say the figures of its three parts.
 FORMS = {
@@ -129,7 +132,41 @@ class TheTable(unittest.TestCase):
 
     def test_the_milestones_have_their_names(self) -> None:
         self.assertIn("M04 — Café (v0.4.0)", self.text)
-        self.assertIn("M05 — Submission (v0.5.0)", self.text)
+        self.assertIn(MILESTONE, self.text)
+
+    def test_the_version_handed_in_is_named_and_no_later_one(self) -> None:
+        # #294, AC5: the milestone's name is the only place where a later version stands.
+        self.assertIn(f"{HANDED_IN} is the version handed in", self.text)
+        self.assertNotIn("0.5.0", self.text.replace(MILESTONE, ""))
+
+    def test_the_video_is_in_the_archive_and_none_is_built_without_it(self) -> None:
+        # #294, AC5: the page is read inside the archive, which `scripts/bundle.sh` builds.
+        video = self.rows["S7"][-1]
+        self.assertNotIn("**Not yet**", video)
+        self.assertIn("**At the release**", video)
+        self.assertIn("folder `video/`", video)
+        self.assertIn("`scripts/bundle.sh` builds no archive without it", video)
+        self.assertIn(
+            "`docker/tests/test_bundle_script.py::"
+            "test_ac4_each_missing_file_is_named_and_all_at_once`",
+            video,
+        )
+
+    def test_what_is_not_done_is_said_and_nothing_else_is_missing(self) -> None:
+        # #294, AC5: neither the check on a clean machine nor the public repository is claimed.
+        later = "".join(row[-1].partition("**Not yet**")[2] for row in self.rows.values())
+        self.assertEqual(sorted(re.findall(r"#\d+", later)), sorted(M05))
+        for title, text in (
+            ("the state", self.text.partition("\n## ")[0].partition("**Not yet**")[2]),
+            (
+                "What Is Still Missing",
+                self.section("What Is Still Missing").partition("**At the release**")[0],
+            ),
+        ):
+            with self.subTest(title):
+                self.assertIn("the check on a clean machine (#22)", text)
+                self.assertIn("the public repository and image (#23)", text)
+                self.assertNotIn("#21", text)
 
     def test_each_item_names_what_meets_it_or_the_ticket_of_m05_that_will(self) -> None:
         self.assertNotIn("NOT YET FILLED", self.text)
