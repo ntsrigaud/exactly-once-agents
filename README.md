@@ -7,7 +7,7 @@ An AI agent that crashes just after it charged a card, and is started again, can
 
 You order in a small online café on your own machine. It sells drinks, pastries, coffee beans and gear. You can tell the barista, a language model, what you are in the mood for, or what you want to order; or you add the products by hand. Code chooses the products that fit a wish and sets every price. Nothing is charged until you press Pay. An agent then charges the card and sends the receipt.
 
-![The café's first page: the question What are you in the mood for? with one field to type in and three examples to press, and below it the menu, whose cards have a picture, a price and a button](docs/app/cafe-storefront.png)
+![The café's first page: the question What are you in the mood for? with one field to type in and three examples to press; below it the menu, with buttons to narrow it and the drawings of its first five drinks](docs/app/cafe-storefront.png)
 
 A second page, **Operations**, is for the person who runs the shop. There you make the agent crash just after a payment, or lose the payment's reply, with the fix off or on. Then you see step by step what the agent did, and what the customer paid.
 
@@ -191,7 +191,7 @@ First you order something as a customer, and all goes well. Then you buy a mug f
 1. Open `http://127.0.0.1:8000` in a browser on the same machine.
 2. Under **Create an account**, make up a username in lower-case letters and a password of at least 12 characters. Read what is stored (**Read the full text** opens all of it), tick **I have read this and I agree** and press **Create the account**.
 3. Make a wish. Under **What are you in the mood for?**, press the example **Something warm, not too strong, under $5**. After some seconds the barista shows what fits: Harbour Flat White for $4.60, Siesta Decaf Latte for $4.70 and Garden Mint Tea for $3.50. Three labels below say what was understood: **hot**, **mild** and **up to $5.00**. Press one to remove it, if it is wrong. Your basket is still empty.
-4. Refuse something. Below the same answer, press **No caffeine**. The flat white goes, and what stays is Siesta Decaf Latte for $4.70 and Garden Mint Tea for $3.50. Above the field you now read "Left out for now:" and the label **no caffeine**. The barista keeps to it until you press that label. (You can also type such a thing, for example `no milk please`.)
+4. Refuse something. Below the same answer, press **No caffeine**. The flat white goes, and what stays is Siesta Decaf Latte for $4.70 and Garden Mint Tea for $3.50. Above the field you now read "Left out for now:" and the label **no caffeine**. The barista keeps to it until you press that label. (At another time you can also type such a thing, for example `no milk please`. Here it would change the next steps.)
 
    ![The barista's answer after No caffeine was pressed: the Siesta Decaf Latte and the Garden Mint Tea, each with a picture, its price, its reason and a button to add it; below them the labels hot, mild and up to $5.00, and above the field the words Left out for now with the label no caffeine](docs/app/cafe-barista.png)
 
@@ -215,7 +215,7 @@ The shop says **You paid twice**: $24.00 instead of $12.00, for one mug and one 
 
 ![The shop after the crash with the fix off: at the side a red box says You paid twice, and below it that the card was charged twice for this one order, $24.00 instead of $12.00; under it the button See what happened](docs/app/cafe-paid-twice.png)
 
-Press **See what happened**. The Operations tab tells it under **3. One order, step by step**: the card was charged, and the agent crashed before it had saved that. It was started again, did not know of the payment, and paid again. In the shop, **Your card statement** marks the second line with "charged again for the same order".
+Press **See what happened**. The Operations tab opens at its top. Scroll down to **3. One order, step by step**, which tells it: the card was charged, and the agent crashed before it had saved that. It was started again, did not know of the payment, and paid again. In the shop, **Your card statement** marks the second charge of the mug's order with "charged again for the same order".
 
 ### 6. The Same Crash, With the Fix On, Then a Lost Reply
 
@@ -255,7 +255,7 @@ This does the same as the `make down IT_ID=local` that the start printed. It rem
 You type "something warm, not too strong, under $5" and get three drinks. This happens in between:
 
 1. **Your own words count first.** Code looks for words that it knows: "warm" means hot, "not too strong" means mild, and "under $5" is a highest price. When you refuse milk or caffeine, that wins over everything else.
-2. **Then the keywords of the language model count.** The model reads the whole text. It says if this is a wish, an order or something else, and names a few keywords. They count only where your own words leave it open: when you say two things at once, or use none of the words that the code knows. A keyword for something you did not mention is left out.
+2. **Then the keywords of the language model count.** The model reads the whole text. It says if this is a wish, an order or something else, and names a few keywords. They count only where your own words leave it open: when you say two things at once, or use none of the words that the code knows. The one exception is a "no" to milk or caffeine, which can count from the model too. Any other keyword for something you did not mention is left out.
 3. **Code does the rest.** It chooses at most three products from the menu, writes every sentence and every reason you read, and takes the prices from the menu.
 
 So the barista can misunderstand you, but it cannot show a product or a price of its own.
