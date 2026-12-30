@@ -505,13 +505,14 @@ def decide(text: str, body: object, shown: Sequence[str] = ()) -> Basket | Choic
     if given is None:
         return Refusal("model_error")
     calls = [_call(each) for each in given]
-    if shown and len(calls) > 1:
+    several, pointed = len(calls) > 1, _points(text, shown)
+    if shown and several:
         # After products were shown, a `decline` beside a call is about what was not asked for.
         calls = [each for each in calls if not isinstance(each, _Call) or each.name != "decline"]
     if len(calls) != 1:
         # Which of several calls is meant nobody can know, but a wish is in the text's own words.
         said = [word for each in calls if isinstance(each, _Call) for word in each.said]
-        wish = said and not shown and _only_a_wish(text, said)
+        wish = said and not pointed and _only_a_wish(text, said)
         return _chosen(text, said) if wish else Refusal("no_single_call")
     (call,) = calls
     if isinstance(call, Refusal):
@@ -524,16 +525,22 @@ def decide(text: str, body: object, shown: Sequence[str] = ()) -> Basket | Choic
             return Refusal("argument_types")
         lines = _lines_of(text, wants, shown)
         if not lines:
-            return _chosen(text, wants)
+            unclear = several and pointed
+            return Refusal("no_single_call") if unclear else _chosen(text, wants)
     elif call.name == "fill_basket":
         filled = _lines(call.arguments)
         if filled is None:
             return Refusal("argument_types")
         lines = _resolved(text, filled, shown)
-        if filled and not shown and _only_a_wish(text, call.said):
+        # "The sweet one" may be a product shown, but not one with what the text refuses.
+        unsure = several or _holds_refused(text, lines, shown, several)
+        a_wish = not shown or (not pointed and unsure)
+        if filled and a_wish and _only_a_wish(text, call.said):
             return _chosen(text, call.said)
     else:
         return Refusal("unknown_tool")
+    if several and _holds_refused(text, lines, shown, several):
+        return Refusal("no_single_call")
     return _basket(text, lines, shown)
 
 
@@ -558,6 +565,10 @@ def _products_by_name() -> dict[str, tuple[str, ...]]:
 # How alike a name of the reply, or a word of the text, is to one of the menu, at least.
 _NAME_ALIKE: Final = 0.85
 _WORD_ALIKE: Final = 0.8
+# The words of a wish for no caffeine that name products.
+_DECAF: Final = re.compile(r"\bdecaf(?:s|f|feinated)?\b", re.I)
+# Denials that are said of the order, and of no milk: not in "nothing else with oat".
+_ASIDE: Final = re.compile(r"\b(?:nothing else|no rush)(?=\s*(?:[,.;!]|$))", re.I)
 # Words in the menu's names that many other things have too.
 _COMMON: Final = frozenset({"coffee", "tea", "beans", "cold", "night", "white", "hand"})
 
@@ -612,6 +623,30 @@ def _only_a_wish(text: str, given: Iterable[str]) -> bool:
     if any(len(said.ids) == 1 or not a_fact for said in named):
         return False
     return bool(named) or not any(each and _resembles(each, text) for each in products.values())
+
+
+def _points(text: str, shown: Sequence[str]) -> bool:
+    """Whether `text` names one of the products shown: by a name, by its place, or together."""
+    named = (said for said in _said(text, shown) if isinstance(said, _Named))
+    return any(not {*said.ids}.isdisjoint(shown) for said in named)
+
+
+def _holds_refused(text: str, lines: Sequence[Line], shown: Sequence[str], several: bool) -> bool:
+    """Whether one of `lines`, with the milk it would get, has caffeine or milk that `text` refuses,
+    for whatever product. Of a text that refuses milk, only oat milk that it asks for is none. With
+    `several` calls the text may order: a "decaf" is a product then, and refuses no caffeine."""
+    no_milk = "no" in facts.read(text).get("milk", ()) or (several and facts.refusal(text) != "")
+    asks_oat = facts.read(_ASIDE.sub("", text)).get("milk") == {"oat"}
+    fine = {"none", "oat"} if asks_oat else {"none"}
+    caffeine = facts.read(_DECAF.sub("that", text) if several else text).get("caffeine", ())
+    known = tuple(line for line in lines if line.product_id in MENU)
+    for line in _with_milk(known, _read(text, shown, [each.product_id for each in known])):
+        has = MENU[line.product_id].facts
+        if has.caffeine == "yes" and "no" in caffeine:
+            return True
+        if has.milk == "yes" and no_milk and line.option_id not in fine:
+            return True
+    return False
 
 
 def _resolved(text: str, lines: Sequence[Line], shown: Sequence[str]) -> tuple[Line, ...]:

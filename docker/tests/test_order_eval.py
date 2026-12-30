@@ -311,6 +311,40 @@ class TheFixture(unittest.TestCase):
                     marked[item["text"]] = [each.marks for each in outcome.lines]
         self.assertEqual(marked, {})
 
+    def test_no_reply_turns_a_follow_up_into_a_wish_that_code_reads(self):
+        # The tables hold no raw reply, so this holds for any (#284): several calls are refused,
+        # and one that fills the basket is never read as a wish.
+        practised = [item for each in PRACTICE for item in each["follow_ups"]]
+        for item in (*FOLLOW_UPS, *practised):
+            fills = [following([line]) for line in item["lines"]]
+            fills += [following([{"product_id": "sunrise", "option_id": None, "quantity": 1}])]
+            finds = [reply("find_products", {"wants": [word]}) for word in ("no milk", "sweet")]
+            calls = [each["choices"][0]["message"]["tool_calls"][0] for each in (*fills, *finds)]
+            with self.subTest(text=item["text"]):
+                for first in calls:
+                    for then in calls:
+                        both = {"choices": [{"message": {"tool_calls": [first, then]}}]}
+                        outcome = order.decide(item["text"], both, item["shown"])
+                        self.assertEqual(outcome, order.Refusal("no_single_call"))
+                for each in fills:
+                    outcome = order.decide(item["text"], each, item["shown"])
+                    self.assertNotIsInstance(outcome, wish.Choice)
+
+    def test_a_decline_beside_the_right_lines_of_a_follow_up_changes_nothing(self):
+        practised = [item for each in PRACTICE for item in each["follow_ups"]]
+        for item in (*FOLLOW_UPS, *practised):
+            with self.subTest(text=item["text"]):
+                right = following(item["lines"])
+                calls = [reply("decline", {}), right]
+                calls = [each["choices"][0]["message"]["tool_calls"][0] for each in calls]
+                both = {"choices": [{"message": {"tool_calls": calls}}]}
+                outcome = order.decide(item["text"], both, item["shown"])
+                self.assertIsInstance(outcome, order.Basket)
+                self.assertEqual(outcome, order.decide(item["text"], right, item["shown"]))
+                made = [(each.product_id, each.option_id, each.quantity) for each in outcome.lines]
+                expected = [tuple(line.values()) for line in item["lines"]]
+                self.assertEqual(made, expected)
+
 
 class Evaluation(unittest.TestCase):
     """The command, with a wish that is the model's keywords alone: see `test_each_reading_...`."""

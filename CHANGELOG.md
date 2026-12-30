@@ -24,7 +24,7 @@ The shop is now a café with a barista, a language model on your own machine, an
 - **Report**: `docs/design/design.md` is the design documentation of the application of v0.3.0, and `bash docs/design/build.sh` builds its PDF in Docker (#249)
 - **Application**: the shop is a café with 20 drinks, pastries, beans and gear; a drink comes with whole, oat or no milk at no extra cost, and every order shows which (#241)
 - **Application**: a barista answers a wish with up to three products and their reasons, and reads orders and follow-ups; a wish that denies milk or caffeine in words it knows is offered none (#242)
-- **Application**: the barista's panel beside the menu shows what it understood as labels to remove, with a clock, Stop and Undo; a wish alone adds nothing to the basket (#244)
+- **Application**: the barista shows what it understood as labels to remove, with Stop for a slow answer, and Undo; a wish alone adds nothing to the basket (#244)
 - **ADRs**: ADR 0014 (the café and its barista) is accepted, and ADR 0013 is amended for the parts that it replaces (#241, #242)
 
 ### Changed
@@ -34,7 +34,11 @@ The shop is now a café with a barista, a language model on your own machine, an
 - **Image**: only root can write the files under `/app` in `eoa-app`, whatever their modes on the host that built it (#19)
 - **README**: the instructions for starting the application are for Linux only, on x86_64 or arm64; those for a Mac are removed (#19)
 - **Developer Commands**: `make` lists 16 targets; `make up`, `restart` and `build` build only what changed, a running shop keeps its accounts, and a setting the shell exports is refused (#246)
-- **Application**: the menu is cards to narrow by part, hot, iced or no caffeine, and the page has undo, the recorded steps of an order and "Order again", in a narrow and a wide window (#243)
+- **Application**: the menu is cards to narrow by part, hot, iced or no caffeine, and the page has undo, the recorded steps of an order and "Again", in a narrow and a wide window (#243)
+- **Application**: the café opens with one question above the menu; a visitor sees one form with a short summary of what is stored, and a drink's milk is chosen on its card (#269)
+- **Application**: the barista answers briefly, offers what may come next, asks each check beside its control, and stops offering a refused milk or caffeine until its label is removed (#270)
+- **Application**: one press pays for just what the basket shows, and any difference asks for a second; the basket, its payment and the result share one sheet, and the orders have another (#271)
+- **ADRs**: ADR 0014 is amended for the page's new flow and the single press of Pay, and ADR 0013 for the page's files (#269)
 - **Experiments**: `make llm-eval-orders` sends 75 texts; on arm64, 23 of 25 wishes, 9 of 10 follow-ups and 26 of 30 orders were read right, one order below the bar, which was accepted (#242)
 - **Experiments**: `experiments/model/record_run.py` also records a wish, and the recorded run is the café's, on arm64, again with 2, 1, 2 and 1 charges (#245)
 - **README**: the walk leads through the café, from a wish to the crash with and without the fix, and a part says what the barista can and cannot do (#245)
