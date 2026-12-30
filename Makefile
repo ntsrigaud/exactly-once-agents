@@ -236,7 +236,8 @@ docker-test:
 
 # uv.lock is resolved in the image's lock stage and copied out, so no host needs uv.
 lock:
-	docker build -f docker/Dockerfile --target lock -t eoa-app:lock .
+	@$(call NEED_BUILDX,lock: the image build needs,$(README_START),3)
+	DOCKER_BUILDKIT=1 docker build -f docker/Dockerfile --target lock -t eoa-app:lock .
 	docker create --name $(LOCK_CONTAINER) eoa-app:lock
 	status=0; docker cp $(LOCK_CONTAINER):/app/uv.lock uv.lock || status=$$?; \
 	docker rm $(LOCK_CONTAINER); exit $$status
