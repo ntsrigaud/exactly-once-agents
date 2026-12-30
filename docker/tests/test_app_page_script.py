@@ -271,8 +271,9 @@ REFUSALS = (
     *("a plant-based cake", "a plant based cake", "black coffee", "a black cofee", "soy milk"),
     *("almond-milk", "goat's milk", "a nut based milk", "take the milk out", "keep out the milk"),
     *("milk? keep it out", "take the sugar and milk out", "too milky for me", "no sugar, milk"),
-    *("no caffiene", "without cafeine", "uncaffeinated", "something decaf", "a dcaf tea", "no mlik"),
-    *("no diary", "I am lactos intolerant", "milk is bad for me", "milk makes tea worse"),
+    *("no caffiene", "without cafeine", "uncaffeinated", "something decaf", "a dcaf tea"),
+    *("no mlik", "no diary", "I am lactos intolerant", "milk is bad for me"),
+    *("milk makes tea worse", "oat milk, but not hot milk"),
     *("allergic to milk and want oat milk", "a chai with oat milk, no dairy", "no caffeine, milk"),
     *("not sweet, oat milk, no milk", "oat milk, not sweet, I avoid dairy", "no hot milk"),
 )
@@ -377,7 +378,7 @@ class PageScript(unittest.TestCase):
     def test_the_notices_say_what_the_scenarios_show_them_for(self) -> None:
         # The harness has the page's elements without their text, so the words are read here.
         page = " ".join((STATIC / "index.html").read_text(encoding="utf-8").split())
-        for name, words in (
+        for name, parts in (
             ("result-earlier", ("an earlier order",)),
             ("result-unread", ("cannot be reached", "keeps trying", "Do not pay again")),
             ("reading-ended", ("not known yet", "has stopped reading", "Do not pay again")),
@@ -390,7 +391,7 @@ class PageScript(unittest.TestCase):
             ("orders-hint", ("loaded again", "before you pay again", "may have started")),
         ):
             told = page.partition(f'id="{name}"')[2].partition("</p>")[0]
-            for each in words:
+            for each in parts:
                 with self.subTest(name, words=each):
                     self.assertIn(each, told)
 
