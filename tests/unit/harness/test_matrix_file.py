@@ -93,7 +93,8 @@ def test_full_runs_in_10_shards_of_216_runs() -> None:
     # The count the matrix workflow takes from the file (ticket 4c.4, #163 AC2): 216 runs a
     # shard, so that a shard job pays the image download ten times and not 48 (25 min 36 s was
     # the slowest measured on the amd64 class, run 51354658844), and still ends inside its 90
-    # minutes there with every step at its slowest. The arithmetic is in the file; `docker/tests/test_workflow.py` holds the bound.
+    # minutes there with every step at its slowest. The arithmetic is in the file;
+    # `docker/tests/test_workflow.py` holds the bound.
     full = matrix.load(FILE)["full"]
     assert full.shards == 10
     sizes = {
