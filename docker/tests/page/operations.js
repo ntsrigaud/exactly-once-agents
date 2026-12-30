@@ -116,7 +116,17 @@ before({
   without_a_session_the_operations_page_leads_to_the_login() {
     replies["GET /api/session"] = [401, { error: "unauthenticated" }];
   },
+  a_link_opens_the_order_that_it_names() {
+    runs(...THREE());
+    view.location.hash = "#order=o1";
+  },
+  the_order_of_a_link_waits_for_the_login() {
+    replies["GET /api/session"] = [401, { error: "unauthenticated" }];
+    runs(...THREE());
+    view.location.hash = "#order=o2";
+  },
 });
+const THREE = () => [ran(1, "both", "T4"), ran(2, "none", "T3"), ran(3, "both", "none")];
 
 scenarios({
   // --- the orders beside their charges --------------------------------------------------------------
@@ -237,6 +247,69 @@ scenarios({
     assert.equal(newer(), "", "it is open now");
     await logsOut();
     assert.equal($("newer-order").textContent, "");
+  },
+
+  // "See what happened" in the shop: a tab that is new, and then the same one.
+  async a_link_opens_the_order_that_it_names() {
+    const story = (kind) => assert.deepEqual(sentencesOf("story"), TABLE_8[kind].map(sentence));
+    story("T4 both");
+    assert.equal(focused, $("story-title"));
+    assert.match(listed()[2], /shown below/);
+    assert.equal(view.location.hash, "", "the same link can be pressed again");
+    // It stays open as one that was chosen here does, and the focus is the user's from then on.
+    focused = $("fix-none");
+    await settled();
+    assert.equal(focused, $("fix-none"));
+    await arrivesAt("#order=o2");
+    story("T3 none");
+    assert.equal(focused, $("story-title"));
+    // The same link once more, after another order was opened.
+    await opens(0);
+    story("none both");
+    focused = null;
+    await arrivesAt("#order=o2");
+    story("T3 none");
+    assert.equal(focused, $("story-title"));
+    // An order that was paid just now is found, and as the newest one it gives way to the next.
+    runs(...THREE(), ran(4, "none", "T4"));
+    await arrivesAt("#order=o4");
+    story("T4 none");
+    runs(...THREE(), ran(4, "none", "T4"), ran(5, "both", "none"));
+    await settled();
+    story("none both");
+  },
+
+  async a_link_to_what_is_not_there_shows_the_page_as_before() {
+    await sees(...THREE());
+    const before = sentencesOf("story");
+    for (const hash of ["#order=o9", "#order=", "#order=o1&x=<img>", "#top"]) {
+      focused = $("read-again");
+      const reads = asked(COMPARISON).length;
+      await arrivesAt(hash);
+      assert.ok(asked(COMPARISON).length > reads);
+      assert.deepEqual(sentencesOf("story"), before, hash);
+      assert.equal(focused, $("read-again"), hash);
+      assert.equal($("message").hidden, true);
+    }
+    assert.ok(!sent.some(({ name }) => /o9|img/.test(name)), "nothing is asked for an order of nobody's");
+    // Nor is it opened later, when the user has gone on.
+    runs(...THREE(), ran(9, "none", "T4"), ran(10, "both", "none"));
+    await settled();
+    assert.deepEqual(sentencesOf("story"), PLAIN.map(sentence));
+    assert.equal(focused, $("read-again"));
+  },
+
+  async the_order_of_a_link_waits_for_the_login() {
+    assert.equal(focused, null);
+    await logsIn("alice");
+    assert.deepEqual(sentencesOf("story"), TABLE_8["T3 none"].map(sentence));
+    assert.equal(focused, $("story-title"));
+    // Of a reading that the application did not answer, nothing is lost.
+    replies[COMPARISON] = LOST;
+    await arrivesAt("#order=o1");
+    assert.deepEqual(sentencesOf("story"), TABLE_8["T3 none"].map(sentence));
+    await sees(...THREE());
+    assert.deepEqual(sentencesOf("story"), TABLE_8["T4 both"].map(sentence));
   },
 
   // The shop names an order by the time it was made (`checkout.js`: "Order of ..."). It is confirmed
