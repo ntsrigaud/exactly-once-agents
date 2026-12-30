@@ -1568,11 +1568,12 @@ def _open_words(gap: _Gap) -> list[_Gap]:
             parts[-1].append(said)
     found = []
     for part in parts:
-        milk = [_milk(part, at) is not None for at in range(len(part))]
+        # "No oat milk" and "soy" do not say which milk is wanted, so they stay open.
+        milk = [_milk(part, at) not in (None, "other") for at in range(len(part))]
         for at in range(1, len(part)):
             of_a_kind = part[at] in ("milk", "milks") and part[at - 1] in _MILK_KINDS
             milk[at] = milk[at] or (of_a_kind and milk[at - 1])
-        for at in range(len(part) - 1):
+        for at in reversed(range(len(part) - 1)):  # "with no milk"
             milk[at] = milk[at] or (part[at] in ("with", "without", "no") and milk[at + 1])
         open_ = [each for at, each in enumerate(part) if not milk[at]]
         found.append([each for each in open_ if each not in _SAYS_NOTHING])
