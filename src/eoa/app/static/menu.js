@@ -67,7 +67,7 @@ function productCard(product) {
       make("p", "hint", make("span", "", description), told),
       ...(field ? [field.node] : []),
       make("div", "product-foot", make("strong", "price", money(price_cents)), add)));
-  const card = { ...product, node, told, held, milk: field && field.select };
+  const card = { ...product, node, told, held, add, milk: field && field.select };
   resetMilk(card);
   return card;
 }
