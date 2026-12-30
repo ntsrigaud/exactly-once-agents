@@ -719,6 +719,14 @@ function fill(turn, lines) {
   said(words, cut, ...missing.map(({ note }) => note.textContent));
 }
 
+// How many were added of the line at `at`. Two lines have one name when another milk was chosen.
+function countAdded(added, lines, at) {
+  const isSame = ({ name }) => name === named(lines[at]);
+  const before = lines.slice(0, at).filter((line) => isSame({ name: named(line) })).length;
+  const { quantity = 0 } = added.filter(isSame)[before] || {};
+  return quantity;
+}
+
 // The customer has chosen what a mark asked for: put the answer into the basket again with it. All
 // of it is one change, so it can be chosen while that change is the last, and again after that:
 // the list stays where it is, with the focus.
@@ -730,8 +738,7 @@ function choose(turn, check, changes) {
     : line));
   restore();
   let { added, cut } = putAll(after);
-  const fits = added.some(({ name }) => name === named(after[at]));
-  if (fits) {
+  if (countAdded(added, after, at)) {
     turn.lines = after;
     check.done = true;
   } else {
@@ -742,8 +749,13 @@ function choose(turn, check, changes) {
     ({ added } = putAll(before));
     check.picker.select.value = mark === "milk" ? before[at].option_id : String(before[at].quantity);
   }
+  // The row says how many there are of it now, which can be fewer than were chosen.
+  const quantity = countAdded(added, turn.lines, at);
   for (const each of turn.checks.filter(({ at: place }) => place === at)) {
-    writeCheck(each, turn.lines[at]);
+    writeCheck(each, each.done ? { ...turn.lines[at], quantity } : turn.lines[at]);
+    if (each.done && each.mark === "quantity") {
+      each.picker.select.value = String(quantity);
+    }
   }
   turn.before = shop.before;
   turn.parts = partsOf(turn.lines, added);
