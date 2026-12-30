@@ -560,6 +560,16 @@ def test_the_focus_is_visible_everywhere() -> None:
         assert contrast(colours["edge"], colours[ground]) >= 3, ground
 
 
+def test_a_heading_that_takes_the_focus_from_the_script_shows_no_ring(page: Page) -> None:
+    css = styles_of("index.html")
+    # The one exception from the ring, and it is for headings that no key can reach.
+    quiet = re.findall(r"^([^{}\n]*) \{ outline-color: transparent; \}", css, re.M)
+    assert quiet == ['h2[tabindex="-1"]:focus-visible']
+    assert css.index(quiet[0]) > css.index(":focus-visible { outline: 3px solid")
+    headings = [attrs for tag, attrs in page.elements if attrs.get("tabindex") == "-1"]
+    assert headings and all(("h2", attrs) in page.elements for attrs in headings)
+
+
 def test_the_text_colours_are_readable_on_their_grounds() -> None:
     colours = dict(re.findall(r"--([a-z-]+): (#[0-9a-f]{6});", styles_of("index.html")))
     for text, ground in (
