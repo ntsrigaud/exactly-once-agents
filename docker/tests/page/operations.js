@@ -270,7 +270,7 @@ scenarios({
   async an_order_is_called_paid_only_when_it_was_charged() {
     const about = () => textsOf($("story"), "story-about")[0];
     await sees(ran(1, "both", "none", { status: "run_failed", steps: ["started", "failed"] }));
-    assert.match(about(), /confirmed at \d+:01:00/);
+    assert.match(about(), /confirmed at \S.* \d+:01:00/, "with its date");
     assert.doesNotMatch(about(), /paid/);
     for (const [number, status] of [[2, "started"], [3, "interrupted"]]) {
       const more = { ...RUNNING, status };
@@ -284,7 +284,7 @@ scenarios({
     runs(ran(4, "both", "none"), ran(5, "both", "none"));
     later(timelineOf("o4"));
     await settled();
-    assert.match(about(), /paid at \d+:05:00/);
+    assert.match(about(), /paid at \S.* \d+:05:00/);
     await opens(1);
     assert.match($("story").textContent, /being read/);
     assert.doesNotMatch(about(), /paid/);
