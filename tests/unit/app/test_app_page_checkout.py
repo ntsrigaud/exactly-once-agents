@@ -107,6 +107,23 @@ def test_what_was_refused_is_asked_about_with_one_sentence_and_its_two_answers()
     assert re.findall(r"<button [^>]*>([^<]*)</button>", asked) == ["Take it out", "Keep it"]
 
 
+def test_what_is_new_can_be_named_and_pressed_and_wraps_in_a_narrow_window(shop: Page) -> None:
+    # The two answers say what they are about to a screen reader, on the page and at a line (#295, AC8).
+    for name in ("left-out-away", "left-out-keep"):
+        attrs = shop.by_id()[name]
+        assert (attrs.get("type"), attrs.get("aria-describedby")) == ("button", "left-out-text")
+    assert 'make("span", "", "Keep it"), unseen(name))' in text_of("checkout.js")
+    assert 'chip("Keep it", ' in text_of("barista.js")
+    # Large enough for a finger, and beside each other only where there is room.
+    assert re.search(r"^\.marks button \{ min-height: 2\.75rem;", text_of("checkout.css"), re.M)
+    barista = text_of("barista.css")
+    assert re.search(r"^\.check-row \{ display: flex; flex-wrap: wrap;", barista, re.M)
+    assert re.search(r"^\.check-row button \{ min-height: 2\.75rem;", barista, re.M)
+    for css in (text_of("app.css"), text_of("checkout.css")):
+        for rule in re.findall(r"^[^{}\n]*\.(?:notices?|marks?|past)\b[^{}]*\{[^}]*\}", css, re.M):
+            assert "nowrap" not in rule and not re.search(r"[^-]width: \d{3}", rule), rule
+
+
 def test_each_sheet_is_a_dialog_with_a_name_that_fills_a_narrow_window(shop: Page) -> None:
     by_id = shop.by_id()
     for name in ("basket", "orders-sheet"):
