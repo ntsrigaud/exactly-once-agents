@@ -533,12 +533,13 @@ def decide(text: str, body: object, shown: Sequence[str] = ()) -> Basket | Choic
             return Refusal("argument_types")
         lines = _resolved(text, filled, shown)
         # "The sweet one" may be a product shown, but not one with what the text refuses.
-        a_wish = not shown or (not pointed and _holds_refused(text, lines))
+        unsure = several or _holds_refused(text, lines, shown)
+        a_wish = not shown or (not pointed and unsure)
         if filled and a_wish and _only_a_wish(text, call.said):
             return _chosen(text, call.said)
     else:
         return Refusal("unknown_tool")
-    if several and _holds_refused(text, lines):
+    if several and _holds_refused(text, lines, shown):
         return Refusal("no_single_call")
     return _basket(text, lines, shown)
 
@@ -626,18 +627,32 @@ def _points(text: str, shown: Sequence[str]) -> bool:
     return any(not {*said.ids}.isdisjoint(shown) for said in named)
 
 
-def _holds_refused(text: str, lines: Sequence[Line]) -> bool:
-    """Whether one of `lines` has caffeine or milk that `text` refuses. A drink whose milk the reply
-    left out has none: it gets the text's (`_with_milk`)."""
-    said = facts.read(text)
-    for line in lines:
-        product = MENU.get(line.product_id)
-        if product is None:
-            continue
-        if product.facts.caffeine == "yes" and "no" in said.get("caffeine", ()):
+def _refused_milks(text: str) -> set[str]:
+    """The milks that `text` refuses. Oat milk is one when the text names it, or says "no milk":
+    not for "no dairy", "no whole milk" or "I am allergic to milk"."""
+    if "no" not in facts.read(text).get("milk", ()):
+        return set()
+    words = {*WORD.findall(facts.spelled_out(text))}
+    any_milk = facts.refusal(text) == "plain" and words.isdisjoint(_WHOLE_MILKS | {"dairy"})
+    oat = any_milk or not words.isdisjoint(("oat", "oats", "oatmilk"))
+    return {"whole", "oat"} if oat else {"whole"}
+
+
+def _holds_refused(text: str, lines: Sequence[Line], shown: Sequence[str]) -> bool:
+    """Whether one of `lines`, with the milk it would get, has caffeine or milk that `text` refuses.
+    A milk refused for one drink is not refused for another that the text names."""
+    known = tuple(line for line in lines if line.product_id in MENU)
+    reading = _read(text, shown, [line.product_id for line in known])
+    no_caffeine = "no" in facts.read(text).get("caffeine", ())
+    refused = _refused_milks(text)
+    for line in _with_milk(known, reading):
+        product = MENU[line.product_id]
+        if no_caffeine and product.facts.caffeine == "yes":
             return True
-        milk = product.facts.milk == "yes" and (not product.options or line.option_id == "whole")
-        if milk and "no" in said.get("milk", ()):
+        said = reading.said.get(line.product_id)
+        its_own = said is None or any("none" in milks for _, milks in said)
+        milk = its_own and (line.option_id or "whole") in refused if product.options else refused
+        if milk and product.facts.milk == "yes":
             return True
     return False
 
