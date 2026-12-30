@@ -80,10 +80,44 @@ const THAT_IS_ALL = /^(?:(?:no,? )?that(?:['’]s| is) (?:all|it)|nothing else|n
 // `src/eoa/model/words.py` and `order.py` know. One too many only asks the customer to check.
 const OF_MILK = /milk|dairy|lactose|cream|vegan|allerg|intoleran|\b(?:oat|soy|almond|coconut|rice|skim|semi|cow|full|whole|regular|normal|ordinary|standard|usual|plain|black)/i;
 
-// What a customer may refuse, with the words for it in a text that the server gave no wish for; and
-// what refuses something. One too many only shows a label more, which can be removed.
-const REFUSABLE = { caffeine: /caffein/i, milk: /milk|dairy|lactose|cream|vegan/i };
-const REFUSES = /\b(?:no|not|non|without|never|avoid|cant|cannot|dont|allerg\w*|intoleran\w*|vegan)\b|n['’]t\b|free\b/i;
+// How a text refuses milk or caffeine: the lists of `src/eoa/model/words.py`, word for word, for the
+// answers that do not say it (`refusedIn`). A text that names one of them beside any of `REFUSING` or
+// `HEALTH` refuses it. Read too often, it only shows a label more, which can be removed.
+const REFUSING = new Set(`
+  no not non nothing none neither never without cannot cant dont doesnt isnt wont shouldnt avoid
+  avoiding hate dislike quit skip hold minus zero except off free allergic intolerant sensitive less
+  low lower stop stopped forbid forbids omit remove exclude excluding refuse leave nor nope nah t
+  unable cannt couldnt wouldnt didnt arent wasnt werent havent hasnt hadnt aint mustnt refrain abstain
+  hates hated detest despise loathe disgusting gross yuck skipping cut cutting reduce reducing limit
+  limiting fewer minimal ditch ban banned forbidden prohibited removed excluded excludes avoids avoided
+  quitting stopping refuses clear away against enough already alternative alternatives substitute
+  substitutes replace replacement aviod harmful worried wary careful beware unless ew eww pass passed
+  reject rejects die kills swore
+`.trim().split(/\s+/));
+const HEALTH = /^(?:al+erg|intoler|sensitiv|pregnan|breastfe|naus|vomit|sick|ill(?:ness)?$|unwell|stomach|tumm|bell(?:y|ies)$|guts?$|bowel|ibs$|crohn|co?eliac|digest|indigest|reflux|heartburn|bloat|cramp|diarr|rash|hives|itch|migr?ain|headache|ache|anxi|jitter|nervous|palpitat|doctor|medic|diet|condition$|react|trigger|insomnia|hurt|upset|disagree|wreck|ruin|harm|poison|danger|trouble|afraid|scared|fear|problem|issue)/;
+// "Milk gives me wind": what milk does to somebody, unless one of the first list comes right after it.
+const NOT_AGAINST = new Set(`for in on with to is please and or helps wakes gets so lets kick boost fix`.split(" "));
+const OF_ME = new Set(`me my us our him his her them`.split(" "));
+// The shop has none of these, and who asks for one does not want cow's milk.
+const OTHER_MILKS = "soy|soya|almond|coconut|rice|nut|plant|cashew|hazelnut|macadamia|walnut|pistachio|pea|hemp|goat|sheep";
+// What the server writes as one of `REFUSING` before it reads a text, with some words more: "take the
+// milk out", "0 milk", "caffeine keeps me up", "instead of milk".
+const REFUSING_TOO = new Set(`out nil 0 0% bad makes keeps gives`.split(" "));
+const REFUSING_PHRASES = /\b(?:instead of|rather than|(?:any|every)thing but|other than|apart from|aside from|g[ai]ven? up|giving up|done with|as little|too (?:much|many))\b/;
+// The words that the server knows with a letter too many, too few or two that changed places.
+const MISSPELT = ["without", "nothing", "allergic", "allergy", "intolerant", "intolerance", "stomach", "pregnant"];
+
+// What can be refused: the words that name it, `misspelt` too, and what refuses it all alone.
+const REFUSABLE = {
+  caffeine: { named: /caffein/, misspelt: ["caffeine"], alone: /\bde?caff?\b|\bdecaf/ },
+  milk: {
+    named: /milk|dairy|lactose|cream|^oats?$/,
+    misspelt: ["milk", "dairy", "lactose"],
+    alone: new RegExp(`vegan|\\bplant ?-? ?based|\\bblack c[of]+e+\\b|\\b(?:${OTHER_MILKS})(?:'?s)?(?: ?- ?| )?(?:based ?-? ?)?milk`),
+  },
+};
+// A denial that is plainly of something else than milk, with no word for milk after it.
+const OF_ELSE = /\b(?:no|not|without|less) (?:(?:too|so|very|much|overly|super|really|a|any|be|added) )*(?:hot|warm|iced|cold|mild|light|strong|sweet|sugar|caffeine)(?=\s*(?:[,.;:!?]|$))(?![^]*(?:milk|dairy|lactose|cream|\boat))/gi;
 
 // The fields of a wish in the order of ADR 0014, Table 7, which is that of the labels too.
 const FIELDS = ["group", "served", "strength", "caffeine", "milk", "sweetness", "max_cents"];
@@ -105,7 +139,137 @@ const talk = {
   turns: [], // each message of the customer's, or press, with what came of it
   waiting: null, // the turn whose answer is awaited
   shown: [], // the products shown last, as on their cards, which a follow-up may name by their place
+  // What the customer has said of milk and caffeine, in its order, each as `wants`: "no" refuses one
+  // of them, and "yes" takes that back. It stays when an answer changes, fails or is stopped.
+  acts: [],
+  milkless: [], // the drinks without milk that the basket has, by their products
 };
+
+// --- what the customer has refused ----------------------------------------------------------------------
+
+// Whether `word` is `known` but for one letter, as `_spelled` in `words.py` has it.
+function isSpelled(word, known) {
+  const without = (long) => Array.from(long, (_, at) => long.slice(0, at) + long.slice(at + 1));
+  const sorted = (each) => [...each].sort().join("");
+  return word.length > 3 && (word === known || without(word).includes(known) || without(known).includes(word)
+    || (word[0] === known[0] && sorted(word) === sorted(known)));
+}
+
+// Whether the word at `at` does something to somebody: "milk gives me wind". Not so of oat milk.
+function isAgainst(words, at) {
+  const then = words.slice(at + 1, at + 5);
+  const end = then.findIndex((each) => /^[^\p{L}\d]/u.test(each));
+  return !/^oat/.test(words[at]) && !/^oats?$/.test(words[at - 1]) && !NOT_AGAINST.has(then[0])
+    && then.slice(0, end < 0 ? then.length : end).some((each) => OF_ME.has(each));
+}
+
+// What a text refuses, as far as its words say. The server reads each text alone and says it only in
+// the wish that it gives, so this is for all other answers, and never reads less than the server.
+function refusedIn(text) {
+  const plain = text.toLowerCase().replace(/[‘’`´]/g, "'").replace(/\bw\/ ?o(?:ut)?\b|\bsans\b/g, "without");
+  const words = plain.match(/\p{L}+(?:'\p{L}+)?|\d+(?:[.,]\d+)*%?|[^\s\p{L}\d]/gu) || [];
+  const isRefusing = (word) => REFUSING.has(word) || REFUSING_TOO.has(word) || HEALTH.test(word)
+    || /(?:n't|not)$/.test(word) || MISSPELT.some((known) => isSpelled(word, known));
+  const whole = words.join(" ");
+  const refuses = words.some(isRefusing) || REFUSING_PHRASES.test(whole);
+  const found = {};
+  for (const [field, { named: names, misspelt, alone }] of Object.entries(REFUSABLE)) {
+    const isNamed = (word) => names.test(word) || misspelt.some((known) => isSpelled(word, known));
+    const isRefused = (word, at) => isNamed(word) && (refuses || isAgainst(words, at)
+      || /^(?:no|un)|(?:free|less)$/.test(word) // "nomilk", "milkfree"
+      || words.slice(Math.max(at - 3, 0), at).includes("too")); // "too milky"
+    if (alone.test(whole) || words.some(isRefused)) {
+      found[field] = "no";
+    }
+  }
+  return found;
+}
+
+// Whether a text that asks for oat milk refuses the cow's: "with oat milk, I am allergic to dairy".
+// Where the server hears of oat milk it says that alone. "Not too sweet" refuses no milk.
+function refusedBesideOat(text) {
+  return refusedIn(text.replace(OF_ELSE, "")).milk === "no";
+}
+
+// What the customer has refused in this talk and not taken back, as a wish.
+function refused(acts = talk.acts) {
+  const found = {};
+  for (const [field, value] of acts.flatMap(({ wants }) => Object.entries(wants))) {
+    if (value === "no") {
+      found[field] = value;
+    } else {
+      delete found[field];
+    }
+  }
+  return found;
+}
+
+function note(wants, more = {}) {
+  const act = { wants, ...more };
+  talk.acts.push(act);
+  return act;
+}
+
+// Note what a wish refuses that the customer has made with a press.
+function noteWish(wish) {
+  note(Object.fromEntries(Object.keys(REFUSABLE).filter((field) => wish[field] === "no").map((field) => [field, "no"])));
+}
+
+// A drink taken without milk refuses it too, also once it was paid and has left the basket.
+function noteBasket() {
+  const milkless = shop.basket.filter(({ option_id: id }) => id === "none").map(({ product_id: id }) => id);
+  if (milkless.some((id) => !talk.milkless.includes(id))) {
+    note({ milk: "no" }, { isTaken: true });
+  }
+  talk.milkless = milkless;
+}
+
+// The answer to a text says more of what it refuses than its words did. A wish has the server's own
+// reading, but for the cow's milk beside oat milk. In an order, "decaf" is the name of a product.
+function hear({ act, text }, { wish, lines }) {
+  if (wish) {
+    for (const field of Object.keys(REFUSABLE).filter((each) => each in wish)) {
+      act.wants[field] = wish[field];
+    }
+    if (wish.milk === "oat") {
+      delete act.wants.milk;
+      Object.assign(act.wants, refusedBesideOat(text) ? { milk: "no" } : {});
+    }
+  } else if (lines) {
+    act.wants = refusedIn(text.replace(/\bdecaf\p{L}*/giu, ""));
+  }
+}
+
+// A wish with all that was refused before it. Oat milk is no milk of a cow, and stays.
+function heeding(wish) {
+  const kept = refused();
+  if (wish.milk === "oat") {
+    delete kept.milk;
+  }
+  return Object.keys(wish).length ? { ...wish, ...kept } : wish;
+}
+
+function isHeeded(wish) {
+  const kept = heeding(wish);
+  return Object.keys(kept).every((field) => kept[field] === wish[field]);
+}
+
+// The products for a wish, chosen by the server without the model. What was refused while its answer
+// was on the way counts too.
+async function chosenFor(wish) {
+  const wanted = heeding(wish);
+  const answer = await api("POST", "/api/assistant", { wish: wanted });
+  return isHeeded(wanted) ? answer : chosenFor(wanted);
+}
+
+// A line of an order whose text said nothing of the milk that was refused in words before it: the
+// server does not know of that, so the customer is asked.
+function asRefused(line, act) {
+  const { facts = {} } = shop.products.get(line.product_id) || {};
+  const isCows = facts.milk === "yes" && !["oat", "none"].includes(line.option_id);
+  const before = refused(talk.acts.filter((each) => each !== act && !each.isTaken));
+  return isCows && before.milk ? { ...line, marks: [...new Set([...line.marks, "milk"])] } : line;
+}
 
 // --- the sentences ------------------------------------------------------------------------------------
 
@@ -245,8 +409,10 @@ function showTalk() {
 // A message of the customer's, or a press, which has no text, with the place for its answer. The
 // page is moved once, so that the turn is in sight from its start; `block` says how far.
 function addTurn(text, block = "start") {
+  noteBasket(); // it may have been filled by hand before the talk began
   const turn = {
     text,
+    act: null, // what a text says of milk and caffeine, in `talk.acts`
     wish: null, // what was understood, once it is a wish
     dots: make("p", "dots", ...[0, 1, 2].map(() => make("span", "", ""))), // until there is an answer
     words: make("p", "words", ""), // the sentence of the answer, and below it all the rest
@@ -622,6 +788,7 @@ function takenBack(turn) {
 // changed here. After another change, the basket is the place for that, and a mark that the
 // customer has settled there is not shown here any more.
 function showChange({ before, last, cards, lines, checks, look }) {
+  noteBasket();
   for (const { product_id: id, count } of cards) {
     const held = shop.basket.reduce((sum, line) => sum + (line.product_id === id ? line.quantity : 0), 0);
     count.textContent = held ? `${held} in your basket` : "";
@@ -653,32 +820,11 @@ function wordsOf(field, value) {
   return shop.words[field][value] || (milk ? milk.option_name : value);
 }
 
-// What the customer has refused in this talk and not taken back, as a wish. A later wish that
-// speaks of it counts, and a label that was removed does not. An answer without a wish does not
-// say what its text refused, so the text is looked at.
-function refused() {
-  const found = {};
-  for (const { text, wish } of talk.turns) {
-    for (const [field, words] of Object.entries(REFUSABLE)) {
-      if (wish ? wish[field] === "no" : words.test(text) && REFUSES.test(text)) {
-        found[field] = "no";
-      } else if (wish && field in wish) {
-        delete found[field];
-      }
-    }
-  }
-  if (shop.basket.some(({ option_id: id }) => id === "none")) {
-    found.milk = "no";
-  }
-  return found;
-}
-
 // Something sweet to go with it: from the bakery, but all it has is made with milk. Without milk it
 // is whatever else is sweet.
 function sweetWish() {
-  const without = refused();
   const [sweetest] = Object.keys(shop.words.sweetness).slice(-1);
-  return without.milk ? { ...without, sweetness: sweetest } : { ...without, group: "bakery" };
+  return refused().milk ? { sweetness: sweetest } : { group: "bakery" };
 }
 
 // The highest price that is offered: a bag costs more than a cup.
@@ -833,21 +979,27 @@ function showWish(turn, answer) {
   showProducts(turn);
 }
 
-// Choose again without one part of the wish: the focus goes to the label beside it.
+// Choose again without one part of the wish: the focus goes to the label beside it. What it refused
+// is taken back with it, for the whole talk.
 function removeLabel(turn, field) {
   const { [field]: gone, ...wish } = turn.wish;
+  if (field in REFUSABLE && gone === "no") {
+    note({ [field]: "yes" });
+  }
   const left = FIELDS.filter((each) => each in wish);
   return chooseAgain(turn, wish, left.find((each) => FIELDS.indexOf(each) > FIELDS.indexOf(field)) || left.at(-1));
 }
 
 // Choose again with one part of the wish more, or another value of it: the focus goes to its label.
 function refine(turn, field, value) {
+  noteWish({ [field]: value });
   return chooseAgain(turn, { ...turn.wish, [field]: value }, field);
 }
 
-// Choose again for another wish. The model is not asked, so this takes no time.
+// Choose again for another wish. The model is not asked, so this takes no time. What was refused
+// since the answer that it changes is a part of it too, and has its label.
 async function chooseAgain(turn, wish, next) {
-  turn.wish = wish;
+  turn.wish = heeding(wish);
   turn.asked = (turn.asked || 0) + 1;
   const { asked } = turn;
   say("");
@@ -860,7 +1012,7 @@ async function chooseAgain(turn, wish, next) {
   }
   turn.labels.find(({ field }) => field === next).button.focus();
   try {
-    const answer = await api("POST", "/api/assistant", { wish });
+    const answer = await chosenFor(wish);
     if (asked === turn.asked) { // nothing else was pressed meanwhile
       showWish(turn, answer);
     }
@@ -872,6 +1024,7 @@ async function chooseAgain(turn, wish, next) {
       return;
     }
     turn.wish = turn.kept.wish; // it is as it was before the first press without an answer
+    noteWish(turn.wish); // and so is what it refuses, whose label is back
     showLabels(turn);
     if (!(next in turn.wish)) {
       turn.words.focus(); // its label is gone
@@ -886,10 +1039,11 @@ async function chooseAgain(turn, wish, next) {
 // Ask for a wish with one press, as if it had been said. The model is not asked.
 async function askWish(text, wish) {
   const turn = addTurn(text);
+  noteWish(wish);
   say("");
   tell("");
   try {
-    showWish(turn, await api("POST", "/api/assistant", { wish }));
+    showWish(turn, await chosenFor(wish));
   } catch (error) {
     if (!(error instanceof Refused)) {
       throw error;
@@ -904,8 +1058,7 @@ async function askWish(text, wish) {
 
 // --- a message to the barista --------------------------------------------------------------------------
 
-// Four answers to press, for a customer whose words were not understood. What was refused before
-// goes along with each.
+// Four answers to press, for a customer whose words were not understood.
 function answersToPress() {
   const { served, strength } = shop.words;
   const [strongest] = Object.keys(strength).slice(-1);
@@ -915,7 +1068,7 @@ function answersToPress() {
     ["caffeine", "no"],
   ].map(([field, value]) => {
     const words = `Something ${spoken(field, value)}`;
-    return chip(words, () => askWish(words, { ...refused(), [field]: value }).catch(explain));
+    return chip(words, () => askWish(words, { [field]: value }).catch(explain));
   });
 }
 
@@ -966,7 +1119,7 @@ function showAnswer(turn, answer, shown) {
   } else if (answer.wish) {
     showWish(turn, answer);
   } else {
-    fill(turn, answer.lines.map((line) => asOnCard(line, shown, turn.text)));
+    fill(turn, answer.lines.map((line) => asRefused(asOnCard(line, shown, turn.text), turn.act)));
   }
 }
 
@@ -975,6 +1128,7 @@ function showAnswer(turn, answer, shown) {
 async function askBarista(text) {
   const { shown } = talk;
   const turn = addTurn(text);
+  turn.act = note(refusedIn(text)); // it counts at once, whatever comes of the text
   const isAwaited = () => talk.waiting === turn;
   tell("");
   waitFor(turn);
@@ -986,6 +1140,12 @@ async function askBarista(text) {
     }
     const ids = shown.map(({ product_id }) => product_id);
     answer = await api("POST", "/api/assistant", ids.length ? { text, shown: ids } : { text });
+    if (isAwaited()) {
+      hear(turn, answer);
+      if (answer.wish && !isHeeded(answer.wish)) { // the server does not know what was refused before
+        answer = { ...await chosenFor(answer.wish), marks: answer.marks };
+      }
+    }
   } catch (error) {
     if (!isAwaited()) {
       return;
@@ -1049,6 +1209,8 @@ function forgetTalk() {
   waitFor(null);
   talk.turns = [];
   talk.shown = [];
+  talk.acts = [];
+  talk.milkless = [];
   $("assistant-talk").replaceChildren();
   $("assistant-art").replaceChildren(drawing({ product_id: "flat" }));
   showTalk();
