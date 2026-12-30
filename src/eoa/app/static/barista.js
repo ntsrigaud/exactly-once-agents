@@ -244,6 +244,7 @@ function showRefused() {
   $("assistant-refused").hidden = !Object.keys(talk.refused).length;
   talk.turns.filter(({ labels }) => labels).forEach(hideLabels);
   talk.turns.forEach(showChange); // no card has a button for what is refused
+  showNotes();
 }
 
 // Whether a part of a wish has its label above the field, and not at the answer.
@@ -896,7 +897,7 @@ function answerNo(text) {
     turn.checks = turn.checks.filter((each) => !open.includes(each));
     if (quantity < held.quantity) {
       changeQuantity(held, held.quantity - quantity);
-      held.marks = held.marks.filter((mark) => !open.some((each) => each.mark === mark));
+      held.marks = held.marks.filter((mark) => mark !== ASKED && !open.some((each) => each.mark === mark));
       showBasket();
     } else {
       removeByHand(held);
