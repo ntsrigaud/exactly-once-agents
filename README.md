@@ -215,7 +215,7 @@ The shop says **You paid twice**: $24.00 instead of $12.00, for one mug and one 
 
 ![The shop after the crash with the fix off: at the side a red box says You paid twice, and below it that the card was charged twice for this one order, $24.00 instead of $12.00; under it the button See what happened](docs/app/cafe-paid-twice.png)
 
-Press **See what happened**. The Operations tab opens at its top. Scroll down to **3. One order, step by step**, which tells it: the card was charged, and the agent crashed before it had saved that. It was started again, did not know of the payment, and paid again. In the shop, **Your card statement** marks the second charge of the mug's order with "charged again for the same order".
+Press **See what happened**. The Operations tab opens this order under **3. One order, step by step**, which tells it: the card was charged, and the agent crashed before it had saved that. It was started again, did not know of the payment, and paid again. In the shop, **Your card statement** marks the second charge of the mug's order with "charged again for the same order".
 
 ### 6. The Same Crash, With the Fix On, Then a Lost Reply
 
