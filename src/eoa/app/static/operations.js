@@ -8,6 +8,12 @@
 // sentences of the steps and of the notes are the server's, word for word; and why a customer paid
 // once or twice is said only when the steps prove it (`whyOf`).
 
+// A tab that the shop has opened begins with a copy of what the browser keeps for the shop's tab. That
+// copy would grow old, and hold what is paid by then: it goes. The shop's own tab keeps its basket.
+if (window.name !== "eoa-shop") {
+  dropBasket();
+}
+
 // The shop's link here finds this tab by its name.
 window.name = "eoa-operations";
 
