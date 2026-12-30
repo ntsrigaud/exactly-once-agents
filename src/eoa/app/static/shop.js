@@ -49,6 +49,7 @@ const ORDER_MESSAGES = {
   total_out_of_range: "An order's total must be from 1 cent to $10,000.",
   unknown_option: "A drink in your basket cannot be had with this milk any more. Reload the page to see what can.",
   unknown_product: "A product in your basket is not sold any more. Reload the page to see what is.",
+  wrong_password: "The password is wrong. Nothing was deleted.",
 };
 Object.assign(MESSAGES, ORDER_MESSAGES);
 
@@ -142,7 +143,12 @@ onSubmit($("register-form"), $("register-button"), async () => {
 onSubmit($("delete-form"), $("delete-button"), async () => {
   const password = $("delete-password").value;
   $("delete-password").value = "";
-  await api("DELETE", "/api/account", { password });
+  try {
+    await api("DELETE", "/api/account", { password });
+  } catch (error) {
+    // Only the password was asked for here. A login does not say which of the two is wrong.
+    throw error.code === "invalid_credentials" ? new Refused(error.status, "wrong_password") : error;
+  }
   $("who-name").textContent = "";
   shop.hasAccount = false;
   const shown = signedOut();
