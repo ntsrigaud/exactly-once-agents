@@ -28,7 +28,7 @@ from eoa.model import order  # noqa: E402
 from eoa.services import contract, dedup  # noqa: E402
 from eoa.shop import catalogue  # noqa: E402
 
-PLACEHOLDER = "[AUTHOR NAME AND STUDENT NUMBER: TO BE FILLED IN]"
+PLACEHOLDERS = ("[NAME: TO BE FILLED IN]", "[NUMBER: TO BE FILLED IN]")
 ORDER_PATH = "The Path of an Order in Version 0.3.0"
 USE_OF_AI = "The Use of AI in Version 0.3.0"
 SECTIONS = (
@@ -311,11 +311,14 @@ class BuildTest(unittest.TestCase):
 
     def test_the_build_warns_while_the_author_is_not_filled_in(self):
         # The report's own placeholder: the text of `design.md` is the maintainer's to fill in.
-        done, _ = self.build(f"---\nauthor: '{PLACEHOLDER}'\n---\n")
+        name, number = PLACEHOLDERS
+        done, _ = self.build(f"---\nauthor: '{name}'\nstudent-id: '{number}'\n---\n")
         self.assertEqual(done.returncode, 0)
         self.assertIn("WARNING", done.stderr)
         self.assertIn("docs/design/design.md", done.stderr)
-        done, _ = self.build(read("design.md").replace(PLACEHOLDER, "A. Student (000000000)"))
+        done, _ = self.build(
+            read("design.md").replace(name, "A. Student").replace(number, "000000000")
+        )
         self.assertEqual((done.returncode, done.stderr), (0, ""))
 
     def test_the_title_page_names_the_course(self):
