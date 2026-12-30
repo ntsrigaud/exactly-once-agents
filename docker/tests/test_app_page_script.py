@@ -106,6 +106,7 @@ BARISTA = (
     "a_refusal_shows_its_reason_and_adds_nothing",
     "the_page_stays_usable_while_the_assistant_reads",
     "a_message_that_is_stopped_changes_nothing_however_late_its_answer_is",
+    "after_a_stop_and_after_a_long_wait_the_page_says_to_wait_and_to_use_the_menu",
     "without_the_assistant_an_order_is_made_by_hand",
     "a_late_answer_of_the_model_is_not_shown_to_the_next_user",
     "a_session_that_ends_while_the_barista_thinks_leaves_nothing_of_the_talk",
