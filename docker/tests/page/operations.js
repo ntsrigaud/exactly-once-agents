@@ -257,6 +257,16 @@ scenarios({
     assert.match(textsOf($("story"), "step-time")[0], /:02:00/);
   },
 
+  async an_order_of_an_earlier_day_has_its_date_on_the_operations_page() {
+    await sees(ran(1, "none", "T4"));
+    const date = /(?:Dec.*26|26.*Dec).*2026/;
+    assert.match(listed()[0], date);
+    assert.match(textsOf($("story"), "story-about")[0], date);
+    const [first, second] = textsOf($("story"), "step-time");
+    assert.match(first, date);
+    assert.equal(second, "+0.4 s", "counted from the first one");
+  },
+
   async an_order_is_called_paid_only_when_it_was_charged() {
     const about = () => textsOf($("story"), "story-about")[0];
     await sees(ran(1, "both", "none", { status: "run_failed", steps: ["started", "failed"] }));
