@@ -99,9 +99,27 @@ def test_what_refuses_milk_or_caffeine_has_the_words_of_the_server() -> None:
     assert others and set(others[1].split("|")) == words.OTHER_MILKS
 
 
-def test_the_milks_that_the_barista_names_are_those_of_the_menu() -> None:
-    asked = [option.name for option in catalogue.MILKS if option.option_id != "none"]
-    assert f"We have {' and '.join(asked)}." in text_of("barista.js")
+def test_what_a_no_can_be_said_of_beside_milk_has_the_words_of_the_server() -> None:
+    script = text_of("barista.js")
+    for name, fields in (
+        ("MANNER", {"served", "strength", "sweetness"}),
+        ("OF_CAFFEINE", {"caffeine"}),
+        ("OF_MILK_ALONE", {"milk"}),
+    ):
+        block = re.search(rf"^const {name} = `([^`]*)`;$", script, re.M)
+        assert block, name
+        known = {word for word, (field, _) in words.MEANINGS.items() if field in fields}
+        assert set(block[1].split()) == known, name
+
+
+def test_what_is_left_out_for_the_whole_talk_stands_right_above_the_field() -> None:
+    part = text_of("index.html").partition('<section class="card assistant"')[2]
+    order_ = ("assistant-talk", "assistant-waiting", "assistant-refused", "assistant-form")
+    places = [part.index(f'id="{each}"') for each in order_]
+    assert places == sorted(places)
+    # It is a part of the page, so it is there whatever the last answer is, and empty at first.
+    tag = re.search(r'<div [^>]*id="assistant-refused"[^>]*>', part)
+    assert tag and " hidden" in tag[0] and "aria-labelledby=" in tag[0]
 
 
 def test_a_bag_and_a_pack_of_the_menu_are_said_so() -> None:
