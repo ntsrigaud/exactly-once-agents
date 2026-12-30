@@ -1964,7 +1964,6 @@ scenarios({
       ["oat", "the first one, but the regular kind", "whole"],
       ["oat", "the first one, just black", "whole"],
       ["oat", "the first one, plain", "whole"],
-      ["oat", "the first one, I am lactose intolerant", "none"],
       ["oat", "the first one with soy", "whole", ["milk"]],
       ["none", "the first one with milk", "whole"],
       ["none", "the first one with oatmilk", "oat"],
@@ -1982,10 +1981,12 @@ scenarios({
       assert.match($("assistant-said").textContent, toCheck, "it is read out too");
       presses(turns().at(-1), "Undo");
       assert.deepEqual(basket(), []);
-      if (standing().length) { // of who is lactose intolerant
-        await takesBack("no milk");
-      }
     }
+    // Who refuses milk and gets none has what they asked for (#295, AC4).
+    await answers("oat", "the first one, I am lactose intolerant", "none");
+    assert.deepEqual([basket()[0][0], checks(), basket()[0][3]], ["Flat White with no milk", [], []]);
+    presses(turns().at(-1), "Undo");
+    await takesBack("no milk");
     // The milk of the card is named: there is nothing to check.
     await answers("oat", "the first one with oat milk", "oat");
     assert.deepEqual(checks(), []);
@@ -2084,13 +2085,14 @@ scenarios({
     assert.deepEqual(checks(), []);
     presses(turns().at(-1), "Undo");
     assert.deepEqual(basket(), before);
-    // A mark that the server gave to the milk comes back with it.
+    // A mark that the server gave to the milk is not asked about while the drink has none (#295, AC4).
     await answers({ ...line("siesta", 1, ["which", "milk"], "none"), others: ["decaf"] });
+    assert.doesNotMatch(checks().join(), /milk/);
     swaps("Decaf");
     assert.doesNotMatch(checks().join(), /milk/);
     swaps("Decaf Latte");
     assert.equal(quantities()["Decaf Latte with no milk"], 1);
-    assert.match(checks().join(), toCheck);
+    assert.deepEqual(checks(), []);
     presses(turns().at(-1), "Undo");
     // The answer for beans does not say whether the text refused milk, so the page says to check it.
     await answers({ ...line("decaf", 1, ["which"]), others: ["siesta"] });
