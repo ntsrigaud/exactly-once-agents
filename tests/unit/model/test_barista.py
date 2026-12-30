@@ -775,6 +775,84 @@ def test_after_products_were_shown_a_decline_beside_a_call_is_passed_over() -> N
     assert code(decide("a flat white", body(*calls))) == "no_single_call"
 
 
+def calls_of(*replies: dict[str, Any]) -> dict[str, Any]:
+    """One reply with the calls of all these."""
+    return body(*(each["choices"][0]["message"]["tool_calls"][0] for each in replies))
+
+
+DECLINE = body(call("decline", {}))
+CROISSANT = filling(("sunrise", 1))
+SWEET_ONES = ("matcha", "lemon", "cookie")
+ALLERGIC = "I am allergic to dairy, something sweet"
+SWEET_WITHOUT_MILK = wish.choose(Wish(milk="no", sweetness="sweet"))
+
+
+def test_after_products_were_shown_several_calls_for_a_wish_are_that_wish() -> None:
+    assert [each.product.product_id for each in SWEET_WITHOUT_MILK.products] == ["lemon"]
+    for reply in (
+        calls_of(finding("no milk"), finding("sweet")),
+        calls_of(finding("sweet"), CROISSANT),
+        calls_of(CROISSANT, filling(("cookie", 1, "none"))),
+        calls_of(DECLINE, finding("milk"), finding("sweet")),
+    ):
+        for shown in ((), ("flat",), SWEET_ONES):
+            assert decide(ALLERGIC, reply, shown) == SWEET_WITHOUT_MILK, (reply, shown)
+    iced = wish.choose(Wish(served="iced", caffeine="no"))
+    reply = calls_of(finding("iced"), filling(("brew", 1)))
+    assert decide("something cold, no caffeine", reply, ("brew", "shot")) == iced
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("the second one, no milk", ("flat", "sunrise")),
+        ("the 2nd, I am allergic to dairy", ("flat", "sunrise")),
+        ("the last one without milk", ("flat", "sunrise")),
+        ("both, and I am allergic to dairy", ("flat", "sunrise")),
+        ("all three, but no dairy", ("flat", "sunrise", "chai")),
+        ("the first two, no milk", ("flat", "sunrise", "mint")),
+        ("the croissant, no milk", ("flat", "sunrise")),
+        ("the latte, no milk", ("siesta", "sunrise")),
+        ("the first one, no caffeine", ("brew", "sunrise")),
+        ("both, but no caffeine", ("brew", "sunrise")),
+    ],
+)
+def test_several_calls_for_a_text_that_points_at_products_shown_add_nothing_refused(
+    text: str, shown: tuple[str, ...]
+) -> None:
+    refused = filling(("sunrise", 1), ("brew", 1), ("flat", 1, "whole"))
+    for reply in (
+        calls_of(finding("no milk"), finding("sweet")),
+        calls_of(finding("no milk", "no caffeine"), refused),
+        calls_of(refused, refused),
+        # A `decline` is passed over, but the one call that is left adds nothing refused either.
+        calls_of(DECLINE, finding("no milk", "no caffeine")),
+        calls_of(DECLINE, refused),
+    ):
+        assert code(decide(text, reply, shown)) == "no_single_call", reply
+    # What the text asks for can still be had.
+    if shown[0] == "flat" and text.startswith("both"):
+        outcome = decide(text, calls_of(DECLINE, filling(("flat", 1))), shown)
+        assert isinstance(outcome, Basket)
+        assert outcome.order_lines == (Line("flat", 1, "none"),)
+
+
+def test_one_line_with_milk_or_caffeine_that_a_wish_refuses_is_read_as_the_wish() -> None:
+    for text, given, shown in (
+        (ALLERGIC, ("sunrise", 1), ("sunrise", "cookie")),
+        ("the sweet one, no milk", ("matcha", 1, "whole"), SWEET_ONES),
+        ("the iced one, no caffeine", ("brew", 1), ("brew", "lemon")),
+    ):
+        outcome = decide(text, filling(given), shown)
+        assert isinstance(outcome, Choice), text
+        assert [each.product.product_id for each in outcome.products] == ["lemon"]
+    # Any other line stays, to be checked: the customer may mean what was shown.
+    for text, product_id in (("yes please", "flat"), ("the sweet one", "cookie")):
+        assert marks(text, (product_id, 1), shown=(product_id, "mint")) == [("product",)]
+    found = basket("the hot one, no milk", ("flat", 1), shown=("flat", "brew"))
+    assert (found.order_lines, found.lines[0].marks) == ((Line("flat", 1, "none"),), ("product",))
+
+
 # --- The words of the record ----------------------------------------------------------------------
 
 
