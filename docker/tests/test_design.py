@@ -1,9 +1,9 @@
-"""The design documentation, `docs/design/` (ticket 7.3, #249).
+"""The design documentation, `docs/design/` (#249 for its build, #20 for the café).
 
 The PDF is built by `docs/design/build.sh`, which needs Docker and the network; no test builds it.
-What is held here is that it is built with the report's tools and apart from the report, and that
-every file, table, service, route and ADR the document names is in the repository, with the
-numbers the code has.
+What is held here is that it is built with the report's tools and apart from the report, that every
+file, table, service and route the document names is in the repository, with the numbers the code
+has, and that its two figures are those of the code and can be read in print.
 
 Standard library only, as the other tests of this directory are. A module of `eoa` that imports a
 package is read as text, never imported.
@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -29,24 +30,25 @@ from eoa.services import contract, dedup  # noqa: E402
 from eoa.shop import catalogue  # noqa: E402
 
 PLACEHOLDERS = ("[NAME: TO BE FILLED IN]", "[NUMBER: TO BE FILLED IN]")
-ORDER_PATH = "The Path of an Order in Version 0.3.0"
-USE_OF_AI = "The Use of AI in Version 0.3.0"
+ARCHITECTURE = "Architecture"
+ORDER_PATH = "The Path of an Order"
+ONCE = "How a Payment Is Made Once"
+BARISTA = "The Barista"
+PERSONAL = "Accounts, Consent and Personal Information"
+LIMITS = "What Is Not Guaranteed"
 SECTIONS = (
     "Introduction",
-    "Requirements",
-    "Architecture",
-    "How a Payment Is Made Once",
+    "What the Café Has to Do",
+    ARCHITECTURE,
     ORDER_PATH,
-    USE_OF_AI,
+    ONCE,
+    BARISTA,
     "Data Model",
-    "Accounts and Passwords",
-    "Consent",
-    "Personal Information",
-    "What Is Not Protected and What Is Not Proven",
-    "Decisions and Their Reasons",
+    PERSONAL,
+    LIMITS,
 )
-# The text column is 160 mm wide, 455 pt. A letter of code is 5.25 pt wide in the text and 4.725
-# pt in a table, whose columns have 6 pt of room on each side.
+# The least width of the text column, in points: a letter of code is 5.25 pt wide in the text and
+# 4.725 pt in a table, whose columns have 6 pt of room on each side.
 COLUMN_PT = 455
 CODE_WIDTH = int(COLUMN_PT / 5.25)
 # TeX does not break a name set as code. With `\\sloppy` a line can be stretched by what a name of
@@ -54,8 +56,10 @@ CODE_WIDTH = int(COLUMN_PT / 5.25)
 NAME_WIDTH = 40
 # The checkpointer's own table of its schema's versions (ADR 0002, fact F6): it holds no run.
 OF_THE_CHECKPOINTER = {"checkpoint_migrations"}
-RESULTS = "experiments/model/results"
-EVALUATION = f"{RESULTS}/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261227T152805Z.md"
+EVALUATION = (
+    "experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261229T051018Z.md"
+)
+WORDS = {3: "three", 4: "four"}
 
 
 def text_of(path):
@@ -137,6 +141,9 @@ def app_tables():
     found = {}
     for name, body in re.findall(r"CREATE TABLE IF NOT EXISTS (app_\w+) \((.*?)\)\"", source):
         found[name] = re.findall(r"(?:^|, )([a-z_]+) (?:TEXT|INTEGER|BIG\w+|TIMESTAMPTZ)\b", body)
+    # What a database of before the café gets at the start.
+    for name, added in re.findall(r"ALTER TABLE (app_\w+) (.*?)\"", source):
+        found[name] += re.findall(r"ADD COLUMN IF NOT EXISTS (\w+)", added)
     return found
 
 
@@ -154,17 +161,14 @@ def run_tables():
 
 
 def compose_services():
-    """Each service of the application's stack with its image and its networks."""
+    """Each service of the application's stack with its networks."""
     body = text_of("deploy/compose.app.yaml").split("\nservices:\n", 1)[1]
     body = body.split("\nnetworks:\n", 1)[0]
     parts = re.split(r"^  ([a-z][\w-]*):\n", body, flags=re.M)
     found = {}
     for name, held in zip(parts[1::2], parts[2::2], strict=True):
-        image = "eoa-llm" if "image: eoa-llm:" in held else "eoa-app"
         networks = re.search(r"^    networks: \[(.*)\]$", held, re.M)
-        cpus = re.search(r'^ +cpus: "([\d.]+)"$', held, re.M).group(1)
-        memory = re.search(r"^ +memory: (\w+)$", held, re.M).group(1)
-        found[name] = (image, networks.group(1) if networks else "stack", float(cpus), memory)
+        found[name] = set(networks.group(1).split(", ")) if networks else {"stack"}
     return found
 
 
@@ -205,20 +209,6 @@ def unknown_services(text):
     return sorted(named - set(compose_services()))
 
 
-def unknown_adrs(text):
-    """The ADRs without a file, and the sections an ADR does not have."""
-    form = r"ADR (\d{4})(?:, Sections? (\d+(?:(?:, | and | to )\d+)*))?"
-    found = []
-    for number, listed in re.findall(form, text):
-        files = list((ROOT / "docs" / "adr").glob(f"{number}-*.md"))
-        if len(files) != 1:
-            found.append(f"ADR {number}")
-            continue
-        held = re.findall(r"^### (\d+)\. ", files[0].read_text(encoding="utf-8"), re.M)
-        found += [f"ADR {number}, {n}" for n in re.findall(r"\d+", listed) if n not in held]
-    return sorted(set(found))
-
-
 def unknown_routes(text):
     named = re.findall(r"^(?:GET|POST|PUT|PATCH|DELETE) (/\S*)$", "\n".join(spans(text)), re.M)
     return sorted(set(named) - routes())
@@ -230,18 +220,105 @@ def unknown_targets(text):
     return sorted(name for name in named if not re.search(rf"^{name}:", makefile, re.M))
 
 
-CHECKS = (
-    unknown_files,
-    unknown_tables,
-    unknown_services,
-    unknown_adrs,
-    unknown_routes,
-    unknown_targets,
-)
+CHECKS = (unknown_files, unknown_tables, unknown_services, unknown_routes, unknown_targets)
+
+
+# --- a figure -------------------------------------------------------------------------------------
+
+SVG = "{http://www.w3.org/2000/svg}"
+# The build draws `sans-serif` in DejaVu Sans. These are its widths, each rounded up, in thousandths
+# of the size of the letters; a letter that is not here counts as the widest.
+LETTERS = {
+    300: "ijlI",
+    420: " ,.!:;'()-/frtJ",
+    600: "ckszvxyF?",
+    640: "0123456789abdeghnopquELPSTY$",
+    790: "ABCDGHKNOQRUVXZ&",
+}
+WIDTHS = {letter: width for width, letters in LETTERS.items() for letter in letters}
+BOLD = 1.18
+ROOM = 3  # between a text and the side of its box
+
+
+class Figure:
+    """A drawing: its boxes, which are groups with a name, and what stands outside of them."""
+
+    def __init__(self, source):
+        self.root = ElementTree.fromstring(source)
+        self.boxes = {}
+        self.texts = []  # each with its box's name, or ""
+        for group in self.root.iter(f"{SVG}g"):
+            rect = group.find(f"{SVG}rect")
+            self.boxes[group.get("id")] = self.sides(rect)
+            self.texts += [(group.get("id"), text) for text in group.findall(f"{SVG}text")]
+        self.texts += [("", text) for text in self.root.findall(f"{SVG}text")]
+        self.networks = {
+            rect.get("id"): self.sides(rect)
+            for rect in self.root.findall(f"{SVG}rect")
+            if rect.get("id")
+        }
+
+    @staticmethod
+    def sides(rect):
+        x, y, width, height = (float(rect.get(name)) for name in ("x", "y", "width", "height"))
+        return x, y, x + width, y + height
+
+    @staticmethod
+    def place(text):
+        """The sides of the room that a text takes, or a little more."""
+        size = float(text.get("font-size"))
+        width = sum(WIDTHS.get(letter, 1000) for letter in text.text) * size / 1000
+        width *= BOLD if text.get("font-weight") == "bold" else 1
+        before = {"start": 0, "middle": 0.5, "end": 1}[text.get("text-anchor")]
+        x, y = float(text.get("x")) - width * before, float(text.get("y"))
+        return x, y - 0.76 * size, x + width, y + 0.24 * size
+
+    def lines(self):
+        """Each straight piece of the arrows, whose paths have M, H and V alone."""
+        for path in self.root.iter(f"{SVG}path"):
+            if path.get("fill") != "none":
+                continue
+            x = y = 0.0
+            for letter, numbers in re.findall(r"([MHV])([\d. ]+)", path.get("d")):
+                before, values = (x, y), [float(number) for number in numbers.split()]
+                x, y = {"M": values, "H": [values[0], y], "V": [x, values[0]]}[letter]
+                if letter != "M":
+                    yield min(before[0], x), min(before[1], y), max(before[0], x), max(before[1], y)
+
+
+def holds(outer, inner, room=0):
+    return (
+        outer[0] + room <= inner[0]
+        and outer[1] + room <= inner[1]
+        and inner[2] <= outer[2] - room
+        and inner[3] <= outer[3] - room
+    )
+
+
+def meet(one, other):
+    return one[0] < other[2] and other[0] < one[2] and one[1] < other[3] and other[1] < one[3]
+
+
+def misplaced(figure):
+    """The texts that leave their box or the figure, or that something else is drawn over."""
+    page = (0, 0, *(float(side) for side in figure.root.get("viewBox").split()[2:]))
+    found = []
+    places = [(box, text.text, figure.place(text)) for box, text in figure.texts]
+    for at, (box, words, place) in enumerate(places):
+        wrong = not holds(page, place)
+        if box:
+            wrong |= not holds(figure.boxes[box], place, ROOM)
+        else:
+            wrong |= any(meet(place, sides) for sides in figure.boxes.values())
+            wrong |= any(meet(place, line) for line in figure.lines())
+        wrong |= any(meet(place, other) for _, _, other in places[at + 1 :])
+        if wrong:
+            found.append(words)
+    return found
 
 
 class BuildTest(unittest.TestCase):
-    """AC1: a PDF of its own, with the report's tools."""
+    """A PDF of its own, with the report's tools."""
 
     def test_the_tools_are_the_report_s(self):
         ours, theirs = read("Dockerfile"), (REPORT / "Dockerfile").read_text(encoding="utf-8")
@@ -267,6 +344,13 @@ class BuildTest(unittest.TestCase):
             with self.subTest(path):
                 self.assertIn(f"!{path}", allowed)
                 self.assertTrue((ROOT / path).exists())
+
+    def test_the_figures_are_beside_the_document_in_the_build(self):
+        # The document names them from its own directory, as a reader of the Markdown file does.
+        self.assertIn("\nCOPY docs/design/design.md /design/docs/design/\n", read("Dockerfile"))
+        self.assertIn(
+            "\nCOPY docs/design/figures/ /design/docs/design/figures/\n", read("Dockerfile")
+        )
 
     def test_the_pdf_is_a_file_of_its_own_apart_from_the_report(self):
         dockerfile = read("Dockerfile")
@@ -330,7 +414,7 @@ class BuildTest(unittest.TestCase):
         # A letter the fonts lack and a citation without an entry are warnings of pandoc's, a line
         # of code too wide for the page one of TeX's: each fails the build.
         text = read("design.md")
-        self.assertEqual(sorted({letter for letter in text if not letter.isascii()}), [])
+        self.assertEqual({letter for letter in text if not letter.isascii()} - {"é"}, set())
         plain = re.sub(r"`[^`\n]+`", "", re.sub(r"^```.*?^```$", "", text, flags=re.M | re.S))
         self.assertNotIn("@", plain)
         self.assertNotRegex(plain, r"(?<!\\)\$")
@@ -349,8 +433,6 @@ class BuildTest(unittest.TestCase):
 
 
 class SectionsTest(unittest.TestCase):
-    """AC2 and AC3: what the document holds, and the two parts that belong to v0.3.0."""
-
     def test_the_sections_are_there_in_their_order_and_written(self):
         found = sections(read("design.md"))
         self.assertEqual(tuple(found), SECTIONS)
@@ -358,27 +440,79 @@ class SectionsTest(unittest.TestCase):
             with self.subTest(title):
                 self.assertGreater(len(body.split()), 120)
 
-    def test_the_two_parts_of_the_version_say_which_version_they_describe(self):
-        found = sections(read("design.md"))
-        for title in (ORDER_PATH, USE_OF_AI):
-            with self.subTest(title):
-                self.assertIn("as version 0.3.0 has it", found[title])
+    def test_the_document_describes_a_design_and_is_no_record_of_the_project(self):
+        # The maintainer, 2026-12-30, as for the report: what the course asks for is traced in
+        # `docs/guide-traceability.md`, and the history of the project is in the repository.
+        text = read("design.md")
+        for words in (
+            r"ADR",
+            r"docs/adr",
+            r"(?i)\btickets?\b",
+            r"#\d",
+            r"(?i)\bversion \d|\bv\d+\.\d",
+            r"(?i)\bguide\b",
+            r"\| [RS]\d \|",
+            r"tests/",
+        ):
+            with self.subTest(words):
+                self.assertNotRegex(text, words)
 
-    def test_the_architecture_and_the_path_of_an_order_are_drawn(self):
-        found = sections(read("design.md"))
-        drawn = "".join(blocks(found["Architecture"]))
-        for service in compose_services():
-            self.assertRegex(drawn, rf"\b{service}\b")
-        path = "".join(blocks(found[ORDER_PATH]))
-        for step in ("typed text", "basket", "confirm", "charge"):
-            self.assertIn(step, path)
 
-    def test_no_later_version_is_described(self):
-        self.assertNotRegex(read("design.md"), r"(?i)caf(?:e|\u00e9)")
+class FiguresTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.found = {
+            path.name: Figure(path.read_text(encoding="utf-8"))
+            for path in sorted((DESIGN / "figures").glob("*.svg"))
+        }
+
+    def test_the_figures_shown_are_the_files_there_are(self):
+        shown = re.findall(r"!\[[^\]]*\]\(([^)]+)\)", read("design.md"))
+        self.assertEqual(sorted(shown), ["figures/architecture.svg", "figures/order-path.svg"])
+        self.assertEqual({Path(path).name for path in shown}, set(self.found))
+
+    def test_each_service_is_drawn_in_its_networks(self):
+        drawn = self.found["architecture.svg"]
+        self.assertEqual(set(drawn.networks), {"edge", "stack"})
+        self.assertEqual(
+            {
+                name: {each for each, sides in drawn.networks.items() if holds(sides, box)}
+                for name, box in drawn.boxes.items()
+            },
+            {"browser": set(), **compose_services()},
+        )
+
+    def test_the_path_of_an_order_ends_with_the_receipt(self):
+        steps = " ".join(text.text for _, text in self.found["order-path.svg"].texts)
+        for step in ("what is meant", "basket", "Pay", "Charges the card", "receipt"):
+            self.assertIn(step, steps)
+
+    def test_every_text_has_its_place_and_can_be_read_in_print(self):
+        self.assertTrue(self.found)
+        for name, figure in self.found.items():
+            with self.subTest(name):
+                self.assertEqual(misplaced(figure), [])
+                self.assertEqual(figure.root.get("font-family"), "sans-serif")
+                self.assertTrue(figure.root.get("viewBox").startswith("0 0 454 "))
+                sizes = [float(text.get("font-size")) for _, text in figure.texts]
+                self.assertGreaterEqual(min(sizes), 8.5)
+
+    def test_a_text_that_runs_over_is_found(self):
+        source = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 454 60"><g id="a">'
+            '<rect x="10" y="10" width="60" height="20"/>'
+            '<text x="40" y="23" font-size="8.5" text-anchor="middle">{}</text></g>'
+            '<path d="M70 20 H200" fill="none"/>'
+            '<text x="100" y="{}" font-size="8.5" text-anchor="start">pays</text></svg>'
+        )
+        self.assertEqual(misplaced(Figure(source.format("short", 15))), [])
+        self.assertEqual(
+            misplaced(Figure(source.format("much too long", 23))), ["much too long", "pays"]
+        )
 
 
 class NamesTest(unittest.TestCase):
-    """AC4: what the document names is in the repository."""
+    """What the document names is in the repository."""
 
     @classmethod
     def setUpClass(cls):
@@ -392,8 +526,8 @@ class NamesTest(unittest.TestCase):
     def test_a_name_that_is_not_there_is_found(self):
         wrong = (
             "`src/eoa/app/basket.py` `missing.md` `app_carts` `refunds_ledger` `effect_intent`"
-            " the `mail` service, ADR 0099, ADR 0012, Section 77, ADR 0013, Sections 4 and 78,"
-            " `GET /api/carts` `make app-start`\n\n```text\ndocs/no/such/record.md\n```"
+            " the `mail` service, `GET /api/carts` `make app-start`"
+            "\n\n```text\ndocs/no/such/record.md\n```"
         )
         found = [check(f"{self.design}\n{wrong}\n") for check in CHECKS]
         self.assertEqual(
@@ -402,25 +536,14 @@ class NamesTest(unittest.TestCase):
                 ["docs/no/such/record.md", "missing.md", "src/eoa/app/basket.py"],
                 ["app_carts", "effect_intent", "refunds_ledger"],
                 ["mail"],
-                ["ADR 0012, 77", "ADR 0013, 78", "ADR 0099"],
                 ["/api/carts"],
                 ["app-start"],
             ],
         )
 
     def test_the_services_are_those_of_the_compose_file(self):
-        found = {}
-        for name, port, image, networks, limits, _ in table(self.design, "services"):
-            cpus, memory = re.fullmatch(r"([\d.]+), (\w+)", limits).groups()
-            found[names(name)[0]] = (
-                names(image)[0],
-                ", ".join(names(networks)),
-                float(cpus),
-                memory,
-            )
-            if names(name)[0] in contract.SERVICE_PORTS:
-                self.assertEqual(int(port), contract.SERVICE_PORTS[names(name)[0]])
-        self.assertEqual(found, compose_services())
+        rows = table(self.design, "services")
+        self.assertEqual({names(row[0])[0] for row in rows}, set(compose_services()))
 
     def test_the_tables_are_all_there_with_their_columns(self):
         rows = table(self.design, "app-tables")
@@ -428,112 +551,66 @@ class NamesTest(unittest.TestCase):
         found = [name for row in table(self.design, "run-tables") for name in names(row[0])]
         self.assertEqual(sorted(found), sorted(run_tables()))
 
-    def test_every_accepted_decision_is_in_the_last_section(self):
-        found = [row[0] for row in table(self.design, "decisions")]
-        files = sorted((ROOT / "docs" / "adr").glob("[0-9]*.md"))
-        # ADR 0014 is of the version after 0.3.0, which the document does not describe yet (#20).
-        records = [f"ADR {path.name[:4]}" for path in files]
-        self.assertEqual([*found, "ADR 0014"], records)
-
 
 class NumbersTest(unittest.TestCase):
-    """AC2 and AC3: a number of the document is the one the code or the recorded file has."""
+    """A number of the document is the one the code or the recorded file has."""
 
     @classmethod
     def setUpClass(cls):
         cls.design = read("design.md")
+        cls.found = sections(cls.design)
 
     def test_the_limits_of_an_order(self):
         self.assertEqual(
             [row[1] for row in table(self.design, "limits")],
             [
                 f"1 to {proposals.TEXT_MAX} characters",
-                f"1 to {catalogue.LINES_MAX}, each for another product",
+                f"1 to {catalogue.LINES_MAX}, each another product or another milk",
                 f"1 to {catalogue.QUANTITY_MAX}",
-                f"1 to {catalogue.TOTAL_MAX_CENTS:,} cents",
-                f"One address, at most {contract.RECIPIENT_MAX_CHARS} characters",
-                f"{proposals.LIFETIME_S} s after the order was made",
+                rf"At most \${catalogue.TOTAL_MAX_CENTS // 100:,}",
+                f"{proposals.LIFETIME_S // 60} minutes",
                 f"{constant('src/eoa/app/store.py', 'MAX_NOT_ENDED')}, over all users",
             ],
         )
 
     def test_the_numbers_stand_where_they_belong(self):
-        found = sections(self.design)
         restarts = constant("src/eoa/runtime/supervisor.py", "MAX_RESTARTS")
         worker = constant("src/eoa/runtime/supervisor.py", "WORKER_TIMEOUT_S")
-        answer = constant("src/eoa/runtime/client.py", "RUN_TIMEOUT_S")
         model = constant("src/eoa/model/live.py", "TOTAL_TIMEOUT_S")
-        warm_up = constant("src/eoa/model/live.py", "WARM_UP_TIMEOUT_S")
         quiet = constant("src/eoa/app/web.py", "DELETE_QUIET_S")
-        size = re.search(r"^MODEL_SIZE_BYTES=(\d+)$", text_of("docker/llm/pins.env"), re.M).group(1)
         for title, words in (
-            ("Architecture", f"at most {restarts} times"),
-            ("Architecture", f"longer than {worker:.0f} s"),
-            ("How a Payment Is Made Once", f"at most {dedup.DEDUP_WAIT_S:.0f} s"),
-            (ORDER_PATH, f"at most {answer:.0f} s for the answer"),
-            (USE_OF_AI, f"{int(size):,} bytes"),
-            # What version 0.3.0 had, which the document describes: ten products, consent text 2.
-            (USE_OF_AI, "10 products"),
-            (USE_OF_AI, f"after {model:.0f} s"),
-            (USE_OF_AI, f"at most {warm_up:.0f} s"),
-            (USE_OF_AI, f"temperature {order.TEMPERATURE}"),
-            (
-                "Accounts and Passwords",
-                f"{passwords.PASSWORD_MIN} to {passwords.PASSWORD_MAX} characters",
-            ),
-            (
-                "Accounts and Passwords",
-                f"`n` = {passwords.N}, `r` = {passwords.R}, `p` = {passwords.P}",
-            ),
-            ("Accounts and Passwords", f"salt of {passwords.SALT_BYTES} random bytes"),
-            ("Accounts and Passwords", f"At most {passwords.MAX_HASHES} hashes"),
-            ("Accounts and Passwords", f"{sessions.TOKEN_BYTES * 8} random bits"),
-            ("Accounts and Passwords", f"{sessions.LIFETIME_S // 3600} hours"),
-            ("Accounts and Passwords", f"`{sessions.COOKIE}`"),
-            ("Accounts and Passwords", f"`{sessions.CSRF_HEADER}`"),
-            ("Consent", "version `2`"),
-            ("Personal Information", f"at least {quiet:.0f} s ago"),
+            (ARCHITECTURE, f"at most {WORDS[restarts]} times"),
+            (ARCHITECTURE, f"longer than {worker:.0f} seconds"),
+            (ONCE, f"at most {WORDS[int(dedup.DEDUP_WAIT_S)]} seconds"),
+            (BARISTA, f"{len(catalogue.MENU)} products"),
+            (BARISTA, f"after {model:.0f} seconds"),
+            (PERSONAL, f"{passwords.PASSWORD_MIN} to {passwords.PASSWORD_MAX} characters"),
+            (PERSONAL, f"after {sessions.LIFETIME_S // 3600} hours"),
+            (PERSONAL, f"at least {quiet:.0f} seconds"),
         ):
             with self.subTest(words):
-                self.assertIn(words, found[title])
+                self.assertIn(words, self.found[title])
 
     def test_the_condition_of_the_fix_and_its_retries_are_stated(self):
-        once = sections(self.design)["How a Payment Is Made Once"]
+        once = self.found[ONCE]
         self.assertRegex(once, r"service that restarts during a run[^#]*\\ref\{sec:limits\}")
         attempts = re.search(r"max_attempts=(\d+),", text_of("src/eoa/workloads/w1.py")).group(1)
-        self.assertIn(f"at most {({'3': 'three'})[attempts]} times in all", once)
+        self.assertIn(f"at most {WORDS[int(attempts)]} times in all", once)
 
-    def test_the_measurement_of_the_assistant_is_the_recorded_one(self):
-        row = re.compile(r"^\| Orders: exact .*\n\|[-|]+\n\| (.*) \|$", re.M)
-        cells = row.search(text_of(EVALUATION)).group(1).split(" | ")
-        exact, _, _, refused, others, _, _, median, _, longest = cells
-        count, orders = exact.split("/")
-        body = sections(self.design)[USE_OF_AI]
-        self.assertIn(f"{EVALUATION}\n", blocks(body))
-        for words in (
-            f"{count} of the {orders} orders",
-            f"declined {refused}",
-            f"all {others.split('/')[1]} texts",
-            f"{median} s",
-            f"{longest} s",
-        ):
-            with self.subTest(words):
-                self.assertIn(words, body)
+    def test_the_measurement_of_the_barista_is_the_recorded_one(self):
+        for row, what in (("Orders read exactly", "orders"), ("Wishes understood", "wishes")):
+            ((right, of),) = re.findall(
+                rf"^\| {row} \| (\d+) of (\d+) \|", text_of(EVALUATION), re.M
+            )
+            self.assertIn(f"{right} of the {of} {what}", self.found[LIMITS])
 
-    def test_the_recorded_orders_are_those_of_the_recorded_run(self):
-        # The page holds the version after 0.3.0, which repeated the order of the document's trial.
-        page = text_of("docs/app/recorded-run.md")
+    def test_each_failure_charges_as_it_was_recorded(self):
         recorded = re.findall(
-            r"^\| (The .*) \| (Off|On) \| (\d) \| \$\S+ \| (\d) \| yes \|$", page, re.M
+            r"^\| (The .*) \| (Off|On) \| (\d) \| \$\S+ \| \d \| yes \|$",
+            text_of("docs/app/recorded-run.md"),
+            re.M,
         )
-        (total,) = re.findall(r"^- \*\*The price, .*: \$(\S+)$", page, re.M)
-        sums = re.search(r"The orders cost \$(\S+), and \$(\S+) was charged\.", page).groups()
-        for amount in (total, *sums):
-            self.assertIn(rf"\${amount}", self.design)
-        found = [
-            (failure, fix, charges, receipts)
-            for failure, fix, charges, receipts, _ in table(self.design, "failures")
-        ]
+        found = [tuple(row[:3]) for row in table(self.design, "failures")]
         self.assertEqual(found, recorded)
         self.assertEqual(len(found), 4)
 
