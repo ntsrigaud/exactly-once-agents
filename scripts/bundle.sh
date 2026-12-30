@@ -583,7 +583,11 @@ build() {
   private=
   number=
   while [ $# -gt 0 ]; do
-    # What was typed behind a `=` may be the student number, so it is not repeated.
+    # A word of its own, or what stands behind a `=`, may be the student number: it is not repeated.
+    case $1 in
+      --[a-z]*) ;;
+      *) refuse 'one of the words is no option, and is not repeated here' ;;
+    esac
     if [ $# -lt 2 ] || [ "${1%%=*}" != "$1" ]; then
       refuse "${1%%=*} needs a value, as a word of its own"
     fi
