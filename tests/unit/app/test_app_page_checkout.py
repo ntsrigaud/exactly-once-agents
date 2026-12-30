@@ -1,7 +1,7 @@
-"""The basket and the order on the shop's page, as its files have them (`checkout.js`,
-`checkout.css` and their part of `index.html`; ADR 0013; ADR 0014, Section 7). `test_app_page.py`
-has what holds for the whole page, and `docker/tests/page/checkout.js` what the basket and the
-order do.
+"""The basket, its payment and the orders on the shop's page, as its files have them (`checkout.js`,
+`checkout.css` and their part of `index.html`; tickets 6c.3, #243, and 6d.3, #271; ADR 0013; ADR
+0014, Section 7). `test_app_page.py` has what holds for the whole page, and
+`docker/tests/page/checkout.js` what the two sheets do.
 """
 
 from __future__ import annotations
@@ -9,6 +9,11 @@ from __future__ import annotations
 import re
 
 from app_page import ADR, Page, sentences, text_of
+
+
+def sheet(name: str) -> str:
+    """The dialog with this id, as the page has it."""
+    return text_of("index.html").partition(f'id="{name}"')[2].partition("</dialog>")[0]
 
 
 def test_every_code_an_order_is_refused_with_has_a_sentence() -> None:
@@ -22,9 +27,19 @@ def test_every_code_an_order_is_refused_with_has_a_sentence() -> None:
         assert said.get(code), code
 
 
+def test_what_is_said_of_a_refused_payment_has_at_most_two_sentences() -> None:
+    said = sentences("shop.js", "ORDER_MESSAGES")
+    for code in ("busy", "not_confirmable", "order_unanswered", "consent_required"):
+        assert len(re.findall(r"\.(?: |$)", said[code])) <= 2, code
+    # The account's deletion is in the sheet of the orders, and no longer below the shop.
+    assert "under Orders" in said["consent_required"]
+    assert "Nothing was charged" in said["order_unanswered"]
+
+
 def test_the_basket_and_the_last_change_are_in_reach_on_every_part_of_the_page(shop: Page) -> None:
     header = text_of("index.html").partition("<header")[2].partition("</header>")[0]
-    assert 'id="basket-link"' in header and 'id="undo"' in header
+    for name in ("basket-link", "orders-link", "undo"):
+        assert f'<button type="button" class="{shop.by_id()[name]["class"]}" id="{name}"' in header
     assert "hidden" in shop.by_id()["undo"], "nothing can be undone yet"
     css = text_of("app.css")
     # On a wide window the header stays in sight, and on a narrow one the basket's bar does.
@@ -32,3 +47,60 @@ def test_the_basket_and_the_last_change_are_in_reach_on_every_part_of_the_page(s
     assert re.search(r"\.bar \{[^}]*position: fixed", css)
     # What stands below or behind them can still be brought into sight with the keyboard.
     assert "scroll-padding" in css
+
+
+def test_the_basket_its_payment_and_the_result_are_in_one_sheet() -> None:
+    held = sheet("basket")
+    for name in ("basket-lines", "recipient", "order-button", "paying-text", "order", "outcome"):
+        assert f'id="{name}"' in held, name
+    # Beside each button that pays, and nothing is charged for real.
+    for form in ("order-form", "confirm-form"):
+        after = held.partition(f'id="{form}"')[2].partition("</form>")[0].partition("Pay</button>")
+        assert after[2].strip().startswith('<p class="hint demo">Demo shop: no real card'), form
+    # What is known of an earlier payment stands just above the button that pays the next one.
+    earlier = held.partition('id="order-earlier"')[2].partition('id="confirm-button"')[0]
+    assert '<p id="order-earlier-text" role="status"></p>' in earlier
+    assert 'id="order-earlier-orders">See my orders</button>' in earlier
+    assert "</section>" not in earlier and "<table>" not in earlier
+    # The steps are one press away, and so is the operations page after a second charge.
+    steps = held.partition('<details id="result-more">')[2].partition("</details>")[0]
+    assert "<summary>" in steps and 'id="result-steps"' in steps
+    assert 'id="result-why" href="/operations#top" target="eoa-operations" hidden' in held
+
+
+def test_the_orders_the_statement_and_the_end_of_the_account_are_in_the_other_sheet() -> None:
+    held = sheet("orders-sheet")
+    names = ("orders", "statement", "statement-double", "logout", "delete-form", "delete-password")
+    places = [held.find(f'id="{name}"') for name in names]
+    assert -1 not in places
+    assert 'id="logout"' not in text_of("index.html").partition("</header>")[0]
+    assert held.count("Delete my account") == 2, "the words to open it, and the button"
+    red = text_of("checkout.css")
+    assert "tr.bad td { color: var(--bad); font-weight: 600; }" in red
+
+
+def test_each_sheet_is_a_dialog_with_a_name_that_fills_a_narrow_window(shop: Page) -> None:
+    by_id = shop.by_id()
+    for name in ("basket", "orders-sheet"):
+        attrs = by_id[name]
+        assert ("dialog", attrs) in shop.elements
+        assert attrs.get("class") == "sheet"
+        assert attrs.get("aria-label") or attrs.get("aria-labelledby") in by_id
+        assert "open" not in attrs
+        assert re.search(r'<button type="button" [^>]*id="\w+-close">Close</button>', sheet(name))
+    look = text_of("checkout.css").partition("\n.sheet {")[2].partition("}")[0]
+    # 28rem are 448 px, so a window of 360 px is filled, from its top to its bottom.
+    assert "width: min(28rem, 100%)" in look and "height: 100dvh" in look
+    for limit in ("max-width: none", "max-height: none"):
+        assert limit in look, "a browser keeps a dialog away from the window's edges"
+
+
+def test_what_is_said_of_a_payment_goes_with_the_user(shop: Page) -> None:
+    # The notices are one element, which the script has on the page or on the sheet that is open.
+    html = text_of("index.html")
+    notices = html.partition('id="notices"')[2].partition("<main>")[0]
+    for name in ("message", "unanswered", "result-unread", "reading-ended", "basket-status"):
+        assert f'id="{name}"' in notices, name
+    for place in ("page-notices", "basket-notices", "orders-notices"):
+        assert shop.by_id()[place].get("class") == "place"
+    assert "Do not pay again" in notices

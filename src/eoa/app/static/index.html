@@ -22,19 +22,36 @@
         <nav class="top-nav" aria-label="Main">
           <a class="top-link" id="nav-menu" href="#products-title">Menu</a>
           <a class="top-link" id="nav-beans" href="#products-title">Beans and gear</a>
-          <a class="top-link" href="#orders-title">My orders</a>
+          <button type="button" class="top-link" id="orders-link">Orders</button>
           <a class="top-link" href="/operations#top" target="eoa-operations">Operations<span class="unseen"> page, opens in another tab</span></a>
         </nav>
         <span class="top-name"><span class="unseen">Signed in as</span> <strong id="who-name"></strong></span>
-        <button type="button" class="plain small" id="logout">Log out</button>
         <div class="bar">
           <button type="button" class="plain small" id="undo" hidden>Undo<span class="unseen"> the last change of your basket</span></button>
-          <a class="basket-link" id="basket-link" href="#basket-title">Basket: empty</a>
+          <button type="button" class="basket-link" id="basket-link">Basket</button>
         </div>
       </div>
     </div>
   </header>
-  <p class="notice notice-bad said" id="message" role="alert" hidden></p>
+
+  <!-- What must be in sight wherever the user is. While a sheet is open, `checkout.js` has it there,
+       since a page behind a dialog is not read and cannot be used. -->
+  <div class="place" id="page-notices">
+    <div class="notices" id="notices">
+      <p class="notice notice-bad said" id="message" role="alert" hidden></p>
+      <div class="notice notice-wait" id="unanswered" hidden>
+        <p id="unanswered-text" role="alert"></p>
+        <button type="button" class="plain small" id="unanswered-orders">See my orders</button>
+        <button type="button" class="plain small" id="unanswered-seen">I have looked at my orders</button>
+      </div>
+      <p class="notice notice-wait" id="result-unread" role="status" hidden>The shop cannot be reached just now, and this page keeps trying. Do not pay again until the result is shown.</p>
+      <div class="notice notice-wait" id="reading-ended" hidden>
+        <p role="status">It is not known yet how your payment ended, and this page has stopped reading. Do not pay again until the result is shown.</p>
+        <button type="button" class="plain small" id="read-again">Read again</button>
+      </div>
+      <p class="hint told-now" id="basket-status" role="status"></p>
+    </div>
+  </div>
 
   <main>
     <p class="intro">Drinks, baking, beans and gear, with a barista to ask when you cannot decide. This shop is a demonstration: no real card is charged, nothing is delivered and no real email is sent.</p>
@@ -127,23 +144,6 @@
           </div>
           <ul class="products" id="products"></ul>
         </section>
-
-        <section class="card basket" id="basket" aria-labelledby="basket-title">
-          <h2 id="basket-title" tabindex="-1">Your basket</h2>
-          <p class="hint" id="basket-status" role="status"></p>
-          <div id="basket-region" role="status">
-            <p class="notice notice-wait" id="basket-left" hidden></p>
-          </div>
-          <p class="hint" id="basket-empty">It is empty. Add a product, or ask the barista.</p>
-          <ul class="lines" id="basket-lines"></ul>
-          <form id="order-form" hidden>
-            <p class="total"><span>Total</span> <strong id="basket-total"></strong></p>
-            <label for="recipient">Email address for the receipt</label>
-            <input id="recipient" name="recipient" type="email" maxlength="254" autocomplete="email" required>
-            <button type="submit" class="wide" id="order-button">Review my order</button>
-            <p class="hint">Nothing is charged yet.</p>
-          </form>
-        </section>
       </div>
 
       <dialog class="card" id="choice" aria-labelledby="choice-title">
@@ -161,62 +161,100 @@
         </form>
       </dialog>
 
-      <div class="notice notice-wait" id="unanswered" hidden>
-        <p id="unanswered-text" role="alert"></p>
-        <button type="button" class="plain small" id="unanswered-seen">I have looked at my orders</button>
-      </div>
-
-      <section class="card" id="order" aria-labelledby="order-title" hidden>
-        <h2 id="order-title" tabindex="-1">Check your order</h2>
-        <p id="order-uncharged">Nothing has been charged for this order yet. Please check it before you pay.</p>
-        <p class="notice notice-wait" id="order-changed" role="status" hidden>Your basket has changed since this order was made. If you pay now, you pay for what is shown here.</p>
-        <div class="scroll">
-          <table>
-            <thead><tr><th scope="col">Product</th><th scope="col">Quantity</th><th scope="col">Each</th><th scope="col">Price</th></tr></thead>
-            <tbody id="order-lines"></tbody>
-          </table>
-        </div>
-        <dl class="facts">
-          <div><dt>Total</dt><dd class="amount" id="order-total"></dd></div>
-          <div><dt>Receipt goes to</dt><dd class="address" id="order-recipient"></dd></div>
-          <div><dt>Can be paid until</dt><dd id="order-expiry"></dd></div>
-        </dl>
-        <form id="confirm-form">
-          <div class="actions">
-            <button type="submit" id="confirm-button">Pay</button>
-            <button type="button" class="plain" id="cancel">Back to my basket</button>
+      <!-- The basket, its payment and the result, in one sheet that shows one of its four faces. -->
+      <dialog class="sheet" id="basket" aria-label="Your basket and its payment">
+        <div class="sheet-top">
+          <div class="sheet-head">
+            <h2 id="basket-title" tabindex="-1">Your basket</h2>
+            <h2 id="order-title" tabindex="-1" hidden>Check your order</h2>
+            <h2 id="result-title" tabindex="-1" hidden>Your payment</h2>
+            <button type="button" class="plain small" id="basket-close">Close</button>
           </div>
-        </form>
-      </section>
-
-      <p class="notice notice-wait" id="result-unread" role="status" hidden>The shop cannot be reached just now, so what became of your payment cannot be read. This page keeps trying. Do not pay again until the result is shown.</p>
-
-      <div class="notice notice-wait" id="reading-ended" hidden>
-        <p role="status">It is not known yet how your payment ended, and this page has stopped reading. Do not pay again until the result is shown.</p>
-        <button type="button" class="plain small" id="read-again">Read again</button>
-      </div>
-
-      <section class="card" id="result" aria-labelledby="result-title" hidden>
-        <h2 id="result-title" tabindex="-1">Your payment</h2>
-        <p class="notice notice-wait" id="result-earlier" hidden>This is an earlier order, not your latest one.</p>
-        <div class="outcome" id="outcome" aria-live="polite">
-          <p class="outcome-title" id="outcome-title"></p>
-          <p id="outcome-text"></p>
+          <div class="place" id="basket-notices"></div>
         </div>
-        <ol class="way" id="result-steps" aria-label="What has happened with this order" aria-live="polite"></ol>
-        <p class="hint" id="result-details"></p>
-        <p class="hint"><a href="/operations#top" target="eoa-operations">See what the shop did for your orders, step by step</a> (opens in another tab)</p>
-      </section>
 
-      <div class="columns">
-        <section class="card" aria-labelledby="orders-title">
-          <h2 id="orders-title" tabindex="-1">Your orders</h2>
+        <div class="face" id="basket-face">
+          <div id="basket-region" role="status">
+            <p class="notice notice-wait" id="basket-left" hidden></p>
+          </div>
+          <p class="hint" id="basket-empty">It is empty. Add a product, or ask the barista.</p>
+          <ul class="lines" id="basket-lines"></ul>
+          <button type="button" class="plain small" id="undo-here" hidden>Undo<span class="unseen"> the last change of your basket</span></button>
+          <form id="order-form" hidden>
+            <p class="total"><span>Total</span> <strong id="basket-total"></strong></p>
+            <label for="recipient">Email address for the receipt</label>
+            <input id="recipient" name="recipient" type="email" maxlength="254" autocomplete="email" required>
+            <button type="submit" class="wide" id="order-button">Pay</button>
+            <p class="hint demo">Demo shop: no real card is charged.</p>
+          </form>
+        </div>
+
+        <div class="face" id="paying-face" hidden>
+          <p class="outcome outcome-title" id="paying-text" role="status"></p>
+        </div>
+
+        <div class="face" id="order-face" hidden>
+          <section id="order" aria-labelledby="order-title" hidden>
+            <p class="notice notice-wait" id="order-why" role="status" hidden></p>
+            <p class="notice notice-wait" id="order-changed" role="status" hidden>Your basket has changed since this order was made. If you pay now, you pay for what is shown here.</p>
+            <p id="order-uncharged">Nothing has been charged for this order yet.</p>
+            <div class="scroll">
+              <table>
+                <thead><tr><th scope="col">Product</th><th scope="col">Quantity</th><th scope="col">Each</th><th scope="col">Price</th></tr></thead>
+                <tbody id="order-lines"></tbody>
+              </table>
+            </div>
+            <dl class="facts">
+              <div><dt>Total</dt><dd class="amount" id="order-total"></dd></div>
+              <div><dt>Receipt goes to</dt><dd class="address" id="order-recipient"></dd></div>
+              <div><dt>Can be paid until</dt><dd id="order-expiry"></dd></div>
+            </dl>
+            <!-- Beside the button that pays: what is known by now of a payment before this order. -->
+            <div class="notice notice-wait" id="order-earlier" hidden>
+              <p id="order-earlier-text" role="status"></p>
+              <button type="button" class="plain small" id="order-earlier-orders">See my orders</button>
+            </div>
+            <form id="confirm-form">
+              <button type="submit" class="wide" id="confirm-button">Pay</button>
+              <p class="hint demo">Demo shop: no real card is charged.</p>
+              <button type="button" class="plain wide" id="cancel">Back to my basket</button>
+            </form>
+          </section>
+        </div>
+
+        <div class="face" id="result-face" hidden>
+          <p class="hint" id="result-wait" role="status" hidden>Reading what became of it.</p>
+          <section id="result" aria-labelledby="result-title" hidden>
+            <p class="notice notice-wait" id="result-earlier" hidden>This is an earlier order, not your latest one.</p>
+            <div class="outcome" id="outcome" aria-live="polite">
+              <p class="outcome-title" id="outcome-title"></p>
+              <p id="outcome-text"></p>
+            </div>
+            <a class="press" id="result-why" href="/operations#top" target="eoa-operations" hidden>See what happened<span class="unseen"> on the operations page, opens in another tab</span></a>
+            <details id="result-more">
+              <summary>Each step with its time</summary>
+              <ol class="way" id="result-steps" aria-label="What has happened with this order" aria-live="polite"></ol>
+              <p class="hint" id="result-details"></p>
+            </details>
+          </section>
+          <button type="button" class="wide" id="result-done">Done</button>
+          <button type="button" class="plain wide" id="result-back" hidden>Back to my basket</button>
+        </div>
+      </dialog>
+
+      <dialog class="sheet" id="orders-sheet" aria-labelledby="orders-title">
+        <div class="sheet-top">
+          <div class="sheet-head">
+            <h2 id="orders-title" tabindex="-1">Your orders</h2>
+            <button type="button" class="plain small" id="orders-close">Close</button>
+          </div>
+          <div class="place" id="orders-notices"></div>
+        </div>
+        <div class="face">
           <p class="hint" id="orders-none">None yet.</p>
           <ul class="lines" id="orders"></ul>
-          <p class="hint" id="orders-hint">If this page was closed or loaded again just after you paid, look here before you pay again: the payment may have started, and can take a few seconds to show.</p>
-        </section>
+          <p class="hint" id="orders-hint">Was this page closed or loaded again just after you paid? Look here before you pay again: that payment may have started, and can take a few seconds to show.</p>
 
-        <section class="card" aria-labelledby="statement-title">
           <h2 id="statement-title">Your card statement</h2>
           <p class="notice notice-bad" id="statement-double" hidden></p>
           <p class="hint" id="statement-none">Nothing was charged to your card.</p>
@@ -227,21 +265,22 @@
               <tfoot><tr><th scope="row" colspan="2">Total charged</th><td id="statement-total"></td></tr></tfoot>
             </table>
           </div>
-        </section>
-      </div>
 
-      <section class="card" aria-labelledby="delete-title">
-        <details>
-          <summary><h2 id="delete-title">Delete my account</h2></summary>
-          <p>This removes your account, your sessions, your orders and everything recorded for them. It cannot be undone.</p>
-          <p>An account can be deleted from about a minute after its last payment has ended.</p>
-          <form id="delete-form">
-            <label for="delete-password">Your password, again</label>
-            <input id="delete-password" name="password" type="password" autocomplete="current-password" required>
-            <button type="submit" class="danger" id="delete-button">Delete my account</button>
-          </form>
-        </details>
-      </section>
+          <div class="sheet-end">
+            <button type="button" class="plain" id="logout">Log out</button>
+            <details>
+              <summary><h2 id="delete-title">Delete my account</h2></summary>
+              <p>This removes your account, your sessions, your orders and everything recorded for them. It cannot be undone.</p>
+              <p>An account can be deleted from about a minute after its last payment has ended.</p>
+              <form id="delete-form">
+                <label for="delete-password">Your password, again</label>
+                <input id="delete-password" name="password" type="password" autocomplete="current-password" required>
+                <button type="submit" class="danger" id="delete-button">Delete my account</button>
+              </form>
+            </details>
+          </div>
+        </div>
+      </dialog>
     </div>
 
     <noscript><p class="notice notice-bad">This page needs JavaScript.</p></noscript>

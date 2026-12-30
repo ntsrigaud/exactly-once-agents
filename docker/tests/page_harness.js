@@ -4,7 +4,8 @@
 // in Node.js, on a small stand-in for the browser's document and for the server,
 // and checks one scenario. The stand-in server answers as ADR 0013, Section 5, says.
 // test_app_page_script.py starts it: node page_harness.js <static/> <elements.json> <scenario>.
-// elements.json is the page's own elements with an id, as [{id, tag, attrs}]. The scenarios are in
+// elements.json is the page's own elements with an id, as [{id, tag, attrs, within}], where `within`
+// is the id of the element around it, or "". The scenarios are in
 // page/, a file for each part of the shop's page and one for the operations page: PARTS says which
 // page a file is about. What more than one of them needs is here.
 
@@ -29,6 +30,7 @@ class Element {
     this.className = attrs.class || "";
     this.children = [];
     this.parent = null;
+    this.within = null; // what the page's file has around it; `parent` is where a script has put it
     this.text = "";
     this.writes = 0; // how often its text was written: a live region is read out each time
     this.said = []; // every text it was given, but the empty one
@@ -37,13 +39,22 @@ class Element {
       this.content = { cloneNode: () => new Element("svg") }; // a drawing: its look is for a person
     }
   }
-  // A dialog.
+  // A dialog. As in a browser, closing it gives the focus back to what had it before, also with the
+  // Escape key, and the page hears of it a little later.
   showModal() {
     assert.equal(this.open, false, "a browser refuses to open an open dialog");
     this.open = true;
+    this.back = focused;
   }
   close() {
-    this.open = false;
+    if (this.open) {
+      this.open = false;
+      focused = this.back;
+      setImmediate(() => this.listeners.close && this.fire("close"));
+    }
+  }
+  get parentNode() {
+    return this.parent;
   }
   // As in a browser: nothing stands between the texts of two elements that is not in one of them.
   get textContent() {
@@ -64,6 +75,9 @@ class Element {
   append(...given) {
     for (const each of given) {
       assert.ok(each instanceof Element, "a value is written with textContent alone");
+      if (each.parent) {
+        each.remove(); // an element is at one place
+      }
       each.parent = this;
     }
     this.children.push(...given);
@@ -97,13 +111,34 @@ let focused = null;
 let clockMs = 0; // what the browser's clock says: a scenario moves it on
 const scrolled = []; // where the page moved the window to, each as [x, y]
 const byId = {};
-for (const { id, tag, attrs } of elements ? JSON.parse(fs.readFileSync(elements, "utf8")) : []) {
+for (const { id, tag, attrs, within } of elements ? JSON.parse(fs.readFileSync(elements, "utf8")) : []) {
   byId[id] = new Element(tag, attrs);
+  byId[id].within = byId[within] || null; // it stands before what it holds
 }
 const $ = (id) => {
   assert.ok(byId[id], `no element ${id}`);
   return byId[id];
 };
+
+// Whether the customer can see an element: neither it nor anything around it is hidden, and no
+// dialog or `details` around it is closed.
+function isShown(element) {
+  for (let at = element; at; at = at.parent || at.within) {
+    const closed = !at.open && (at.tag === "dialog" || (at.tag === "details" && at !== element));
+    if (at.hidden || closed) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// The text of an element that the customer can see. A check of a text that nobody sees fails here,
+// so a scenario does not read `textContent` itself: `$("outcome-text")` keeps its text on a face
+// that is not shown.
+function textOf(id) {
+  assert.ok(isShown($(id)), `nobody sees ${id}, which says: ${$(id).textContent}`);
+  return $(id).textContent;
+}
 
 // The document, and what the page's scripts declare as functions, once they are loaded.
 const browser = {
@@ -327,24 +362,40 @@ function ticks(id, words) {
 }
 const ticked = (id) => all($(id), "label").filter((each) => all(each, "input")[0].checked).map(({ textContent }) => textContent);
 const menu = () => $("products").children.filter(({ hidden }) => !hidden).map((each) => all(each, "h3")[0].textContent);
-const steps = () => $("result-steps").children.map((each) => all(each, "strong")[0].textContent);
+// The steps of the result, which the customer opens to read them.
+function steps() {
+  $("result-more").open = true;
+  assert.ok(isShown($("result-steps")), "nobody sees the steps");
+  return $("result-steps").children.map((each) => all(each, "strong")[0].textContent);
+}
 
-// The basket's lines on the page: each its name, its quantity, its total and its marks.
+// The field `kind` of the basket's line at `at`: its "quantity", or the "milk" of a drink.
+function fieldOf(kind, at) {
+  return all($("basket-lines").children[at], "select").find(({ className }) => className === kind);
+}
+
+// The basket's lines on the page: each its name with its milk, its quantity, its total and its marks.
 function basket() {
-  return $("basket-lines").children.map((each) => [
-    all(each, "strong")[0].textContent,
-    Number(all(each, "select")[0].value),
-    all(each, "span").find(({ className }) => className === "line-total").textContent,
-    all(each, "p").filter(({ className }) => className === "mark").map(({ textContent }) => textContent),
-  ]);
+  return $("basket-lines").children.map((each, at) => {
+    const milk = fieldOf("milk", at);
+    const chosen = milk && all(milk, "option").find(({ value }) => value === milk.value);
+    const [{ textContent: name }] = all(each, "strong");
+    return [
+      chosen ? `${name} with ${chosen.textContent}` : name,
+      Number(fieldOf("quantity", at).value),
+      all(each, "span").find(({ className }) => className === "line-total").textContent,
+      all(each, "p").filter(({ className }) => className === "mark").map(({ textContent }) => textContent),
+    ];
+  });
 }
 const quantities = () => Object.fromEntries(basket().map(([name, quantity]) => [name, quantity]));
 
-function setsQuantity(at, quantity) {
-  const select = all($("basket-lines").children[at], "select")[0];
-  select.value = String(quantity);
+function sets(kind, at, value) {
+  const select = fieldOf(kind, at);
+  select.value = String(value);
   select.fire("change");
 }
+const setsQuantity = (at, quantity) => sets("quantity", at, quantity);
 const removes = (at) => all($("basket-lines").children[at], "button")[0].fire("click");
 
 async function types(text) {
@@ -353,15 +404,23 @@ async function types(text) {
   await settled();
 }
 
-// The user asks for an order of what is in the basket, or of one bag of ground coffee.
-async function orders() {
+// The user opens the basket and presses Pay once, for what is in it or for one bag of ground coffee.
+// With this address and an order that has the same lines, prices and total, the press pays it.
+async function pays(recipient = "ada@example.org") {
   if (!$("basket-lines").children.length) {
     adds("ground");
   }
-  $("recipient").value = "ada@example.org";
-  await $("order-form").fire("submit");
+  if (!$("basket").open) {
+    $("basket-link").fire("click");
+  }
+  $("recipient").value = recipient;
+  $("order-form").fire("submit"); // not awaited: a scenario may hold the answer back
   await settled();
 }
+
+// The same press, but the order that the server has stored is for another address than the one that
+// was typed. So nothing is confirmed by it, and the order is shown for a second press: `confirms`.
+const orders = () => pays("typed@example.org");
 
 async function confirms() {
   await $("confirm-form").fire("submit");
@@ -379,7 +438,7 @@ async function shows(at) {
   await settled();
 }
 
-const outcome = () => [$("outcome-title").textContent, $("outcome-text").textContent];
+const outcome = () => [textOf("outcome-title"), textOf("outcome-text")];
 
 // The talk with the barista: its turns, and of one of them, the last if none is given, what the
 // customer typed, the answer's sentence, what is to be checked, the labels, and the cards.
@@ -413,10 +472,40 @@ const WARM = { served: "hot", strength: "mild", max_cents: 500 };
 const wished = (more = {}) => [200, {
   wish: WARM, marks: [], products: [found("flat", "whole"), found("siesta", "whole"), found("mint")], more: 0, left_out: null, ...more,
 }];
-const statement = () => $("statement").children.map((each) => all(each, "td").map((cell) => cell.textContent));
+
+// Give what `read` reads in the sheet of the orders. The customer opens it for that, and goes back
+// to what was open; the server is asked nothing for it.
+function inOrders(read) {
+  const [open, back, had] = [$("orders-sheet").open, $("basket").open, focused];
+  if (!open) {
+    page.showOrdersSheet();
+  }
+  const seen = read();
+  if (back) {
+    page.showCheckout();
+  } else if (!open) {
+    $("orders-sheet").close();
+  }
+  focused = had;
+  return seen;
+}
+const ordersSay = (id = "orders") => inOrders(() => textOf(id));
+const statement = () => inOrders(() => {
+  assert.ok($("statement").children.length === 0 || isShown($("statement")), "nobody sees the statement");
+  return $("statement").children.map((each) => all(each, "td").map((cell) => cell.textContent));
+});
+
+// What the sheet of the basket shows below its notices: "basket", "paying", "order" or "result".
+function face() {
+  const shown = ["basket", "paying", "order", "result"].filter((each) => !$(`${each}-face`).hidden);
+  assert.equal(shown.length, 1, `the sheet shows ${shown.join(" and ") || "nothing"}`);
+  return shown[0];
+}
 
 // What the page says of the confirmations that were not answered; nothing when it says nothing.
-const warned = () => ($("unanswered").hidden ? "" : $("unanswered-text").textContent);
+const warned = () => ($("unanswered").hidden ? "" : textOf("unanswered-text"));
+// What the page says of the last thing that was asked for; nothing when it says nothing.
+const message = () => ($("message").hidden ? "" : textOf("message"));
 
 // The confirmation of o1 is not answered, and the page looks for its payment in vain.
 async function losesConfirmation() {
@@ -500,6 +589,12 @@ async function main() {
 if (scenario === "--list") {
   console.log(JSON.stringify(Object.fromEntries(Object.entries(SCENARIOS).map(([part, each]) => [part, Object.keys(each)]))));
 } else {
+  // A scenario that waits for what never comes leaves node with nothing to do, and node would then
+  // end as if all was well, with the rest of the scenario not run.
+  process.on("beforeExit", () => {
+    console.error(`${scenario} waits for something that never comes`);
+    process.exit(1);
+  });
   // The page goes on reading a payment that has not ended, so a scenario's end is the end.
   main().then(() => process.exit(0), (error) => {
     console.error(error);
