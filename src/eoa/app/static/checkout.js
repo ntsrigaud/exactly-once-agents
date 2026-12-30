@@ -21,6 +21,7 @@
 
 const LOOKS = 15; // how often the list is read for a payment whose confirmation was not answered
 const LONGEST_MS = 180000; // how long the page waits, in all, for a payment that does not end
+const FRESH_MS = 10000; // how long after an order was made a page that was loaded again looks for its payment
 
 const ENDED_UNANSWERED = "The shop had not answered a payment made before that, so it may have started. Once you have logged in again, look at your orders.";
 
@@ -53,6 +54,8 @@ const checkoutState = {
   charges: new Map(), // how often the statement shows each order, by its id
   bought: new Set(), // the ids of the orders whose products were taken out of the basket
   why: "", // what of the order on the screen was not as the sheet had shown it, or ""
+  loaded: false, // whether a list was read since the page was loaded
+  sentBefore: [], // the ids of the orders made just before that, whose payment the list may still show
   // The confirmations whose end the user has not seen. One that is not `found` has no answer, so it
   // may have started a payment; a `found` one has started one, by its answer or by the list. One that
   // is `quiet` was dismissed while its order is still there: nothing is said of it, but the order does
@@ -962,8 +965,35 @@ function recognise(orders) {
   }
   // An order that was refused as paid or too old, and has no payment, cannot start one any more.
   shop.unanswered = shop.unanswered.filter((each) => !(each.refused && each.read));
+  const taken = takeUp(orders);
   orders.forEach((order) => learn(order));
   warn();
+  if (taken && !shop.ordered) {
+    shop.latest = taken.order_id;
+    watch(taken.order_id, false);
+  }
+}
+
+function isFresh(order) {
+  return Math.abs(Date.now() - new Date(order.created_at)) < FRESH_MS;
+}
+
+// The page may have been loaded again in the middle of a payment. By the first list after that, take up
+// each payment that has not ended or did so since the load, and later each whose confirmation was still
+// on its way, as if this page had confirmed them: it says how they end. Give the newest of them.
+function takeUp(orders) {
+  const isKnown = (order) => shop.bought.has(order.order_id) || shop.unanswered.some((each) => each.order.order_id === order.order_id);
+  const isFirst = !shop.loaded;
+  shop.loaded = true;
+  const isLeft = (order) => (isFirst
+    ? !ended(order) || new Date(order.run.ended_at) > performance.timeOrigin
+    : shop.sentBefore.includes(order.order_id));
+  const taken = orders.filter((order) => order.run && !isKnown(order) && isLeft(order));
+  shop.unanswered.push(...taken.map((order) => ({ order, stage: LEFT, read: true, found: true, shown: "" })));
+  shop.sentBefore = orders
+    .filter((order) => !order.run && isFresh(order) && (isFirst || shop.sentBefore.includes(order.order_id)))
+    .map((order) => order.order_id);
+  return taken.at(-1);
 }
 
 // --- an order that was confirmed ----------------------------------------------------------------
@@ -1210,7 +1240,7 @@ function showOrders(orders) {
     $("orders").replaceChildren(...confirmed.map((order) => shop.items.get(order.order_id).node));
   }
   $("orders-none").hidden = confirmed.length > 0;
-  shop.going = !confirmed.every(ended);
+  shop.going = !confirmed.every(ended) || shop.sentBefore.length > 0;
   if (!shop.going || !shop.follower) {
     $("reading-ended").hidden = true; // it is known how each has ended, or the page reads again
   }
@@ -1390,6 +1420,8 @@ function forgetCheckout() {
   shop.charges = new Map();
   shop.bought = new Set();
   shop.unanswered = [];
+  shop.sentBefore = [];
+  shop.loaded = state.session > 1; // the first session here is the one that the page was loaded with
   shop.why = "";
   hideOrder();
   labelResult();
