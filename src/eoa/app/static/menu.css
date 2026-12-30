@@ -1,5 +1,5 @@
-/* The menu of the shop's page: what narrows it, its cards, and the question for the milk. `app.css`,
-   loaded before it, has the colours, the buttons and where the menu stands on the page. */
+/* The menu of the shop's page: what narrows it, and its cards. `app.css`, loaded before it, has the
+   colours, the buttons and where the menu stands on the page. */
 
 .menu { margin: 0.5rem 0 1.5rem; }
 .menu h2 { margin-bottom: 0.5rem; font-size: clamp(1.6rem, 1.2rem + 1.6vw, 2.25rem); line-height: 1.1; letter-spacing: -0.025em; }
@@ -19,8 +19,8 @@
 .filters fieldset { flex: none; margin: 0; padding: 0; border: 0; }
 .filters fieldset + fieldset { padding-left: 1.25rem; border-left: 1px solid var(--line); border-radius: 0; }
 
-/* A choice of the menu or of a milk: a radio or a box under a label that is pressed. What is ticked
-   has a mark too, so it does not rest on the colour. */
+/* A choice of the menu: a radio or a box under a label that is pressed. What is ticked has a mark
+   too, so it does not rest on the colour. */
 .pills { display: flex; gap: 0.5rem; }
 .pill {
   position: relative;
@@ -72,9 +72,3 @@
   .product .hint { font-size: 0.875rem; }
   .product-foot button { padding: 0.35rem 0.7rem; }
 }
-
-dialog.card { width: min(27rem, 100vw - 2rem); max-height: calc(100vh - 2rem); margin: auto; overflow: auto; color: inherit; }
-dialog::backdrop { background: rgb(22 36 29 / 0.55); }
-dialog fieldset { padding: 0; border: 0; }
-dialog legend { padding: 0 0 0.6rem; }
-dialog .pills { flex-wrap: wrap; }
