@@ -142,6 +142,7 @@ _NIGHT: Final = frozenset(
     {
         *("sleep", "asleep", "sleepy", "bed", "bedtime", "insomnia", "awake", "night", "tonight"),
         *("late", "evening", "pregnant", "jittery", "nervous", "kid", "kids", "child", "children"),
+        *("sleeping", "sleeps", "slept", "nights", "midnight"),
     }
 )
 # The words whose misspelling is common, or would turn a denial around.
@@ -790,8 +791,9 @@ def wished(text: str, keywords: Iterable[str], priced: bool = False) -> dict[str
     - Caffeine and milk: a denial wins, whoever makes it.
     - A keyword for which the text has no word is one that the model added, and is left out. There
       are two exceptions. When the text has no word of a wish at all, only the model can have
-      understood it, and its keywords count. And "no caffeine" counts when the text speaks of the
-      night. Neither ever adds caffeine or milk.
+      understood it, and its keywords count, but for caffeine and milk: a "hello" refuses neither
+      (#299). And "no caffeine" counts when the text speaks of the night. Neither ever adds
+      caffeine or milk.
     """
     said, asked = read(text), _asked(keywords)
     silent = not said and not priced
@@ -800,10 +802,10 @@ def wished(text: str, keywords: Iterable[str], priced: bool = False) -> dict[str
     for field in VALUES:
         values, given = said.get(field, set()), asked.get(field, set())
         if not values:
-            if silent:
-                values = given - ({"yes"} if field in ("caffeine", "milk") else set())
-            elif field == "caffeine" and night:
+            if field == "caffeine" and night:
                 values = given & {"no"}
+            elif silent and field not in ("caffeine", "milk"):
+                values = given
         elif field in ("caffeine", "milk") and given == {"no"} and values == {"yes"}:
             values = given
         elif len(values) > 1:
