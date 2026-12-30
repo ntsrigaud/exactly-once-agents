@@ -97,30 +97,33 @@
     <div id="signed-in" hidden>
       <div class="shop">
         <section class="card assistant" aria-labelledby="assistant-title">
-          <h2 id="assistant-title">Ask the barista</h2>
-          <p class="hint">Our assistant is an AI that runs on this computer. It can be wrong, and it never pays for you.</p>
+          <div class="greeting" id="assistant-art"></div>
+          <h2 id="assistant-title">What are you in the mood for?</h2>
           <!-- What was said. It is no live region: `assistant-said` says each answer once. -->
           <div class="talk" id="assistant-talk-region" role="region" aria-label="What you and the barista said" tabindex="0" hidden>
             <ol id="assistant-talk"></ol>
           </div>
           <p class="unseen" id="assistant-said" role="status"></p>
-          <p class="working" id="assistant-status" role="status"></p>
+          <p class="unseen" id="assistant-status" role="status"></p>
           <div class="waiting" id="assistant-waiting" hidden>
-            <span id="assistant-clock" role="timer"></span>
+            <p class="hint"><span id="assistant-clock" role="timer"></span> <span id="assistant-longest"></span></p>
             <button type="button" class="plain small" id="assistant-stop">Stop<span class="unseen"> waiting for this answer</span></button>
           </div>
-          <div id="assistant-examples">
-            <p class="hint">Use the example that is nearest to what you want, or write your own.</p>
-            <div class="examples" id="examples"></div>
+          <!-- What the customer has refused, for the whole talk: only its label here, or on an answer, takes it back. -->
+          <div class="chips refused" id="assistant-refused" role="group" aria-labelledby="assistant-refused-title" hidden>
+            <span class="hint" id="assistant-refused-title">Left out for now:</span>
           </div>
           <form id="assistant-form">
-            <label for="assistant-text">Tell the assistant what you would like</label>
-            <textarea id="assistant-text" name="text" rows="2" maxlength="500" autocomplete="off" aria-describedby="assistant-hint" required></textarea>
-            <div class="send">
-              <p class="hint" id="assistant-hint">Enter sends it. Shift and Enter start a new line.</p>
+            <label class="unseen" for="assistant-text">Ask the barista</label>
+            <div class="ask">
+              <textarea id="assistant-text" name="text" rows="1" maxlength="500" autocomplete="off" aria-describedby="assistant-about" required></textarea>
               <button type="submit" id="assistant-button">Send</button>
             </div>
+            <p class="hint about" id="assistant-about">AI on this computer. It can be wrong.<span id="assistant-never" hidden> It never pays.</span></p>
           </form>
+          <div id="assistant-examples">
+            <div class="chips" id="examples"></div>
+          </div>
         </section>
 
         <section class="menu" aria-labelledby="products-title">

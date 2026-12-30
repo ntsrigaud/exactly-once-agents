@@ -190,12 +190,12 @@ Three orders show the whole project. The first one goes well.
 
 1. Open `http://127.0.0.1:8000` in a browser on the same machine.
 2. Under **Create an account**, make up a username in lower-case letters and a password of at least 12 characters. Read what is stored, tick **I have read this and I agree** and press **Create the account**.
-3. Make a wish: under **Ask the barista**, press the example **Something warm, not too strong, under $5**. The answer shows what was understood, as three labels: **hot**, **mild** and **up to $5.00**. Below them are products of the menu that fit, each with its reason: Harbour Flat White for $4.60, Siesta Decaf Latte for $4.70 and Garden Mint Tea for $3.50. In a window of usual size, you see the third one only after you scroll inside the barista's panel. Your basket is still empty.
+3. Make a wish: under **What are you in the mood for?**, press the example **Something warm, not too strong, under $5**. The answer shows what was understood, as three labels: **hot**, **mild** and **up to $5.00**. Below them are products of the menu that fit, each with its reason: Harbour Flat White for $4.60, Siesta Decaf Latte for $4.70 and Garden Mint Tea for $3.50. Your basket is still empty.
 
    ![The barista's answer: the three labels hot, mild and up to $5.00, and below them the Harbour Flat White, the Siesta Decaf Latte and the Garden Mint Tea, each with its price, its reason and a button to add it](docs/app/cafe-barista.png)
 
 4. Press the label **mild** to remove it. The answer changes at once, since the model is not asked again. It now shows Harbour Flat White for $4.60, Lantern Espresso for $2.90 and Siesta Decaf Latte for $4.70, and says that there are 2 more.
-5. In the barista's answer, press **Add** at the **Harbour Flat White**. It comes with whole milk; **Other milk** gives you the choice. (The card of the same drink on the menu has the button **Choose** instead.)
+5. In the barista's answer, press **Add** at the **Harbour Flat White**. It comes with whole milk; the small list on its card gives you the choice. (The card of the same drink on the menu has the button **Choose** instead.)
 6. Now a follow-up: type `ok I'll take the espresso` and press **Send**. The barista knows which products it has just shown, and adds one **Lantern Espresso**. That makes two drinks, for $7.50 in all.
 7. Then a plain order: type `two bags of dark roast please` and press **Send**. The barista adds two bags of **Lantern Dark Roast**.
 8. Press the button with the basket's total, $36.50. Under **Your basket**, look at the products and the quantities. Then type a made-up address such as `customer@example.org` under **Email address for the receipt**.
