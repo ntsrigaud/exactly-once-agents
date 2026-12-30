@@ -14,15 +14,17 @@ operations page. The shop's three parts have files of their own: `test_app_page_
 from __future__ import annotations
 
 import re
+from html.parser import HTMLParser
 
 import pytest
 from app_fakes import Api
 from app_page import PAGES, SCRIPTS, STYLES, Page, scripts_of, sentences, styles_of, text_of
 
-from eoa.app import proposals, timeline
+from eoa.app import consent, proposals, timeline
 from eoa.app.operations import FAULTS, FIXES
 from eoa.model import order
 from eoa.services import contract
+from eoa.shop import catalogue
 
 FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -239,6 +241,160 @@ def test_the_consent_is_a_box_the_user_ticks_and_it_is_not_ticked(shop: Page) ->
     box = shop.by_id()["register-consent"]
     assert box.get("type") == "checkbox"
     assert "required" in box and "checked" not in box
+
+
+class Seen(HTMLParser):
+    """The words of the shop's page that are seen once `shown`, ids of what is hidden at first, are
+    shown. What the scripts write is not in it."""
+
+    VOID = ("meta", "link", "input", "br")
+    UNSEEN = ("head", "script", "svg", "template", "noscript")
+
+    def __init__(self, *shown: str) -> None:
+        super().__init__()
+        self.shown = shown
+        self.open: list[tuple[str, bool]] = []  # each its tag, and if it is seen
+        self.words: list[str] = []
+        self.feed(text_of("index.html"))
+        assert not self.open, "each element of the page is closed"
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self.VOID:
+            return
+        given = dict(attrs)
+        seen = self.open[-1][1] if self.open else True
+        seen = seen and tag not in self.UNSEEN
+        seen = seen and ("hidden" not in given or given.get("id") in self.shown)
+        seen = seen and "unseen" not in str(given.get("class")).split()
+        seen = seen and (tag != "dialog" or "open" in given)
+        self.open.append((tag, seen))
+
+    def handle_endtag(self, tag: str) -> None:
+        assert self.open.pop()[0] == tag
+
+    def handle_data(self, data: str) -> None:
+        if self.open and self.open[-1][1]:
+            self.words += [each for each in data.split() if re.search(r"\w", each)]
+
+
+def test_ac1_the_first_screen_has_at_most_45_words() -> None:
+    # What a customer sees after the login, all of it: only the products and the names of the
+    # menu's parts do not count, and neither is in the page's file.
+    words = Seen("who", "signed-in").words
+    assert " ".join(words).count("What are you in the mood for?") == 1
+    # What the scripts write there: the barista's examples, the user's name, and what narrows the
+    # menu.
+    block = text_of("barista.js").partition("\nconst EXAMPLES = [\n")[2].partition("\n];\n")[0]
+    examples = re.findall(r'^  "(.*)",$', block, re.M)
+    assert 1 <= len(examples) <= 3, examples
+    served, caffeine = catalogue.FACTS["served"], catalogue.FACTS["caffeine"]
+    for written in (*examples, "alice", "All", *served.values(), caffeine["no"]):
+        words += written.split()
+    assert len(words) <= 45, words
+    # And no script writes more: the number of products is said to a screen reader alone.
+    assert "unseen" in str(Page("index.html").by_id()["products-count"].get("class"))
+
+
+def test_ac1_the_barista_stands_first_and_the_menu_below_it(shop: Page) -> None:
+    part = text_of("index.html").partition('id="signed-in"')[2]
+    titles = re.findall(r'<section [^>]*aria-labelledby="([\w-]+)"', part)
+    assert titles[:2] == ["assistant-title", "products-title"]
+    css = re.sub(r"/\*.*?\*/", "", text_of("app.css"), flags=re.S)
+    # One column at every width: the talk in the middle, and nothing beside the menu.
+    assert "grid-area" not in css and "24rem" not in css
+    talk = css.partition("\n.cafe .assistant,")[2].partition("}")[0]
+    assert "max-width: 50rem" in talk and "margin-inline: auto" in talk
+
+
+def test_ac2_a_visitor_is_shown_one_form_and_one_button_to_the_other(shop: Page) -> None:
+    by_id = shop.by_id()
+    words = " ".join(Seen("signed-out").words)
+    assert "Create an account" in words and "Welcome back" not in words
+    assert "hidden" in by_id["login-part"] and "hidden" not in by_id["register-part"]
+    assert by_id["account-swap"].get("type") == "button"
+    # The change is told to a screen reader: the title of the form that is shown takes the focus.
+    for name in ("login-title", "register-title"):
+        assert by_id[name].get("tabindex") == "-1", name
+
+
+def test_ac3_a_short_and_true_summary_stands_before_the_whole_text_and_the_box() -> None:
+    form = text_of("index.html").partition('id="register-form"')[2].partition("</form>")[0]
+    summary, details, rest = form.partition("<details")
+    summary = summary.partition('<div class="store">')[2]
+    words = [each for each in re.sub(r"<[^>]+>", " ", summary).split() if re.search(r"\w", each)]
+    assert 20 <= len(words) <= 40, words
+    # Each thing it says, with the sentence of the whole text that it rests on.
+    for said, full in (
+        ("this computer only", "stores information about you on this computer only"),
+        ("your account", "your username; a one-way hash of your password"),
+        ("orders", "it stores the products and the options you choose for them"),
+        ("payments", "the records the agent and its services keep of its payment"),
+        ("receipt email address", "the email address you give for the receipt"),
+        ("settings", "It stores your settings of the operations page"),
+        ("delete it all", "delete your account, and your orders and settings go with it"),
+        ("not during", "Deletion is refused while a payment is running"),
+        ("or just after payments", "and for one minute after it ends"),
+        # It promises no more than the text: nothing is saved, and yet something may be kept.
+        ("The barista saves nothing you type", "The application does not store it"),
+        ("may remember your last text", "the model may keep the last text it read in its memory"),
+    ):
+        assert said in " ".join(words), said
+        assert full in consent.TEXT, full
+    # The whole text opens in the same place, as the server gives it, and then come box and button.
+    assert details
+    order_of = ("consent-text", "register-consent", "register-button")
+    places = [rest.index(f'id="{name}"') for name in order_of]
+    assert places == sorted(places)
+    assert rest.index('id="consent-text"') < rest.index("</details>") < places[1]
+    assert consent.TEXT[:40] not in text_of("index.html"), "the page holds no copy"
+
+
+def test_ac5_what_was_taken_off_the_page_is_said_where_it_matters() -> None:
+    html = text_of("index.html")
+    # That nothing real is charged: beside each of the two buttons that pay, in one sentence.
+    for form, button in (("order-form", "order-button"), ("confirm-form", "confirm-button")):
+        pay = html.partition(f'id="{form}"')[2].partition("</form>")[0]
+        assert f'id="{button}"' in pay, form
+        assert pay.count("Demo shop: no real card is charged.") == 1, form
+    # The rest of what the shop does not do is in the text that is agreed to, and nowhere else.
+    for words in ("no real email is sent", "no goods are delivered"):
+        assert words in consent.TEXT and words not in html, words
+    assert "nothing is delivered" not in html
+    # That the barista is an AI and can be wrong: in the part with its field.
+    talk = html.partition('aria-labelledby="assistant-title"')[2].partition("</section>")[0]
+    assert re.search(r"\bAI\b", talk) and re.search(r"\bwrong\b", talk) and "<form" in talk
+    # What to do after a lost answer is said when that happens (`docker/tests/page/checkout.js`),
+    # and where the account is deleted does not depend on the place on the page.
+    assert "at the end of this page" not in sentences("app.js", "MESSAGES")["consent_required"]
+
+
+def test_ac6_the_page_fits_a_narrow_window_and_its_header_stays_in_sight() -> None:
+    css = text_of("app.css")
+    assert re.search(r"^\.cafe \.top \{[^}]*position: sticky", css, re.M), "at every width"
+    # What takes the focus stands clear of the header that stays.
+    assert re.search(r"^html:has\(> \.cafe\) \{ scroll-padding: \d", css, re.M)
+    # And so does a notice that stays in sight, which would hide the header's buttons.
+    header = re.search(r"^\.cafe \.top-inner \{[^}]*min-height: ([\d.]+)rem", css, re.M)
+    notices = re.search(r"^\.cafe \.notices \{ top: ([\d.]+)rem; \}", css, re.M)
+    assert header and notices and float(notices[1]) > float(header[1])
+    menu = text_of("menu.css")
+    # The parts of the menu are one row, which scrolls by itself and never the page.
+    row = re.search(r"^\.filters \{([^}]*)\}", menu, re.M)
+    assert row and "overflow-x: auto" in row[1] and "position: relative" in row[1]
+    # Every column can be as narrow as the window.
+    for name in STYLES["index.html"]:
+        for columns in re.findall(r"minmax\((?!0)(min\([^)]*\)|[^,(]+),", text_of(name)):
+            assert "100%" in columns, (name, columns)
+    # What is pressed is large enough for a finger.
+    assert re.search(r"^\.milk select \{[^}]*min-height: 2\.75rem", menu, re.M)
+
+
+def test_every_rule_for_the_shop_alone_is_for_something_that_the_shop_has(shop: Page) -> None:
+    css = re.sub(r"/\*.*?\*/", "", text_of("app.css"), flags=re.S)
+    rules = [each for each in re.findall(r"^\s*([^@{}\n]+) \{", css, re.M) if ".cafe" in each]
+    named = {name for each in rules for name in re.findall(r"\.([a-z][\w-]*)", each)}
+    used = {name for _, attrs in shop.elements for name in str(attrs.get("class")).split()}
+    assert "assistant" in named and named <= used, named - used
 
 
 def test_the_operations_page_offers_the_fix_and_each_failure_with_what_it_does(

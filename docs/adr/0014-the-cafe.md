@@ -3,6 +3,7 @@
 **Date**: 2026-12-28
 **Status**: Accepted
 **Amended**: 2026-12-29 (ticket 6c.2, #242): the results of both measurements, and the maintainer's decision to accept the barista with 26 of the 30 orders, one below the bar, which is not changed (Section 9)
+**Amended**: 2026-12-30 (ticket 6d.1, #269): the new flow of the page, from the account to the payment, one press of Pay, and why code writes the barista's sentences (Section 7); two more rows of Table 10
 
 ## Context
 
@@ -254,6 +255,18 @@ The page holds the sentences of all six marks from #241 on. `MARKS` of `eoa.mode
 - **"No caffeine" as a filter** shows `no` and `decaf`, as for a wish, and the card says which.
 - **The page says of the barista** that an AI answers, that it runs on this computer and can be wrong, and that it never pays.
 
+**One natural flow** (amended 2026-12-30, #269). Three tickets change the page: 6d.1 (#269, the first screen, the account and the menu), 6d.2 (#270, the talk) and 6d.3 (#271, the basket, the payment and the orders). They replace the drawing of 2026-12-28 as the plan of the page. The routes, the menu, the server's prices, the confirmation and the rule of one payment for an order stay as they are. Until a ticket is merged, its part of the page is as before.
+
+1. **The account** (#269). A visitor sees one form, to create an account or to log in, and one button that changes between them. A new account is asked for its consent in three steps in one place: a summary of at most 40 words, the full text of Section 8, which opens below it and comes from the server unchanged, and a box that is not ticked. The version that is sent is that of the text the page holds, and without that text the page sends no registration. The summary replaces nothing: what is agreed to is the full text.
+2. **The first screen** (#269). The barista's question and one field stand first, in the middle of the page, and the menu below them over the full width. Outside the products and the names of the menu's parts, at most 45 words are seen. A sentence that protects the customer stands where it matters: that no real card is charged, beside the button that pays; that the barista is an AI and can be wrong, beside its field; and what to do after a lost answer, when that happens.
+3. **The menu** (#269). A card has the drawing, the name, one line, the price and one button, and says how many of it are in the basket. The milk is chosen on the card. The line also says "decaf" or "no caffeine".
+4. **The talk** (#270). It is part of the page and has no scroll box of its own. To a wish the barista says in a few words what was understood, with products to add and presses that refine the choice. After something was added it says what, in one or more short sentences, and asks whether there is anything else.
+5. **The basket and the payment** (#271). They stand in one sheet at the side, with one button that names the amount. **One press of Pay places the order and confirms it only when the order that the server has stored has the same lines, milks and total as the sheet showed.** The press does not confirm the order when anything of it differs, when the basket or the address was changed after the press, or when an earlier payment is not known yet or has news that the customer has not seen. Nothing is then charged for this order, and the sheet shows it, as the server has stored it, for a second press. The server prices the order and starts at most one payment for it, as before. The result is shown in the same sheet, and the orders, the card statement, the logout and the deletion of the account in another.
+
+**The barista's sentences are written by code**, from what was understood and what was added, and so is every reason it gives. The model, its prompt and the rules of Sections 5 and 6 do not change, and neither does a request to it. So the measurement of 2026-12-29 (Section 9) stays valid, and a sentence can name no product or milk that is not on the menu, and no price but the menu's and the highest one that the customer gave.
+
+**Not built**: speech, since a browser may send the voice to another company's servers, while the consent says that what is typed goes to no other computer; and answers written by the model, which would be slower on the machines of the Context, could name what does not exist, and would need a new measurement.
+
 ### 8. Consent, version 3
 
 The options are stored, and version 2 does not name them. The version is `3`. The text is that of version 2, word for word, but for "the products, their quantities and prices", which becomes "the products and the options you choose for them, such as the milk of a drink, their quantities and prices". The code holds it in `eoa.app.consent`, and a test compares it with this block:
@@ -368,6 +381,7 @@ ADR 0013 is not edited by this record, since tests compare its tables and text w
 | 2, Table 2, what a text means | The assistant proposes lines or refuses, and names no price | Sections 5 and 6: or says what is wished for, from which code chooses. It still names no price | #242 |
 | 2, Table 2, whether a line is sure | Code marks three things | Section 6: also a word with two meanings and the milk | #242 |
 | 2, Table 2, every price | A price in a request is not read | Section 5: `max_cents` of a wish is read, as a limit for the choice. No price of a product is | #242 |
+| 2, Table 2, whether to pay | The page shows the order as the server stored it, and then the customer confirms it | Section 7: one press does both when that order is the one that the sheet showed, nothing was changed after the press and no earlier payment is open. Otherwise as before | #271 |
 | 2 | When the assistant proposes a product that is in the basket, the page adds the quantities | Section 7: only for the same product with the same option. Otherwise it is another line | #243 |
 | 3 | 8 to 12 products, each with an id, a name, a description and a price | Section 1 | #241 |
 | 3, Table 3 | Each line is for another product | Section 2: for another product or another option | #241 |
@@ -375,6 +389,7 @@ ADR 0013 is not edited by this record, since tests compare its tables and text w
 | 5, Tables 5 and 6 | The catalogue, the lines, the assistant's request and replies | Sections 4 to 6 | #241 and #242 |
 | 5, below Table 6 | The marks are three, and belong to lines | Section 6: six, and `price` belongs to the reply to a wish | #242 |
 | 5, Table 7 and below it | Nine checks, of which 5 to 7 are made for each line; `repeated_product` is for the same product | Section 4: `unknown_option` between 5 and 6, and `repeated_product` for the same product with the same option | #241 |
+| 7 | The consent text is shown at registration | Section 7: a summary stands before it, and the full text opens below | #269 |
 | 7 | The version is `2`, and its text; a registration with version `1` is refused | Section 8: the version is `3`, and every other one is refused | #241 |
 | 7 | An older account is normally gone, since accounts go with the stack, and is a rare case | Section 8: every account of v0.3.0 whose database is kept | #241 |
 | 10, Table 12, the use of AI | The model turns a typed text into basket lines | Section 5: or into a wish | #242 |

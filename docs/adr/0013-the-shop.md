@@ -4,6 +4,7 @@
 **Status**: Accepted
 **Amended**: 2026-12-28 (ticket 5d.4, #210): the sentence of `started` (Table 9); two more cases of `events_incomplete` (Table 10); what the `product` mark covers (Table 2); the final sentences of the five notes and of the three marks (Tables 14 and 15); which time names an order on both pages, and the words of the operations page (Section 12)
 **Amended**: 2026-12-29 (ticket 6c.2, #242): the maintainer accepted [ADR 0014](./0014-the-cafe.md), the café, which replaces the parts of this record that its Section 11 lists (Table 10 there). The text below is as it was, since tests compare it with the code; what that table does not name stands
+**Amended**: 2026-12-30 (ticket 6d.1, #269): the page's files (Section 5). What the shop's page now looks like and how an order is paid with one press is in ADR 0014, Section 7
 
 ## Context
 
@@ -159,7 +160,7 @@ The rules of ADR 0012, Section 3, hold for every new route: the `Host` allowlist
 
 **The checks of `PATCH /api/operations/settings`** run in this order: `consent_required`; `invalid_request`, for a body that is no object or has neither field; `invalid_fix`, when `fix` is there and is not `both` or `none`; `invalid_fault`, when `next_fault` is there and is not `none`, `T3` or `T4`. The first that fails is the answer and nothing is stored, so one invalid field keeps the other from being stored too. Every other field is ignored.
 
-**The page's files** are `/` (the shop) and `/operations`, with `/app.js` (what both need), `/shop.js`, `/operations.js` and `/app.css`. They hold nothing of a user, so they need no session: what they show comes from the routes above.
+**The page's files** are `/` (the shop) and `/operations`, with `/app.js` and `/app.css` (what both need). The shop has a script for each of its parts, `/menu.js`, `/barista.js` and `/checkout.js`, with a style sheet of the same name, and `/shop.js`, which holds the account and starts the page; the operations page has `/operations.js` (amended 2026-12-30). They hold nothing of a user, so they need no session: what they show comes from the routes above.
 
 **Expand, then contract.** The new routes stand beside the old ones, the page switches in 5c.4, and 5d.5 removes `POST /api/proposals` and its `confirm`. Until then the two kinds do not mix: the old `confirm` answers 404 for an order, and the order routes answer 404 for a proposal without lines. `GET /api/runs` and `GET /api/runs/{run_id}` stay and give the runs of both.
 

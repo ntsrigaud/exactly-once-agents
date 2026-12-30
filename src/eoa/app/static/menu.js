@@ -1,11 +1,12 @@
 "use strict";
 
-// The menu of the shop's page (ADR 0014, Sections 2, 4 and 7): the products and their cards, what
-// narrows them, and the question for the milk of a drink. `shop.js` says how the parts go together.
+// The menu of the shop's page (ADR 0014, Sections 2, 4 and 7): the products and their cards, with
+// the milk of a drink, and what narrows them. `shop.js` says how the parts go together.
 //
-// - The other parts use from here: `readProducts`, `drawing` and `askMilk`; `shop.js` also
-//   `menuState` and `forgetMenu`.
-// - This part uses from `checkout.js`: `addByHand`, with which a card puts a product into the basket.
+// - The other parts use from here: `readProducts` and `drawing`; `shop.js` also `menuState` and
+//   `forgetMenu`.
+// - This part uses from `checkout.js`: `addByHand`, with which a card puts a product into the
+//   basket. It reads `shop.basket`, and looks again each time the basket's total is written.
 
 // What the page holds of the menu, as a part of `shop`.
 const menuState = {
@@ -14,8 +15,6 @@ const menuState = {
   products: new Map(), // by its id, each product of the menu with the elements of its card
   words: {}, // the menu's words for each value of a fact, and the names of its groups
   filters: [], // the boxes and radios that narrow the menu
-  choosing: null, // the drink whose milk is asked for
-  milks: [], // the radios of that question
 };
 
 // --- the menu ---------------------------------------------------------------------------------
@@ -32,30 +31,53 @@ function pill(type, name, value, text) {
   return { input, node: make("label", "pill", input, make("span", "", text)) };
 }
 
-function productCard(product) {
-  const { name, description, price_cents, options } = product;
-  const add = options.length
-    ? make("button", "plain", make("span", "", "Choose"), unseen(`the milk of ${name}`))
-    : make("button", "plain", make("span", "", "Add"), unseen(name));
-  add.type = "button";
-  add.addEventListener("click", () => (options.length ? askMilk(product) : addByHand(product)));
-  const told = make("p", "told", "");
-  const node = make("li", "product",
-    make("div", "art", drawing(product)),
-    make("div", "product-what",
-      make("h3", "", name),
-      make("p", "hint", description),
-      told,
-      make("div", "product-foot", make("strong", "price", money(price_cents)), add)));
-  return { ...product, node, told };
+// The field for the milk on a drink's card.
+function milkField({ name, options }) {
+  const select = make("select", "", ...options.map(({ option_id: id, option_name: words }) => {
+    const option = make("option", "", words);
+    option.value = id;
+    return option;
+  }));
+  return { select, node: make("label", "milk", make("span", "unseen", `Milk of ${name}`), select) };
 }
 
-// What a card says of a product beside its description, in the words of the menu. That a grinder
-// has no caffeine is said only while the menu is narrowed by it (`caffeine`).
-function toldOf({ group, facts }, caffeine) {
-  const thing = group === "beans" && facts.caffeine === "no";
-  const said = facts.caffeine !== "yes" && (caffeine || !thing) ? ["caffeine"] : [];
-  return ["served", "strength", ...said].map((fact) => shop.words[fact][facts[fact]]).filter(Boolean).join(", ");
+// The first milk is the default.
+function resetMilk({ milk, options }) {
+  if (milk) {
+    milk.value = options[0].option_id;
+  }
+}
+
+function productCard(product) {
+  const { name, description, price_cents, options } = product;
+  const field = options.length ? milkField(product) : null;
+  const add = make("button", "plain", make("span", "", "Add"), unseen(name));
+  add.type = "button";
+  add.addEventListener("click", () => {
+    const chosen = field ? options.find(({ option_id: id }) => id === field.select.value) : {};
+    addByHand({ ...product, ...chosen });
+  });
+  const told = make("span", "told", "");
+  const held = make("p", "held", "");
+  const node = make("li", "product",
+    make("div", "art", drawing(product)),
+    held,
+    make("div", "product-what",
+      make("h3", "", name),
+      make("p", "hint", make("span", "", description), told),
+      ...(field ? [field.node] : []),
+      make("div", "product-foot", make("strong", "price", money(price_cents)), add)));
+  const card = { ...product, node, told, held, milk: field && field.select };
+  resetMilk(card);
+  return card;
+}
+
+// What a card says after the description, in the words of the menu: that something has no caffeine,
+// or that it is decaf, which has a little. That a grinder has none is said only while the menu is
+// narrowed by it (`narrowed`).
+function toldOf({ group, facts: { caffeine } }, narrowed) {
+  const thing = group === "beans" && caffeine === "no";
+  return caffeine === "yes" || (thing && !narrowed) ? "" : `, ${shop.words.caffeine[caffeine]}`;
 }
 
 // Show the products that fit what is ticked: hot or iced, and all the rest together. A drink that
@@ -79,10 +101,9 @@ function narrow() {
   $("nothing-fits").hidden = count > 0 || !all;
 }
 
-// Show one part of the menu, or all of it.
-function showPart(group) {
+function showAll() {
   for (const filter of shop.filters) {
-    filter.checked = filter.name === "group" && filter.value === group;
+    filter.checked = filter.name === "group" && !filter.value;
   }
   narrow();
 }
@@ -94,11 +115,21 @@ function showFilters(groups, { served, caffeine }) {
     pill("checkbox", "caffeine", "no", caffeine.no),
   ];
   shop.filters = [...parts, ...facts].map(({ input }) => input);
-  for (const input of shop.filters) {
+  for (const { input, node } of [...parts, ...facts]) {
     input.addEventListener("change", narrow);
+    // On a narrow window the row scrolls: bring all of what the keyboard has reached into sight.
+    input.addEventListener("focus", () => node.scrollIntoView({ block: "nearest", inline: "nearest" }));
   }
   $("filter-groups").replaceChildren(...parts.map(({ node }) => node));
   $("filter-facts").replaceChildren(...facts.map(({ node }) => node));
+}
+
+// Say on each card how many of it are in the basket, whatever their milk.
+function showHeld() {
+  for (const { product_id: id, held } of shop.products.values()) {
+    const count = shop.basket.reduce((sum, line) => sum + (line.product_id === id ? line.quantity : 0), 0);
+    held.textContent = count ? `${count} in basket` : "";
+  }
 }
 
 // The products are everybody's and do not change while the application runs: one read is enough.
@@ -114,47 +145,25 @@ async function readProducts() {
     shop.products = new Map(products.map((product) => [product.product_id, productCard(product)]));
     $("products").replaceChildren(...[...shop.products.values()].map(({ node }) => node));
     showFilters(groups, facts);
-    showPart("");
+    showAll();
+    showHeld();
   } finally {
     $("products-none").hidden = shop.products.size > 0;
   }
 }
 
-// --- the milk of a drink ------------------------------------------------------------------------
-
-// Ask for the milk before the drink is added. The first is the default, for each drink anew;
-// `milk` is another to begin with.
-function askMilk(product, milk = product.options[0].option_id) {
-  shop.choosing = product;
-  const milks = product.options.map(({ option_id: id, option_name: name }) => pill("radio", "milk", id, name));
-  shop.milks = milks.map(({ input }) => input);
-  shop.milks.forEach((input) => { input.checked = input.value === milk; });
-  $("choice-title").textContent = product.name;
-  $("choice-about").textContent = `${money(product.price_cents)}, with any of them.`;
-  $("choice-options").replaceChildren(...milks.map(({ node }) => node));
-  $("choice").showModal();
-}
-
-function addWithMilk(event) {
-  event.preventDefault();
-  const { choosing: product, milks } = shop;
-  const chosen = milks.findIndex(({ checked }) => checked);
-  $("choice").close(); // the browser gives the focus back to the button of the card
-  addByHand({ ...product, ...product.options[chosen] });
-}
-
 // --- what each control does, and what goes with the user --------------------------------------------
 
-$("nav-menu").addEventListener("click", () => showPart(""));
-$("nav-beans").addEventListener("click", () => showPart("beans"));
+$("nav-menu").addEventListener("click", showAll);
 $("show-all").addEventListener("click", () => {
-  showPart("");
+  showAll();
   goTo($("products-title")); // the button is gone
 });
-$("choice-form").addEventListener("submit", addWithMilk);
-$("choice-cancel").addEventListener("click", () => $("choice").close());
+
+// Every change of the basket writes its total, whoever made it.
+new MutationObserver(showHeld).observe($("basket-total"), { childList: true });
 
 function forgetMenu() {
-  $("choice").close();
-  showPart("");
+  shop.products.forEach(resetMilk);
+  showAll();
 }

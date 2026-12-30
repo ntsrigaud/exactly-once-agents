@@ -20,7 +20,8 @@ const state = {
 // - `forget()` takes everything of the user off its part of the page;
 // - `show()` reads and shows what the user has, once they are logged in;
 // - `unsettled()` is what is said when the session ends while something of the user is not known
-//   to have ended, without a value of theirs, or "".
+//   to have ended, without a value of theirs, or "";
+// - `loginRefused()`, which may be left out, does what the page does beside saying why.
 let own = null;
 
 const POLL_MS = 700; // between two readings of an order whose payment is going
@@ -42,7 +43,7 @@ class Dropped extends Error {}
 
 const MESSAGES = {
   bad_host: "This page was opened under an address the application does not accept. Open the address the start command printed.",
-  consent_required: "The text about what is stored has changed since you created this account, so nothing new can be stored for it. You can delete the account at the end of this page and register again, where you read and agree to the new text.",
+  consent_required: "The text about what is stored has changed since you created this account, so nothing new can be stored for it. You can delete the account in the shop and register again, where you read and agree to the new text.",
   forgery_check_failed: "Your session changed in another tab. Nothing was done. Please try again.",
   invalid_credentials: "The username or the password is wrong.",
   invalid_password: "The password must have 12 to 128 characters.",
@@ -342,8 +343,16 @@ async function login(username, password) {
   await shown;
 }
 
-onSubmit($("login-form"), $("login-button"), () =>
-  login($("login-username").value, $("login-password").value));
+onSubmit($("login-form"), $("login-button"), async () => {
+  try {
+    await login($("login-username").value, $("login-password").value);
+  } catch (error) {
+    if (own.loginRefused) {
+      own.loginRefused();
+    }
+    throw error;
+  }
+});
 
 $("logout").addEventListener("click", () =>
   during($("logout"), async () => {
