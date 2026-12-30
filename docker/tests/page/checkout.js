@@ -1607,7 +1607,7 @@ scenarios({
       // Not that it cannot charge twice: with the fix off and the crash, one payment does.
       assert.match(warned(), /Paying this order again cannot start a second payment\./);
       assert.doesNotMatch(warned(), /cannot charge/);
-      assert.equal($("unanswered-seen").hidden, true, "it is closed while its order is there");
+      assert.equal(isShown($("unanswered-seen")), true, "it can be closed once the search has ended");
       assert.equal($("order").hidden, false);
       assert.equal($("confirm-button").disabled, false);
       assert.equal(basket().length, 1, "it is not known to be paid");
@@ -1615,6 +1615,64 @@ scenarios({
       assert.equal(asked(LIST).length, reads, "the page goes on without saying so");
       await logsOut();
     }
+  },
+
+  async what_is_said_of_a_lost_payment_can_be_dismissed_once_the_search_has_ended() {
+    const uncharged = () => !$("order-uncharged").hidden;
+    const news = () => $("basket-link").textContent;
+    await orders();
+    replies[CONFIRM] = LOST;
+    const list = later(LIST);
+    const searched = $("confirm-form").fire("submit");
+    await settled();
+    assert.match(warned(), /looking for it/);
+    assert.equal(isShown($("unanswered-seen")), false, "the page is still looking");
+    replies[LIST] = NO_ORDERS;
+    list.answer(NO_ORDERS);
+    await searched;
+    // Also after the basket was closed, with the order still in it.
+    $("basket").close();
+    await settled();
+    assert.match(warned(), /may have started/);
+    assert.match(news(), /Payment not known/);
+    focused = $("unanswered-seen");
+    assert.equal(hasFocus(), true);
+    $("unanswered-seen").fire("click");
+    assert.equal(warned(), "");
+    assert.doesNotMatch(news(), /not known/);
+    assert.equal(focused, $("basket-link"));
+    // The order can still be paid, and is not said to have charged nothing: that is not known.
+    $("basket-link").fire("click");
+    assert.deepEqual([face(), uncharged(), warned()], ["order", false, ""]);
+    // A lost answer to the next press is said again, and dismissed again.
+    await confirms();
+    assert.match(warned(), /may have started/);
+    $("unanswered-seen").fire("click");
+    assert.equal(warned(), "");
+    // When the payment shows after that, the page says so.
+    answersWith(paid());
+    await $("orders-link").fire("click");
+    await settled();
+    assert.match(warned(), /did start/);
+    assert.equal(basket().length, 0, "it was paid");
+    assert.equal(asked(CONFIRM).length, 2, "the page itself pays nothing again");
+    await shows(0);
+    assert.equal(outcome()[0], "Paid");
+  },
+
+  async a_dismissed_payment_is_not_carried_to_the_next_order() {
+    await losesConfirmation();
+    $("unanswered-seen").fire("click");
+    await $("cancel").fire("click");
+    assert.equal(warned(), "");
+    replies[ORDER] = [201, order(SECOND)];
+    replies["POST /api/orders/o2/confirm"] = [202, { run_id: "app-o2" }];
+    answersWith(paid(SECOND));
+    await ordersAnother();
+    assert.deepEqual([$("order-earlier").hidden, $("order-uncharged").hidden], [true, false]);
+    await confirms();
+    assert.equal(outcome()[0], "Paid");
+    assert.equal(asked(CONFIRM).length, 1);
   },
 
   async another_order_alike_is_not_taken_for_the_lost_one() {
