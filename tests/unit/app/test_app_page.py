@@ -245,16 +245,15 @@ def test_the_consent_is_a_box_the_user_ticks_and_it_is_not_ticked(shop: Page) ->
 
 class Seen(HTMLParser):
     """The words of the shop's page that are seen once `shown`, ids of what is hidden at first, are
-    shown. The sections named by an id of `apart` are left out, and with `only`, all but that one.
-    What the scripts write is not in it."""
+    shown. What the scripts write is not in it."""
 
     VOID = ("meta", "link", "input", "br")
     UNSEEN = ("head", "script", "svg", "template", "noscript")
 
-    def __init__(self, *shown: str, apart: tuple[str, ...] = (), only: str = "") -> None:
+    def __init__(self, *shown: str) -> None:
         super().__init__()
-        self.shown, self.apart, self.only = shown, apart, only
-        self.open: list[tuple[str, bool, bool]] = []  # each its tag, if it is seen, if it counts
+        self.shown = shown
+        self.open: list[tuple[str, bool]] = []  # each its tag, and if it is seen
         self.words: list[str] = []
         self.feed(text_of("index.html"))
         assert not self.open, "each element of the page is closed"
@@ -263,40 +262,37 @@ class Seen(HTMLParser):
         if tag in self.VOID:
             return
         given = dict(attrs)
-        name = given.get("aria-labelledby")
-        _, seen, counts = self.open[-1] if self.open else ("", True, not self.only)
-        seen = seen and tag not in self.UNSEEN and name not in self.apart
+        seen = self.open[-1][1] if self.open else True
+        seen = seen and tag not in self.UNSEEN
         seen = seen and ("hidden" not in given or given.get("id") in self.shown)
         seen = seen and "unseen" not in str(given.get("class")).split()
         seen = seen and (tag != "dialog" or "open" in given)
-        self.open.append((tag, seen, counts or name == self.only))
+        self.open.append((tag, seen))
 
     def handle_endtag(self, tag: str) -> None:
         assert self.open.pop()[0] == tag
 
     def handle_data(self, data: str) -> None:
-        if self.open and all(self.open[-1][1:]):
+        if self.open and self.open[-1][1]:
             self.words += [each for each in data.split() if re.search(r"\w", each)]
 
 
-def test_ac1_the_first_screen_has_few_words_beside_the_barista() -> None:
-    # What a customer sees after the login: 45 words at most, of which the barista's question, its
-    # examples and what is said of it need 28. The products and the parts of the menu do not count,
-    # and neither do the basket and the orders, which #271 takes off the page into sheets.
-    later = ("basket-title", "orders-title", "statement-title", "delete-title")
-    page = Seen("who", "signed-in", apart=("assistant-title", *later))
-    # What the scripts write there: the user's name, and what narrows the menu.
+def test_ac1_the_first_screen_has_at_most_45_words() -> None:
+    # What a customer sees after the login, all of it: only the products and the names of the
+    # menu's parts do not count, and neither is in the page's file.
+    words = Seen("who", "signed-in").words
+    assert " ".join(words).count("What are you in the mood for?") == 1
+    # What the scripts write there: the barista's examples, the user's name, and what narrows the
+    # menu.
+    block = text_of("barista.js").partition("\nconst EXAMPLES = [\n")[2].partition("\n];\n")[0]
+    examples = re.findall(r'^  "(.*)",$', block, re.M)
+    assert 1 <= len(examples) <= 3, examples
     served, caffeine = catalogue.FACTS["served"], catalogue.FACTS["caffeine"]
-    written = f"alice All {served['hot']} {served['iced']} {caffeine['no']}".split()
-    assert len(page.words) + len(written) <= 45 - 28, page.words
+    for written in (*examples, "alice", "All", *served.values(), caffeine["no"]):
+        words += written.split()
+    assert len(words) <= 45, words
     # And no script writes more: the number of products is said to a screen reader alone.
     assert "unseen" in str(Page("index.html").by_id()["products-count"].get("class"))
-    # Once the barista's part begins with its question (#270), all of it together is within 45.
-    talk = Seen("signed-in", only="assistant-title").words
-    if "mood" in talk:
-        block = text_of("barista.js").partition("\nconst EXAMPLES = [\n")[2].partition("\n];\n")[0]
-        talk += " ".join(re.findall(r'^  "(.*)",$', block, re.M)).split()
-        assert len(page.words) + len(written) + len(talk) <= 45, talk
 
 
 def test_ac1_the_barista_stands_first_and_the_menu_below_it(shop: Page) -> None:
@@ -352,11 +348,15 @@ def test_ac3_a_short_and_true_summary_stands_before_the_whole_text_and_the_box()
 
 def test_ac5_what_was_taken_off_the_page_is_said_where_it_matters() -> None:
     html = text_of("index.html")
-    # That nothing real is charged: beside the button that pays.
-    pay = html.partition('id="confirm-form"')[2].partition("</section>")[0]
-    assert 'id="confirm-button"' in pay
-    for words in ("no real card is charged", "nothing is delivered", "no real email is sent"):
-        assert words in pay, words
+    # That nothing real is charged: beside each of the two buttons that pay, in one sentence.
+    for form, button in (("order-form", "order-button"), ("confirm-form", "confirm-button")):
+        pay = html.partition(f'id="{form}"')[2].partition("</form>")[0]
+        assert f'id="{button}"' in pay, form
+        assert pay.count("Demo shop: no real card is charged.") == 1, form
+    # The rest of what the shop does not do is in the text that is agreed to, and nowhere else.
+    for words in ("no real email is sent", "no goods are delivered"):
+        assert words in consent.TEXT and words not in html, words
+    assert "nothing is delivered" not in html
     # That the barista is an AI and can be wrong: in the part with its field.
     talk = html.partition('aria-labelledby="assistant-title"')[2].partition("</section>")[0]
     assert re.search(r"\bAI\b", talk) and re.search(r"\bwrong\b", talk) and "<form" in talk
