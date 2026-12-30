@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-31
+
 ### Highlights
 
 The shop is now a café with a barista, a language model on your own machine, and the project can be handed in as one archive.
