@@ -10,11 +10,12 @@
 // order is shown, and it takes a second press to confirm it.
 //
 // - The other parts use from here: `addByHand`; the barista also `openBasket`, `putAll`, `undo`,
-//   `restore`, `lineFor`, `isAlike`, `basketTotal` and `sayLeft`; `shop.js` uses `checkoutState`,
+//   `restore`, `lineFor`, `isAlike`, `basketTotal`, `sayLeft` and `showNotes`; `shop.js` uses `checkoutState`,
 //   `readOrders`, `maybeStarted`, `ENDED_UNANSWERED` and `forgetCheckout`.
 // - This part uses from `menu.js`: `readProducts` and `drawing`.
 // - It uses from `barista.js`: `talk`, `showChange` and `takenBack`, since an answer that filled the
-//   basket shows it, and says when that was undone.
+//   basket shows it, and says when that was undone; and `refusedOf` and `keepWords`, for a product
+//   that has what the customer refused in the talk.
 // - It uses from `shop.js`: `MARKS` and `listed`.
 
 const LOOKS = 15; // how often the list is read for a payment whose confirmation was not answered
@@ -26,6 +27,7 @@ const ENDED_UNANSWERED = "The shop had not answered a payment made before that, 
 const checkoutState = {
   basket: [], // the lines, each with its own elements on the page
   before: null, // the lines as they were before the last change of the customer's, to undo it
+  asked: null, // the product that was added last from the menu and has what was refused in the talk
   changes: 0, // counts the changes of the basket: one between a press and its answer is a difference
   placing: null, // the press on Pay whose order the server has not answered yet
   direct: null, // the order that this press confirms, until that is answered or the answer is lost
@@ -53,6 +55,10 @@ const checkoutState = {
   // may have started a payment; a `found` one has started one, by its answer or by the list.
   unanswered: [],
 };
+
+// The mark of a line that had what was refused in the talk when it was added by hand. It is the page's
+// own beside `MARKS`, and is said only while that is so.
+const ASKED = "asked";
 
 // How far the page is with a confirmation.
 const SENT = "sent"; // its answer may still come: the notice says nothing of it
@@ -92,6 +98,8 @@ function openSheet(sheet, other) {
   other.close();
   if (!sheet.open) {
     $("basket-status").textContent = ""; // it was about something before this
+    shop.asked = null; // the basket has it at the line
+    showNotes();
     sheet.showModal();
   }
   placeNotices();
@@ -275,9 +283,8 @@ function showBasket() {
       line.milk.value = line.option_id;
     }
     line.total.textContent = money(line.price_cents * line.quantity);
-    line.notes.replaceChildren(...line.marks.map((mark) => make("p", "mark", MARKS[mark])));
-    line.node.className = line.marks.length ? "line to-check" : "line";
   }
+  showNotes();
   const items = shop.basket.reduce((sum, { quantity }) => sum + quantity, 0);
   $("basket-empty").hidden = items > 0;
   $("order-form").hidden = !items;
@@ -289,6 +296,31 @@ function showBasket() {
   compareWithOrder();
   showFace();
   talk.turns.forEach(showChange);
+}
+
+// What is to be checked of each line. What was refused in the talk is asked at the line, which has its
+// own button to remove it, and on the page just after such a product was added there.
+function showNotes() {
+  for (const line of shop.basket) {
+    const notes = line.marks.filter((mark) => mark in MARKS).map((mark) => make("p", "mark", MARKS[mark]));
+    const keep = line.marks.includes(ASKED) ? keepWords(line) : "";
+    line.notes.replaceChildren(...notes, ...(keep ? [make("p", "mark", keep)] : []));
+    line.node.className = notes.length || keep ? "line to-check" : "line";
+  }
+  const { asked } = shop;
+  const words = asked && asked.before === shop.before ? keepWords(asked.product) : "";
+  $("left-out-text").textContent = words;
+  $("left-out").hidden = !words;
+}
+
+// The marks of a line that is added by hand.
+function marksByHand(product) {
+  return refusedOf(product).length ? [ASKED] : [];
+}
+
+// The marks of both, in their order.
+function bothMarks(some, others) {
+  return [...Object.keys(MARKS), ASKED].filter((each) => some.includes(each) || others.includes(each));
 }
 
 // The lines as they are now. It is kept in `shop.before` once the customer has changed them.
@@ -332,7 +364,7 @@ function put(product, quantity, marks) {
   const added = Math.min(quantity, shop.mostOfOne - line.quantity);
   if (added > 0) {
     line.quantity += added;
-    line.marks = Object.keys(MARKS).filter((each) => line.marks.includes(each) || marks.includes(each));
+    line.marks = bothMarks(line.marks, marks);
   }
   return added;
 }
@@ -364,15 +396,23 @@ function announce(text, left = "") {
 
 function addByHand(product) {
   const [there, before, name] = [lineFor(product), asItIs(), named(product)];
-  if (!put(product, 1, [])) {
+  if (!put(product, 1, marksByHand(product))) {
     say(there ? `${mostOfOne()}: ${name} stays at ${there.quantity}.`
       : `${mostLines()}: remove one before you add ${name}.`);
     return;
   }
   shop.before = before;
+  shop.asked = { product, before };
   say("");
   showBasket();
   announce(`${name} added: ${there ? there.quantity : 1} in your basket.`);
+  $("basket-status").textContent += ` ${keepWords(product)}`.trimEnd();
+}
+
+// Take out what was added last from the menu: the focus goes back to its button there.
+function takeOutAsked() {
+  const { add, node } = shop.products.get(shop.asked.product.product_id);
+  undo(node.hidden ? $("basket-link") : add);
 }
 
 // Add as many of the lines as fit: what was added, and what is said of the rest. All of it is one
@@ -421,7 +461,7 @@ function changeMilk(line, product, milk) {
   const next = there || basketLine(chosen);
   const marks = line.marks.filter((each) => each !== "milk"); // the customer has chosen it now
   next.quantity += line.quantity;
-  next.marks = Object.keys(MARKS).filter((each) => next.marks.includes(each) || marks.includes(each));
+  next.marks = bothMarks(next.marks, marks);
   shop.basket = there
     ? shop.basket.filter((each) => each !== line)
     : shop.basket.map((each) => (each === line ? next : each));
@@ -474,7 +514,8 @@ async function orderAgain(order) {
     const option = product && product.options.find((each) => each.option_id === line.option_id);
     if (product && (option || !line.option_id)) {
       const { product_id, name, price_cents, options } = product;
-      lines.push({ product_id, name, price_cents, ...(option || options[0]), quantity: line.quantity, marks: [] });
+      const chosen = { product_id, name, price_cents, ...(option || options[0]) };
+      lines.push({ ...chosen, quantity: line.quantity, marks: marksByHand(chosen) });
     } else {
       gone.push(named(line));
     }
@@ -657,8 +698,9 @@ async function confirmOrder() {
       settle(mine);
     }
     showUnpaid(order);
-    if (shop.order && shop.order !== order && !endsSession(error)) {
-      say(`Your earlier order of ${money(order.total_cents)}: ${messageOf(error)}`); // not the one shown
+    if (!isLatest(order) && !endsSession(error)) {
+      // Another order is shown by now, or is being made.
+      say(`Your earlier order of ${money(order.total_cents)}: ${messageOf(error)}`);
       return;
     }
     throw error;
@@ -1216,8 +1258,14 @@ for (const sheet of ["basket", "orders-sheet"]) {
   $(sheet).addEventListener("close", () => {
     placeNotices();
     showFace();
+    // The browser gives the focus back to what opened the sheet, but not when that is gone.
+    if (document.activeElement === document.body && !$("signed-in").hidden) {
+      $("basket-link").focus({ preventScroll: true });
+    }
   });
 }
+
+$("left-out-away").addEventListener("click", takeOutAsked);
 
 $("read-again").addEventListener("click", () => during($("read-again"), readAgain));
 
@@ -1225,6 +1273,9 @@ $("read-again").addEventListener("click", () => during($("read-again"), readAgai
 $("unanswered-seen").addEventListener("click", () => {
   for (const each of shop.unanswered.filter(({ stage }) => stage !== SENT)) {
     settle(each);
+  }
+  if ($("unanswered").hidden) { // and the button with it
+    $($("basket").open ? faceTitle(faceNow()) : $("orders-sheet").open ? "orders-title" : "basket-link").focus();
   }
 });
 
@@ -1235,6 +1286,7 @@ function forgetCheckout() {
   placeNotices();
   shop.basket = [];
   shop.before = null;
+  shop.asked = null;
   shop.placing = null;
   shop.direct = null;
   shop.front = false;
