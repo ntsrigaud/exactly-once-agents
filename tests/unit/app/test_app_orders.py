@@ -334,6 +334,21 @@ def test_a_follow_up_gives_lines_with_their_milk_from_what_was_shown(api: Api) -
     assert api.assistant.texts[-1] == text
 
 
+def test_a_wish_with_a_refusal_is_read_after_products_were_shown(api: Api) -> None:
+    alice = api.user("alice")
+    api.assistant.reply = tool_reply("find_products", {"wants": ["no milk"]})
+    more = tool_reply("find_products", {"wants": ["sweet"]})["choices"][0]["message"]["tool_calls"]
+    api.assistant.reply["choices"][0]["message"]["tool_calls"] += more
+    text = "I am allergic to dairy, something sweet"
+    given = barista(api, alice, text=text, shown=["matcha", "cookie"]).json()
+    assert given["wish"] == {"milk": "no", "sweetness": "sweet"}
+    assert [each["product_id"] for each in given["products"]] == ["lemon"]
+    text = "both, and I am allergic to dairy"
+    given = barista(api, alice, text=text, shown=["matcha", "cookie"]).json()
+    assert given["refusal"] == "no_single_call"
+    assert nothing_stored(api)
+
+
 def test_a_word_with_two_meanings_gives_the_other_product_too(api: Api) -> None:
     alice = api.user("alice")
     lines = [{"product": "decaf beans", "qty": 1}]
