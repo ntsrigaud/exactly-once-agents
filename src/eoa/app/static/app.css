@@ -238,6 +238,9 @@ button.wide { width: 100%; }
 button:disabled { opacity: 0.6; cursor: progress; }
 
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+/* A heading that a script brings the focus to, for a screen reader. No key reaches it and it does
+   nothing, so it has no ring. Where the system sets the colours, it still has one. */
+h2[tabindex="-1"]:focus-visible { outline-color: transparent; }
 
 .notice { margin: 0 0 1.25rem; padding: 0.75rem 1rem; border-left: 0.35rem solid; border-radius: 0.6rem; }
 .card .notice { margin: 1rem 0; }
@@ -330,7 +333,7 @@ summary h2 { display: inline; }
 .step.bad .badge { color: var(--bad); }
 .step.good .badge { color: var(--good); }
 .step .badge.badge-first { border-color: var(--ink); background: var(--ink); color: var(--card); }
-.step-time { flex: none; color: var(--quiet); font-size: 0.95rem; }
+.step-time { flex: none; max-width: 7rem; color: var(--quiet); font-size: 0.95rem; }
 .step-time.worked-out { flex: 0 1 7rem; } /* words in the place of a time */
 .note { margin: 0.75rem 0 0; padding: 0.5rem 0.75rem; border-left: 0.25rem solid; border-radius: 0.4rem; background: var(--wait-ground); color: var(--wait); }
 
