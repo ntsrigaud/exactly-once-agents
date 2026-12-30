@@ -1103,13 +1103,23 @@ def test_a_plain_order_is_read_when_the_model_gave_a_group_or_declined(
     "text",
     [
         *("is the croissant fresh?", "do you have croissants?", "a croissant?", "no croissant"),
-        *("how much is a croissant?", "I have a croissant", "refund a croissant", "croissant or mug"),
+        *(
+            "how much is a croissant?",
+            "I have a croissant",
+            "refund a croissant",
+            "croissant or mug",
+        ),
         *("a croissant without milk", "a croissant, no dairy", "a croissant and a muffin"),
         *("a croissant and more", "a croissant and one", "a croissnt", "twelve croissants"),
         *("zero croissants", "some croissants", "half a croissant", "two or three croissants"),
         *("a croissant and a croissant", "a croissant and something", "a decaf", "a chai with soy"),
         *("I don't want a croissant", "a croissant for $1", "a croissant, a flat white, no milk"),
-        *("one croissant mug", "a bag and a croissant", "a croissant with oat milk", "the first one"),
+        *(
+            "one croissant mug",
+            "a bag and a croissant",
+            "a croissant with oat milk",
+            "the first one",
+        ),
     ],
 )
 def test_any_other_text_stays_refused_when_the_model_declined(text: str) -> None:
@@ -1171,6 +1181,72 @@ def test_two_calls_are_only_one_order_when_each_has_its_form() -> None:
     drink = filling(("flat", 1, "oat"))
     for reply in (calls_of(drink, price), calls_of(drink, drink), calls_of(drink, DECLINE)):
         assert code(decide(OAT_AND_COOKIE, reply)) == "no_single_call"
+
+
+def plain_replies() -> list[tuple[dict[str, Any], tuple[str, ...]]]:
+    """The replies beside which a plain order is read: a group, a `decline` and two calls. In the
+    two calls the model gives every milk and product that a text below refuses."""
+    refused = filling(("flat", 1, "whole"), ("chai", 1, "whole"), ("brew", 1), ("sunrise", 1))
+    oat = filling(("flat", 1, "oat"), ("chai", 1, "oat"), ("siesta", 1, "oat"))
+    cookie = finding("ginger cookie")
+    found = (finding("bakery"), calls_of(refused, cookie), calls_of(oat, cookie))
+    return [(DECLINE, THREE), *((each, shown) for each in found for shown in ((), THREE))]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Oat milk on one product of two: the other one keeps its own.
+        ("a chai with oat milk and a flat white", [("chai", 1, "oat"), ("flat", 1, "whole")]),
+        ("a chai and an oat flat white", [("chai", 1, "whole"), ("flat", 1, "oat")]),
+        ("a mug and a flat white with oat milk", [("mug", 1, None), ("flat", 1, "oat")]),
+        ("a flat white with oat milk and a croissant", [("flat", 1, "oat"), ("sunrise", 1, None)]),
+        # No milk on one, and nothing with milk beside it.
+        ("a flat white without milk and a mint tea", [("flat", 1, "none"), ("mint", 1, None)]),
+        ("a flat white with no milk and a mug", [("flat", 1, "none"), ("mug", 1, None)]),
+        ("a mug and a flat white, no milk", [("mug", 1, None), ("flat", 1, "none")]),
+        ("2 cold brews and a chai without milk", [("brew", 2, None), ("chai", 1, "none")]),
+        # A "decaf latte" is a product, and refuses no caffeine in another one.
+        ("a decaf latte and a cold brew", [("siesta", 1, "whole"), ("brew", 1, None)]),
+        ("a decaf latte with oat milk and a chai", [("siesta", 1, "oat"), ("chai", 1, "whole")]),
+        ("a decaf latte without milk and a mug", [("siesta", 1, "none"), ("mug", 1, None)]),
+    ],
+)
+def test_a_plain_order_gives_each_product_its_own_milk(text: str, expected: Any) -> None:
+    for reply, shown in plain_replies():
+        outcome = decide(text, reply, shown)
+        assert held(outcome) == expected, (reply, shown)
+        assert isinstance(outcome, Basket) and not outcome.marked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Milk refused beside one product, and the other one has it.
+        *("a flat white without milk and a croissant", "a croissant and a chai with no milk"),
+        *("a flat white without milk and a chai", "a flat white and a chai without milk"),
+        *("a flat white and a croissant, no milk", "no milk, a flat white and a ginger cookie"),
+        "a flat white with oat milk and a croissant, no milk",
+        "a chai and a flat white, no milk",
+        "a flat white with oat milk and a croissant without milk",
+        # Oat milk refused.
+        *("a flat white with no oat milk and a mug", "a flat white without oat milk and a chai"),
+        # Caffeine refused, whatever the products are.
+        *("a flat white and a mug, no caffeine", "no caffeine, a chai and a croissant"),
+        *("a cold brew without caffeine and a mug", "a decaf latte and a cold brew, no caffeine"),
+        *("a decaf flat white and a mug", "a flat white and a mug, decaf please"),
+        # "Decaf" alone is the drink or the beans.
+        *("a decaf and a mug", "a decaf with no milk and a croissant"),
+    ],
+)
+def test_no_plain_order_brings_a_refused_milk_or_caffeine_back(text: str) -> None:
+    for reply, shown in plain_replies():
+        outcome = decide(text, reply, shown)
+        assert not isinstance(outcome, Basket), (reply, shown, outcome)
+        if reply == DECLINE:
+            assert code(outcome) == "declined"
+        elif reply != finding("bakery"):
+            assert code(outcome) == "no_single_call"
 
 
 def test_the_model_alone_refuses_no_caffeine_and_no_milk() -> None:
