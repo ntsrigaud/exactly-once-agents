@@ -111,6 +111,22 @@ NOT_AS_ROOT = unittest.skipIf(
 )
 
 
+class AStatusThatWasNotExpected(AppStub):
+    """A return code that is not the one a test wants shows what the command printed (#281)."""
+
+    def test_the_failure_shows_the_output_and_the_errors_of_the_command(self) -> None:
+        with self.assertRaises(AssertionError) as caught:
+            self.assertEqual(self.app("restart")[0].returncode, 0)
+        self.assertIn("runs no postgres and no llm", str(caught.exception))
+        with self.assertRaises(AssertionError) as caught:
+            self.assertNotEqual(self.app("up")[0].returncode, 0)
+        self.assertIn("app: open http://127.0.0.1:8000", str(caught.exception))
+
+    def test_no_command_of_these_tests_is_run_without_that(self) -> None:
+        source = Path(__file__).read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"result = subprocess\.run\(", source), [])
+
+
 class AppTargets(AppStub):
     # --- the start -------------------------------------------------------------------------------
 
