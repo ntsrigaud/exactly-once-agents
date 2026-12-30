@@ -1119,6 +1119,60 @@ def test_any_other_text_stays_refused_when_the_model_declined(text: str) -> None
     assert held(decide("a croissant", DECLINE)) == "declined"
 
 
+OAT_AND_COOKIE = "a flat white with oat milk and a ginger cookie"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (OAT_AND_COOKIE, [("flat", 1, "oat"), ("cookie", 1, None)]),
+        (
+            "two flat whites with oat milk and 3 ginger cookies please",
+            [("flat", 2, "oat"), ("cookie", 3, None)],
+        ),
+        ("a ginger cookie and an oat flat white", [("cookie", 1, None), ("flat", 1, "oat")]),
+        ("a flat white with oat milk and a chai", [("flat", 1, "oat"), ("chai", 1, "whole")]),
+        ("a chai without milk and a mug", [("chai", 1, "none"), ("mug", 1, None)]),
+    ],
+)
+def test_two_calls_for_one_plain_order_give_what_the_text_says(text: str, expected: Any) -> None:
+    drink, milk = next((line[0], line[2]) for line in expected if line[2])
+    for filled in (filling((drink, 1, milk)), filling((drink, 7, "whole")), filling((drink, 1))):
+        for found in (finding("ginger cookie"), finding("bakery"), finding("no milk")):
+            for reply in (calls_of(filled, found), calls_of(found, filled)):
+                for shown in ((), THREE, ("flat", "cookie")):
+                    outcome = decide(text, reply, shown)
+                    assert held(outcome) == expected
+                    assert isinstance(outcome, Basket) and not outcome.marked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a flat white with oat milk and something sweet",
+        "two flat whites with oat milk and a ginger cookie, no milk in anything else",
+        *(f"{OAT_AND_COOKIE}, {denial}" for denial in ("no dairy", "no milk", "no caffeine")),
+        *("a flat white without milk and a croissant", "a flat white, no milk, and a chai"),
+        *("I'm allergic to milk, a flat white and a ginger cookie", f"{OAT_AND_COOKIE} and a tart"),
+        *("a flat white with oat milk and no ginger cookie", "a flat white with soy and a cookie"),
+        *(f"is {OAT_AND_COOKIE} under $9?", "a decaf and a ginger cookie", "a flat white or a mug"),
+    ],
+)
+def test_two_calls_for_any_other_order_stay_refused(text: str) -> None:
+    for filled in (filling(("flat", 1, "oat")), filling(("flat", 1), ("cookie", 1))):
+        for found in (finding("ginger cookie"), finding("bakery"), finding("sweet")):
+            for shown in ((), THREE):
+                reply = calls_of(filled, found)
+                assert code(decide(text, reply, shown)) == "no_single_call", (text, reply)
+
+
+def test_two_calls_are_only_one_order_when_each_has_its_form() -> None:
+    price = body(call("find_products", {"wants": ["ginger cookie"], "max_price": 1}))
+    drink = filling(("flat", 1, "oat"))
+    for reply in (calls_of(drink, price), calls_of(drink, drink), calls_of(drink, DECLINE)):
+        assert code(decide(OAT_AND_COOKIE, reply)) == "no_single_call"
+
+
 # --- The words of the record ----------------------------------------------------------------------
 
 
