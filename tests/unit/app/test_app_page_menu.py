@@ -56,8 +56,6 @@ def test_ac4_the_parts_and_the_facts_that_narrow_the_menu_stand_in_one_row(shop:
 
 def test_ac4_a_milk_is_chosen_on_the_card_by_a_field_with_a_name() -> None:
     script = text_of("menu.js")
-    card = script.partition("\nfunction productCard(")[2].partition("\n}\n")[0]
-    assert "askMilk" not in card, "no dialog"
     assert '"Choose"' not in script
     # The label holds the field, so its words are the field's name.
     assert 'make("label", "milk", make("span", "unseen", `Milk of ${name}`), select)' in script
@@ -70,8 +68,9 @@ def test_ac4_a_card_has_the_drawing_the_name_one_line_and_the_price() -> None:
     assert card.count('make("p", "hint"') == 1, "one line"
 
 
-def test_the_choice_of_a_milk_is_a_dialog_with_a_name(shop: Page) -> None:
-    by_id = shop.by_id()
-    assert ("dialog", by_id["choice"]) in shop.elements
-    assert by_id["choice"].get("aria-labelledby") == "choice-title"
-    assert "open" not in by_id["choice"]
+def test_no_dialog_asks_for_a_milk(shop: Page) -> None:
+    # It is chosen where it is shown: on the menu's card, on the barista's and in the basket.
+    dialogs = [attrs.get("id") for tag, attrs in shop.elements if tag == "dialog"]
+    assert dialogs == ["basket", "orders-sheet"]
+    assert "askMilk" not in scripts_of("index.html")
+    assert "dialog" not in text_of("menu.css")
