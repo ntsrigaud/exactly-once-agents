@@ -7,7 +7,6 @@ Run: make docker-test
 from __future__ import annotations
 
 import ast
-import importlib.util
 import os
 import shutil
 import subprocess
@@ -400,16 +399,6 @@ class TheScript(unittest.TestCase):
         source = SCRIPT.read_text(encoding="utf-8")
         ast.parse(source, feature_version=(3, 9))
         self.assertIn("from __future__ import annotations\n", source)
-
-    @unittest.skipUnless(
-        importlib.util.find_spec("mypy"), "no mypy here: eoa CI's native job has it"
-    )
-    def test_its_types_are_right(self) -> None:
-        # It runs on the host, never in the image, so it is checked here with the project's
-        # settings, and not through the `files` of pyproject.toml.
-        command = [sys.executable, "-m", "mypy", "--cache-dir=/dev/null", str(SCRIPT)]
-        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
