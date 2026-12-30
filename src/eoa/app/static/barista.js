@@ -307,15 +307,16 @@ function spoken(field, value) {
 // What products are that were chosen for who refuses caffeine. A decaf is among them, and it is not free of
 // caffeine (ADR 0014, Section 1), so it is called what it is.
 function lessCaffeine(products) {
-  const all = (value) => products.every(({ product_id: id }) => {
+  const { length: free } = products.filter(({ product_id: id }) => {
     const { facts = {} } = shop.products.get(id) || {};
-    return facts.caffeine === value;
+    return facts.caffeine === "no";
   });
+  const { decaf } = shop.words.caffeine;
   const without = spoken("caffeine", "no");
-  if (all("no")) {
+  if (free === products.length) {
     return without;
   }
-  return all("decaf") ? shop.words.caffeine.decaf : `${shop.words.caffeine.decaf} or ${without}`;
+  return free ? `${decaf} or ${without}` : decaf;
 }
 
 // What the nearest products are not, or may be, when one field of the wish was left out.
