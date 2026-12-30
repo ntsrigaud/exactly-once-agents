@@ -49,6 +49,7 @@
 .line-do select { margin: 0; width: auto; padding: 0.3rem 0.5rem; }
 .marks { grid-column: 1 / -1; }
 .marks:empty { display: none; }
+.marks button { min-height: 2.75rem; margin-top: 0.4rem; }
 .mark { margin: 0.25rem 0 0; }
 .total { display: flex; justify-content: space-between; align-items: baseline; margin: 1rem 0; font-size: 1.2rem; }
 .total strong { font-size: 1.5rem; }
