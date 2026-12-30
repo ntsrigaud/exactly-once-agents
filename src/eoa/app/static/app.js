@@ -21,7 +21,8 @@ const state = {
 // - `show()` reads and shows what the user has, once they are logged in;
 // - `unsettled()` is what is said when the session ends while something of the user is not known
 //   to have ended, without a value of theirs, or "";
-// - `loginRefused()`, which may be left out, does what the page does beside saying why.
+// - `loginRefused()`, which may be left out, does what the page does beside saying why;
+// - `loggedIn()`, which may be left out too, takes the focus on from the form that is gone.
 let own = null;
 
 const POLL_MS = 700; // between two readings of an order whose payment is going
@@ -221,11 +222,13 @@ function release(button) {
   button.disabled = false;
 }
 
-// Run `work` with `button` switched off, and say why it was refused.
+// Run `work` with `button` switched off, and say why it was refused. A browser takes the focus off a
+// button that is switched off: it comes back, unless it is somewhere else by then.
 async function during(button, work) {
   if (busy.has(button)) {
     return;
   }
+  const had = document.activeElement === button;
   const mine = {};
   busy.set(button, mine);
   button.disabled = true;
@@ -237,6 +240,9 @@ async function during(button, work) {
   } finally {
     if (busy.get(button) === mine) {
       release(button);
+      if (had && document.activeElement === document.body) {
+        button.focus({ preventScroll: true });
+      }
     }
   }
 }
@@ -340,6 +346,9 @@ async function login(username, password) {
   $("login-password").value = "";
   const shown = signedIn(session);
   window.scrollTo(0, 0); // the form that was sent may have stood far below the page's top
+  if (own.loggedIn) {
+    own.loggedIn();
+  }
   await shown;
 }
 
@@ -354,8 +363,9 @@ onSubmit($("login-form"), $("login-button"), async () => {
   }
 });
 
-$("logout").addEventListener("click", () =>
-  during($("logout"), async () => {
+// `button` is the one that was pressed: the shop has two.
+function logOut(button) {
+  return during(button, async () => {
     await api("POST", "/api/logout");
     const open = own.unsettled();
     $("who-name").textContent = "";
@@ -365,7 +375,9 @@ $("logout").addEventListener("click", () =>
     } else {
       await signedOut();
     }
-  }));
+  });
+}
+$("logout").addEventListener("click", () => logOut($("logout")));
 
 // Called once, by the page's own script, when all of it is declared.
 function start(given) {
