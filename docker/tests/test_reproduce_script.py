@@ -27,6 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "reproduce.sh"
 GUIDE = ROOT / "docs" / "REPRODUCE.md"
+NO_CACHE = shutil.ignore_patterns("__pycache__")
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 IMAGE = "eoa-app:0123456789ab"
 MODEL_IMAGE = "eoa-llm:0123456789ab"
@@ -230,7 +231,8 @@ class Script(unittest.TestCase):
         for each in (self.state, self.here, self.temporary, self.tree / "scripts"):
             each.mkdir(parents=True)
         shutil.copy(SCRIPT, self.tree / "scripts")
-        shutil.copytree(ROOT / "experiments" / "results", self.tree / "experiments" / "results")
+        results = self.tree / "experiments" / "results"
+        shutil.copytree(ROOT / "experiments" / "results", results, ignore=NO_CACHE)
         self.commit_file = self.tree / "COMMIT"
         self.commit_file.write_text(COMMIT + "\n", encoding="utf-8")
         self.bin = self.tmp / "bin"
@@ -1005,7 +1007,7 @@ class TheApplication(Script):
         super().setUp()
         self.has_image()
         # What the archive holds of the application; it has no Git history.
-        shutil.copytree(ROOT / "docker" / "llm", self.tree / "docker" / "llm")
+        shutil.copytree(ROOT / "docker" / "llm", self.tree / "docker" / "llm", ignore=NO_CACHE)
         shutil.copy(ROOT / "docker" / "pull.sh", self.tree / "docker")
         self.secrets = self.tree / ".eoa-app"
         self.password_file = self.secrets / "eoa-app-local.env"
