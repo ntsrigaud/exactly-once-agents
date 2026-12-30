@@ -1076,6 +1076,49 @@ def test_another_product_than_those_shown_is_never_one_of_them(
     assert after(text, shown=shown) == expected
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("a croissant", [("sunrise", 1, None)]),
+        ("two croissants", [("sunrise", 2, None)]),
+        ("Hi! Can I have a croissant, please?", [("sunrise", 1, None)]),
+        ("I'd like two croissants and a mug, that's all", [("sunrise", 2, None), ("mug", 1, None)]),
+        ("2 bags of dark roast beans", [("dark", 2, None)]),
+        ("a mint tea", [("mint", 1, None)]),
+        ("a chai without milk", [("chai", 1, "none")]),
+        ("two oat flat whites", [("flat", 2, "oat")]),
+    ],
+)
+def test_a_plain_order_is_read_when_the_model_gave_a_group_or_declined(
+    text: str, expected: Any
+) -> None:
+    group = finding(MENU[expected[0][0]].group)
+    for reply, shown in ((group, ()), (group, THREE), (DECLINE, THREE)):
+        outcome = decide(text, reply, shown)
+        assert held(outcome) == expected, (reply, shown)
+        assert isinstance(outcome, Basket) and not outcome.marked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *("is the croissant fresh?", "do you have croissants?", "a croissant?", "no croissant"),
+        *("how much is a croissant?", "I have a croissant", "refund a croissant", "croissant or mug"),
+        *("a croissant without milk", "a croissant, no dairy", "a croissant and a muffin"),
+        *("a croissant and more", "a croissant and one", "a croissnt", "twelve croissants"),
+        *("zero croissants", "some croissants", "half a croissant", "two or three croissants"),
+        *("a croissant and a croissant", "a croissant and something", "a decaf", "a chai with soy"),
+        *("I don't want a croissant", "a croissant for $1", "a croissant, a flat white, no milk"),
+        *("one croissant mug", "a bag and a croissant", "a croissant with oat milk", "the first one"),
+    ],
+)
+def test_any_other_text_stays_refused_when_the_model_declined(text: str) -> None:
+    assert held(decide(text, DECLINE, THREE)) == "declined"
+    assert not isinstance(decide(text, finding("bakery"), THREE), Basket)
+    # Without products shown a `decline` is one, whatever the text says.
+    assert held(decide("a croissant", DECLINE)) == "declined"
+
+
 # --- The words of the record ----------------------------------------------------------------------
 
 
