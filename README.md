@@ -264,7 +264,7 @@ So the barista can misunderstand you, but it cannot show a product or a price of
 
 The barista is a small language model, Qwen2.5-3B-Instruct, that runs on your machine, and the code around it. The model reads what you typed and says what it means. It never sees a price of the menu, and only you can order and pay.
 
-Its present form was measured once, with 75 typed texts on a MacBook ([the table](experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261229T051018Z.md)):
+It was measured with 75 typed texts on a MacBook ([the table](experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261229T051018Z.md)). How it reads a text that you type after it has shown products was changed a little since then, and not measured again. The results:
 
 - It understood 23 of the 25 wishes, and read 9 of the 10 follow-ups exactly.
 - It read 26 of the 30 plain orders exactly. The bar was 27, set before the measurement, so it was missed by one. The maintainer accepted the barista all the same ([ADR 0014](docs/adr/0014-the-cafe.md), Section 9).
