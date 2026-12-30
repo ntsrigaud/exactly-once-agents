@@ -6,7 +6,8 @@ is named there as `<path>::<name>`, and a file by its path from the repository's
 backticks, so every name can be looked up here: a file that moves or a test that is renamed
 fails until the table follows. The README's messages, versions and ports are held to the
 application's in the same way (ticket 5b.4, #191), and so are the products, the prices and the
-figures of the barista's measurement (ticket 6c.5, #245).
+figures of the barista's measurement (ticket 6c.5, #245), and the walk's four cases to the charges
+of the recorded run (ticket 6e.2, #273).
 
 The image holds the ADRs and no other document, so these tests skip there; the native tier runs
 them on a checkout.
@@ -19,7 +20,7 @@ import unittest
 from pathlib import Path
 
 from eoa.model.wish import Choice, Wish, choose
-from eoa.shop.catalogue import MENU
+from eoa.shop.catalogue import FACTS, MENU
 
 ROOT = Path(__file__).resolve().parents[2]
 TABLE = ROOT / "docs" / "guide-traceability.md"
@@ -30,8 +31,10 @@ ROW = re.compile(r"^\| ([RS]\d) \| (.*) \|$", re.M)
 ADR = ROOT / "docs" / "adr" / "0014-the-cafe.md"
 # The café's second measurement, which the maintainer accepted: the figures come from its table.
 MEASURED = "experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261229T051018Z.md"
-# The tickets of milestone M05 — Submission (v0.5.0). The café is M04 — Café (v0.4.0).
-M05 = ("#19", "#20", "#21", "#22", "#23")
+# The tickets of milestone M05 — Submission (v0.5.0) that are still to be done. The café, and with
+# it the report and the design documentation (#20), is M04 — Café (v0.4.0).
+M05 = ("#21", "#22", "#23")
+CRASH, LOST = "The agent crashes just after the payment", "The payment's reply is lost"
 # How README.md and the table say the figures of its three parts.
 FORMS = {
     "Orders read exactly": "{} of the {} plain orders",
@@ -175,6 +178,27 @@ class TheTable(unittest.TestCase):
                 self.assertIn(f"`{commit[:7]}`", text)
                 self.assertNotIn("recorded yet", text)
 
+    def test_what_the_recorded_run_covers_is_said_with_what_came_after_it(self) -> None:
+        # #273, AC4: the record of #245 stays, so the guide says which parts it speaks for.
+        guide = GUIDE.read_text(encoding="utf-8")
+        run = guide.partition("\n### The Recorded Run\n")[2].partition("\n### ")[0]
+        covers = run.partition("\n**What it covers.** ")[2].partition("\n\n")[0]
+        paths = [each for each in named(covers) if each.startswith(TOP)]
+        self.assertGreater(len(paths), 5)
+        for path in paths:
+            with self.subTest(path):
+                self.assertTrue((ROOT / path).exists(), f"{path} does not exist")
+        after = run.partition("\n**What it does not cover.** ")[2].partition("\n\n")[0]
+        for words in ("`src/eoa/app/static/`", "#284", "`336578a`", "2, 1, 2 and 1"):
+            with self.subTest(words):
+                self.assertIn(words, after)
+
+    def test_one_laptop_has_one_name(self) -> None:
+        # The ThinkPad X270 is the laptop with the i5-6300U (ADR 0004).
+        for path in (TABLE, GUIDE, README):
+            with self.subTest(path.name):
+                self.assertIn("ThinkPad X270 (i5-6300U", path.read_text(encoding="utf-8"))
+
     def test_every_place_personal_information_is_stored_is_named(self) -> None:
         # AC2: the tables the application creates, and the eight a run writes to.
         stored = self.section("Where Personal Information Is Stored")
@@ -228,6 +252,10 @@ class TheReadme(unittest.TestCase):
         pull = (ROOT / "docker/pull.sh").read_text(encoding="utf-8")
         fetch = (ROOT / "docker/llm/fetch.py").read_text(encoding="utf-8")
         page = (ROOT / "src/eoa/model/order.py").read_text(encoding="utf-8")
+        # The page gives the barista its name in the sentences of the server.
+        script = (ROOT / "src/eoa/app/static/barista.js").read_text(encoding="utf-8")
+        self.assertIn(r'answer.reason.replace(/^The assistant\b/, "The barista")', script)
+        page = page.replace('"The assistant', '"The barista')
         port = self.value(r"^EOA_APP_PORT \?= (\d+)$", self.make)
         return "\n".join(
             (
@@ -270,10 +298,16 @@ class TheReadme(unittest.TestCase):
         )
         # What the page puts together from a text and a value.
         shown = shown.replace("${often(charges)}", "twice").replace("${money(value)}", "$5.00")
+        caffeine = FACTS["caffeine"]["no"]
+        shown += f"\n{caffeine[:1].upper()}{caffeine[1:]}"  # what a press asks for has a capital
         labels = re.findall(r"\*\*(.+?)\*\*", walk)
-        asked = "What are you in the mood for?"
-        for label in (asked, "Add", "Fix off", "Fix on", "Your card statement"):
-            self.assertIn(label, labels)
+        for label in (
+            *("Create the account", "What are you in the mood for?", "No caffeine", "no caffeine"),
+            *("Add", "Something sweet", "That\u2019s all", "Your card statement", "Again"),
+            *("Fix off", "Fix on", CRASH, LOST),
+        ):
+            with self.subTest(label):
+                self.assertIn(label, labels)
         for each in (*labels, *re.findall(r'"([^"\n]+)"', walk)):
             with self.subTest(each):
                 # The button to pay has the order's total after its word.
@@ -291,31 +325,49 @@ class TheReadme(unittest.TestCase):
             return f"{', '.join(most)} and {last}"
 
         wish = choose(Wish(served="hot", strength="mild", max_cents=500))
-        fewer = choose(Wish(served="hot", max_cents=500))
-        self.assertEqual((wish.more, fewer.more), (0, 2))
-        self.assertIn(listed(wish), walk)
-        self.assertIn(f"{listed(fewer)}, and says that there are 2 more", walk)
-        drinks = MENU["flat"].price_cents + MENU["shot"].price_cents
-        first = drinks + 2 * MENU["dark"].price_cents
+        # What was refused with a press stays refused: also when something sweet is asked for.
+        refused = choose(Wish(served="hot", strength="mild", caffeine="no", max_cents=500))
+        sweet = choose(Wish(group="bakery", caffeine="no"))
+        for choice in (wish, refused, sweet):
+            with self.subTest(listed(choice)):
+                self.assertEqual(choice.more, 0)
+                self.assertIn(listed(choice), walk)
+        first = MENU["siesta"].price_cents + 2 * MENU["cookie"].price_cents
         mug = MENU["mug"].price_cents
         for words in (
-            f"for {dollars(drinks)} in all",
             f"**Pay {dollars(first)}**",
             f"**Pay {dollars(mug)}**",
             f"{dollars(2 * mug)} instead of {dollars(mug)}",
-            f"The orders cost {dollars(first + 2 * mug)}, and the customer paid"
-            f" {dollars(first + 3 * mug)}",
+            f"5 orders and 7 charges. The orders cost {dollars(first + 4 * mug)}, and the customer"
+            f" paid {dollars(first + 6 * mug)}",
         ):
             with self.subTest(words):
                 self.assertIn(words, walk)
+
+    def test_the_four_cases_have_the_charges_of_the_recorded_run(self) -> None:
+        # #273, AC2: the walk's table, the record's and the four orders of the testing guide.
+        walk = self.start.partition("\n### 6. ")[2].partition("\n### ")[0]
+        said = {"2": "You paid twice", "1": "Paid"}
+        page = (ROOT / "docs/app/recorded-run.md").read_text(encoding="utf-8")
+        form = rf"^\| ({CRASH}|{LOST}) \| (Off|On) \| (\d) \|"
+        recorded = [
+            (f"Fix {fix.lower()}", failure, said[charges], charges)
+            for failure, fix, charges in re.findall(form, page, re.M)
+        ]
+        self.assertEqual([each[-1] for each in recorded], ["2", "1", "2", "1"])
+        shown = rf"(Fix off|Fix on) \| ({CRASH}|{LOST}) \| ([^|]+)"
+        self.assertEqual(re.findall(rf"^\| {shown} \| (\d) \|$", walk, re.M), recorded)
+        guide = GUIDE.read_text(encoding="utf-8")
+        checked = re.findall(rf"^\| \d \| {shown} \|", guide, re.M)
+        self.assertEqual(checked, [each[:-1] for each in recorded])
 
     def test_what_the_walk_types_was_measured_to_be_read_right(self) -> None:
         walk = self.start.partition("\n### 4. ")[2].partition("\n### 5. ")[0]
         rows = (ROOT / MEASURED).read_text(encoding="utf-8").lower().splitlines()
         for text, verdict in (
             ("Something warm, not too strong, under $5", "| none | understood |"),
-            ("ok I'll take the espresso", "after flat, shot, siesta | 1 shot | 1 shot |"),
-            ("two bags of dark roast please", "| 2 dark | 2 dark | none | exact |"),
+            # The two products that "Something sweet" has shown just before.
+            ("two of the cookies", "after sunrise, cookie | 2 cookie | 2 cookie | none | exact |"),
         ):
             with self.subTest(text):
                 self.assertIn(text, walk)

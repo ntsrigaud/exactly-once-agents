@@ -16,5 +16,5 @@ docker buildx build --progress=plain --file "$design/Dockerfile" \
 echo "design: $design/out/design.pdf"
 if grep -q 'TO BE FILLED IN' "$design/design.md"; then
   echo "WARNING: the author's name and student number are not filled in: write them on the" \
-    "'author' line at the top of docs/design/design.md, then build again" >&2
+    "'author' and 'student-id' lines at the top of docs/design/design.md, then build again" >&2
 fi

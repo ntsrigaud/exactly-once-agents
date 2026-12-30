@@ -236,7 +236,7 @@ _PRODUCTS: Final = (
     Product(
         "decaf",
         "Siesta Decaf",
-        "whole beans without caffeine, 250 g bag",
+        "decaffeinated whole beans, 250 g bag",
         1500,
         ("siesta", "decaf", "decafs", "decaffeinated"),
         "beans",

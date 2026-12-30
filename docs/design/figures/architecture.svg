@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="454pt" height="346pt" viewBox="0 0 454 346" font-family="sans-serif">
+  <title>The six services of the café and their two networks</title>
+  <desc>The browser reaches web alone. web asks llm, starts runs at agent-host and stores in postgres. The agent calls payments and email, which write their ledgers to postgres.</desc>
+  <defs>
+    <marker id="ink" viewBox="0 0 8 8" refX="7.5" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0 0.5 L8 4 L0 7.5 Z" fill="#1a1a1a"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="454" height="346" fill="#ffffff"/>
+  <rect id="edge" x="100" y="56" width="254" height="70" fill="none" stroke="#4d4d4d" stroke-width="0.8" stroke-dasharray="4 3"/>
+  <rect id="stack" x="4" y="76" width="446" height="266" fill="none" stroke="#4d4d4d" stroke-width="0.8" stroke-dasharray="4 3"/>
+  <text x="107" y="69" font-size="8.5" text-anchor="start" fill="#4d4d4d">network edge</text>
+  <text x="11" y="90" font-size="8.5" text-anchor="start" fill="#4d4d4d">network stack,</text>
+  <text x="11" y="101" font-size="8.5" text-anchor="start" fill="#4d4d4d">closed</text>
+  <g id="browser">
+    <rect x="140" y="4" width="174" height="26" fill="#ffffff" stroke="#1a1a1a" stroke-width="0.8"/>
+    <text x="227" y="20" font-size="9.5" text-anchor="middle" fill="#1a1a1a">browser of the customer</text>
+  </g>
+  <g id="web">
+    <rect x="137" y="83" width="180" height="36" fill="#ffffff" stroke="#1a1a1a" stroke-width="0.8"/>
+    <text x="227" y="97" font-size="9.5" text-anchor="middle" font-weight="bold" fill="#1a1a1a">web</text>
+    <text x="227" y="110" font-size="8.5" text-anchor="middle" fill="#1a1a1a">pages, accounts, orders</text>
+  </g>
+  <g id="llm">
+    <rect x="14" y="160" width="120" height="36" fill="#ffffff" stroke="#1a1a1a" stroke-width="0.8"/>
+    <text x="74" y="174" font-size="9.5" text-anchor="middle" font-weight="bold" fill="#1a1a1a">llm</text>
+    <text x="74" y="187" font-size="8.5" text-anchor="middle" fill="#1a1a1a">language model</text>
+  </g>
+  <g id="agent-host">
+    <rect x="167" y="160" width="120" height="36" fill="#ffffff" stroke="#1a1a1a" stroke-width="0.8"/>
+    <text x="227" y="174" font-size="9.5" text-anchor="middle" font-weight="bold" fill="#1a1a1a">agent-host</text>
+    <text x="227" y="187" font-size="8.5" text-anchor="middle" fill="#1a1a1a">runs the agent</text>
+  </g>
+  <g id="payments">
+    <rect x="107" y="232" width="110" height="36" fill="#223344" stroke="#223344" stroke-width="0.8"/>
+    <text x="162" y="246" font-size="9.5" text-anchor="middle" font-weight="bold" fill="#ffffff">payments</text>
+    <text x="162" y="259" font-size="8.5" text-anchor="middle" fill="#ffffff">charges the card</text>
+  </g>
+  <g id="email">
+    <rect x="237" y="232" width="110" height="36" fill="#223344" stroke="#223344" stroke-width="0.8"/>
+    <text x="292" y="246" font-size="9.5" text-anchor="middle" font-weight="bold" fill="#ffffff">email</text>
+    <text x="292" y="259" font-size="8.5" text-anchor="middle" fill="#ffffff">sends the receipt</text>
+  </g>
+  <g id="postgres">
+    <rect x="107" y="300" width="336" height="36" fill="#ffffff" stroke="#1a1a1a" stroke-width="0.8"/>
+    <text x="275" y="314" font-size="9.5" text-anchor="middle" font-weight="bold" fill="#1a1a1a">postgres</text>
+    <text x="275" y="327" font-size="8.5" text-anchor="middle" fill="#1a1a1a">accounts, orders, ledgers, state of the agent</text>
+  </g>
+  <path d="M227 30 V82" fill="none" stroke="#1a1a1a" stroke-width="0.8" marker-end="url(#ink)"/>
+  <text x="233" y="46" font-size="8.5" text-anchor="start" fill="#1a1a1a">HTTP, from this computer only</text>
+  <path d="M155 119 V140 H74 V159" fill="none" stroke="#1a1a1a" stroke-width="0.8" marker-end="url(#ink)"/>
+  <text x="70" y="136" font-size="8.5" text-anchor="end" fill="#1a1a1a">typed text</text>
+  <path d="M227 119 V159" fill="none" stroke="#1a1a1a" stroke-width="0.8" marker-end="url(#ink)"/>
+  <text x="233" y="145" font-size="8.5" text-anchor="start" fill="#1a1a1a">confirmed order</text>
+  <path d="M317 101 H425 V299" fill="none" stroke="#1a1a1a" stroke-width="0.8" marker-end="url(#ink)"/>
+  <text x="420" y="145" font-size="8.5" text-anchor="end" fill="#1a1a1a">accounts, orders</text>
+  <path d="M207 196 V214 H162 V231" fill="none" stroke="#1a1a1a" stroke-width="0.8" marker-end="url(#ink)"/>
+  <text x="156" y="217" font-size="8.5" text-anchor="end" fill="#1a1a1a">charge</text>
+  <path d="M247 196 V214 H292 V231" fill="none" stroke="#1a1a1a" stroke-width="0.8" marker-end="url(#ink)"/>
+  <text x="298" y="217" font-size="8.5" text-anchor="start" fill="#1a1a1a">receipt</text>
+  <path d="M287 178 H375 V299" fill="none" stroke="#1a1a1a" stroke-width="0.8" marker-end="url(#ink)"/>
+  <text x="293" y="173" font-size="8.5" text-anchor="start" fill="#1a1a1a">state of the run</text>
+  <path d="M162 268 V299" fill="none" stroke="#1a1a1a" stroke-width="0.8" marker-end="url(#ink)"/>
+  <path d="M292 268 V299" fill="none" stroke="#1a1a1a" stroke-width="0.8" marker-end="url(#ink)"/>
+  <text x="227" y="287" font-size="8.5" text-anchor="middle" fill="#1a1a1a">ledgers</text>
+</svg>

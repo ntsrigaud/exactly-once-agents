@@ -46,6 +46,11 @@
         <p role="status">It is not known yet how your payment ended, and this page has stopped reading. Do not pay again until the result is shown.</p>
         <button type="button" class="plain small" id="read-again">Read again</button>
       </div>
+      <!-- A product from the menu has what was refused in the talk. `basket-status` reads it out. -->
+      <div class="notice notice-wait" id="left-out" hidden>
+        <p id="left-out-text"></p>
+        <button type="button" class="plain small" id="left-out-away">Take it out</button>
+      </div>
       <p class="hint told-now" id="basket-status" role="status"></p>
     </div>
   </div>
@@ -116,7 +121,7 @@
       <div class="shop">
         <section class="card assistant" aria-labelledby="assistant-title">
           <div class="greeting" id="assistant-art"></div>
-          <h2 id="assistant-title">What are you in the mood for?</h2>
+          <h2 id="assistant-title" tabindex="-1">What are you in the mood for?</h2>
           <!-- What was said. It is no live region: `assistant-said` says each answer once. -->
           <div class="talk" id="assistant-talk-region" role="region" aria-label="What you and the barista said" tabindex="0" hidden>
             <ol id="assistant-talk"></ol>
@@ -289,6 +294,7 @@
 
       <footer class="foot">
         <span class="foot-name"><span class="unseen">Signed in as </span><strong id="who-name"></strong></span>
+        <button type="button" class="plain small" id="logout-here">Log out</button>
         <a class="top-link" href="/operations#top" target="eoa-operations">Operations<span class="unseen"> page, opens in another tab</span></a>
       </footer>
     </div>

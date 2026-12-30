@@ -18,7 +18,6 @@
 @media (min-width: 70rem) { .notices { top: 5rem; } }
 .sheet .notices { position: static; padding: 0; }
 .sheet .notices .notice { box-shadow: none; }
-.sheet .notices .told-now { position: static; width: auto; height: auto; margin: 0; clip-path: none; }
 
 /* A sheet: at the right side of the window, and on a phone all of it. */
 .sheet { width: min(28rem, 100%); max-width: none; height: 100vh; height: 100dvh; max-height: none; margin: 0 0 0 auto; padding: 0; border: 0; background: var(--card); color: var(--ink); overflow: hidden auto; overscroll-behavior: contain; }
@@ -47,7 +46,7 @@
 .line-do { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; }
 .line-do button { margin-left: auto; }
 .line-quantity, .line-milk { display: flex; gap: 0.5rem; align-items: center; margin: 0; font-weight: 400; }
-.line-do select { width: auto; padding: 0.3rem 0.5rem; }
+.line-do select { margin: 0; width: auto; padding: 0.3rem 0.5rem; }
 .marks { grid-column: 1 / -1; }
 .marks:empty { display: none; }
 .mark { margin: 0.25rem 0 0; }

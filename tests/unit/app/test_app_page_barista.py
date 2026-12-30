@@ -224,7 +224,9 @@ class _First(HTMLParser):
 def test_the_talk_begins_with_one_question_and_few_words() -> None:
     part = text_of("index.html").partition('<section class="card assistant"')[2]
     part = part.partition(">")[2].partition("</section>")[0]
-    assert '<h2 id="assistant-title">What are you in the mood for?</h2>' in part
+    # It takes the focus after a login, whose form is gone.
+    title = '<h2 id="assistant-title" tabindex="-1">What are you in the mood for?</h2>'
+    assert title in part
     block = text_of("barista.js").partition("\nconst EXAMPLES = [\n")[2].partition("\n];\n")[0]
     examples = " ".join(re.findall(r'^  "(.*)",$', block, re.M)).split()
     first = _First(part).words

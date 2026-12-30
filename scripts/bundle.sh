@@ -5,7 +5,7 @@
 #   sh scripts/bundle.sh tests
 #   sh scripts/bundle.sh <tag> --image <name>@sha256:<digest> --report <pdf> --design <pdf>
 #      --results <directory> --video <file or https address> --private <file>
-#      [--images <directory>] [--commit <commit>]
+#      --student-number <file> [--images <directory>] [--commit <commit>]
 #
 # `tests` runs the project's suites at the commit that is checked out, and writes what they printed,
 # with the commit, the date and the machine, to ./out/test-results-<commit>/.
@@ -20,9 +20,14 @@
 # Nothing is built when an item of the guide is missing: each one is named. Nothing is built either
 # when the files hold what may not be handed in: model weights, a key, a token, a password, an
 # address, a home directory, or a line of the file --private. That file lists, one on each line,
-# what only its owner knows to be private: a student number, the names of the machines. It is not
-# copied, and no message repeats a line of it. Case makes no difference, but only for the letters A
-# to Z: list a word with other letters in each form it can have.
+# what only its owner knows to be private, such as the names of the machines. It is not copied, and
+# no message repeats a line of it. Case makes no difference, but only for the letters A to Z: list a
+# word with other letters in each form it can have.
+#
+# The student number has a setting of its own, since both PDFs must show it: --student-number names a
+# file that holds the number alone, so it is not among the commands the shell remembers. The number
+# is allowed in the two PDFs and nowhere else: any other file that holds it is named, and nothing is
+# built. No message repeats it, and its file is not copied.
 #
 # Every file is searched as bytes, whatever it holds, and a file that cannot be searched ends the
 # script with its name. Five kinds of files have a rule of their own:
@@ -76,7 +81,8 @@ experiments/results/SHA256SUMS|the frozen results' checksums; the results are be
 experiments/results/matrix-cells-arm64.csv|the results of the 72 cells on arm64
 experiments/results/matrix-cells-amd64.csv|the results of the 72 cells on x86_64
 experiments/matrix.yaml|the definition of the experiment's matrix
-experiments/model/orders.json|the requests of the model's evaluation
+experiments/model/orders.json|the orders of the model's evaluation, and the texts that are none
+experiments/model/wishes.json|the wishes and the follow-ups of the model's evaluation
 experiments/model/results|the tables of the model's evaluations
 experiments/figures|the figures and the programs that draw them
 RESULTS.md|what the results say
@@ -219,6 +225,10 @@ without_names() {
 
 # --- What is given -------------------------------------------------------------------------------
 
+# The student number can stand in any word through a slip. So a message names the option and never
+# what was given with it. A file is first tried here, since a tool that cannot read it names it.
+readable() { [ -f "$1" ] && [ -r "$1" ]; }
+
 lacks() { printf '  %s\n' "$*" >> "$work/missing"; }
 
 find_commit() {
@@ -228,7 +238,7 @@ find_commit() {
     commit=$tagged
     return
   fi
-  commit=$(in_git rev-parse --verify --quiet "$wanted^{commit}") || fail "$wanted is no commit"
+  commit=$(in_git rev-parse --verify --quiet "$wanted^{commit}") || fail 'what is given with --commit is no commit'
   [ -z "$tagged" ] || [ "$tagged" = "$commit" ] || fail "the tag $tag names $tagged, not $commit"
 }
 
@@ -236,18 +246,53 @@ is_released() {
   printf '%s\n' "$1" | grep -Eqx '[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}'
 }
 
-take_pdf() { # <file> <name>
+take_pdf() { # <file> <name, which is the option's too>
   [ -n "$1" ] || return 0
-  [ -f "$1" ] || fail "there is no file $1"
-  [ "$(head -c 5 "$1")" = %PDF- ] || fail "$1 is no PDF"
+  readable "$1" || fail "there is no file that can be read at the place given with --$2"
+  [ "$(head -c 5 "$1")" = %PDF- ] || fail "the file --$2 is no PDF"
   mkdir -p "$stage/documents" "$work/text/documents"
-  cp "$1" "$stage/documents/$2.pdf"
-  pdftotext "$1" - > "$work/text/documents/$2.pdf" ||
-    fail "the text of $1 could not be read with pdftotext, so it is not known what it holds. Install poppler-utils (Ubuntu) or poppler (Homebrew)"
+  copy=$stage/documents/$2.pdf
+  cp "$1" "$copy"
+  pdftotext "$copy" - > "$work/text/documents/$2.pdf" ||
+    fail "the text of the file --$2 could not be read with pdftotext, so it is not known what it holds. Install poppler-utils (Ubuntu) or poppler (Homebrew)"
   LC_ALL=C grep -aq '[^[:space:]]' "$work/text/documents/$2.pdf" ||
-    fail "$1 has no text that pdftotext can read, as when its pages are pictures, so it cannot be searched"
-  pdfinfo "$1" >> "$work/text/documents/$2.pdf" ||
-    fail "the author and the title of $1 could not be read with pdfinfo, which comes with pdftotext"
+    fail "the file --$2 has no text that pdftotext can read, as when its pages are pictures, so it cannot be searched"
+  pdfinfo "$copy" >> "$work/text/documents/$2.pdf" ||
+    fail "the author and the title of the file --$2 could not be read with pdfinfo, which comes with pdftotext"
+}
+
+# The lines of a list, without its comments and without what an editor may add unseen, which no file
+# would match: the mark at the start of a UTF-8 file, the line ends of Windows, and blanks around a
+# word.
+lines_of() { # <file>
+  LC_ALL=C awk '
+    { sub(/^\357\273\277/, ""); gsub(/\r/, ""); sub(/^[ \t]+/, ""); sub(/[ \t]+$/, "") }
+    /^[^#]/
+  ' "$1"
+}
+
+take_private() {
+  [ -f "$private" ] || fail 'give --private <file>, which lists what may not be handed in, one on each line, such as the names of the machines'
+  readable "$private" || fail 'the file --private could not be read'
+  lines_of "$private" > "$work/words" || fail 'the file --private could not be read'
+  [ -s "$work/words" ] || fail 'the file --private lists nothing'
+}
+
+take_number() {
+  [ -f "$number" ] || fail 'give --student-number <file>, a file that holds the student number alone, which the title pages of the two PDFs show'
+  readable "$number" || fail 'the file --student-number could not be read'
+  lines_of "$number" > "$work/number" || fail 'the file --student-number could not be read'
+  [ "$(wc -l < "$work/number")" -eq 1 ] || fail 'the file --student-number must hold one line, the number'
+  ! LC_ALL=C grep -qiF -f "$work/words" "$work/number" ||
+    fail 'the file --private lists the student number or a part of it, so the two PDFs would be refused: take the student number out of it, since --student-number looks for it'
+}
+
+# With a wrong digit in the file, the right number would be found nowhere.
+number_is_shown() {
+  for each in report design; do
+    LC_ALL=C grep -aqiF -f "$work/number" "$work/text/documents/$each.pdf" ||
+      fail "documents/$each.pdf does not show the student number that the file --student-number holds: one of the two is wrong"
+  done
 }
 
 head_of() { # <line's name> <file>
@@ -260,6 +305,7 @@ take_results() {
   for each in $SUITES; do
     file=$given_results/$each.txt
     [ -f "$file" ] || continue
+    readable "$file" || fail "$each.txt, of the directory --results, could not be read"
     [ "$(head_of Commit "$file")" = "$commit" ] || fail "$each.txt is of another commit than $commit"
     [ "$(head_of Result "$file")" = passed ] || fail "$each.txt does not say that they passed"
     [ -n "$(head_of Machine "$file")" ] || fail "$each.txt does not name its machine"
@@ -276,8 +322,8 @@ take_video() {
       printf '# The Demonstration Video\n\nThe video can be seen at <%s>.\n' "$video" > "$stage/video/PLACE.md"
       ;;
     *)
-      [ -s "$video" ] || fail "there is no video $video"
-      case ${video##*/} in *.*) ;; *) fail "$video has no ending that names its form, such as .mp4" ;; esac
+      readable "$video" && [ -s "$video" ] || fail 'what is given with --video is no video that can be read, and no https address'
+      case ${video##*/} in *.*) ;; *) fail 'the file --video has no ending that names its form, such as .mp4' ;; esac
       cp "$video" "$stage/video/demonstration.${video##*.}"
       ;;
   esac
@@ -288,11 +334,11 @@ take_images() {
   [ -n "$images" ] || return 0
   mkdir "$stage/images"
   for file in "$images"/*; do
-    [ -f "$file" ] || fail "there is no image in $images"
+    readable "$file" || fail 'there is no image that can be read in what is given with --images'
     name=${file##*/}
     case $name in
       eoa-app-arm64.tar.gz | eoa-app-amd64.tar.gz) ;;
-      *) fail "$file may not be in the bundle: only eoa-app-arm64.tar.gz and eoa-app-amd64.tar.gz go in" ;;
+      *) fail "the directory --images has another file, which may not be in the bundle: only eoa-app-arm64.tar.gz and eoa-app-amd64.tar.gz go in" ;;
     esac
     class=${name#eoa-app-}
     class=${class%.tar.gz}
@@ -327,7 +373,7 @@ take_commit() {
 
 take_image() {
   [ -n "$image" ] || return 0
-  is_released "$image" || fail "$image does not name one image by its digest, <name>@sha256:<64 hexadecimal digits>"
+  is_released "$image" || fail 'what is given with --image does not name one image by its digest, <name>@sha256:<64 hexadecimal digits>'
   printf '%s\n' "$image" > "$stage/IMAGE"
   [ -f "$stage/README.md" ] || return 0
   [ "$(grep -cxF "$DIGEST_LINE" "$stage/README.md")" = 1 ] ||
@@ -433,10 +479,31 @@ sort_out() {
   done < "$work/all"
 }
 
+# Note each name and each file that holds a line of a list. No message repeats such a line, of this
+# list or of the other.
+note_held() { # <list> <what its lines are> <file or directory>...
+  list=$1
+  kind=$2
+  shift 2
+  find "$@" > "$work/all"
+  search -iF -f "$list" "$work/all"
+  while IFS= read -r file; do
+    # The name itself is private: only its directory is said, unless that holds the word too.
+    place=${file%/*}/
+    ! printf '%s\n' "$place" | grep -qiF -f "$work/unsaid" || place='a directory'
+    printf '%s\n' "$place" | note "has a file or directory whose name holds $kind"
+  done < "$work/hits"
+  search -rliF -f "$list" "$@"
+  search -viF -f "$work/unsaid" "$work/hits"
+  mv "$work/hits" "$work/names"
+  note "holds $kind" < "$work/names"
+}
+
 # In a subshell, for its directory and its locale: in this one, each byte is a letter and none is
 # invalid.
 search_all() (
   export LC_ALL=C
+  cat "$work/words" "$work/number" > "$work/unsaid"
   : > "$work/found"
   : > "$work/unsearched"
   cd "$stage"
@@ -483,20 +550,12 @@ search_all() (
   cut -d : -f 1 "$work/hits" | sort -u > "$work/names"
   note 'names the home directory of a user' < "$work/names"
 
-  find "$@" > "$work/all"
-  search -iF -f "$work/words" "$work/all"
-  while IFS= read -r file; do
-    # The name itself is private: only its directory is said, unless that holds the word too.
-    place=${file%/*}/
-    ! printf '%s\n' "$place" | grep -qiF -f "$work/words" || place='a directory'
-    printf '%s\n' "$place" | note 'has a file or directory whose name holds a private word'
-  done < "$work/hits"
-  search -rliF -f "$work/words" "$@"
-  search -viF -f "$work/words" "$work/hits"
-  mv "$work/hits" "$work/names"
-  note 'holds a private word' < "$work/names"
+  note_held "$work/words" 'a private word' "$@"
+  # The one place where the student number may be: the text of the two PDFs.
+  mv "$work/text/documents" "$work/documents"
+  note_held "$work/number" 'the student number' "$@"
   if [ -s "$work/found" ]; then
-    search -viF -f "$work/words" "$work/found"
+    search -viF -f "$work/unsaid" "$work/found"
     sort -u "$work/hits" >&2
     fail 'the above may not be handed in, and nothing was built'
   fi
@@ -529,33 +588,34 @@ build() {
   given_results=
   video=
   private=
+  number=
   while [ $# -gt 0 ]; do
-    [ $# -ge 2 ] || refuse "$1 needs a value"
-    case $1 in
-      --commit) wanted=$2 ;;
-      --image) image=$2 ;;
-      --images) images=${2%/} ;;
-      --report) report=$2 ;;
-      --design) design=$2 ;;
-      --results) given_results=${2%/} ;;
-      --video) video=$2 ;;
-      --private) private=$2 ;;
-      *) refuse "there is no option $1" ;;
+    option=${1%%=*}
+    value=${2-}
+    # This is the list of the options. Only a word that is in it is named by a message.
+    case $option in
+      --commit) wanted=$value ;;
+      --image) image=$value ;;
+      --images) images=${value%/} ;;
+      --report) report=$value ;;
+      --design) design=$value ;;
+      --results) given_results=${value%/} ;;
+      --video) video=$value ;;
+      --private) private=$value ;;
+      --student-number) number=$value ;;
+      *) refuse 'one of the words is no option, and is not repeated here' ;;
     esac
+    if [ $# -lt 2 ] || [ "$option" != "$1" ]; then
+      refuse "$option needs a value, as a word of its own"
+    fi
     shift 2
   done
   find_commit
   for each in "$bundle" "$bundle.tar.gz"; do
     [ ! -e "$out/$each" ] || fail "$out/$each is there already: move it away first"
   done
-  [ -f "$private" ] || fail 'give --private <file>, which lists what may not be handed in, one on each line: the student number, the names of the machines'
-  # Without what an editor may add unseen, which no file would match: the mark at the start of a
-  # UTF-8 file, the line ends of Windows, and blanks around a word.
-  LC_ALL=C awk '
-    { sub(/^\357\273\277/, ""); gsub(/\r/, ""); sub(/^[ \t]+/, ""); sub(/[ \t]+$/, "") }
-    /^[^#]/
-  ' "$private" > "$work/words" || fail "$private, the file --private, could not be read"
-  [ -s "$work/words" ] || fail "$private, the file --private, lists nothing"
+  take_private
+  take_number
 
   make_out
   mkdir "$work/text"
@@ -573,6 +633,7 @@ build() {
   take_video
   take_images
   all_there
+  number_is_shown
   contents > "$stage/CONTENTS.md"
   chmod -R go-w,a+rX "$stage"
   search_all
@@ -606,6 +667,7 @@ case $tag in
     [ $# -eq 0 ] || refuse 'tests takes no argument'
     run_tests
     ;;
-  -* | .* | '' | *[!A-Za-z0-9._-]*) refuse 'the first argument is the tag of the version, such as v<major>.<minor>.<patch>' ;;
+  # A `v` and a digit come first in a tag. Any other word may be the student number, the tag forgotten.
+  '' | [!v]* | v | v[!0-9]* | *[!A-Za-z0-9._-]*) refuse 'the first argument is the tag of the version, such as v<major>.<minor>.<patch>' ;;
   *) build "$@" ;;
 esac
