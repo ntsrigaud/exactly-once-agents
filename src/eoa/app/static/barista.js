@@ -11,7 +11,7 @@
 //   basket too; `shop.js` uses `forgetTalk`.
 // - This part uses from `menu.js`: `readProducts` and `drawing`.
 // - It uses from `checkout.js`: `addByHand`, `putAll`, `undo`, `restore`, `lineFor`, `isAlike`,
-//   `sayLeft` and `openBasket`.
+//   `sayLeft`, `removeByHand` and `openBasket`.
 // - It uses from `shop.js`: `MARKS` and `listed`.
 
 const CLOCK_MS = 1000; // how often the page writes for how long the barista has been thinking
@@ -69,12 +69,20 @@ const WAYS = {
     "There is nothing in it yet. What can I get you?",
     "It has nothing to pay for so far. What shall it be?",
   ],
+  which: [
+    "What shall I change? Please choose it above.",
+    "Which one do you mean? Choose it above, please.",
+    "I cannot tell what to change. Please choose above.",
+  ],
   unclear: ["I did not get that.", "Sorry, I could not follow.", "That one was too hard for me."],
   closest: ["Which of these comes closest?", "Is it one of these?", "Would one of these do?"],
 };
 
 // What ends an order at a counter. Whatever says more than that is for the barista to read.
 const THAT_IS_ALL = /^(?:(?:no,? )?that(?:['’]s| is) (?:all|it)|nothing else|no|no,? thank(?:s| you)|check ?out)(?:,? (?:thanks|thank you|please))?[.!]*$/i;
+
+// The same words answer a question of the barista's while something is to be checked.
+const NO = /^no(?:,? (?:thanks|thank you))?[.!]*$/i;
 
 // The words with which a text may speak of milk, in any way: the plainest of those that
 // `src/eoa/model/words.py` and `order.py` know. One too many only asks the customer to check.
@@ -577,6 +585,12 @@ function stopWaiting() {
 
 // --- an order: what it has changed in the basket -----------------------------------------------------
 
+// Whether a product has milk of a cow in it and no choice of any other.
+function isMadeWithMilk(line) {
+  const { facts = {} } = shop.products.get(line.product_id) || {};
+  return !milksOf(line).length && facts.milk === "yes";
+}
+
 // What the customer is asked for a mark of a line: one thing, in a few words. The basket has the
 // sentences of `MARKS` at the line itself.
 function checkWords(line, mark) {
@@ -594,8 +608,7 @@ function checkWords(line, mark) {
     return `${named(line)}: is the milk right?`;
   }
   // The text spoke of a milk, and this product gives no choice of any.
-  const { facts = {} } = shop.products.get(line.product_id) || {};
-  return facts.milk === "yes" ? `${name} is made with milk. Keep it?` : `No milk comes with ${name}. Is that right?`;
+  return isMadeWithMilk(line) ? `${name} is made with milk. Keep it?` : `No milk comes with ${name}. Is that right?`;
 }
 
 // What the row says once the customer has chosen. The answer above names the whole line again.
@@ -776,6 +789,34 @@ function takeAway(turn, at) {
   restore();
   fill(turn, turn.lines.filter((_, place) => place !== at));
   turn.words.focus(); // the button is gone
+}
+
+// A typed "no" is the answer to what the last turn asks. To "Keep it?" and "Is that what you meant?"
+// it takes the product out, as the button beside the question does. Where it does not say what to
+// change, that is asked. Give whether there was a question.
+function answerNo(text) {
+  const turn = talk.turns.at(-1);
+  const open = turn ? turn.checks.filter(({ done, node }) => !done && !node.hidden) : [];
+  if (!open.length) {
+    return false;
+  }
+  const [{ at }] = open;
+  const { [at]: line } = turn.lines;
+  const goes = open.every((each) => each.at === at && (each.mark === "product" || (each.mark === "milk" && isMadeWithMilk(line))));
+  if (!goes) {
+    answerNot(addTurn(text), freshest(WAYS.which, saidBeside(turn)));
+  } else if (turn.before && turn.before === shop.before) {
+    takeAway(turn, at);
+  } else { // the basket was changed since: that change stays
+    const held = lineFor(line);
+    const { quantity } = held;
+    const answer = addTurn(text);
+    removeByHand(held);
+    answerNot(answer, inSentences([countOf(line, quantity)], WAYS.back[0]));
+    $("basket-status").textContent = ""; // it is said here
+  }
+  $("assistant-text").focus();
+  return true;
 }
 
 // A word of the text names two products (ADR 0014, Section 6): take the other one. It is one
@@ -1213,6 +1254,9 @@ async function sendMessage() {
     return;
   }
   $("assistant-text").value = "";
+  if (NO.test(text.trim()) && answerNo(text)) {
+    return;
+  }
   if (THAT_IS_ALL.test(text.trim())) {
     endOrder(text);
     return;
