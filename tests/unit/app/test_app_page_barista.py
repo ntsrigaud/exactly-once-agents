@@ -176,6 +176,17 @@ def test_the_talk_has_the_height_of_the_window_and_scrolls_by_itself() -> None:
     assert "--rest: 5rem" in wide
 
 
+def test_what_takes_the_focus_is_not_left_below_a_notice_on_the_page() -> None:
+    # A notice stays in sight below the header and covers the head of the part. The browser scrolls to
+    # what the keyboard reaches only when it is out of the window, so it has to be told of the notice.
+    css = text_of("barista.css")
+    noticed = ".cafe:has(#page-notices .notice:not([hidden]))"
+    assert re.search(rf"^{re.escape(noticed)} \.talk-head button \{{ scroll-margin-top: 50vh; }}", css, re.M)
+    assert re.search(rf"^{re.escape(noticed)} \.talk \{{ scroll-padding-top: min\(", css, re.M)
+    page = text_of("index.html").partition('id="page-notices"')[2].partition("<main>")[0]
+    assert 'id="left-out" hidden' in page and 'class="notice ' in page
+
+
 def test_the_field_stands_below_the_talk_and_a_new_talk_above_it() -> None:
     part = text_of("index.html").partition('<section class="card assistant" id="assistant"')[2]
     part = part.partition("</section>")[0]
