@@ -96,8 +96,9 @@ class Element {
   addEventListener(kind, listener) {
     this.listeners[kind] = listener;
   }
-  focus() {
+  focus({ preventScroll = false } = {}) {
     focused = this;
+    mayScroll = !preventScroll;
   }
   // The page was moved to it, or not when it was there: each such call is in `brought`.
   scrollIntoView(how = {}) {
@@ -186,6 +187,7 @@ const resized = [];
 
 let focused = null;
 let keyed = false; // whether the focus was given with the keyboard
+let mayScroll = true; // whether the browser may scroll the page to what the script has focused last
 const brought = []; // each element that the page was moved to, with the edge it was brought to
 // The box of the talk, with how much of it a notice of the page covers. Each turn is as high as its
 // `high` says, 100 at first; a scenario changes them.
@@ -420,7 +422,7 @@ function scrolls(top) {
   $("assistant-talk-region").scrollTop = top;
   $("assistant-talk-region").fire("scroll");
 }
-const asked =(name) => sent.filter((each) => each.name === name);
+const asked = (name) => sent.filter((each) => each.name === name);
 const LIST = "GET /api/orders";
 const READ = "GET /api/orders/o1";
 const ORDER = "POST /api/orders";
