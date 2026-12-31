@@ -353,6 +353,14 @@ scenarios({
     assert.equal(message(), "Your session has ended. Please log in again. Your basket was emptied.");
     assert.equal(stored.size, 0);
     assert.equal($("signed-out").hidden, false);
+    assert.equal(isShown($("login-form")), true, "who is asked to log in sees the form for it");
+    // A payment that still goes on is taken up after the login, as after a reload.
+    answersWith(paid({ order_id: "o0", total_cents: 700 }), paid(GOING, 0, 0));
+    await logsIn("alice");
+    assert.equal(warned(), "Your payment of $12.50 has started.");
+    answersWith(paid({ order_id: "o0", total_cents: 700 }), paid({}, 2));
+    await settled();
+    assert.match(warned(), /was charged twice: you paid \$25\.00/);
   },
 
   async nothing_of_a_basket_is_kept_after_a_logout_or_the_account_s_deletion() {
