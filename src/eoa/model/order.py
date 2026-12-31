@@ -16,7 +16,8 @@ read from the text alone (`_highest`).
 A small model mixes up its tools, so code repairs what the text settles (`decide`): it reads lines
 for a text that names no product but speaks of a wish as that wish, and keywords that are products
 the text names as lines. It refuses a basket of which the text says nothing at all. After products
-were shown, it drops a line that the text does not support beside one that it does.
+were shown, only a line that the text names or points at stays (`_kept`). A text that is an order
+and nothing else is read without the model, where the reply does not fit it (`_ordered`).
 
 The choice of a product cannot be proved from the text. So each line carries marks, computed here
 from the text and the menu's words, that ask the customer to check it (`MARKS`). A mark too
@@ -352,9 +353,14 @@ class BasketLine:
 
 @dataclass(frozen=True)
 class Basket:
-    """The lines that passed the rules, for the customer to check, edit and order."""
+    """The lines that passed the rules, for the customer to check, edit and order.
+
+    `from_text` says that code read them from the text, since the model's reply did not fit it. It
+    is for the evaluation, which counts these, and makes no basket another one.
+    """
 
     lines: tuple[BasketLine, ...]
+    from_text: bool = field(default=False, compare=False)
 
     @property
     def order_lines(self) -> tuple[Line, ...]:
@@ -478,8 +484,11 @@ def _wish(text: str, keywords: Sequence[str]) -> tuple[Wish, bool]:
     """The wish of `text` with these keywords of the model, and whether a price in it is unclear."""
     cents, unclear = _highest(text)
     priced = cents is not None or unclear
-    if not facts.read(text) and facts.of_keywords(keywords) in _COPIED:
-        keywords = ()
+    if not facts.read(text):
+        # Nor is a product a wish that the customer spoke of: a small model repeats those shown.
+        keywords = [each for each in keywords if _plain(each) in KEYWORDS or not resolve(each)]
+        if facts.of_keywords(keywords) in _COPIED:
+            keywords = ()
     return Wish(**facts.wished(text, keywords, priced), max_cents=cents), unclear
 
 
@@ -509,6 +518,11 @@ def decide(text: str, body: object, shown: Sequence[str] = ()) -> Basket | Choic
         return Refusal("model_error")
     calls = [_call(each) for each in given]
     several, pointed = len(calls) > 1, _points(text, shown)
+    if several and all(map(_formed, calls)):
+        # A plain order needs none of them: nothing is put together, since the text says it all.
+        order = _ordered(text)
+        if order:
+            return order
     if shown and several:
         # After products were shown, a `decline` beside a call is about what was not asked for.
         calls = [each for each in calls if not isinstance(each, _Call) or each.name != "decline"]
@@ -521,11 +535,14 @@ def decide(text: str, body: object, shown: Sequence[str] = ()) -> Basket | Choic
     if isinstance(call, Refusal):
         return call
     if call.name == "decline":
-        return Refusal("declined")
+        return _ordered(text) or Refusal("declined")
     if call.name == "find_products":
         wants = _wants(call.arguments)
         if wants is None:
             return Refusal("argument_types")
+        order = _ordered(text)
+        if order:
+            return order
         lines = _lines_of(text, wants, shown)
         if not lines:
             unclear = several and pointed
@@ -537,6 +554,7 @@ def decide(text: str, body: object, shown: Sequence[str] = ()) -> Basket | Choic
         lines = _resolved(text, filled, shown)
         # "The sweet one" may be a product shown, but not one with what the text refuses.
         unsure = several or _holds_refused(text, lines, shown, several)
+        unsure = unsure or not _kept(text, lines, shown)
         a_wish = not shown or (not pointed and unsure)
         if filled and a_wish and _only_a_wish(text, call.said):
             return _chosen(text, call.said)
@@ -596,7 +614,7 @@ def resolve(name: str, likely: Iterable[str] = ()) -> str | None:
     return next((each for each in found if each in known), found[0])
 
 
-def _resembles(product_id: str, text: str) -> bool:
+def _resembles(product_id: str, text: str, alike: float = _WORD_ALIKE) -> bool:
     """Whether a word of `text` is one of the product's, or a misspelling of one."""
     names = (*MENU[product_id].words, NAMES[product_id])
     known = {word for each in names for word in each.split()} - _COMMON
@@ -605,7 +623,7 @@ def _resembles(product_id: str, text: str) -> bool:
             return True
         # "Hot" is no misspelt "shot".
         spelled = len(word) > 2 and word not in facts.MEANINGS
-        if spelled and difflib.get_close_matches(word, known, 1, _WORD_ALIKE):
+        if spelled and difflib.get_close_matches(word, known, 1, alike):
             return True
     return False
 
@@ -708,10 +726,10 @@ def _joined(text: str, lines: tuple[Line, ...], shown: Sequence[str]) -> tuple[L
 def _basket(text: str, lines: tuple[Line, ...], shown: Sequence[str]) -> Basket | Refusal:
     """The basket for `lines`, whose products are ids, or the refusal.
 
-    For a text that names no product, a basket of which it says nothing is none: no line's product
-    was shown or resembles a word of the text. After products were shown, a line of that kind is
-    left out when the text speaks of another line, and a quantity above one becomes one, with its
-    mark, when the text has no number above one.
+    For a text that wants no product by name, a basket of which it says nothing is none: no word of
+    it resembles a line's product. After products were shown, only the lines of `_kept` stay, and
+    without any the text itself must be the order (`_ordered`). A quantity above one then becomes
+    one, with its mark, when the text has no number above one.
     """
     lines = _joined(text, lines, shown)
     try:
@@ -719,13 +737,15 @@ def _basket(text: str, lines: tuple[Line, ...], shown: Sequence[str]) -> Basket 
     except LinesError as error:
         return Refusal(error.code)
     reading = _read(text, shown, [line.product_id for line in lines])
-    named = reading.wanted | reading.denied
-    told = [line for line in lines if line.product_id in named or _resembles(line.product_id, text)]
-    if not told and not named and not any(line.product_id in shown for line in lines):
-        return Refusal("declined")
     changed: set[str] = set()
-    if shown:
-        lines = tuple(told) or lines
+    if not shown:
+        others = [line.product_id for line in lines if line.product_id not in reading.denied]
+        if not reading.wanted and not any(_resembles(each, text) for each in others):
+            return Refusal("declined")
+    else:
+        lines = _kept(text, lines, shown)
+        if not lines:
+            return _ordered(text) or Refusal("declined")
         if max(reading.numbers, default=1) <= 1:
             changed = {line.product_id for line in lines if line.quantity > 1}
             lines = tuple(replace(line, quantity=1) for line in lines)
@@ -1070,6 +1090,19 @@ def _said(text: str, shown: Sequence[str]) -> list[_Named | _Number | str]:
     return said
 
 
+def _parted(text: str, shown: Sequence[str]) -> tuple[list[_Named], list[_Gap]]:
+    """The products that `text` names, and what stands before, between and after them."""
+    named: list[_Named] = []
+    gaps: list[_Gap] = [[]]
+    for said in _said(text, shown):
+        if isinstance(said, _Named):
+            named.append(said)
+            gaps.append([])
+        else:
+            gaps[-1].append(said)
+    return named, gaps
+
+
 def _sides(gap: _Gap, first: bool, last: bool) -> tuple[int | None, int | None, int | None] | None:
     """The number `gap` gives to the product before it, to the one after it, and to either of
     them; None when it holds more numbers than that.
@@ -1330,14 +1363,7 @@ def _read(text: str, shown: Sequence[str], given: Sequence[str]) -> _Reading:
     dark and medium`. A product with two different numbers, or a number too many, makes every
     product unsure: something is off, and nothing says where.
     """
-    named: list[_Named] = []
-    gaps: list[_Gap] = [[]]
-    for said in _said(text, shown):
-        if isinstance(said, _Named):
-            named.append(said)
-            gaps.append([])
-        else:
-            gaps[-1].append(said)
+    named, gaps = _parted(text, shown)
     counts: list[set[int]] = [set() for _ in named]
     numbers = {each.value for gap in gaps for each in gap if isinstance(each, _Number)}
     values: set[int] = set()  # those that are no stray article
@@ -1454,6 +1480,32 @@ def _right(reading: _Reading, product_id: str, lines: list[tuple[int, str]]) -> 
     )
 
 
+# A sign that may change what the text means: none that only parts a text, and no hyphen inside a
+# word ("oat-milk").
+_ORDINARY: Final = r"\w\s,.;:!?'\"&+/()\u2018\u2019\u201c\u201d\u2026\u00b7\u2022\u00d7"
+_SIGN: Final = rf"(?:[^{_ORDINARY}-]|(?<![^\W\d_])-|-(?![^\W\d_]))"
+_WRITTEN: Final = "|".join(each for each in NUMBER_WORDS if each not in _ARTICLES)
+_SIGNED_NUMBER: Final = re.compile(
+    rf"{_SIGN}(?:\d+(?:[.,/]\d+)*|(?:{_WRITTEN})\b)|\d+(?:[.,/]\d+)*[^{_ORDINARY}-]", re.I
+)
+_A_MILK: Final = rf"(?:(?:{'|'.join(sorted(_MILK_KINDS))})[ -]+)?(?:milk|dairy)\b"
+_SIGNED_MILK: Final = re.compile(rf"(?:{_SIGN}\s*)+(?={_A_MILK})", re.I)
+# Signs that say nothing of the kind: the dash of a list, but for one with a milk and no more
+# behind it, and the share of fat in "2% milk".
+_PLAIN_SIGN: Final = re.compile(
+    rf"^[ \t]*-[ \t]+(?!{_A_MILK}\s*(?:$|[^\w\s]))|\d+ ?%(?=\s*{_A_MILK})", re.I | re.M
+)
+
+
+def _doubted(text: str) -> tuple[str, str]:
+    """`text` as it reads when a sign right at a number makes it another number, and when a sign
+    before a milk refuses it: a line that is wrong by one of these is marked (#299)."""
+    plain = _PLAIN_SIGN.sub(" ", text)
+    number, signs = _SIGNED_NUMBER.subn(" 999 ", plain)
+    milk, refused = _SIGNED_MILK.subn(" no ", plain)
+    return number if signs else text, milk if refused else text
+
+
 def _marked(
     text: str,
     lines: tuple[Line, ...],
@@ -1472,9 +1524,15 @@ def _marked(
     - `which`: the text's word names another product too (`_settled`);
     - `milk`: the milk is not the one the text gives to the product, the default when it gives
       none; or code left it out for a text that may deny it to this product and may not.
+
+    A sign that may change the quantity or the milk gives their marks too (`_doubted`).
     """
     left_out = {line.product_id for line in filled}
-    reading = _read(text, shown, [line.product_id for line in lines])
+    given = [line.product_id for line in lines]
+    reading = _read(text, shown, given)
+    other_number, other_milk = (
+        reading if each == text else _read(each, shown, given) for each in _doubted(text)
+    )
     missing = bool(reading.wanted - {line.product_id for line in lines})
     options = [catalogue.option_of(MENU[line.product_id], line.option_id) for line in lines]
     made: dict[str, list[tuple[int, str]]] = {}
@@ -1487,6 +1545,8 @@ def _marked(
         product_id = line.product_id
         others = reading.others.get(product_id, ())
         quantity, milk = _right(reading, product_id, made[product_id])
+        quantity = quantity and _right(other_number, product_id, made[product_id])[0]
+        milk = milk and _right(other_milk, product_id, made[product_id])[1]
         marks = {
             "product": product_id not in reading.wanted or product_id in reading.denied,
             "quantity": not quantity or product_id in changed,
@@ -1504,6 +1564,344 @@ def _marked(
             )
         )
     return Basket(tuple(found))
+
+
+# --- What a text itself orders or points at -------------------------------------------------------
+
+# How somebody asks for something, and says no more with it.
+_TO_HAVE: Final = r"(?: to (?:have|order|buy|get))?"
+_ASKS: Final = re.compile(
+    r"\b(?:(?:can|could|may) (?:i|we)(?: please)? (?:have|get|order)"
+    r"|(?:can|could|would) you(?: please)? (?:give|get|bring|add)(?: me| us)?"
+    r"|(?:i|we)(?:'?ll| will) (?:have|take|get)"
+    rf"|(?:i|we)(?:'?d| would) (?:like|love){_TO_HAVE}|(?:i|we) (?:want|need|take){_TO_HAVE}"
+    r"|(?:give|get|bring) (?:me|us)|add)\b"
+)
+_COURTESIES: Final = re.compile(
+    r"\bthank you\b|\bgood (?:morning|afternoon|evening)\b|\bthat(?:'?s| is| will be) all\b"
+    r"|\bfor (?:me|us)\b|\bto (?:my|the) (?:basket|order)\b"
+)
+_YES: Final = frozenset({"yes", "yeah", "yep"})
+_SAYS_NOTHING: Final = _YES | frozenset(
+    ("please", "thanks", "hi", "hello", "hey", "ok", "okay", "just", "too")
+)
+_PARTS: Final = frozenset(",;.!?\n&+") | {"and", "plus", "also", "then"}
+# What stands between a number and its product.
+_PACKED: Final = frozenset({"bag", "bags", "pack", "packs", "cup", "cups", "of", "the", "x"})
+_IT: Final = (["it"], ["that"], ["this"], ["that", "one"], ["this", "one"])
+_THEM: Final = (["them"], ["these"], ["those"])
+_ORDINALS: Final = _PLACES.keys() | {"st", "nd", "rd", "th"}  # "the 3rd" is two words
+
+
+def _asked(text: str) -> str:
+    """`text` without the words that only ask or are polite. A question that asks for nothing, as
+    "a mug?", keeps its sign, so it is no order."""
+    text = facts.spelled_out(text)
+    asked = _ASKS.sub(" ", text)
+    return _COURTESIES.sub(" ", asked if asked != text else asked.replace("?", " ? unclear "))
+
+
+def _open_words(gap: _Gap) -> list[_Gap]:
+    """The parts of `gap`, each with the words that say more than a milk or a courtesy."""
+    parts: list[_Gap] = [[]]
+    for said in gap:
+        if said in _PARTS:
+            parts.append([])
+        else:
+            parts[-1].append(said)
+    found = []
+    for part in parts:
+        # "No oat milk" and "soy" do not say which milk is wanted, so they stay open.
+        milk = [_milk(part, at) not in (None, "other") for at in range(len(part))]
+        for at in range(1, len(part)):
+            of_a_kind = part[at] in ("milk", "milks") and part[at - 1] in _MILK_KINDS
+            milk[at] = milk[at] or (of_a_kind and milk[at - 1])
+        for at in reversed(range(len(part) - 1)):  # "with no milk"
+            milk[at] = milk[at] or (part[at] in ("with", "without", "no") and milk[at + 1])
+        open_ = [each for at, each in enumerate(part) if not milk[at]]
+        found.append([each for each in open_ if each not in _SAYS_NOTHING])
+    return found
+
+
+def _own_words(named: _Named) -> frozenset[str]:
+    """The words that may stand beside a name of the product and belong to it: "roast"."""
+    found: set[str] = set()
+    for each in named.ids:
+        product = MENU[each]
+        found |= {*product.name.casefold().split(), *NAMES[each].split()}
+        found |= {"beans"} & {*WORD.findall(product.description)}
+    return frozenset(found)
+
+
+def _around(text: str, shown: Sequence[str]) -> tuple[list[_Named], list[list[_Gap]]]:
+    """The products that `text` names, and the open words of each part before, between and after
+    them, without the products' own words."""
+    named, gaps = _parted(text, shown)
+    found = []
+    for place, gap in enumerate(gaps):
+        start, end = 0, len(gap)
+        while place and start < end and gap[start] in _own_words(named[place - 1]):
+            start += 1
+        while place < len(named) and start < end and gap[end - 1] in _own_words(named[place]):
+            end -= 1
+        found.append(_open_words(gap[start:end]))
+    return named, found
+
+
+def _only_orders(text: str, shown: Sequence[str]) -> bool:
+    """Whether `text` is an order and nothing else: every word is a product of the menu, its
+    number right before it, its milk, or one that only asks or is polite. A word more could be a
+    question, a denial or a product that the shop lacks."""
+    named, around = _around(_asked(text), shown)
+    if not named or any(each.denied for each in named):
+        return False
+    together = {"all", "each"} if shown else set()  # what `_said` writes for "both"
+    for place, parts in enumerate(around):
+        parts = [[each for each in part if each not in together] for part in parts]
+        before = parts.pop() if place < len(named) else []
+        counted = isinstance(before[0], _Number) if before else False
+        if any(parts) or (place and place < len(named) and not parts and not counted):
+            return False
+        if any(each not in _PACKED for each in before[counted:]):
+            return False
+    return True
+
+
+def _things() -> dict[str, tuple[str, bool]]:
+    """Each name of the menu that is a thing by itself, with its product and whether it is a
+    plural.
+
+    Such a name ends with the noun of the product's name and is of one product alone: "dark roast"
+    and "mug", but not "dark", "travel" or "decaf", which can also describe another product.
+    """
+    owners: dict[str, set[tuple[str, bool]]] = {}
+    for product_id, product in MENU.items():
+        full, spoken = product.name.casefold().split(), NAMES[product_id]
+        long = {spoken, *(" ".join(full[at:]) for at in range(len(full) - 1))}
+        short = {each for each in product.words if {*each.split()} <= {*full}}
+        for name in {*long, *(each for each in short if each.split()[-1] == full[-1])}:
+            # "Siesta Decaf", the beans, may be the start of "Siesta Decaf Latte".
+            longer = any(each.name.casefold().startswith(f"{name} ") for each in MENU.values())
+            if longer or _BY_NAME.get(name, (product_id,)) != (product_id,):
+                continue
+            owners.setdefault(name, set()).add((product_id, False))
+            if name.endswith("ss") or not name.endswith("s"):
+                many = name + ("es" if name.endswith("ss") else "s")
+                owners.setdefault(many, set()).add((product_id, True))
+            if name.endswith("roast"):
+                owners.setdefault(f"{name} beans", set()).add((product_id, False))
+    return {name: each for name, (each, *more) in owners.items() if not more}
+
+
+_THINGS: Final = _things()
+# What a product comes in, by the words of its description. A drink comes in a cup.
+_PACKS: Final = {
+    each: "cup" if product.group in DRINKS else next(iter({"bag", "pack"} & words), "")
+    for each, product in MENU.items()
+    for words in ({*WORD.findall(product.description)},)
+}
+_COUNTS: Final = {
+    **{word: number for word, number in NUMBER_WORDS.items() if " " not in word},
+    **{str(number): number for number in range(1, catalogue.QUANTITY_MAX + 1)},
+    "the": 1,
+}
+_COUNTED: Final = "|".join(
+    each
+    for each, number in _COUNTS.items()
+    if 1 <= number <= catalogue.QUANTITY_MAX and each not in ("another", "couple", "pair", "pairs")
+)
+# The grammar of a plain order: `_START`, then one `_ITEM` or more with an `_AND` between them,
+# then `_END`. A character or a word that is in none of them makes the text another one.
+_START: Final = re.compile(
+    r"\s*(?:- +)?(?:(?:hi|hello|hey)(?: there)?[ ,!\r\n]+)?"
+    r"(?:good (?:morning|afternoon|evening)[ ,!\r\n]+)?"
+    rf"(?:(?:yes|ok|okay)[ ,!]+)?(?:please )?(?:just )?(?P<asks>{_ASKS.pattern} )?"
+)
+_ITEM: Final = re.compile(
+    rf"(?:(?P<count>{_COUNTED})(?:(?<=\d) ?x)? )?"
+    r"(?:(?P<pack>bag|pack|cup)(?P<packs>s?) (?:of )?(?:the )?)?(?P<oat>oat (?:milk )?)?"
+    rf"(?P<name>{'|'.join(sorted(_THINGS, key=len, reverse=True))})\b"
+    r"(?: (?P<milk>with oat(?: milk)?|with (?:whole |regular |normal )?milk"
+    r"|(?:with |with no |no |without )milk))?(?: please)?"
+)
+# A milk after a comma is the only drink's that can have one.
+_LATER: Final = re.compile(
+    r" ?, (?P<milk>(?:with )?oat milk|with (?:whole |regular |normal )milk"
+    r"|(?:with )?no milk|without milk)(?: please)?"
+)
+_AND: Final = re.compile(r" ?,?(?: ?\r?\n)+(?:- )?| ?, ?(?:(?:and|plus) )?| (?:and|plus) | ?[&+] ?")
+_END: Final = re.compile(
+    r"(?:[ ,!?\r\n]*\b(?:please|thanks|thank you|too|for (?:me|us)|to (?:my|the) (?:basket|order)"
+    r"|that(?:'s| is| will be) all))*\s*[!?]*\.?\s*"
+)
+
+
+def _milk_of(said: str) -> str:
+    """The milk that a phrase of the grammar means."""
+    if "oat" in said:
+        return "oat"
+    return "none" if said.startswith(("no", "without", "with no ")) else "whole"
+
+
+def _parsed(text: str) -> tuple[Line, ...]:
+    """The lines of a text that is a plain order, by the grammar above; none for any other text.
+
+    It is narrow on purpose, since the lines go against the model: a text with any doubt in it is
+    left out. After the first product each one needs a number or an article, so "a cold brew, dark
+    roast" is none, and so is a milk that more than one drink could have.
+    """
+    text = re.sub(r"(?<=[a-z])-(?=[a-z])| {2,}", " ", text.casefold().replace("\u2019", "'"))
+    start = _START.match(text)
+    # A dash is a list's when each of its lines has one, and else it may take something away.
+    dashes = [line.lstrip().startswith("-") for line in text.strip().split("\n")]
+    if not start or (any(dashes) and (len(dashes) == 1 or not all(dashes))):
+        return ()
+    question = (start["asks"] or "").startswith(("can ", "could ", "may ", "would "))
+    lines: list[Line] = []
+    apart = False
+    at = start.end()
+    while item := _ITEM.match(text, at):
+        product_id, many = _THINGS[item["name"]]
+        count, pack, milk = item["count"], item["pack"], item["milk"]
+        number = _COUNTS[count] if count else 1
+        mass = item["name"].endswith(("beans", "filters"))  # "two filters" may be two of a pack
+        drink = bool(MENU[product_id].options)
+        open_ = any(MENU[each.product_id].options and not each.option_id for each in lines)
+        if (
+            (lines and not count)
+            or (bool(item["packs"]) if pack else many) > (number > 1)
+            or (pack and pack != _PACKS[product_id])
+            or (mass and count and not pack)
+            or ((milk or item["oat"]) and not drink)
+            or (milk and (item["oat"] or open_))
+        ):
+            return ()
+        said = "oat" if item["oat"] else _milk_of(milk) if milk else None
+        lines.append(Line(product_id, number, said))
+        at = item.end()
+        later = _LATER.match(text, at)
+        drinks = [place for place, each in enumerate(lines) if MENU[each.product_id].options]
+        if later:
+            if apart or not drinks or lines[drinks[0]].option_id:
+                return ()
+            lines[drinks[0]] = replace(lines[drinks[0]], option_id=_milk_of(later["milk"]))
+            apart, at = True, later.end()
+        if apart and len(drinks) > 1:
+            return ()
+        end = _END.fullmatch(text, at)
+        if end:
+            return tuple(lines) if question or "?" not in end[0] else ()
+        and_ = _AND.match(text, at)
+        if not and_:
+            return ()
+        at = and_.end()
+    return ()
+
+
+def _ordered(text: str) -> Basket | None:
+    """The basket of a text that is a plain order beyond doubt (`_parsed`), read without the model;
+    None for any other text, and when a line would have a mark or what the text refuses."""
+    lines = _parsed(text)
+    try:
+        catalogue.price(lines)
+    except LinesError:
+        return None
+    basket = _marked(text, lines, ())
+    refused = basket.marked or _holds_refused(text, basket.order_lines, (), True)
+    return None if refused else replace(basket, from_text=True)
+
+
+def _formed(call: _Call | Refusal) -> bool:
+    """Whether `call` is one of a known tool in its form. The arguments of a `decline` are never
+    read."""
+    if isinstance(call, Refusal):
+        return False
+    if call.name == "fill_basket":
+        return _lines(call.arguments) is not None
+    return call.name == "decline" or (
+        call.name == "find_products" and _wants(call.arguments) is not None
+    )
+
+
+def _kept(text: str, lines: Sequence[Line], shown: Sequence[str]) -> tuple[Line, ...]:
+    """Those of `lines` that `text` names or points at, after these products were `shown`; without
+    any shown, all of them."""
+    lines = tuple(line for line in lines if line.product_id in MENU)
+    if not shown:
+        return lines
+    wanted = _read(text, shown, [line.product_id for line in lines]).wanted
+    told = wanted | _misspelt(text, lines, shown)
+    kept = tuple(line for line in lines if line.product_id in told)
+    # A text that names another product means that one.
+    return kept if kept or wanted - {*shown} else _pointed_at(text, lines, shown)
+
+
+def _misspelt(text: str, lines: Sequence[Line], shown: Sequence[str]) -> frozenset[str]:
+    """The products of `lines` that a word of `text` misspells, when the text with their names in
+    place of these words is an order and nothing else: "a cooki", but not "it is late"."""
+    _, around = _around(_asked(text), shown)
+    open_words = {each for parts in around for part in parts for each in part}
+    meant = {}
+    for word in open_words:
+        ids = {line.product_id for line in lines}
+        if isinstance(word, str):
+            ids = {each for each in ids if _resembles(each, word, _NAME_ALIKE)}
+            if len(ids) == 1:
+                (meant[word],) = ids
+    if not meant:
+        return frozenset()
+
+    def named(found: re.Match[str]) -> str:
+        word = found[0]
+        return NAMES[meant[word]] if word in meant else word
+
+    spelled = WORD.sub(named, facts.spelled_out(text))
+    return frozenset(meant.values()) if _only_orders(spelled, shown) else frozenset()
+
+
+def _pointed_at(text: str, lines: Sequence[Line], shown: Sequence[str]) -> tuple[Line, ...]:
+    """Those of `lines` that a text without the name of one means. Each was shown.
+
+    A "yes" or "them" means all, "it" the only product shown, "both" two lines, and "the sweet
+    one" the line that is. For a place and nothing else ("the third one", of two) the reply may
+    have another line, if it is alone; and "a second" may be the second product. Each line is
+    marked, since the text does not name it.
+    """
+    given = tuple(line for line in lines if line.product_id in shown)
+    words: _Gap = [*_TOKEN.findall(_asked(text))]
+    left = [each for part in _open_words(words) for each in part]
+    alone = len({line.product_id for line in given}) == 1
+    if left in _THEM or (not left and not _YES.isdisjoint(words)):
+        return given
+    if left in _IT:
+        return given if len(shown) == 1 else ()
+    if left == ["both"]:
+        return given if len(given) == 2 else ()
+    spoken = {each for each in left if isinstance(each, str) and each.isalpha() and len(each) > 1}
+    if left[:1] == ["the"] and spoken & _ORDINALS and spoken <= _ORDINALS | {"the", "one"}:
+        return given if alone else ()
+    if left[-2:] == ["a", "second"]:
+        return given if alone and given[0].product_id in shown[1:2] else ()
+    several = left[-1:] == ["ones"]
+    named = several or left[-1:] == ["one"] or left[:1] == ["the"]
+    said = left[left[:1] in (["the"], ["a"]) : len(left) - (left[-1:] in (["one"], ["ones"]))]
+    if not named or not said or any(each not in facts.MEANINGS for each in said):
+        return ()
+    fitting = tuple(line for line in given if _has(line.product_id, facts.read(text)))
+    return fitting if several or len({line.product_id for line in fitting}) == 1 else ()
+
+
+def _has(product_id: str, wish: Mapping[str, Collection[str]]) -> bool:
+    """Whether the product has what the words of a `wish` ask for. Milk that they refuse is
+    `_holds_refused`'s, since a drink can be had without it."""
+    product = MENU[product_id]
+    for fact, values in wish.items():
+        value = product.group if fact == "group" else getattr(product.facts, fact)
+        decaf = fact == "caffeine" and value == "decaf" and "no" in values
+        milk = fact == "milk" and ("no" in values or ("oat" in values and bool(product.options)))
+        if value not in values and not decaf and not milk:
+            return False
+    return True
 
 
 # --- The highest price of a wish ------------------------------------------------------------------

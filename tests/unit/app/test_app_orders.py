@@ -398,7 +398,7 @@ def test_the_assistant_is_awaited_and_the_server_answers_others_meanwhile(api: A
         async with httpx.AsyncClient(transport=transport, base_url=f"http://{HOST}") as client:
 
             async def asks() -> None:
-                body = {"text": "2 mug"}
+                body = {"text": "is a mug heavy?"}
                 reply = await client.post("/api/assistant", json=body, headers=alice.headers())
                 assert reply.json()["refusal"] == "declined"
                 done.append("assistant")

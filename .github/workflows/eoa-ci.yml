@@ -44,7 +44,8 @@ jobs:
       matrix:
         variable: [CI_RUNS_ON, AMD64_RUNS_ON, MACOS_RUNS_ON]
     runs-on: ${{ fromJSON(vars[matrix.variable]) }}
-    timeout-minutes: 20
+    # The two amd64 laptops took from 13 to over 20 minutes for the same tests on 2026-12-31 (#302).
+    timeout-minutes: 35
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

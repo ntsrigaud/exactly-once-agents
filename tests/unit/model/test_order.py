@@ -125,17 +125,49 @@ def test_a_reply_with_known_products_gives_its_lines() -> None:
     assert not outcome.marked
 
 
+# What TEXT orders, and texts that name products and are no order.
+ORDERED = Basket((order.BasketLine("dark", 2, ()), order.BasketLine("mug", 1, ())))
+NO_ORDER = (
+    *("is the dark roast fresh?", "refund two bags of dark roast", "two blueberry muffins"),
+    "a mug and a blueberry muffin",
+)
+
+
 def test_a_decline_is_a_refusal_and_its_words_are_not_read() -> None:
     for arguments in ({}, {"reason": "the model's own words"}, [], None, "null"):
-        assert refusal(body(call("decline", arguments))) == "declined"
+        for text in NO_ORDER:
+            assert refusal(body(call("decline", arguments)), text) == "declined"
+        # Nor do they change what a plain order is.
+        assert decide(TEXT, body(call("decline", arguments))) == ORDERED
     assert "own words" not in order.REASONS["declined"]
 
 
 def test_only_one_call_is_an_answer() -> None:
     one = call("fill_basket", {"lines": [{"product": "dark roast", "qty": 1}]})
-    assert refusal(body()) == "no_single_call"
-    assert refusal(body(one, one)) == "no_single_call"
-    assert refusal(body(one, call("decline", {}))) == "no_single_call"
+    two = call("fill_basket", {"lines": [{"product": "dark roast", "qty": 2}]})
+    decline = call("decline", {})
+    for text in (TEXT, *NO_ORDER):
+        assert refusal(body(), text) == "no_single_call"
+    for calls in ((one, one), (two, two), (one, decline), (decline, decline)):
+        for text in NO_ORDER:
+            assert refusal(body(*calls), text) == "no_single_call"
+        # A plain order says it all itself: the quantities of the calls are never added up.
+        assert decide(TEXT, body(*calls)) == ORDERED
+
+
+def test_a_reply_that_is_not_well_formed_is_refused_for_a_plain_order_too() -> None:
+    decline = call("decline", {})
+    good = call("fill_basket", {"lines": [{"product": "mug", "qty": 1}]})
+    for bad, code in (
+        (call("charge", {}), "unknown_tool"),
+        (call("find_products", {"wants": "tea"}), "argument_types"),
+        (call("fill_basket", {"lines": [], "total": 1}), "argument_types"),
+        (call("decline", "{"), "arguments_not_json"),
+        ({"function": None}, "model_error"),
+    ):
+        assert refusal(body(bad)) == code
+        for calls in ((bad, decline), (good, bad), (bad, bad)):
+            assert refusal(body(*calls)) == "no_single_call"
 
 
 def test_another_tool_is_refused() -> None:
@@ -232,7 +264,10 @@ def test_whatever_the_server_sends_gives_lines_or_one_code() -> None:
     replies += [filling(pair) for pair in itertools.product(VALUES, VALUES)]
     outcomes = [decide(text, reply) for reply in replies for text in ("", TEXT, "\ud800 \u00bd")]
     assert len(outcomes) > 500
-    assert all(isinstance(each, Refusal) and each.code in order.CODES for each in outcomes)
+    # A `decline` gives what TEXT orders, whatever its arguments are.
+    refused = [each for each in outcomes if each != ORDERED]
+    assert len(outcomes) - len(refused) == len(VALUES) + 1
+    assert all(isinstance(each, Refusal) and each.code in order.CODES for each in refused)
     assert isinstance(decide("dark", good), Basket)
 
 
