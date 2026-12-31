@@ -1,9 +1,11 @@
-# Build context of docs/report/Dockerfile: an allowlist, which Docker reads by itself for
-# `-f docs/report/Dockerfile`.
+# Build context of docs/submission/Dockerfile: an allowlist, which Docker reads by itself for
+# `-f docs/submission/Dockerfile`.
 *
 !environment.yml
 !tools/pandoc/
 !experiments/figures/*.svg
-!docs/report/report.md
-!docs/report/references.bib
-!docs/report/check_log.sh
+!docs/app/*.png
+!docs/submission/figures/*.svg
+!docs/submission/report.md
+!docs/submission/references.bib
+!docs/submission/check_log.sh
