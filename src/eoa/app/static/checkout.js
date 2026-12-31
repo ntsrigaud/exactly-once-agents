@@ -11,7 +11,8 @@
 //
 // - The other parts use from here: `addByHand`; the barista also `openBasket`, `putAll`, `undo`,
 //   `restore`, `lineFor`, `isAlike`, `sayLeft`, `changeQuantity`, `removeByHand`, `showNotes`,
-//   `REFUSED_MILK`, and for what is asked of a line `KEPT`, `askedLines`, `keep` and `forgetKept`;
+//   `REFUSED_MILK`, and for what is asked of a line `KEPT`, `askedLines`, `keep`, `forgetKept` and
+//   `keepAsking`;
 //   `menu.js` `restoreBasket`; `shop.js` `checkoutState`, `readOrders`, `maybeStarted`,
 //   `ENDED_UNANSWERED`, `keptBasket` and `forgetCheckout`.
 // - This part uses from `menu.js`: `readProducts` and `drawing`.
@@ -108,9 +109,12 @@ function bringFace() {
   }
 }
 
+let justOpened = false; // until the first press in the sheet that is open
+
 function openSheet(sheet, other) {
   other.close();
   if (!sheet.open) {
+    justOpened = true;
     $("basket-status").textContent = ""; // it was about something before this
     shop.asked = null; // the basket has it at the line
     showNotes();
@@ -266,7 +270,7 @@ function basketLine(product) {
   const { product_id, option_id = null, price_cents } = product;
   const name = named(product);
   const { name: plain, options = [] } = shop.products.get(product_id) || {};
-  const line = { product_id, option_id, name, price_cents, quantity: 0, marks: [] };
+  const line = { product_id, option_id, name, price_cents, quantity: 0, marks: [], still: [] };
   line.select = choice("quantity", Array.from({ length: shop.mostOfOne }, (_, at) => [String(at + 1), String(at + 1)]));
   line.select.addEventListener("change", () => changeQuantity(line, Number(line.select.value)));
   const milks = options.some((each) => each.option_id === option_id) ? options : [];
@@ -438,7 +442,20 @@ function keepAtLine(line) {
 function forgetKept(field) {
   for (const each of [...shop.basket, ...(shop.before || [])]) {
     each.marks = each.marks.filter((mark) => mark !== KEPT[field]);
+    const { line = each } = each;
+    line.still = line.still.filter((one) => one !== field);
   }
+}
+
+// A new talk begins, and nothing is refused in it. The basket stays as it is, and so does what is asked
+// of its lines and nobody has answered: `still` is what was refused of a line in the talk before.
+function keepAsking() {
+  const lines = new Set([...shop.basket, ...(shop.before || []).map(({ line }) => line)]);
+  const open = [...lines].map((line) => [line, refusedOf(line).filter((field) => !line.marks.includes(KEPT[field])
+    && (line.marks.includes(ASKED) || (field === "milk" && line.marks.includes(REFUSED_MILK))))]);
+  Object.keys(KEPT).forEach(forgetKept);
+  open.forEach(([line, fields]) => { line.still = fields; });
+  shop.sight = -1; // no turn of the new talk has come after a look at the basket
 }
 
 // The line that a typed "yes" or "no" is about: that of the question on the page or, when the talk has
@@ -609,6 +626,7 @@ function changeMilk(line, product, milk) {
   const marks = line.marks.filter((each) => each !== "milk"); // the customer has chosen it now
   next.quantity += line.quantity;
   next.marks = bothMarks(next.marks, marks);
+  next.still = [...new Set([...next.still, ...line.still])];
   shop.basket = there
     ? shop.basket.filter((each) => each !== line)
     : shop.basket.map((each) => (each === line ? next : each));
@@ -1447,6 +1465,18 @@ function isBeside(sheet, { target, clientX, clientY }) {
 }
 
 for (const sheet of ["basket", "orders-sheet"]) {
+  // What is left of a double click on the button that has opened the sheet does nothing in it, whatever
+  // the sheet has where the button was: its Close in a narrow window, the place beside it in a wide one.
+  for (const kind of ["mousedown", "click"]) {
+    $(sheet).addEventListener(kind, (event) => {
+      if (justOpened && event.detail > 1) {
+        event.stopImmediatePropagation();
+        event.preventDefault();
+      } else {
+        justOpened = false;
+      }
+    }, { capture: true });
+  }
   // A click beside it closes it. The press must have begun there too: who selects a text in it may let
   // the mouse go outside.
   let began = false;

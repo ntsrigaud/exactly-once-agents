@@ -35,6 +35,7 @@ class Element {
     this.writes = 0; // how often its text was written: a live region is read out each time
     this.said = []; // every text it was given, but the empty one
     this.listeners = {};
+    this.first = {}; // those that hear of it before what is in the element does (`capture`)
     this.watchers = []; // what a MutationObserver does once the text was written
     if (tag === "template") {
       this.content = { cloneNode: () => new Element("svg") }; // a drawing: its look is for a person
@@ -93,21 +94,76 @@ class Element {
     this.parent.children = this.parent.children.filter((each) => each !== this);
     this.parent = null;
   }
-  addEventListener(kind, listener) {
-    this.listeners[kind] = listener;
+  addEventListener(kind, listener, { capture = false } = {}) {
+    (capture ? this.first : this.listeners)[kind] = listener;
   }
-  focus() {
+  focus({ preventScroll = false } = {}) {
     focused = this;
+    mayScroll = !preventScroll;
   }
-  scrollIntoView() {}
+  // The page was moved to it, or not when it was there: each such call is in `brought`.
+  scrollIntoView(how = {}) {
+    brought.push([this, how.block || "start"]);
+  }
+  // Whether it shows the ring of the keyboard.
+  matches(selector) {
+    assert.equal(selector, ":focus-visible");
+    return this === focused && keyed;
+  }
   // Where it stands in a window of 1000 x 600: a sheet has the right side of it, as `checkout.css`
-  // says, and no other element is asked.
+  // says, and the talk with what is in it a box of its own (`TALK`). No other element is asked.
   getBoundingClientRect() {
-    assert.equal(this.tag, "dialog");
-    return { left: 552, top: 0, right: 1000, bottom: 600 };
+    if (this.tag === "dialog") {
+      return { left: 552, top: 0, right: 1000, bottom: 600 };
+    }
+    const region = byId["assistant-talk-region"];
+    if (this === region) {
+      return { left: 100, top: TALK.top, right: 900, bottom: TALK.top + TALK.height };
+    }
+    if (this === byId.notices) { // below the header, over the upper part of the talk
+      return { left: 0, top: 72, right: 1000, bottom: TALK.top + TALK.covered };
+    }
+    let turn = this;
+    while (turn && turn.className !== "turn") {
+      turn = turn.parent;
+    }
+    assert.ok(turn && turn.parent === byId["assistant-talk"], "only the talk has a place here");
+    const before = turn.parent.children.slice(0, turn.parent.children.indexOf(turn));
+    const start = TALK.top + before.reduce((sum, each) => sum + each.high, 0) - region.scrollTop;
+    // Of a turn, the answer begins below the customer's words, and its labels are at its end.
+    const [top, bottom] = this === turn ? [start, start + turn.high]
+      : this.className === "answer" ? [start + 40, start + turn.high]
+        : [start + turn.high - 30, start + turn.high];
+    return { left: 100, top, right: 900, bottom };
+  }
+  // How far it is scrolled; the talk within what a browser allows.
+  get scrollTop() {
+    if (this === byId["assistant-talk-region"]) {
+      this.rolled = Math.max(0, Math.min(this.rolled || 0, this.scrollHeight - this.clientHeight));
+    }
+    return this.rolled;
+  }
+  set scrollTop(value) {
+    this.rolled = value;
+  }
+  get clientHeight() {
+    assert.equal(this, byId["assistant-talk-region"]);
+    return TALK.height;
+  }
+  get scrollHeight() {
+    assert.equal(this, byId["assistant-talk-region"]);
+    return Math.max(TALK.height, byId["assistant-talk"].children.reduce((sum, each) => sum + each.high, 0));
   }
   // `event` holds what the page reads of the event beside its kind, such as a key.
+  // What stands around it hears of it first, and may keep it from the element.
   fire(kind, event = {}) {
+    let isKept = false;
+    for (let at = this; at; at = at.parent || at.within) {
+      at.first[kind]?.({ preventDefault() {}, stopImmediatePropagation() { isKept = true; }, ...event });
+    }
+    if (isKept) {
+      return undefined;
+    }
     return this.listeners[kind]({ preventDefault() {}, ...event });
   }
   requestSubmit() {
@@ -126,7 +182,26 @@ class MutationObserver {
   }
 }
 
+// It tells that something has another size: here after each time that the page has settled, whether it
+// has or not. What it watches is what a scenario can give another height.
+class ResizeObserver {
+  constructor(work) {
+    resized.push(work);
+  }
+  observe(element) {
+    assert.ok(["assistant-talk", "assistant-talk-region", "notices"].some((id) => byId[id] === element));
+  }
+}
+const resized = [];
+
 let focused = null;
+let keyed = false; // whether the focus was given with the keyboard
+let mayScroll = true; // whether the browser may scroll the page to what the script has focused last
+const brought = []; // each element that the page was moved to, with the edge it was brought to
+// The box of the talk, with how much of it a notice of the page covers. Each turn is as high as its
+// `high` says, 100 at first; a scenario changes them.
+const TALK = { top: 100, height: 300, covered: 0 };
+Element.prototype.high = 100;
 let clockMs = 0; // what the browser's clock says: a scenario moves it on
 let loadedAt = Infinity; // when the page was loaded, in ms: nothing has ended since, unless `before` says so
 const scrolled = []; // where the page moved the window to, each as [x, y]
@@ -349,7 +424,13 @@ const settled = async () => {
   for (let at = 0; at < 50; at += 1) {
     await new Promise((done) => setImmediate(done));
   }
+  resized.forEach((work) => work());
 };
+// The customer scrolls the talk to `top`, or as far as it goes.
+function scrolls(top) {
+  $("assistant-talk-region").scrollTop = top;
+  $("assistant-talk-region").fire("scroll");
+}
 const asked = (name) => sent.filter((each) => each.name === name);
 const LIST = "GET /api/orders";
 const READ = "GET /api/orders/o1";
@@ -642,6 +723,7 @@ async function main() {
     window: view,
     fetch,
     MutationObserver,
+    ResizeObserver,
     performance: { now: () => clockMs, timeOrigin: loadedAt },
     // Every wait of the page is over soon, a longer one after a shorter one.
     setTimeout: waits,

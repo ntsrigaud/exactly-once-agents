@@ -31,6 +31,9 @@ function picks(node, about, words) {
   select.fire("change");
 }
 
+// How far the talk is scrolled in its box.
+const rolled = () => $("assistant-talk-region").scrollTop;
+
 const thinking = () => parts($("assistant-talk"), "dots").length > 0;
 // Whether the seconds and Stop are shown, once so much time has passed.
 async function waitsFor(ms) {
@@ -161,6 +164,8 @@ before({
   a_typed_yes_keeps_what_an_order_is_asked_about: wholeMenu,
   a_question_about_a_refusal_goes_with_it_for_a_typed_order_too: wholeMenu,
   a_drink_that_has_no_milk_is_not_asked_about_its_milk: wholeMenu,
+  one_press_begins_a_new_talk_and_the_basket_stays: wholeMenu,
+  a_typed_yes_does_not_answer_a_question_from_before_the_new_talk_was_begun: wholeMenu,
 });
 
 const question = (turn = last()) => wordsIn("question", turn).join();
@@ -1584,27 +1589,281 @@ scenarios({
     assert.deepEqual(asked(ASSISTANT).at(-1).body, { wish: { served: "hot", milk: "no" } });
   },
 
-  async a_new_turn_is_brought_into_view_once_and_takes_no_focus() {
-    const brought = [];
-    Element.prototype.scrollIntoView = function scrollIntoView(how) { brought.push([this, how && how.block]); };
+  async a_new_turn_is_brought_into_sight_in_the_talk_and_takes_no_focus() {
     const model = later(ASSISTANT);
     focused = null;
     await types("something warm");
-    assert.deepEqual(brought, [[last(), "start"]]);
+    assert.deepEqual(brought, [[$("assistant"), "start"]], "the talk is brought below the header, with its field");
+    last().high = 700; // more than the box of 300 has room for
     model.answer(wished());
     await settled();
-    assert.equal(brought.length, 1, "the answer leaves the page where the customer has it");
+    assert.equal(rolled(), 0, "the answer is seen from its start");
     replies[ASSISTANT] = wished(); // the products are gone until the next ones come
     await removesLabel("mild");
-    assert.equal(brought.length, 1);
+    assert.equal(rolled(), 0);
     const button = focused;
     press("Add Mint Tea");
-    assert.deepEqual(brought.slice(1), [[last(), "nearest"]], "the products stay in sight");
+    await settled();
+    assert.equal(rolled(), 500, "no further than for all of what was added, so the products stay in sight");
     assert.equal(focused, button);
+    assert.equal(brought.length, 1, "a press moves the page no more than an answer does");
     // What was said before keeps its elements, so nothing that has the focus is taken off the page.
     const [first] = turns();
+    const next = later(ASSISTANT);
     await types("something else");
     assert.equal(turns()[0], first);
+    assert.equal(rolled(), 600, "a message that is waited for stands at the end");
+    // It takes long, so the line with Stop comes, which leaves the talk less room; then the answer.
+    TALK.height = 240;
+    assert.equal(await waitsFor(6000), true);
+    assert.equal(rolled(), 660, "it stays in sight");
+    TALK.height = 300;
+    last().high = 400;
+    next.answer(wished());
+    await settled();
+    assert.equal(rolled(), 800, "its start is at the top");
+    // The question about what was refused stands on the page, over the upper part of the talk.
+    TALK.covered = 60;
+    await settled();
+    assert.equal(rolled(), 740, "its start is seen below that");
+    $("basket-link").fire("click"); // the sheet has the notices now, and covers nothing of the talk
+    await settled();
+    assert.equal(rolled(), 800);
+    $("basket").close();
+    TALK.covered = 0;
+    await settled();
+    assert.equal(rolled(), 800);
+    // Where the customer's own words fill all of a low talk, the answer is seen from its start.
+    TALK.height = 60;
+    await settled();
+    assert.deepEqual([rolled(), $("assistant-newest").hidden], [840, true]);
+    assert.ok(brought.every(([element]) => element === $("assistant")), "nothing in the talk moves the page");
+  },
+
+  async what_the_customer_reads_stays_and_a_button_leads_to_the_newest_message() {
+    replies[ASSISTANT] = wished();
+    const newest = $("assistant-newest");
+    await types("something warm");
+    turns()[0].high = 500;
+    await types("something hot");
+    turns()[1].high = 500;
+    const model = later(ASSISTANT);
+    await types("something mild");
+    assert.deepEqual([rolled(), newest.hidden], [800, true]);
+    // They scroll up to read the second answer, and what they wait for comes.
+    scrolls(560);
+    assert.equal(newest.hidden, false, "it is out of sight by now");
+    turns()[2].high = 600;
+    model.answer(wished());
+    await settled();
+    assert.deepEqual([rolled(), newest.hidden], [560, false], "what they read is not moved");
+    // Something above it has another height now: it stands where it stood.
+    turns()[0].high = 450;
+    await settled();
+    assert.equal(rolled(), 510);
+    // A little of it is no sight of it, and its beginning is.
+    scrolls(640);
+    assert.equal(newest.hidden, false);
+    scrolls(760);
+    assert.equal(newest.hidden, true);
+    scrolls(0);
+    const had = brought.length;
+    newest.focus();
+    newest.fire("click");
+    assert.deepEqual([rolled(), newest.hidden], [950, true]);
+    assert.deepEqual([focused, hasFocus()], [$("assistant-talk-region"), true], "the button is gone");
+    assert.equal(brought.length, had, "the page is not moved");
+    // Who sends a message goes there with it.
+    scrolls(0);
+    await types("something hot");
+    assert.deepEqual([rolled(), newest.hidden], [1350, true]);
+    // Further down in a long answer is no place that it is led away from.
+    turns()[3].high = 900;
+    await settled();
+    scrolls(1900);
+    turns()[3].high = 950;
+    await settled();
+    assert.deepEqual([rolled(), newest.hidden], [1900, true]);
+  },
+
+  async a_press_in_an_older_answer_moves_no_page_and_what_came_of_it_is_seen() {
+    replies[ASSISTANT] = wished();
+    await types("something warm");
+    turns()[0].high = 500;
+    for (const text of ["something hot", "something mild"]) {
+      await types(text);
+      last().high = 400;
+    }
+    await settled();
+    const [first] = turns();
+    scrolls(100);
+    brought.length = 0;
+    const [button] = all(cards(first)[2], "button");
+    button.focus();
+    press("Add Mint Tea", first);
+    await settled();
+    assert.deepEqual([rolled(), brought, focused], [100, [], button], "its card is where it was");
+    assert.match(cards(first)[2].textContent, /1 in your basket/);
+    assert.equal(turns().length, 4);
+    assert.equal($("assistant-newest").hidden, false, "what was said of it is one press away");
+    // A label chooses again: the answer is seen from its start, wherever the talk was.
+    scrolls(200);
+    replies[ASSISTANT] = wished({ wish: { served: "hot", max_cents: 500 } });
+    await removesLabel("mild", first);
+    assert.deepEqual([rolled(), brought], [0, []]);
+    assert.equal(focused.textContent, "Remove up to $5.00");
+    assert.equal(mayScroll, false, "after a click the browser does not move the page to the next label");
+    // With the keyboard, the label that has the focus is not left out of sight below the products.
+    keyed = true;
+    replies[ASSISTANT] = wished({ wish: { served: "hot" } });
+    await removesLabel("up to $5.00", first);
+    assert.equal(focused.textContent, "Remove hot");
+    assert.deepEqual([rolled(), brought], [264, []], "nor under the button for the newest message");
+    assert.equal(mayScroll, true, "and in a low window the browser brings it into sight on the page");
+  },
+
+  async a_refusal_whose_question_takes_room_on_the_page_leaves_the_field_in_its_place() {
+    serves({ "I am allergic to dairy": DECLINED, "what else is there?": DECLINED });
+    addsOf("sunrise");
+    brought.length = 0;
+    await types("I am allergic to dairy");
+    assert.match(askedOf(), /milk\. Keep it\?$/);
+    // Once for the message, and once more below the question, which not every browser makes up for.
+    assert.deepEqual(brought, [[$("assistant"), "start"], [$("assistant"), "start"]]);
+    await types("what else is there?");
+    assert.equal(brought.length, 3, "a text that refuses nothing moves it once");
+  },
+
+  async the_header_leads_back_to_the_field_of_the_barista() {
+    for (const text of ["", "something warm"]) {
+      if (text) {
+        replies[ASSISTANT] = wished();
+        await types(text);
+      }
+      focused = $("basket-link");
+      brought.length = 0;
+      let kept = false;
+      $("nav-barista").fire("click", { preventDefault() { kept = true; } });
+      assert.deepEqual([brought, focused], [[[$("assistant"), "start"]], $("assistant-text")]);
+      assert.equal(kept, true, "the browser does not go somewhere else as well");
+    }
+  },
+
+  async one_press_begins_a_new_talk_and_the_basket_stays() {
+    const [begin, dairy] = [$("assistant-new"), "I can't have dairy"];
+    const milky = "Sunrise Croissant is made with milk. Keep it?";
+    serves({ [dairy]: DECLINED });
+    const serving = replies[ASSISTANT];
+    assert.equal(begin.hidden, true, "there is no talk yet");
+    addsOf("sunrise");
+    await types(dairy);
+    addsOf("mint");
+    addsOf("sunrise");
+    assert.equal(askedOf(), milky);
+    const before_ = JSON.stringify(basket());
+    await types("something hot");
+    $("assistant-text").value = "not sent yet";
+    begin.focus();
+    begin.fire("click");
+    await settled();
+    assert.deepEqual([turns().length, standing(), $("assistant-examples").hidden, begin.hidden], [0, [], false, true]);
+    assert.deepEqual([$("assistant-talk-region").hidden, $("assistant-newest").hidden], [true, true]);
+    assert.equal($("assistant-text").value, "not sent yet", "what is being written is no part of the old talk");
+    assert.deepEqual([focused, hasFocus()], [$("assistant-text"), true], "the button is gone");
+    assert.match($("assistant-said").textContent, /new talk/i);
+    // The basket is as it was, with what nobody has answered yet, and its last change can be undone.
+    assert.equal(JSON.stringify(basket()), before_);
+    assert.deepEqual([askedOf(), basket()[0][3]], [milky, [milky]]);
+    $("undo").fire("click");
+    assert.deepEqual(quantities(), { "Sunrise Croissant": 1, "Garden Mint Tea": 1 });
+    assert.deepEqual(basket()[0][3], [milky]);
+    presses($("basket-lines").children[0], "Keep it");
+    assert.deepEqual(basket()[0][3], []);
+    // Nothing that was refused or shown before counts for the next text.
+    await types("something hot");
+    assert.deepEqual(asked(ASSISTANT).at(-1).body, { text: "something hot" });
+    assert.ok(withCowsMilk().length);
+    addsOf("cookie");
+    assert.equal(askedOf(), "");
+    // What was kept is asked again once it is refused anew, as after its label was pressed.
+    await types(dairy);
+    assert.deepEqual(basket()[0][3], [milky]);
+    await takesBack("no milk");
+    assert.deepEqual(basket().flatMap(([, , , marks]) => marks), []);
+    // An answer that is awaited is given up, and one that comes late changes nothing.
+    for (const late of [[200, { lines: [lineOf("dark")] }], [200, { refusal: "declined", reason: LONG }], DOWN, LOST]) {
+      const had = JSON.stringify(basket());
+      const model = later(ASSISTANT);
+      await types("something hot");
+      $("assistant-text").value = "";
+      begin.fire("click");
+      assert.deepEqual([$("assistant-button").disabled, $("assistant-waiting").hidden, $("assistant-status").textContent], [false, true, ""]);
+      const said = $("assistant-said").textContent;
+      model.answer(late);
+      await settled();
+      assert.deepEqual([turns().length, JSON.stringify(basket()), $("assistant-text").value], [0, had, ""]);
+      assert.deepEqual([$("assistant-said").textContent, $("message").hidden], [said, true]);
+    }
+    // Nor does one to a label or to a press for a wish.
+    for (const work of [(turn) => press("Iced instead", turn), () => press("Something sweet")]) {
+      for (const fails of [false, true]) {
+        replies[ASSISTANT] = serving;
+        await types("something hot");
+        const turn = last();
+        press("Add Harbour Flat White", turn);
+        const model = later(ASSISTANT);
+        work(turn);
+        await settled();
+        begin.fire("click");
+        const said = $("assistant-said").textContent;
+        model.answer(fails ? DOWN : serving({ wish: { group: "bakery" } }));
+        await settled();
+        assert.deepEqual([turns().length, $("assistant-said").textContent], [0, said]);
+        replies[ASSISTANT] = serving;
+        await types("something hot");
+        assert.deepEqual(asked(ASSISTANT).at(-1).body, { text: "something hot" }, "nothing of it is sent as shown");
+        begin.fire("click");
+      }
+    }
+  },
+
+  async a_typed_yes_does_not_answer_a_question_from_before_the_new_talk_was_begun() {
+    // The basket was looked at when the talk had one turn. The new one has as many again, and the
+    // customer has not seen the question since.
+    const dairy = "I can't have dairy";
+    serves({ [dairy]: DECLINED, yes: DECLINED, "a mint tea": [200, { lines: [lineOf("mint")] }] });
+    await types(dairy);
+    addsOf("sunrise");
+    addsOf("mint");
+    $("basket-link").fire("click");
+    $("basket").close();
+    await settled();
+    $("assistant-new").fire("click");
+    await types("something hot");
+    const requests = asked(ASSISTANT).length;
+    await types("yes");
+    assert.equal(asked(ASSISTANT).length, requests + 1, "it is for the barista to read");
+    assert.deepEqual(basket()[0][3], ["Sunrise Croissant is made with milk. Keep it?"]);
+  },
+
+  async a_payment_that_goes_on_is_not_touched_by_a_new_talk() {
+    replies[ASSISTANT] = [200, { lines: [line("ground", 1, [])] }];
+    await types("some ground coffee");
+    servePaid(paid(GOING, 0, 0));
+    await pays();
+    assert.equal(face(), "result");
+    $("basket").close();
+    await settled();
+    assert.equal(textOf("basket-link"), "Paying, empty");
+    $("assistant-new").fire("click");
+    await settled();
+    assert.equal(textOf("basket-link"), "Paying, empty");
+    answersWith(paid());
+    await settled();
+    assert.equal(textOf("basket-link"), "Paid, empty");
+    assert.equal(asked(CONFIRM).length, 1);
+    $("basket-link").fire("click");
+    assert.equal(outcome()[0], "Paid");
   },
 
   async nothing_of_the_talk_is_left_for_the_next_user() {
@@ -1959,15 +2218,40 @@ scenarios({
     };
     const names = { whole: "whole milk", oat: "oat milk", none: "no milk" };
     for (const [card, text, option, marks] of [
-      ["oat", "the first one with whole milk please", "whole"],
       ["oat", "the first one, with DAIRY", "whole"],
       ["oat", "the first one, but the regular kind", "whole"],
       ["oat", "the first one, just black", "whole"],
       ["oat", "the first one, plain", "whole"],
       ["oat", "the first one with soy", "whole", ["milk"]],
       ["none", "the first one with milk", "whole"],
-      ["none", "the first one with oatmilk", "oat"],
-      ["whole", "the first one with oat milk", "oat"],
+      // A milk is named, and it is not the one that they get, or the server had a reason to mark it.
+      ["whole", "the first one with whole milk", "oat"],
+      ["none", "the first one with oat milk", "whole"],
+      ["whole", "the first one with oat milk", "oat", ["milk"]],
+      // It is named beside another one, or beside a word that may deny it: only the customer knows.
+      ["whole", "the first one with oat milk, not whole", "oat"],
+      ["whole", "the first one with oat milk or whole milk", "oat"],
+      ["whole", "the first one with oat milk or macadamia", "oat"],
+      ["whole", "the first one, no oat milk", "oat"],
+      ["whole", "the first one, I don’t want oat milk", "oat"],
+      ["whole", "the first one, anything but oat milk", "oat"],
+      ["whole", "the first one with oat milk, I am allergic to dairy", "oat"],
+      ["whole", "the first one with oat milk, I am allergic", "oat"],
+      ["whole", "the first one, oat milk makes me sick", "oat"],
+      ["whole", "The first one, forget the oat milk", "oat"],
+      ["whole", "the first one, drop the oat milk", "oat"],
+      ["whole", "the first one, please scrap the oat milk", "oat"],
+      ["whole", "the first one, swap the oat milk", "oat"],
+      ["whole", "the first one, swapping the oat milk", "oat"],
+      ["whole", "the first one, lose the oat milk", "oat"],
+      ["whole", "the first one, cancel the oat milk", "oat"],
+      ["whole", "the first one, scratch the oat milk", "oat"],
+      ["oat", "the first one, does it have whole milk?", "whole"],
+      ["whole", "the first one with oat milk, lactose free", "oat"],
+      ["oat", "the first one with whole milk, without oat", "whole"],
+      ["oat", "the first one, whole milk gives me wind", "whole"],
+      ["oat", "the first one, the whole cup", "whole"],
+      ["whole", "the first one and an oat cookie", "oat"],
       // No word of milk that the page knows, but the server or the model had a reason.
       ["oat", "the first one please", "none", ["milk"]],
       ["oat", "the first one please", "whole", ["milk"]],
@@ -1981,6 +2265,51 @@ scenarios({
       assert.match($("assistant-said").textContent, toCheck, "it is read out too");
       presses(turns().at(-1), "Undo");
       assert.deepEqual(basket(), []);
+      if (standing().length) {
+        await takesBack("no milk");
+      }
+    }
+    // The text itself names the milk that they get, and no other: it is what they asked for (#306).
+    for (const [card, text, option] of [
+      ["whole", "the first one with oat milk", "oat"],
+      ["none", "The first one with OATMILK, please!", "oat"],
+      ["whole", "an oat-milk version of the first one", "oat"],
+      ["whole", "the first one with oat", "oat"],
+      ["whole", "two of the first one with oat, please", "oat"],
+      ["oat", "the first one with whole milk please", "whole"],
+      ["none", "the first one, whole milk", "whole"],
+    ]) {
+      await answers(card, text, option);
+      assert.deepEqual([basket()[0][0], checks(), basket()[0][3]], [`Flat White with ${names[option]}`, [], []], text);
+      presses(turns().at(-1), "Undo");
+    }
+    // Any other mark of the server's stays, and a milk that was named for one product is none for another.
+    await answers("whole", "the first one with oat milk", "oat", ["quantity"]);
+    assert.equal(checks().length, 1);
+    presses(turns().at(-1), "Undo");
+    replies[ASSISTANT] = wished({ products: [found("flat", "whole"), found("siesta", "oat")] });
+    await types("something hot");
+    replies[ASSISTANT] = [200, { lines: [line("flat", 1, [], "oat"), line("siesta", 1, [], "whole")] }];
+    await types("the first one with oat milk and the second one");
+    assert.deepEqual(checks(), ["Decaf Latte with whole milk: is the milk right?"]);
+    presses(turns().at(-1), "Undo");
+    // A product without a named milk comes with the default, and the server has no mark for that. So the
+    // name of the default may be meant for another product, whichever stands first, also one that is missing.
+    for (const card of ["oat", "none"]) {
+      for (const text of [
+        "the first one, and the second one with whole milk",
+        "the second one with whole milk, and the first one",
+      ]) {
+        replies[ASSISTANT] = wished({ products: [found("flat", card), found("siesta", "whole")] });
+        await types("something hot");
+        replies[ASSISTANT] = [200, { lines: [line("flat", 1, [], "whole"), line("siesta", 1, [], "whole")] }];
+        await types(text);
+        assert.deepEqual(checks(), ["Flat White with whole milk: is the milk right?"], `${card}: ${text}`);
+        presses(turns().at(-1), "Undo");
+        await answers(card, text, "whole", ["missing"]);
+        assert.match(checks().join(), /Flat White with whole milk: is the milk right\?/, `alone: ${text}`);
+        presses(turns().at(-1), "Undo");
+      }
     }
     // Who refuses milk and gets none has what they asked for (#295, AC4).
     await answers("oat", "the first one, I am lactose intolerant", "none");

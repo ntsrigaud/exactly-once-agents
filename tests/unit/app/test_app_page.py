@@ -547,7 +547,7 @@ def test_a_sign_with_no_words_is_also_there_for_a_browser_that_does_not_know_the
     # A browser that does not know `content: "x" / ""` passes over the whole declaration.
     css = styles_of("index.html")
     silent = re.findall(r'content: ("[^"]*") / "";', css)
-    assert len(silent) == 2
+    assert len(silent) == 3
     for sign in silent:
         assert f'content: {sign}; content: {sign} / "";' in css, sign
 

@@ -20,6 +20,7 @@
       <h1>Exactly-Once Café</h1>
       <div class="top-user" id="who" hidden>
         <nav class="top-nav" aria-label="Main">
+          <a class="top-link" id="nav-barista" href="#assistant-text">Barista</a>
           <a class="top-link" id="nav-menu" href="#products-title">Menu</a>
           <button type="button" class="top-link" id="orders-link">Orders</button>
         </nav>
@@ -120,12 +121,19 @@
 
     <div id="signed-in" hidden>
       <div class="shop">
-        <section class="card assistant" aria-labelledby="assistant-title">
+        <section class="card assistant" id="assistant" aria-labelledby="assistant-title">
           <div class="greeting" id="assistant-art"></div>
-          <h2 id="assistant-title" tabindex="-1">What are you in the mood for?</h2>
-          <!-- What was said. It is no live region: `assistant-said` says each answer once. -->
-          <div class="talk" id="assistant-talk-region" role="region" aria-label="What you and the barista said" tabindex="0" hidden>
-            <ol id="assistant-talk"></ol>
+          <div class="talk-head">
+            <h2 id="assistant-title" tabindex="-1">What are you in the mood for?</h2>
+            <button type="button" class="plain small" id="assistant-new" hidden>New talk</button>
+          </div>
+          <!-- What was said. It scrolls by itself, so that the field below it stays where it is. It is
+               no live region: `assistant-said` says each answer once. -->
+          <div class="talk-room">
+            <div class="talk" id="assistant-talk-region" role="region" aria-label="What you and the barista said" tabindex="0" hidden>
+              <ol id="assistant-talk"></ol>
+            </div>
+            <button type="button" class="small newest" id="assistant-newest" hidden>Newest message</button>
           </div>
           <p class="unseen" id="assistant-said" role="status"></p>
           <p class="unseen" id="assistant-status" role="status"></p>

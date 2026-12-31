@@ -150,9 +150,69 @@ def test_something_sweet_is_found_whatever_was_refused() -> None:
         assert found.products and found.left_out is None, asked
 
 
-def test_the_talk_is_a_part_of_the_page_and_scrolls_with_it() -> None:
+def test_the_talk_has_the_height_of_the_window_and_scrolls_by_itself() -> None:
+    # ADR 0014, Section 7, item 4, as #306 has it.
     css = text_of("barista.css")
-    assert not re.search(r"\b(?:overflow(?:-[xy])?|max-height|overscroll-behavior): ", css)
+    look = dict(re.findall(r"^([^@{}\n]+) \{([^}]*)\}", css, re.M))
+    talking = ".assistant:has(.talk:not([hidden]))"
+    # From below the header to the end of the window, also where the browser knows no `dvh`, which
+    # a phone's own bars change. Before the first message the page is as long as what is on it.
+    high = r"min-height: calc\(100vh - var\(--rest\)\); min-height: calc\(100dvh - var\(--rest\)\);"
+    assert re.search(high, look[talking]) and "min-height" not in look[".assistant"]
+    # The talk takes what the field and all that stands below it leave, so its own length does not
+    # count: the field stays where it is, and neither the part nor the page grows with a message.
+    assert re.search(r"flex: 1 0 \d+rem", look[f"{talking} > .talk-room"])
+    assert "position: relative" in look[".talk-room"]
+    talk = look[".talk"]
+    assert "position: absolute; inset: 0" in talk and "overflow: hidden auto" in talk
+    # At its end the wheel goes on to the page, or a phone would have no way to the menu.
+    assert "overscroll-behavior" not in css
+    # What the reader sees is held by the script alone, in every browser the same.
+    assert "overflow-anchor: none" in talk
+    # Below the header, and above the basket's bar where that is at the end of the window (48rem).
+    header = re.search(r"^\.cafe \.top-inner \{[^}]*min-height: 4rem", text_of("app.css"), re.M)
+    assert header and "--rest: 9.1rem" in look[talking]
+    wide = css.partition("@media (min-width: 48rem) {\n")[2].partition("\n}")[0]
+    assert "--rest: 5rem" in wide
+
+
+def test_what_takes_the_focus_is_not_left_below_a_notice_on_the_page() -> None:
+    # A notice stays in sight below the header and covers the head of the part. The browser scrolls
+    # to what the keyboard reaches only when it is out of the window, so it is told of the notice.
+    css = text_of("barista.css")
+    noticed = "\n.cafe:has(#page-notices .notice:not([hidden]))"
+    assert f"{noticed} .talk-head button {{ scroll-margin-top: 50vh; }}" in css
+    assert f"{noticed} .talk {{ scroll-padding-top: min(" in css
+    page = text_of("index.html").partition('id="page-notices"')[2].partition("<main>")[0]
+    assert 'id="left-out" hidden' in page and 'class="notice ' in page
+
+
+def test_the_field_stands_below_the_talk_and_a_new_talk_above_it() -> None:
+    part = text_of("index.html").partition('<section class="card assistant" id="assistant"')[2]
+    part = part.partition("</section>")[0]
+    order_ = ("title", "new", "talk-region", "newest", "waiting", "refused", "form", "examples")
+    places = [part.index(f'id="assistant-{each}"') for each in order_]
+    assert places == sorted(places)
+    for name, said in (("new", "New talk"), ("newest", "Newest message")):
+        tag = re.search(rf'<button type="button" [^>]*id="assistant-{name}" hidden>([^<]*)<', part)
+        assert tag and tag[1] == said, name
+
+
+def test_nothing_in_the_talk_glides_or_moves_the_page() -> None:
+    script = text_of("barista.js")
+    # `scrollIntoView` moves the page too: only the whole part of the barista is brought so.
+    assert script.count("scrollIntoView(") == 1
+    # "smooth" is also a word for a coffee, so only a way to scroll is looked for.
+    gliding = re.compile(r"behavior\"?:\s*\"?smooth")
+    assert gliding.search('{ behavior: "smooth" }') and gliding.search("scroll-behavior: smooth")
+    assert not gliding.search(script + styles_of("index.html"))
+
+
+def test_the_header_has_one_press_to_the_barista_and_one_to_the_menu(shop: Page) -> None:
+    link = shop.by_id()["nav-barista"]
+    assert link.get("href") == "#assistant-text", "it leads there without the script too"
+    part = text_of("index.html").partition('aria-label="Main"')[2].partition("</nav>")[0]
+    assert re.findall(r">(\w+)</(?:a|button)>", part) == ["Barista", "Menu", "Orders"]
 
 
 def test_what_an_answer_holds_stands_apart_and_the_white_cup_on_a_ground() -> None:

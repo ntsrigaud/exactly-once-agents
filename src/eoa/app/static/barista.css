@@ -3,17 +3,52 @@
    (`.check-note`), which the basket's marks share. The drawings and the prices of the products shown
    here begin with the look they have in `menu.css`, which is loaded before.
 
-   The talk is as long as it is: it scrolls with the page. Its parts go by the room that the talk
-   itself has (`@container`), wherever on the page it stands. */
+   Once there is a talk, the part has the height of the window, and the talk scrolls in the room that
+   the field and all that stands below it leave (#306). Its parts go by the width that the talk itself
+   has (`@container`), wherever on the page it stands. */
 
 .assistant { container-type: inline-size; }
 .assistant h2 { font-size: clamp(1.7rem, 7cqi, 3rem); font-weight: 800; line-height: 1.1; text-align: center; text-wrap: balance; }
+
+/* `--rest` is the header and the basket's bar with the margins beside them, and the page is brought so
+   that the part begins right below the header. In a low window the talk keeps a height to read in,
+   and the page scrolls for the rest. */
+.assistant:has(.talk:not([hidden])) {
+  --rest: 9.1rem;
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100vh - var(--rest)); min-height: calc(100dvh - var(--rest));
+  padding: 0.6rem 1rem 0.75rem;
+  scroll-margin-top: -0.5rem;
+}
+.assistant:has(.talk:not([hidden])) > * { flex: none; }
+.assistant:has(.talk:not([hidden])) > .talk-room { flex: 1 0 7rem; border-block: 1px solid var(--line); }
+.assistant:has(.talk:not([hidden])) .talk-head { display: flex; gap: 0.75rem; align-items: center; justify-content: space-between; margin-bottom: 0.5rem; }
+.assistant:has(.talk:not([hidden])) h2 { margin: 0; font-size: 1.1rem; font-weight: 700; text-align: left; }
+.talk-head button { flex: none; }
+@media (min-width: 48rem) {
+  .assistant:has(.talk:not([hidden])) { --rest: 5rem; padding-inline: 1.25rem; }
+}
+
 .greeting svg { display: block; width: 8.5rem; height: 8.5rem; margin: 0 auto 0.75rem; padding: 1rem; border-radius: 50%; background: var(--tint); }
 
-.talk { margin: 1.25rem 0 0; }
+/* The talk is out of the flow, so its own length counts for nothing outside of it. The padding has room
+   for the ring around what has the focus. At its end the wheel or a finger moves the page, or a phone,
+   whose window it fills, would have no way to the menu. What the reader sees when something above it
+   changes is held by the script, since not every browser does that. */
+.talk-room { position: relative; }
+.talk { position: absolute; inset: 0; padding: 0 0.4rem; overflow: hidden auto; overflow-anchor: none; scroll-padding: 0.5rem 0 4rem; }
+.talk:focus-visible { outline-offset: -3px; }
+/* A notice stays in sight below the header, over the head of the part and the top of the talk. What the
+   keyboard reaches there is brought out from under it: the page goes up to where the notice has its own
+   place above the part, and the talk by as much as a notice covers of it. */
+.cafe:has(#page-notices .notice:not([hidden])) .talk-head button { scroll-margin-top: 50vh; }
+.cafe:has(#page-notices .notice:not([hidden])) .talk { scroll-padding-top: min(6rem, 36%); }
 .talk ol { margin: 0; }
 .talk ol, .talk ul { padding: 0; list-style: none; }
-.turn { padding: 0 0 1.5rem; }
+.turn { padding: 0.75rem 0; }
+.newest { position: absolute; z-index: 1; bottom: 0.6rem; left: 50%; translate: -50%; box-shadow: 0 0.3rem 1rem rgb(22 36 29 / 0.3); white-space: nowrap; }
+.newest::after { content: "\2193"; content: "\2193" / ""; margin-left: 0.5rem; }
 .mine {
   width: fit-content;
   max-width: 85%;
@@ -73,6 +108,21 @@
   .picks { grid-template-columns: minmax(0, 1fr); gap: 0.7rem; }
   .pick { flex-direction: row; }
   .pick .art { flex: none; width: 6.5rem; padding: 0.6rem; border-radius: 1.25rem 0 0 1.25rem; }
+}
+
+/* In a low window three beside each other have their drawing beside the name, so that more of the answer
+   is seen at once. */
+@media (max-height: 45rem) {
+  @container (min-width: 38.01rem) {
+    .pick { display: grid; grid-template: auto auto 1fr / auto minmax(0, 1fr); gap: 0 0.75rem; padding: 0.6rem 0.75rem 0.75rem; }
+    .pick .art { grid-row: 1 / 3; align-self: start; padding: 0.3rem; border-radius: 0.9rem; }
+    .pick .art svg { width: 3rem; }
+    .pick-what { display: contents; }
+    .pick-what > * { grid-column: 1 / -1; }
+    .pick-what > .pick-name, .pick-what > .hint { grid-column: 2; }
+    .pick-what > .picker, .pick-what > .count { margin-top: 0.4rem; }
+    .pick-what > .pick-foot { align-self: end; padding-top: 0.4rem; }
+  }
 }
 
 /* A milk or a quantity, chosen where it is said. */
