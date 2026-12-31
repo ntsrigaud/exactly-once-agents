@@ -99,12 +99,55 @@ class Element {
   focus() {
     focused = this;
   }
-  scrollIntoView() {}
+  // The page was moved to it, or not when it was there: each such call is in `brought`.
+  scrollIntoView(how = {}) {
+    brought.push([this, how.block || "start"]);
+  }
+  // Whether it shows the ring of the keyboard.
+  matches(selector) {
+    assert.equal(selector, ":focus-visible");
+    return this === focused && keyed;
+  }
   // Where it stands in a window of 1000 x 600: a sheet has the right side of it, as `checkout.css`
-  // says, and no other element is asked.
+  // says, and the talk with what is in it a box of its own (`TALK`). No other element is asked.
   getBoundingClientRect() {
-    assert.equal(this.tag, "dialog");
-    return { left: 552, top: 0, right: 1000, bottom: 600 };
+    if (this.tag === "dialog") {
+      return { left: 552, top: 0, right: 1000, bottom: 600 };
+    }
+    const region = byId["assistant-talk-region"];
+    if (this === region) {
+      return { left: 100, top: TALK.top, right: 900, bottom: TALK.top + TALK.height };
+    }
+    let turn = this;
+    while (turn && turn.className !== "turn") {
+      turn = turn.parent;
+    }
+    assert.ok(turn && turn.parent === byId["assistant-talk"], "only the talk has a place here");
+    const before = turn.parent.children.slice(0, turn.parent.children.indexOf(turn));
+    const start = TALK.top + before.reduce((sum, each) => sum + each.high, 0) - region.scrollTop;
+    // Of a turn, the answer begins below the customer's words, and its labels are at its end.
+    const [top, bottom] = this === turn ? [start, start + turn.high]
+      : this.className === "answer" ? [start + 40, start + turn.high]
+        : [start + turn.high - 30, start + turn.high];
+    return { left: 100, top, right: 900, bottom };
+  }
+  // How far it is scrolled; the talk within what a browser allows.
+  get scrollTop() {
+    if (this === byId["assistant-talk-region"]) {
+      this.rolled = Math.max(0, Math.min(this.rolled || 0, this.scrollHeight - this.clientHeight));
+    }
+    return this.rolled;
+  }
+  set scrollTop(value) {
+    this.rolled = value;
+  }
+  get clientHeight() {
+    assert.equal(this, byId["assistant-talk-region"]);
+    return TALK.height;
+  }
+  get scrollHeight() {
+    assert.equal(this, byId["assistant-talk-region"]);
+    return Math.max(TALK.height, byId["assistant-talk"].children.reduce((sum, each) => sum + each.high, 0));
   }
   // `event` holds what the page reads of the event beside its kind, such as a key.
   fire(kind, event = {}) {
@@ -126,7 +169,24 @@ class MutationObserver {
   }
 }
 
+// It tells that something has another size: here after each time that the page has settled, whether it
+// has or not. What it watches is what a scenario can give another height.
+class ResizeObserver {
+  constructor(work) {
+    resized.push(work);
+  }
+  observe(element) {
+    assert.ok(["assistant-talk", "assistant-talk-region"].some((id) => byId[id] === element));
+  }
+}
+const resized = [];
+
 let focused = null;
+let keyed = false; // whether the focus was given with the keyboard
+const brought = []; // each element that the page was moved to, with the edge it was brought to
+// The box of the talk. Each turn is as high as its `high` says, 100 at first; a scenario changes them.
+const TALK = { top: 100, height: 300 };
+Element.prototype.high = 100;
 let clockMs = 0; // what the browser's clock says: a scenario moves it on
 let loadedAt = Infinity; // when the page was loaded, in ms: nothing has ended since, unless `before` says so
 const scrolled = []; // where the page moved the window to, each as [x, y]
@@ -349,8 +409,14 @@ const settled = async () => {
   for (let at = 0; at < 50; at += 1) {
     await new Promise((done) => setImmediate(done));
   }
+  resized.forEach((work) => work());
 };
-const asked = (name) => sent.filter((each) => each.name === name);
+// The customer scrolls the talk to `top`, or as far as it goes.
+function scrolls(top) {
+  $("assistant-talk-region").scrollTop = top;
+  $("assistant-talk-region").fire("scroll");
+}
+const asked =(name) => sent.filter((each) => each.name === name);
 const LIST = "GET /api/orders";
 const READ = "GET /api/orders/o1";
 const ORDER = "POST /api/orders";
@@ -642,6 +708,7 @@ async function main() {
     window: view,
     fetch,
     MutationObserver,
+    ResizeObserver,
     performance: { now: () => clockMs, timeOrigin: loadedAt },
     // Every wait of the page is over soon, a longer one after a shorter one.
     setTimeout: waits,
