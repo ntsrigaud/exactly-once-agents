@@ -35,6 +35,7 @@ MEASURED = "experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20
 # The version handed in is the café's; the milestone of what is left keeps its older name (#294).
 HANDED_IN = "v0.4.0"
 MILESTONE = "M05 — Submission (v0.5.0)"
+VIDEO = "https://youtu.be/pDyNkzvmQEY"
 # The tickets of that milestone that an archive may lack: the check on a clean machine and the
 # public repository. Without the video (#21) `scripts/bundle.sh` builds none.
 M05 = ("#22", "#23")
@@ -143,7 +144,6 @@ class TheTable(unittest.TestCase):
         # #294, AC5: the page is read inside the archive, which `scripts/bundle.sh` builds.
         video = self.rows["S7"][-1]
         self.assertNotIn("**Not yet**", video)
-        self.assertIn("**At the release**", video)
         self.assertIn("folder `video/`", video)
         self.assertIn("`scripts/bundle.sh` builds no archive without it", video)
         self.assertIn(
@@ -152,16 +152,33 @@ class TheTable(unittest.TestCase):
             video,
         )
 
+    def test_what_was_handed_in_is_said_as_done(self) -> None:
+        # #21: the release, the bundle, the report and the video are no steps to come any more.
+        self.assertNotIn("At the release", self.text)
+        state = self.text.partition("\n## ")[0]
+        self.assertIn("handed in on 2026-12-31", state)
+        self.assertIn("no image files", state)
+        for number in ("S1", "S3", "S4", "S6", "S7"):
+            with self.subTest(number):
+                self.assertIn("**Handed in** on 2026-12-31", self.rows[number][-1])
+
+    def test_the_video_s_address_is_where_a_reader_looks_for_it(self) -> None:
+        # #21, AC1.
+        for name, text in (
+            ("README.md", README.read_text(encoding="utf-8").partition("\n## ")[0]),
+            ("the submission", (ROOT / "docs/submission/README.md").read_text(encoding="utf-8")),
+            ("row S7", self.rows["S7"][-1]),
+        ):
+            with self.subTest(name):
+                self.assertIn(VIDEO, text)
+
     def test_what_is_not_done_is_said_and_nothing_else_is_missing(self) -> None:
         # #294, AC5: neither the check on a clean machine nor the public repository is claimed.
         later = "".join(row[-1].partition("**Not yet**")[2] for row in self.rows.values())
         self.assertEqual(sorted(re.findall(r"#\d+", later)), sorted(M05))
         for title, text in (
             ("the state", self.text.partition("\n## ")[0].partition("**Not yet**")[2]),
-            (
-                "What Is Still Missing",
-                self.section("What Is Still Missing").partition("**At the release**")[0],
-            ),
+            ("What Is Still Missing", self.section("What Is Still Missing")),
         ):
             with self.subTest(title):
                 self.assertIn("the check on a clean machine (#22)", text)
