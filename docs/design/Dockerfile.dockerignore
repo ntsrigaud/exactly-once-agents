@@ -1,8 +1,0 @@
-# Build context of docs/design/Dockerfile: an allowlist, which Docker reads by itself for
-# `-f docs/design/Dockerfile`.
-*
-!environment.yml
-!tools/pandoc/
-!docs/design/design.md
-!docs/design/figures/
-!docs/report/check_log.sh
