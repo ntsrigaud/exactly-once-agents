@@ -4,6 +4,7 @@
 **Status**: Accepted
 **Amended**: 2026-12-23 (ticket 4a.4, #87): the `check` role also covers the Python under `docker/`, and mypy leaves the tests out for a measured reason (Decision)
 **Amended**: 2026-12-25 (ticket 4b-5.1, #152): `tests/property` exists since PR #145, and `not_yet_present` lists no suite (Decision)
+**Amended**: 2026-12-31 (ticket #296): mypy also checks `docker/image_inputs.py` (Decision)
 
 ## Context
 
