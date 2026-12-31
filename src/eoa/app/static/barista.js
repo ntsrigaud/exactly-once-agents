@@ -121,6 +121,9 @@ const OF_ME = new Set(`me my us our him his her them`.split(" "));
 // The shop has none of these, and who asks for one does not want cow's milk.
 const OTHER_MILKS = "soy|soya|almond|coconut|rice|nut|plant|cashew|hazelnut|macadamia|walnut|pistachio|pea|hemp|goat|sheep";
 const OF_OTHER_MILK = new RegExp(`\\b(?:${OTHER_MILKS})\\b`);
+// Words with which a milk may be given up. They refuse nothing by themselves ("a drop of milk"), but a
+// milk that is named beside one of them is to be checked.
+const GIVEN_UP = /\b(?:forget|drop|scrap|swap)/;
 // What the server writes as one of `REFUSING` before it reads a text, with some words more: "take the
 // milk out", "0 milk", "caffeine keeps me up", "instead of milk".
 const REFUSING_TOO = new Set(`out nil 0 0% bad makes keeps gives`.split(" "));
@@ -233,7 +236,8 @@ function asksFor({ option_name: name }, text) {
   const [kind] = (name || "").split(" ");
   const itself = new RegExp(` ${kind} ?milk(?= )|(?<= with) ${kind}(?= (?:[^\\p{L}\\d]|please|thanks|$))`, "gu");
   const rest = whole.replace(itself, "");
-  return Boolean(kind) && rest !== whole && !isRefusing(rest) && !OF_MILK.test(rest) && !OF_OTHER_MILK.test(rest);
+  return Boolean(kind) && rest !== whole && !isRefusing(rest) && !GIVEN_UP.test(rest) && !OF_MILK.test(rest)
+    && !OF_OTHER_MILK.test(rest);
 }
 
 // What a text refuses, as far as its words say. The server reads each text alone and says it only in
@@ -1388,9 +1392,15 @@ function showWish(turn, answer, out = []) {
   showProducts(turn, stillOut(out, saidBeside(turn)));
 }
 
-// Choose again without one part of the wish: the focus goes to the label beside it, or when the answer
+// Whether the control that has the focus was reached with the keyboard, and not pressed with a pointer.
+function isByKey() {
+  return document.activeElement.matches(":focus-visible");
+}
+
+// Choose again without one part of the wish:the focus goes to the label beside it, or when the answer
 // has no other, to one above the field. What it refused is taken back with it, for the whole talk.
 function removeLabel(turn, field) {
+  const isKeyed = isByKey(); // as long as the label is there
   const { [field]: gone, ...wish } = turn.wish;
   if (gone === "no" && talk.refused[field]) {
     takeBack(field);
@@ -1399,7 +1409,7 @@ function removeLabel(turn, field) {
   const left = FIELDS.filter((each) => each in wish);
   const here = left.filter((each) => !isAbove(each, wish));
   const next = here.find((each) => FIELDS.indexOf(each) > FIELDS.indexOf(field));
-  return chooseAgain(turn, wish, next || here.at(-1) || left.at(-1));
+  return chooseAgain(turn, wish, next || here.at(-1) || left.at(-1), isKeyed);
 }
 
 // The label above the field was pressed. An answer that stands last without it is chosen again.
@@ -1421,7 +1431,7 @@ function refine(turn, field, value) {
 
 // Choose again for another wish. The model is not asked, so this takes no time. What was refused
 // since the answer that it changes is a part of it too, and has its label.
-async function chooseAgain(turn, wish, next) {
+async function chooseAgain(turn, wish, next, isKeyed = isByKey()) {
   turn.wish = heeding(wish);
   turn.asked = (turn.asked || 0) + 1;
   const { asked } = turn;
@@ -1440,7 +1450,8 @@ async function chooseAgain(turn, wish, next) {
   turn.cards = [];
   talk.shown = [];
   turn.dots.hidden = false;
-  (isAbove(next, turn.wish) ? standing : turn.labels).find(({ field }) => field === next).button.focus();
+  const { button } = (isAbove(next, turn.wish) ? standing : turn.labels).find(({ field }) => field === next);
+  button.focus({ preventScroll: !isKeyed }); // a click never moves the page
   try {
     const answer = await chosenFor(wish);
     if (asked === turn.asked && isThere(turn)) { // nothing else was pressed meanwhile
@@ -1575,6 +1586,9 @@ async function askBarista(text) {
   const turn = addTurn(text);
   turn.heard = refusedIn(text);
   refuse(turn.heard, turn); // it counts at once, whatever comes of the text
+  if (Object.keys(turn.heard).length) {
+    goToBarista(); // its question may take room above, which not every browser makes up for
+  }
   const isAwaited = () => talk.waiting === turn;
   tell("");
   waitFor(turn);
