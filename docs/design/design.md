@@ -2,7 +2,7 @@
 title: "An Online Café Whose Payment Agent Pays Once"
 author: "[NAME: TO BE FILLED IN]"
 student-id: "[NUMBER: TO BE FILLED IN]"
-course: "CSIE52400/CSIE71900/CSIEM0140 Distributed Systems, National Dong Hwa University"
+course: "CSIEM0140 Distributed Systems, National Dong Hwa University"
 instructor: "Prof. Shiow-yang Wu"
 document: "Analysis and design documentation"
 date: "December 2026"
@@ -281,7 +281,7 @@ Login attempts are not limited; only the slow hash holds them back. The registra
 
 ## The barista
 
-In our test, the barista read 28 of the 30 orders, two of them only through our code, and 23 of the 25 wishes correctly. We knew before the test that our code would help with these two orders. We had written the texts ourselves, so others may fare worse; the report gives the details. The marks do not find every mistake either. **The barista should not be relied on for allergies.** The facts of the menu describe invented recipes, and a refusal in unusual words may be missed. In the other direction, the cautious reading sometimes leaves out milk that the customer wanted, who then has to remove the label.
+In our test, the barista read 28 of the 30 orders, two of them only through our code, which steps in when the model fails, and 23 of the 25 wishes correctly. We knew before the test that our code would help with these two orders. We had written the texts ourselves, so others may fare worse; the report gives the details. The marks do not find every mistake either. **The barista should not be relied on for allergies.** The facts of the menu describe invented recipes, and a refusal in unusual words may be missed. In the other direction, the cautious reading sometimes leaves out milk that the customer wanted, who then has to remove the label.
 
 On a slow computer an answer can take many seconds, which is one more reason why the menu works without the barista.
 

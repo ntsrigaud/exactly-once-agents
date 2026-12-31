@@ -2,7 +2,7 @@
 title: "Exactly-Once Tool Calls for LLM Agent Runtimes"
 author: "[NAME: TO BE FILLED IN]"
 student-id: "[NUMBER: TO BE FILLED IN]"
-course: "CSIE52400/CSIE71900/CSIEM0140 Distributed Systems, term project"
+course: "CSIEM0140 Distributed Systems, term project"
 instructor: "Prof. Shiow-yang Wu"
 date: "December 2026"
 lang: en

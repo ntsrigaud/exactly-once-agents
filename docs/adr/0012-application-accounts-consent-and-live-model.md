@@ -5,6 +5,7 @@
 **Amended**: 2026-12-26 (ticket 5.6, #170): rule 7 takes an address only when it stands alone, rule 9 takes an amount only when it is written plainly, and rules 10 and 11 follow it; the pins, the sizes, the licences and the tables as read by ticket 5.4; the tables of the 55 requests on arm64 and x86_64; which services name the database's password; the four combinations of fix and fault; who made the recorded run (Section 10)
 **Amended**: 2026-12-27 (ticket 5b.1, #190): the model is warmed up at the start, and `GET /health` answers 503 until that has ended; the adapter's bound for one call is 180 s, not 60 s; a health check of the application's stack runs often only while its service starts; each service has a start period of 600 s, and `make app-up` gives each wait of Compose 900 s (Section 11)
 **Amended**: 2026-12-28 (ticket 5d.5, #211): the typed payment request is removed; which parts of this record ADR 0013 replaced, and the last commit that held them (Section 12)
+**Amended**: 2026-12-31 (ticket #296): the maintainer decides who starts the application and who builds the model's image, as Section 10 already said
 
 ## Context
 
