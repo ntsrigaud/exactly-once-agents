@@ -159,7 +159,7 @@ class FirstRequest(unittest.TestCase):
         self.assertNotEqual(asked, also_asked)
         fixture = json.loads((MODEL / "orders.json").read_text(encoding="utf-8"))
         known = {item["text"]: item["lines"] for item in fixture["orders"]}
-        (table,) = (MODEL / "results").glob("orders-*-20261229T051018Z.md")
+        (table,) = (MODEL / "results").glob("orders-*-20261231T030420Z.md")
         measured = table.read_text(encoding="utf-8").splitlines()
         for text, lines in first_request.ORDERS:
             with self.subTest(text=text):
