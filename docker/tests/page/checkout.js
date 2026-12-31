@@ -1016,6 +1016,40 @@ scenarios({
     }
   },
 
+  async the_rest_of_a_double_click_that_opened_a_sheet_does_nothing_in_it() {
+    // In a narrow window the second click is on what the sheet has where the button was.
+    adds("mug");
+    adds("mug");
+    const had = () => quantities()["Stoneware Mug"];
+    for (const [button, sheet, close] of [
+      ["basket-link", "basket", "basket-close"],
+      ["orders-link", "orders-sheet", "orders-close"],
+    ]) {
+      const opens = () => $(button).fire("click", { detail: 1 });
+      await opens();
+      $(close).fire("click", { detail: 2 });
+      $(close).fire("click", { detail: 3 });
+      await settled();
+      assert.equal($(sheet).open, true, `${close} is not pressed by it`);
+      $(close).fire("click", { detail: 1 });
+      await settled();
+      assert.equal($(sheet).open, false, `${close} is pressed`);
+      await opens();
+      $(close).fire("click", { detail: 0 });
+      await settled();
+      assert.equal($(sheet).open, false, "with the keyboard too");
+    }
+    $("basket-link").fire("click", { detail: 1 });
+    $("undo-here").fire("click", { detail: 2 });
+    assert.equal(had(), 2, "nothing is undone by it");
+    // After a click of its own, a double click in the sheet is two clicks, as before.
+    $("undo-here").fire("click", { detail: 1 });
+    assert.equal(had(), 1);
+    $("basket-close").fire("click", { detail: 2 });
+    await settled();
+    assert.equal($("basket").open, false);
+  },
+
   async a_press_that_is_not_all_beside_a_sheet_leaves_it_open() {
     adds("mug");
     for (const [button, sheet, field] of [
