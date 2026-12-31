@@ -177,12 +177,12 @@ def test_the_talk_has_the_height_of_the_window_and_scrolls_by_itself() -> None:
 
 
 def test_what_takes_the_focus_is_not_left_below_a_notice_on_the_page() -> None:
-    # A notice stays in sight below the header and covers the head of the part. The browser scrolls to
-    # what the keyboard reaches only when it is out of the window, so it has to be told of the notice.
+    # A notice stays in sight below the header and covers the head of the part. The browser scrolls
+    # to what the keyboard reaches only when it is out of the window, so it is told of the notice.
     css = text_of("barista.css")
-    noticed = ".cafe:has(#page-notices .notice:not([hidden]))"
-    assert re.search(rf"^{re.escape(noticed)} \.talk-head button \{{ scroll-margin-top: 50vh; }}", css, re.M)
-    assert re.search(rf"^{re.escape(noticed)} \.talk \{{ scroll-padding-top: min\(", css, re.M)
+    noticed = "\n.cafe:has(#page-notices .notice:not([hidden]))"
+    assert f"{noticed} .talk-head button {{ scroll-margin-top: 50vh; }}" in css
+    assert f"{noticed} .talk {{ scroll-padding-top: min(" in css
     page = text_of("index.html").partition('id="page-notices"')[2].partition("<main>")[0]
     assert 'id="left-out" hidden' in page and 'class="notice ' in page
 
