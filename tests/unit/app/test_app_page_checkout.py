@@ -108,7 +108,7 @@ def test_what_was_refused_is_asked_about_with_one_sentence_and_its_two_answers()
 
 
 def test_what_is_new_can_be_named_and_pressed_and_wraps_in_a_narrow_window(shop: Page) -> None:
-    # The two answers say what they are about to a screen reader, on the page and at a line (#295, AC8).
+    # The two answers say to a screen reader what they are about, on the page and at a line (#295).
     for name in ("left-out-away", "left-out-keep"):
         attrs = shop.by_id()[name]
         assert (attrs.get("type"), attrs.get("aria-describedby")) == ("button", "left-out-text")
