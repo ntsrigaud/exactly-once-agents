@@ -435,6 +435,17 @@ class BuildTest(unittest.TestCase):
         abstract = read("report.md").split("abstract: |\n", 1)[1].split("\n---\n", 1)[0]
         self.assertTrue(120 <= len(abstract.split()) <= 220, len(abstract.split()))
 
+    def added_times(self, expected):
+        """What the fix `both` adds to a call, on the workstation and on the laptop."""
+        return [
+            f"{expected.p50(name, 'both') - expected.p50(name, 'none'):.1f}" for name in CLASSES
+        ]
+
+    def says_the_times(self, conclusion, times):
+        workstation, laptop = times
+        words = f"{workstation} ms to a call on the workstation and {laptop} ms on the laptop"
+        return words in conclusion
+
     def test_the_abstract_and_the_conclusion_hold_only_measured_numbers(self):
         report = read("report.md")
         abstract = report.split("abstract: |\n", 1)[1].split("\n---\n", 1)[0]
@@ -456,6 +467,12 @@ class BuildTest(unittest.TestCase):
         known.update(NUMBER.findall(" ".join(table(report, "recorded")[2][3:4])))
         conclusion = found["Conclusion"].replace("\\$", "$")
         self.assertEqual(sorted(set(NUMBER.findall(conclusion)) - known), [])
+        times = self.added_times(expected)
+        self.assertTrue(self.says_the_times(conclusion, times))
+        # Both numbers are measured, so only their places tell a conclusion that exchanges them.
+        exchanged = conclusion.replace(times[0], "?").replace(times[1], times[0])
+        exchanged = exchanged.replace("?", times[1])
+        self.assertFalse(self.says_the_times(exchanged, times))
 
     def test_the_options_name_files_that_are_there(self):
         options = (ROOT / "tools" / "pandoc" / "report.yaml").read_text(encoding="utf-8")

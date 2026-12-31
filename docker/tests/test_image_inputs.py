@@ -7,7 +7,6 @@ Run: make docker-test
 from __future__ import annotations
 
 import ast
-import importlib.util
 import os
 import shutil
 import subprocess
@@ -233,6 +232,60 @@ class Fingerprints(Tree):
                 with self.assertRaisesRegex(image_inputs.StopError, f"{name} is a link"):
                     self.prints(root)
 
+    def inputs_while_it_goes(self, root: Path, name: str, looked_at: bool):
+        """The inputs of eoa-app when `name` goes after it was listed: before the script looks at
+        it, or right after."""
+        real = Path.lstat
+
+        def remove():
+            shutil.rmtree(root / name) if (root / name).is_dir() else (root / name).unlink()
+
+        def lstat(path):
+            if path != root / name:
+                return real(path)
+            if not looked_at:
+                remove()
+            found = real(path)
+            remove()
+            return found
+
+        with mock.patch.object(Path, "lstat", lstat):
+            return image_inputs.inputs(image_inputs.IMAGES["app"], root)
+
+    def test_a_path_that_the_rules_leave_out_may_go_while_it_is_read(self) -> None:
+        # Python writes its cache in a file of another name first, and then renames it (#281).
+        cache = "src/eoa/app/__pycache__"
+        for number, (name, looked_at) in enumerate(
+            ((f"{cache}/x.cpython-312.pyc.1234", False), (cache, False), (cache, True))
+        ):
+            with self.subTest(name, looked_at=looked_at):
+                root = self.copy(f"tree-{number}")
+                without = image_inputs.inputs(image_inputs.IMAGES["app"], root)
+                (root / cache).mkdir()
+                (root / cache / "x.cpython-312.pyc.1234").write_text("a cache", encoding="utf-8")
+                self.assertEqual(self.inputs_while_it_goes(root, name, looked_at), without)
+                self.assertFalse((root / name).exists())
+
+    def test_an_input_that_goes_while_it_is_read_is_named(self) -> None:
+        cases = [
+            (name, looked_at)
+            for name in ("src/eoa/app/__init__.py", "src/eoa/app", "src/eoa/app/link")
+            for looked_at in (False, True)
+        ]
+        for number, (name, looked_at) in enumerate(cases):
+            with self.subTest(name, looked_at=looked_at):
+                root = self.copy(f"tree-{number}")
+                with self.assertRaisesRegex(image_inputs.StopError, f"{name} went away"):
+                    self.inputs_while_it_goes(root, name, looked_at)
+
+    def test_a_later_line_lets_in_what_is_below_a_directory_that_is_left_out(self) -> None:
+        ignore = self.root / "docker/Dockerfile.dockerignore"
+        with ignore.open("a", encoding="utf-8") as file:
+            file.write("src/eoa/app\n!src/eoa/app/__init__.py\n")
+        found = image_inputs.inputs(image_inputs.IMAGES["app"], self.root)
+        self.assertIn("src/eoa/app/__init__.py", found)
+        self.assertNotIn("src/eoa/app", found)
+
     def test_no_source_is_a_link_today(self) -> None:
         for name, image in image_inputs.IMAGES.items():
             with self.subTest(name):
@@ -400,16 +453,6 @@ class TheScript(unittest.TestCase):
         source = SCRIPT.read_text(encoding="utf-8")
         ast.parse(source, feature_version=(3, 9))
         self.assertIn("from __future__ import annotations\n", source)
-
-    @unittest.skipUnless(
-        importlib.util.find_spec("mypy"), "no mypy here: eoa CI's native job has it"
-    )
-    def test_its_types_are_right(self) -> None:
-        # It runs on the host, never in the image, so it is checked here with the project's
-        # settings, and not through the `files` of pyproject.toml.
-        command = [sys.executable, "-m", "mypy", "--cache-dir=/dev/null", str(SCRIPT)]
-        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

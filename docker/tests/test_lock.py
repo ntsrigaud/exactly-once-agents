@@ -10,6 +10,8 @@ import tomllib
 import unittest
 from pathlib import Path
 
+from test_makefile import BUILDX_CHECK, StubDocker
+
 ROOT = Path(__file__).resolve().parents[2]
 
 PINS = {
@@ -50,6 +52,24 @@ def newest_release(changelog):
     if released is None:
         raise AssertionError("CHANGELOG.md has no released heading `## [X.Y.Z] - YYYY-MM-DD`")
     return released.group(1)
+
+
+class LockTarget(StubDocker):
+    """`make lock` against a stub `docker`, which copies nothing (#186)."""
+
+    def test_without_buildx_nothing_is_built_and_the_plugin_is_named(self):
+        result, calls = self.make("lock", fail=BUILDX_CHECK)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(calls, [BUILDX_CHECK])
+        said = r"(?m)^lock: .*BuildKit.*`docker buildx version` failed.*README\.md"
+        self.assertRegex(result.stderr, said)
+
+    def test_with_buildx_the_lock_stage_is_built_with_buildkit(self):
+        result, calls = self.make("lock")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        build = "docker build -f docker/Dockerfile --target lock -t eoa-app:lock ."
+        self.assertIn(f"DOCKER_BUILDKIT=1 {build}", result.lines)
+        self.assertEqual([call.split()[0] for call in calls], ["build", "create", "cp", "rm"])
 
 
 class NewestRelease(unittest.TestCase):

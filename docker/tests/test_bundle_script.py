@@ -431,6 +431,24 @@ class TheContents(Bundle):
         self.built()
         self.assertEqual([p.name for p in (self.out / "video").iterdir()], ["demonstration.mp4"])
 
+    def test_the_file_of_the_video_has_the_ending_of_a_video(self) -> None:
+        for ending in ("MOV", "m4v", "WebM", "mkv"):
+            with self.subTest(ending):
+                shutil.rmtree(self.here / "out", ignore_errors=True)
+                (self.given / f"take.{ending}").write_bytes(b"a video")
+                self.options["--video"] = str(self.given / f"take.{ending}")
+                self.built()
+                (taken,) = (self.out / "video").iterdir()
+                self.assertEqual(taken.name, f"demonstration.{ending.lower()}")
+        shutil.rmtree(self.here / "out")
+        for name in ("typed.txt", "take.mp4.typed", "typed.", "mp4"):
+            with self.subTest(name):
+                (self.given / name).write_bytes(b"a video")
+                self.options["--video"] = str(self.given / name)
+                done = self.build()
+                self.refused(done, "--video", ".mp4, .mov, .m4v, .webm and .mkv")
+                self.assertNotIn("typed", done.stdout + done.stderr)
+
     def test_ac3_the_readme_of_the_bundle_names_the_image_by_its_digest(self) -> None:
         self.built()
         text = (self.out / "README.md").read_text(encoding="utf-8")
@@ -758,7 +776,7 @@ class TheStudentNumber(Bundle):
         given = dict(self.options)
         for option, held, reason in (
             ("--report", "no pdf", "is no PDF"),
-            ("--video", "a video", "has no ending"),
+            ("--video", "a video", "has none of the endings"),
             ("--private", "# nothing", "lists nothing"),
             ("--images", "", "there is no image"),
             ("--images", "a file", "only eoa-app-arm64.tar.gz"),

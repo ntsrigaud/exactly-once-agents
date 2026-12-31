@@ -3,7 +3,8 @@
 
 The stand-in notes each call and the password Compose would read, so the tests show that one is
 made, that it is the same on a second start, and that it is never printed. No container is
-started: the maintainer starts the real stack.
+started: no CI job starts the real stack, and the maintainer decides who does (ADR 0012,
+Section 10).
 
 Run: make docker-test
 """
@@ -63,8 +64,31 @@ WEB = (
 )
 
 
+class Status(int):
+    """A return code that knows what the command printed, for `AppStub`'s assertions (#281)."""
+
+    printed = ""
+
+
+def shown(result):
+    """`result`, whose return code is a `Status`."""
+    result.returncode = Status(result.returncode)
+    result.returncode.printed = f"the command printed:\n{result.stdout}{result.stderr}"
+    return result
+
+
 class AppStub(StubDocker):
     """The application's stand-in for `docker`, and `make` against it."""
+
+    def make(self, *words: str, **env: str):
+        result, calls = super().make(*words, **env)
+        return shown(result), calls
+
+    def assertEqual(self, first, second, msg=None) -> None:  # noqa: N802
+        super().assertEqual(first, second, getattr(first, "printed", msg))
+
+    def assertNotEqual(self, first, second, msg=None) -> None:  # noqa: N802
+        super().assertNotEqual(first, second, getattr(first, "printed", msg))
 
     def setUp(self) -> None:
         super().setUp()
@@ -109,6 +133,22 @@ class AppStub(StubDocker):
 NOT_AS_ROOT = unittest.skipIf(
     os.geteuid() == 0, "root may open everything, so no mode stands in for another user's directory"
 )
+
+
+class AStatusThatWasNotExpected(AppStub):
+    """A return code that is not the one a test wants shows what the command printed (#281)."""
+
+    def test_the_failure_shows_the_output_and_the_errors_of_the_command(self) -> None:
+        with self.assertRaises(AssertionError) as caught:
+            self.assertEqual(self.app("restart")[0].returncode, 0)
+        self.assertIn("runs no postgres and no llm", str(caught.exception))
+        with self.assertRaises(AssertionError) as caught:
+            self.assertNotEqual(self.app("up")[0].returncode, 0)
+        self.assertIn("app: open http://127.0.0.1:8000", str(caught.exception))
+
+    def test_no_command_of_these_tests_is_run_without_that(self) -> None:
+        source = Path(__file__).read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"result = subprocess\.run\(", source), [])
 
 
 class AppTargets(AppStub):
@@ -201,12 +241,9 @@ class AppTargets(AppStub):
         ):
             with self.subTest(target=target, name=name):
                 command = ["make", "--no-print-directory", "-C", str(ROOT), target]
-                result = subprocess.run(
-                    command,
-                    env={**self.env, name: "9100"},
-                    capture_output=True,
-                    text=True,
-                    check=False,
+                env = {**self.env, name: "9100"}
+                result = shown(
+                    subprocess.run(command, env=env, capture_output=True, text=True, check=False)
                 )
                 self.assertEqual(result.returncode, 2, result.stdout)
                 self.assertIn(f"{name} comes from the environment", result.stderr)
@@ -956,7 +993,7 @@ class MachineChecks(AppStub):
             result, _ = self.app("up", "", f"EOA_APP_PORT={port}", STUB_PORTS="")
             if result.returncode == 0:
                 return
-        self.fail(result.stderr)
+        self.fail(result.returncode.printed)
 
     def test_a_low_port_this_user_may_not_open_is_left_to_docker(self) -> None:
         # Port 1, which no program uses; for root, or where every port is open, it is just free.
@@ -1065,13 +1102,15 @@ class MachineChecks(AppStub):
         secrets.mkdir()
         self.close(secrets, 0o000)
         given = ["eoa-app-local", "8000", "local", ".eoa-app", ".eoa-app/eoa-app-local.env"]
-        result = subprocess.run(
-            ["/bin/sh", str(MACHINE_SH), *given],
-            capture_output=True,
-            text=True,
-            check=False,
-            cwd=where,
-            env=self.env,
+        result = shown(
+            subprocess.run(
+                ["/bin/sh", str(MACHINE_SH), *given],
+                capture_output=True,
+                text=True,
+                check=False,
+                cwd=where,
+                env=self.env,
+            )
         )
         self.assertEqual(result.returncode, 3, result.stderr)
         said = NO_RIGHTS.format(
@@ -1140,17 +1179,15 @@ class MachineChecks(AppStub):
         ):
             with self.subTest(words):
                 given = ["eoa-app-stub", str(port), "stub", str(self.secrets), str(self.env_file)]
-                result = subprocess.run(
-                    ["/bin/sh", str(MACHINE_SH), *given],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    env={
-                        "PATH": str(bin_dir),
-                        "STUB_LOG": str(self.log),
-                        "STUB_INFO": f"4 {memory}",
-                        "STUB_PORTS": ports,
-                    },
+                env = {
+                    "PATH": str(bin_dir),
+                    "STUB_LOG": str(self.log),
+                    "STUB_INFO": f"4 {memory}",
+                    "STUB_PORTS": ports,
+                }
+                command = ["/bin/sh", str(MACHINE_SH), *given]
+                result = shown(
+                    subprocess.run(command, env=env, capture_output=True, text=True, check=False)
                 )
                 self.assertEqual(result.returncode, status, result.stderr)
                 self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)

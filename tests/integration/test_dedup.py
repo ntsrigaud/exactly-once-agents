@@ -943,6 +943,8 @@ def test_a_request_after_a_500_on_the_same_client_is_answered_or_was_never_perfo
         )
     rows = [row.idempotency_key for row in ledger_rows(dsn, "payments", run)]
     assert len(rows) == REPEATS
+    # One row for a key does not tell a request that was performed late, whose repeat got the
+    # stored reply, from one that the server never read.
     for key in reset_keys:
         assert rows.count(key) == 1
 

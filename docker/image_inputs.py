@@ -146,19 +146,28 @@ def inputs(image: Image, root: Path = ROOT) -> dict[str, tuple[str, int, bytes]]
             todo.append(path)
     while todo:
         path = todo.pop()
-        name, mode = path.relative_to(context).as_posix(), path.lstat().st_mode
-        entry = ("directory", stat.S_IMODE(mode), b"")
-        if stat.S_ISDIR(mode):
-            todo += path.iterdir()
+        name = path.relative_to(context).as_posix()
         lets_in = [allows for allows, pattern in ignore if pattern.fullmatch(name)]
-        if lets_in and not lets_in[-1]:
-            continue
-        if stat.S_ISLNK(mode):
-            # Its own mode is not the same on Linux and macOS, and means nothing.
-            entry = ("link", 0, os.fsencode(os.readlink(path)))
-        elif stat.S_ISREG(mode):
-            entry = ("file", stat.S_IMODE(mode), path.read_bytes())
-        elif not stat.S_ISDIR(mode):
+        left_out = bool(lets_in) and not lets_in[-1]
+        try:
+            mode = path.lstat().st_mode
+            entry = ("directory", stat.S_IMODE(mode), b"")
+            if stat.S_ISDIR(mode):
+                # Also one that is left out: a later line may let in what is below it.
+                todo += path.iterdir()
+            if left_out:
+                continue
+            if stat.S_ISLNK(mode):
+                # Its own mode is not the same on Linux and macOS, and means nothing.
+                entry = ("link", 0, os.fsencode(os.readlink(path)))
+            elif stat.S_ISREG(mode):
+                entry = ("file", stat.S_IMODE(mode), path.read_bytes())
+        except FileNotFoundError:
+            # Python writes its cache in files that are there for a moment (#281).
+            if left_out:
+                continue
+            raise StopError(f"{path} went away while it was read: run it again") from None
+        if not (stat.S_ISDIR(mode) or stat.S_ISLNK(mode) or stat.S_ISREG(mode)):
             raise StopError(f"{path} is no file, link or directory: nothing can be built from it")
         seen[name] = entry
     return seen

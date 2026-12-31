@@ -1,8 +1,8 @@
 """Checks of deploy/compose.app.yaml, the application's stack (ticket 5.5, #169, AC5, AC6 and AC8;
 ADR 0012, Sections 1 and 7).
 
-No agent and no CI job starts this stack (ADR 0011): these checks read the file, and the
-maintainer starts it. What only a start shows is named in the pull request: that the services
+No CI job starts this stack (ADR 0011), and the maintainer decides who does (ADR 0012, Section 10):
+these checks read the file. What only a start shows is named in the pull request: that the services
 become healthy, that a port is published through `edge`, that Compose refuses an empty
 `${EOA_PG_PASSWORD:?}`, and that a container's tmpfs ends with it.
 

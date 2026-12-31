@@ -1,10 +1,11 @@
 """The model service's image, `docker/llm/` (ticket 5.4, #168, AC1; ADR 0012, Section 9).
 
-No CI job and no agent can build `eoa-llm`: it needs the network, about 2.1 GB of weights and
-the server's image. So these tests check what is true without a build: the pins file and its
-checker, the Dockerfile's text, the build's download step, run by a shell against a server of
-the test, and the Makefile's targets against a stub `docker`. That the image builds,
-starts and answers is the maintainer's to show (docs/testing.md, The Model Service).
+No CI job builds `eoa-llm`: it needs the network, about 2.1 GB of weights and the server's image.
+The maintainer decides who does (ADR 0012, Section 10). So these tests check what is true without
+a build: the pins file and its checker, the Dockerfile's text, the build's download step, run by a
+shell against a server of the test, and the Makefile's targets against a stub `docker`. That the
+image builds, starts and answers is shown on a machine that has it (docs/testing.md, The Model
+Service).
 """
 
 import contextlib
@@ -29,6 +30,7 @@ import clean_environment  # noqa: F401
 ROOT = Path(__file__).resolve().parents[2]
 LLM = ROOT / "docker" / "llm"
 DOCKERFILE = LLM / "Dockerfile"
+NO_CACHE = shutil.ignore_patterns("__pycache__")
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 TARGETS = ("llm-pins", "llm-image", "llm-eval-orders", "llm-retention")
 
@@ -518,6 +520,23 @@ class TheDownloadStep(unittest.TestCase):
                 self.assertEqual(self.server.asked, [])
 
 
+class TheCopiesOfTheseTests(unittest.TestCase):
+    """Another test may write Python's cache while a directory is copied (#296)."""
+
+    def test_a_copy_of_the_repository_s_files_leaves_out_python_s_cache(self):
+        tests = [*Path(__file__).parent.glob("test_*.py"), *(ROOT / "tests").rglob("test_*.py")]
+        copies = [
+            words
+            for path in sorted(tests)
+            for words in re.findall(
+                r"shutil\.copytree\(\s*((?:ROOT|LLM|APP|RESULTS)\b.*)",
+                path.read_text(encoding="utf-8"),
+            )
+        ]
+        self.assertEqual(len(copies), 5, copies)
+        self.assertEqual([each for each in copies if "ignore=NO_CACHE" not in each], [])
+
+
 class TheMakeTargets(unittest.TestCase):
     """`make llm-image` and `make llm-pins` in a copy of the tree, against a stub `docker`."""
 
@@ -529,7 +548,7 @@ class TheMakeTargets(unittest.TestCase):
         shutil.copy(ROOT / "Makefile", self.root / "Makefile")
         for name in ("pull.sh", "image_inputs.py"):
             shutil.copy2(ROOT / "docker" / name, self.root / "docker" / name)
-        shutil.copytree(LLM, self.root / "docker" / "llm")
+        shutil.copytree(LLM, self.root / "docker" / "llm", ignore=NO_CACHE)
         self.log = Path(tmp.name) / "docker.log"
         bin_dir = Path(tmp.name) / "bin"
         bin_dir.mkdir()

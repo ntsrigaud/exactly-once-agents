@@ -20,6 +20,8 @@ from eoa.checker.aggregate import COLUMNS
 from eoa.checker.frozen import main
 
 RESULTS = Path(__file__).resolve().parents[3] / "experiments" / "results"
+# Another test may write Python's cache there while the directory is copied (#296).
+NO_CACHE = shutil.ignore_patterns("__pycache__")
 ALL_WELL = [
     "digests: 16 of 16 files are the ones SHA256SUMS lists",
     "arm64: 2160 runs give 72 cells: 0 differ from the published table",
@@ -40,7 +42,7 @@ Row = dict[str, str]
 @pytest.fixture
 def results(tmp_path: Path) -> Path:
     """A copy of the frozen results that a test may change."""
-    return Path(shutil.copytree(RESULTS, tmp_path / "results"))
+    return Path(shutil.copytree(RESULTS, tmp_path / "results", ignore=NO_CACHE))
 
 
 def change(path: Path, edit: Callable[[list[Row]], list[Row]]) -> None:

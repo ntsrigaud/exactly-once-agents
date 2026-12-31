@@ -32,7 +32,7 @@
 
 # eoa-app and its Compose stack (ADR 0009). Every Compose command names an `eoa-` project and
 # deploy/compose.yaml, the one form the command policy exempts (ADR 0003), but for the targets
-# of the application at the end, which the maintainer runs. The image is tagged
+# of the application at the end: the maintainer decides who runs those. The image is tagged
 # with the commit; IT_ID names the stack, so stacks of several sessions run side by side.
 # EOA_GIT_SHA, the whole commit, goes to the stack's runner, where the harness records it in
 # each run's versions.json (ticket 3.2). IT_PROJECT is the stack of the target that runs:
@@ -236,7 +236,8 @@ docker-test:
 
 # uv.lock is resolved in the image's lock stage and copied out, so no host needs uv.
 lock:
-	docker build -f docker/Dockerfile --target lock -t eoa-app:lock .
+	@$(call NEED_BUILDX,lock: the image build needs,$(README_START),3)
+	DOCKER_BUILDKIT=1 docker build -f docker/Dockerfile --target lock -t eoa-app:lock .
 	docker create --name $(LOCK_CONTAINER) eoa-app:lock
 	status=0; docker cp $(LOCK_CONTAINER):/app/uv.lock uv.lock || status=$$?; \
 	docker rm $(LOCK_CONTAINER); exit $$status
@@ -672,11 +673,11 @@ native-unit-elsewhere:
 	@echo "::notice title=Project tests and coverage (ADR 0010)::not run here: GITHUB_ACTIONS is set and this job has no Docker; eoa CI job native runs them on the three runner classes: bash docker/entrypoint.sh unit"
 
 # eoa-llm, the application's model service (ADR 0012, Section 9; docs/testing.md, The Model
-# Service). The maintainer builds it, on a machine with network access; no gate and no CI job
-# does. The build's arguments are the pins of docker/llm/pins.env: pins.py refuses a pin that
-# is not recorded, by its name and with the command that gives its value, before docker runs.
-# The tag is the commit's, as eoa-app's. The two others speak to a server that is running
-# already, at EOA_LLM_URL, and write under experiments/model/results/.
+# Service). It is built on a machine with network access. The maintainer decides who builds it; no
+# gate and no CI job does. The build's arguments are the pins of docker/llm/pins.env: pins.py
+# refuses a pin that is not recorded, by its name and with the command that gives its value, before
+# docker runs. The tag is the commit's, as eoa-app's. The two others speak to a server that is
+# running already, at EOA_LLM_URL, and write under experiments/model/results/.
 # Internal: typed after a change of a pin (docs/testing.md); names each that is not recorded.
 llm-pins:
 	python3 docker/llm/pins.py check --all

@@ -25,6 +25,8 @@ from pathlib import Path
 import pytest
 
 APP = Path(__file__).resolve().parents[2]
+# Another test may write Python's cache there while the directory is copied (#296).
+NO_CACHE = shutil.ignore_patterns("__pycache__")
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 IMAGE_ID = "sha256:" + "a" * 64
 # The script's directory in the runner; its stack ends with it, so the stand-in removes it.
@@ -48,7 +50,7 @@ class Grader:
         name = Path("scripts") / "reproduce.sh"
         shutil.copyfile(APP / name, self.tree / name)
         self.results = self.tree / "experiments" / "results"
-        shutil.copytree(APP / "experiments" / "results", self.results)
+        shutil.copytree(APP / "experiments" / "results", self.results, ignore=NO_CACHE)
         (self.tree / "COMMIT").write_text(COMMIT + "\n", encoding="utf-8")
         self.env = os.environ | {
             "PATH": f"{STAND_IN}{os.pathsep}{os.environ['PATH']}",
