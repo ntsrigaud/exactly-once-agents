@@ -1,0 +1,116 @@
+/* The two sheets at the side of the shop's page, the basket's and the orders', with all that is in
+   them: the lines, the order, the steps of its result and the tables; and the two buttons of the
+   header that open them. `app.css` has what the operations page shows too: the list of orders, the
+   outcome and the facts of an order. It also has the bar at the top, and the look of a mark. */
+
+/* A button in the place of a link, and the basket's with its total. */
+.top .top-link { margin: 0; padding: 0; border: 0; border-radius: 0; background: none; color: var(--action); }
+.top .basket-link { flex: 1; margin: 0; border: 0; white-space: normal; }
+.top .basket-link.bad { background: var(--bad); color: var(--on-bad); }
+.basket-link span:not(.unseen) { white-space: pre-wrap; }
+@media (min-width: 70rem) { .top .basket-link { width: auto; max-width: 18.5rem; } }
+
+/* What must be in sight: on the page it stays below its top, and on a sheet it is part of the top. */
+.place { display: contents; }
+.notices { position: sticky; z-index: 2; top: 0.5rem; max-width: 78rem; margin: 0 auto; padding: 0 1rem; }
+.notices .notice, .notices .said { position: static; max-width: none; margin: 0.5rem 0; box-shadow: 0 0.3rem 1rem rgb(22 36 29 / 0.2); }
+.notices .told-now { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); }
+@media (min-width: 70rem) { .notices { top: 5rem; } }
+.sheet .notices { position: static; padding: 0; }
+.sheet .notices .notice { box-shadow: none; }
+
+/* A sheet: at the right side of the window, and on a phone all of it. */
+.sheet { width: min(28rem, 100%); max-width: none; height: 100vh; height: 100dvh; max-height: none; margin: 0 0 0 auto; padding: 0; border: 0; background: var(--card); color: var(--ink); overflow: hidden auto; overscroll-behavior: contain; }
+/* The page behind an open sheet does not scroll. The shop always has its scroll bar, and while that is
+   gone its room is kept, so nothing moves sideways; the room has the colour of the sheet beside it.
+   Where a scroll bar takes no room, as on a phone, there is none to keep. */
+html:has(#signed-in:not([hidden])) { overflow-y: scroll; }
+html:has(#signed-in:not([hidden]) .sheet[open]) { overflow: hidden; scrollbar-gutter: stable; background: var(--card); }
+.sheet::backdrop { background: rgb(22 36 29 / 0.55); }
+.sheet-top { position: sticky; z-index: 1; top: 0; max-height: 60vh; padding: 0.9rem 1.25rem 0.6rem; background: var(--card); border-bottom: 1px solid var(--line); overflow: auto; }
+/* In a low window its notices can be most of what is seen: what takes the focus stands below them. */
+@media (max-height: 33.99rem) { .sheet { scroll-padding-top: 60vh; } }
+.sheet-head { display: flex; gap: 0.75rem; align-items: center; justify-content: space-between; }
+.sheet-head h2 { margin: 0; }
+.sheet-head button { flex: none; }
+.face { padding: 0.5rem 1.25rem 1.75rem; }
+.face .notice { margin: 0.75rem 0; }
+.face .wide { min-height: 3.25rem; border-radius: 1.7rem; font-size: 1.1rem; }
+.face .outcome { margin-top: 0.75rem; text-align: center; }
+.demo { text-align: center; }
+.sheet-end { margin-top: 2rem; padding-top: 0.25rem; border-top: 1px solid var(--line); }
+.sheet details { margin-top: 1.25rem; }
+#statement-title { margin-top: 2rem; }
+.press { display: flex; align-items: center; justify-content: center; min-height: 3.25rem; margin-top: 1rem; padding: 0.5rem 1.25rem; border-radius: 1.7rem; background: var(--bad); color: var(--on-bad); font-size: 1.1rem; font-weight: 600; text-decoration: none; }
+.press:hover { text-decoration: underline; }
+
+.line { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0.4rem 0.75rem; align-items: center; padding: 0.9rem 0; border-bottom: 1px solid var(--line); }
+.line-art { display: flex; padding: 0.3rem; border-radius: 0.9rem; background: var(--tint); }
+.line-art svg { display: block; width: 3rem; height: 3rem; }
+.line-name { min-width: 0; overflow-wrap: anywhere; }
+.line-name strong, .line-name .hint { display: block; margin: 0; }
+.line-total { font-weight: 600; text-align: right; }
+.line-do { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; }
+.line-do button { margin-left: auto; }
+.line-quantity, .line-milk { display: flex; gap: 0.5rem; align-items: center; margin: 0; font-weight: 400; }
+.line-do select { margin: 0; width: auto; padding: 0.3rem 0.5rem; }
+.marks { grid-column: 1 / -1; }
+.marks:empty { display: none; }
+.marks button { min-height: 2.75rem; margin-top: 0.4rem; }
+.mark { margin: 0.25rem 0 0; }
+.total { display: flex; justify-content: space-between; align-items: baseline; margin: 1rem 0; font-size: 1.2rem; }
+.total strong { font-size: 1.5rem; }
+
+/* The basket: its lines scroll by themselves, so that the total and Pay below them stay in sight. They
+   keep the height of one line at least. Where that is too much, below a long notice, all of the sheet
+   scrolls, as it does in a window that is lower than this, such as one with a zoom of 200%. */
+@media (min-height: 34rem) {
+  #basket[open] { display: flex; flex-direction: column; }
+  #basket-face { display: contents; }
+  #basket > *, #basket-face > * { flex: none; }
+  #basket-face > * { margin-inline: 1.25rem; }
+  #basket-face > .hint { margin-top: 0.75rem; }
+  #basket-face > .plain { align-self: flex-start; }
+  /* `relative`: what only a screen reader needs of a line scrolls with it, and makes the sheet no longer. */
+  #basket-face > #basket-lines { position: relative; flex: 0 1 auto; margin-inline: 0; padding-inline: 1.25rem; overflow: hidden auto; }
+  #basket-lines:not(:empty) { min-height: 8.5rem; border-bottom: 1px solid var(--line); }
+  #basket-lines > :last-child { border-bottom: 0; }
+  /* Close together, so that in a low window the next line begins to show: there is more to scroll to. */
+  #order-form { padding-bottom: 0.75rem; }
+  #order-form .total { margin: 0.5rem 0 0.75rem; }
+  #order-button { margin-top: 0.75rem; }
+}
+
+#undo-here { margin-top: 0.75rem; }
+#orders-hint { margin-top: 1rem; }
+.address { overflow-wrap: anywhere; }
+
+/* The steps of an order in the shop, numbered, beside each other where there is room. */
+.way { display: flex; flex-wrap: wrap; gap: 0.75rem 2rem; margin: 1.1rem 0; padding: 0; list-style: none; counter-reset: way; }
+.way:empty { margin: 0; }
+.way li { display: grid; grid-template-columns: auto 1fr; column-gap: 0.7rem; align-items: center; counter-increment: way; }
+.way li::before {
+  content: counter(way);
+  grid-row: 1 / 3;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  background: var(--action);
+  color: var(--on-action);
+  font-weight: 700;
+  line-height: 2rem;
+  text-align: center;
+}
+.way li.bad::before { background: var(--bad); color: var(--on-bad); }
+.way li.bad strong { color: var(--bad); }
+.way .hint { margin: 0; line-height: 1.3; }
+
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 1rem; }
+th, td { padding: 0.6rem 0.75rem 0.6rem 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { color: var(--quiet); font-size: 0.95rem; font-weight: 600; }
+th:last-child, td:last-child { padding-right: 0; text-align: right; }
+td:first-child, .statement td:last-child { white-space: nowrap; }
+#order-lines td:first-child, #statement td:first-child { white-space: normal; } /* a name, and a date with its time */
+tr.bad td { color: var(--bad); font-weight: 600; }
+tfoot th, tfoot td { border-bottom: 0; color: var(--ink); font-size: 1.05rem; font-weight: 700; }

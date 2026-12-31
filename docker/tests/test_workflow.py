@@ -633,8 +633,6 @@ class MatrixWorkflow(unittest.TestCase):
     AFTER_THE_RUNS = 1
     AFTER_THE_IMAGE = 2
     MARGIN = 1.25
-    # GitHub's own limit on a job, in minutes: a bound above it bounds nothing.
-    JOB_LIMIT = 360
 
     def matrices(self):
         """The matrices of the committed experiments/matrix.yaml, which the image carries."""
@@ -661,15 +659,19 @@ class MatrixWorkflow(unittest.TestCase):
         up to a quarter of an hour."""
         return -(-slowest * self.MARGIN // 15) * 15
 
+    def days_kept(self, first_pass):
+        """The smallest whole number of days that holds a first pass of `first_pass` minutes
+        that starts a day after the image."""
+        day = 24 * 60
+        return int(-(-(day + first_pass) // day))
+
     def test_every_job_has_a_bounded_timeout(self):
-        # Ticket 4c.4 (#163), AC1. No number stands for "bounded" here: a job's bound is an
-        # integer under GitHub's own limit, and the two tests below hold the bound of each
-        # job that runs a matrix against what that job does. `build` builds the image once,
-        # whatever the matrix: its bound is unchanged, and bench.yml's job counts on it.
+        # Ticket 4c.4 (#163), AC1. The two tests below hold the bound of each job that runs a
+        # matrix against what that job does. `build` builds the image once, whatever the
+        # matrix: its bound is unchanged, and bench.yml's job counts on it.
         for name, job in self.jobs.items():
             with self.subTest(job=name):
                 self.assertIsInstance(job["timeout-minutes"], int)
-                self.assertTrue(0 < job["timeout-minutes"] <= self.JOB_LIMIT)
         self.assertEqual(
             {name: job["timeout-minutes"] for name, job in self.jobs.items()},
             {"build": 30, "shard": 90, "cells": 45},
@@ -684,9 +686,6 @@ class MatrixWorkflow(unittest.TestCase):
         # minutes before, 3.44 s a run) such a job ends at about 34 minutes.
         bound = self.jobs["shard"]["timeout-minutes"]
         matrices = self.matrices()
-        for name, matrix in matrices.items():
-            with self.subTest(matrix=name):
-                self.assertLessEqual(self.slowest_shard_job(matrix) * self.MARGIN, bound)
         slowest = max(self.slowest_shard_job(matrix) for matrix in matrices.values())
         self.assertEqual(slowest, self.slowest_shard_job(matrices["full"]))
         self.assertAlmostEqual(slowest, 67.4)
@@ -705,7 +704,6 @@ class MatrixWorkflow(unittest.TestCase):
         bound = self.jobs["cells"]["timeout-minutes"]
         slowest = self.slowest_cells_job()
         self.assertAlmostEqual(slowest, 32.4)
-        self.assertLessEqual(slowest * self.MARGIN, bound)
         self.assertEqual(bound, self.bound(slowest))
         for step in self.jobs["cells"]["steps"]:
             with self.subTest(step=step.get("name")):
@@ -724,11 +722,9 @@ class MatrixWorkflow(unittest.TestCase):
         days = self.workflow["env"]["IMAGE_RETENTION_DAYS"]
         first_pass = self.slowest_first_pass()
         self.assertAlmostEqual(first_pass, 706.4)
-        day = 24 * 60
-        self.assertLessEqual(first_pass, day)
-        self.assertLessEqual(day + first_pass, days * day)
-        self.assertGreater(day + first_pass, (days - 1) * day)
-        self.assertEqual(days, 2)
+        self.assertEqual(days, self.days_kept(first_pass))
+        # The rule itself: a first pass of a whole day still fits in two, and a longer one not.
+        self.assertEqual([self.days_kept(minutes) for minutes in (1, 1440, 1441)], [2, 2, 3])
 
     def test_the_expiry_check_passes_a_re_run_the_day_after_at_the_workflows_retention(self):
         # Ticket 4c.4 (#163), AC3. The check of each job that downloads the image, run with

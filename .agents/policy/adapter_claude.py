@@ -25,6 +25,11 @@ scripts/agent_merge.py trusts (template ADR 0014); if it cannot, the command is 
 record is written as the agent records are (session_records.append_line, #605): a link or a
 FIFO at its path blocks the post at once, and nothing is written through a link.
 
+Before each Bash command, for every caller, the adapter runs integrity checks (a) and (b)
+through hook_io.integrity_denial (template ADR 0070, decision 3; #1718) and denies the command
+while the shared git directory holds a non-sample hook or a program key, naming the file and
+key; a check that raises or cannot be imported denies (fail closed).
+
 Each deny or ask is also appended to the agent records (session_records.py, #584). That write
 is best effort: a failure is ignored and never changes the decision.
 
@@ -54,6 +59,14 @@ try:
     from verdict_recorder import record_verdicts  # noqa: E402
 except BaseException:  # noqa: BLE001
     record_verdicts = None
+
+# The integrity check before each command (template ADR 0070, decision 3; #1718) has one home,
+# hook_io.integrity_denial. Without it a Bash call is denied (fail closed).
+HOOK_IO_ERROR = None
+try:
+    import hook_io  # noqa: E402
+except BaseException as exc:  # noqa: BLE001 - any import failure must fail closed
+    hook_io, HOOK_IO_ERROR = None, exc
 
 # The file tools judged by policy.evaluate_file_write, kept here so a policy that cannot be
 # imported still fails their calls closed (template ADR 0068).
@@ -184,8 +197,11 @@ def main():
         else:
             command = payload["tool_input"]["command"]
             read_file = file_reader(payload.get("cwd"))
+            if hook_io is None:
+                raise RuntimeError(f"hook_io could not be imported: {HOOK_IO_ERROR!r}")
+            denial = hook_io.integrity_denial()  # every caller, the Lead included
             # A hook past its timeout does not block, so a slow evaluation is denied first.
-            decision = policy.evaluate_in_time(
+            decision = policy.Decision("deny", denial) if denial else policy.evaluate_in_time(
                 command, config, is_directory=directory_predicate(payload.get("cwd")),
                 agent=payload.get("agent_type"), read_file=read_file,
                 is_script=script_predicate(payload.get("cwd")),
@@ -197,7 +213,8 @@ def main():
                 raise RuntimeError("verdict_recorder is missing: the verdict cannot be recorded")
             record_verdicts(checkout=payload.get("cwd"), command=command, read_file=read_file,
                             config=config, agent_type=payload.get("agent_type"),
-                            agent_id=payload.get("agent_id"), runtime="claude")
+                            agent_id=payload.get("agent_id"), runtime="claude",
+                            payload=payload)
     except BaseException as exc:  # noqa: BLE001 - a project policy's SystemExit too
         print(f"Policy hook error (failing closed): {exc!r}", file=sys.stderr)
         return 2

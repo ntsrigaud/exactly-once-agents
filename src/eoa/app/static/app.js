@@ -20,7 +20,11 @@ const state = {
 // - `forget()` takes everything of the user off its part of the page;
 // - `show()` reads and shows what the user has, once they are logged in;
 // - `unsettled()` is what is said when the session ends while something of the user is not known
-//   to have ended, without a value of theirs, or "".
+//   to have ended, without a value of theirs, or "";
+// - `emptied()`, which may be left out, is what is said of the basket when the session ends by itself,
+//   or "" when there is none;
+// - `loginRefused()`, which may be left out, does what the page does beside saying why;
+// - `loggedIn()`, which may be left out too, takes the focus on from the form that is gone.
 let own = null;
 
 const POLL_MS = 700; // between two readings of an order whose payment is going
@@ -42,7 +46,7 @@ class Dropped extends Error {}
 
 const MESSAGES = {
   bad_host: "This page was opened under an address the application does not accept. Open the address the start command printed.",
-  consent_required: "The text about what is stored has changed since you created this account, so nothing new can be stored for it. You can delete the account at the end of this page and register again, where you read and agree to the new text.",
+  consent_required: "The text about what is stored has changed since you created this account, so nothing new can be stored for it. You can delete the account in the shop and register again, where you read and agree to the new text.",
   forgery_check_failed: "Your session changed in another tab. Nothing was done. Please try again.",
   invalid_credentials: "The username or the password is wrong.",
   invalid_password: "The password must have 12 to 128 characters.",
@@ -140,8 +144,14 @@ function money(cents) {
   return `$${whole}.${String(cents % 100).padStart(2, "0")}`;
 }
 
+// The time of day, and before it the date when that was an earlier day.
 function clock(iso) {
-  return new Date(iso).toLocaleTimeString();
+  const [at, now] = [new Date(iso), new Date()];
+  const time = at.toLocaleTimeString();
+  if (at > now || at.toDateString() === now.toDateString()) {
+    return time;
+  }
+  return `${at.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}, ${time}`;
 }
 
 function pause(ms) {
@@ -199,11 +209,11 @@ async function explain(error) {
   try {
     const text = messageOf(error);
     const { session } = state;
-    const open = own.unsettled();
+    const lost = [own.unsettled(), basketLost()];
     if (endsSession(error)) {
       await first(readSession);
     }
-    say(open && session !== state.session ? `${text} ${open}` : text);
+    say(session !== state.session ? [text, ...lost].filter(Boolean).join(" ") : text);
   } catch (other) {
     if (!(other instanceof Dropped)) {
       throw other;
@@ -220,11 +230,13 @@ function release(button) {
   button.disabled = false;
 }
 
-// Run `work` with `button` switched off, and say why it was refused.
+// Run `work` with `button` switched off, and say why it was refused. A browser takes the focus off a
+// button that is switched off: it comes back, unless it is somewhere else by then.
 async function during(button, work) {
   if (busy.has(button)) {
     return;
   }
+  const had = document.activeElement === button;
   const mine = {};
   busy.set(button, mine);
   button.disabled = true;
@@ -236,6 +248,9 @@ async function during(button, work) {
   } finally {
     if (busy.get(button) === mine) {
       release(button);
+      if (had && document.activeElement === document.body) {
+        button.focus({ preventScroll: true });
+      }
     }
   }
 }
@@ -249,8 +264,13 @@ function onSubmit(form, button, work) {
 
 // --- the words both pages have for an order -------------------------------------------------
 
-function some({ name, quantity }) {
-  return `${quantity}\u00a0×\u00a0${name}`; // the number is not left alone at the end of a line
+// A product with the option that was chosen for it, such as the milk of a drink.
+function named({ name, option_name: option }) {
+  return option ? `${name} with ${option}` : name;
+}
+
+function some(line) {
+  return `${line.quantity}\u00a0×\u00a0${named(line)}`; // the number is not left alone at the end of a line
 }
 
 function someOf(lines) {
@@ -284,6 +304,30 @@ function titleOf(status, charges) {
   return charges === 1 && status === "run_complete" ? "Paid" : "The payment failed";
 }
 
+// --- what the browser keeps of the basket ---------------------------------------------------
+
+// The shop's basket is there again after a reload (ADR 0014, Section 7): the browser keeps it for this
+// tab alone, under this name, until the session ends. `checkout.js` says what of it is kept.
+const BASKET = "eoa-basket";
+
+// Do `work` with what the browser keeps for this tab. A browser can be set to refuse that, and then
+// the basket ends with the page, as if nothing was kept: null.
+function withTab(work) {
+  try {
+    return work(window.sessionStorage);
+  } catch {
+    return null;
+  }
+}
+
+function dropBasket() {
+  withTab((kept) => kept.removeItem(BASKET));
+}
+
+function basketLost() {
+  return own.emptied ? own.emptied() : "";
+}
+
 // --- the session --------------------------------------------------------------------------
 
 // Take everything of the user off the page. What is on its way for them is dropped (`api`).
@@ -296,6 +340,7 @@ function forget() {
 
 async function signedOut() {
   forget();
+  dropBasket();
   $("who").hidden = true;
   $("signed-in").hidden = true;
   $("signed-out").hidden = false;
@@ -334,14 +379,26 @@ async function login(username, password) {
   $("login-password").value = "";
   const shown = signedIn(session);
   window.scrollTo(0, 0); // the form that was sent may have stood far below the page's top
+  if (own.loggedIn) {
+    own.loggedIn();
+  }
   await shown;
 }
 
-onSubmit($("login-form"), $("login-button"), () =>
-  login($("login-username").value, $("login-password").value));
+onSubmit($("login-form"), $("login-button"), async () => {
+  try {
+    await login($("login-username").value, $("login-password").value);
+  } catch (error) {
+    if (own.loginRefused) {
+      own.loginRefused();
+    }
+    throw error;
+  }
+});
 
-$("logout").addEventListener("click", () =>
-  during($("logout"), async () => {
+// `button` is the one that was pressed: the shop has two.
+function logOut(button) {
+  return during(button, async () => {
     await api("POST", "/api/logout");
     const open = own.unsettled();
     $("who-name").textContent = "";
@@ -351,10 +408,18 @@ $("logout").addEventListener("click", () =>
     } else {
       await signedOut();
     }
-  }));
+  });
+}
+$("logout").addEventListener("click", () => logOut($("logout")));
 
-// Called once, by the page's own script, when all of it is declared.
+// Called once, by the page's own script, when all of it is declared. A basket that is still kept is of
+// a session that nobody has ended here: when it is over by now, that is said.
 function start(given) {
   own = given;
-  readSession().catch(explain);
+  const lost = basketLost();
+  readSession().then(() => {
+    if (lost && !state.csrf) {
+      say(`${MESSAGES.unauthenticated} ${lost}`);
+    }
+  }).catch(explain);
 }

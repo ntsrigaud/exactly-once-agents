@@ -6,8 +6,9 @@ show every function of the example, so the guide cannot drift from the code that
 `tests/integration/test_integration_guide.py` runs. The image holds the ADRs and no other
 document, so these tests (`TheGuide`) skip there; the native tier runs them on a checkout.
 
-`TheWarnings` runs the three cases in which the guide says that an agent with the fix can still
-pay twice, and what the guide says to do instead. It needs `langgraph` and no Postgres.
+`TheWarnings` has six cases. In three of them an agent with the fix pays twice, as the guide warns:
+they are the ones `test_it_names_each_case_that_pays_twice_with_the_fix` lists. In the three others
+the agent does what the guide says instead, and pays once. It needs `langgraph` and no Postgres.
 """
 
 from __future__ import annotations

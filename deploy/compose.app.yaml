@@ -3,7 +3,8 @@
 # the one service with a published port, on the loopback address only.
 #
 # Run it only through the Makefile, which names the project `eoa-app-<id>` and makes the
-# password. The maintainer starts it: agents and CI jobs do not (ADR 0011).
+# password. No CI job starts it (ADR 0011), and the maintainer decides who does (ADR 0012,
+# Section 10).
 #   make app-up      build both images, start the stack and wait until every service is healthy
 #   make app-down    remove the stack with its volumes, then fail on any leftover
 #

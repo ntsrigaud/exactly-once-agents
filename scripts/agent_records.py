@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarise the agent records (#584): sessions per role, outcomes, and policy denials.
+"""Summarise the agent records (#584): sessions per role, outcomes, denials, tokens and turns.
 
 The policy adapters append each deny or ask, and the subagent hooks each subagent's start and
 stops, to `.agents/state/agent_records.jsonl` in the main checkout (`.agents/policy/
@@ -25,6 +25,8 @@ sprint or since a date:
   the most denied commands;
 - deny redos per role (#1238): the stop hook's `deny_redo` records, each counted in the sprint
   its branch names, else in its session's, as a decision is; they join no session;
+- stated-form runs per role (#1656): the stop hook's `stated_form` records, the one run a
+  stated-form deny allowed, counted as the deny redos are and apart from them;
 - route escapes by tier and risk class (#1111, #1140): the `route` records
   `scripts/model_route.py` appends, one per routing call, against the verdicts the policy hook
   records for reviewer agents (`<git common dir>/agents/verdicts.jsonl`, template ADR 0014).
@@ -101,15 +103,81 @@ sprint or since a date:
   one session; they take no part in the sessions, durations, or models above. Records
   written before #1221 hold the Grok `sessionId` as the agent id and are read as before.
 
+A sprint is named by its key (#1713): its number and, for a lettered sprint, its one lowercase
+letter (`15`, `15d`). The key is text, so `--sprint 15d` lists the records of
+`feat/sprint-15d-...` and `<type>/ticket-15d.<M>-...` and `--sprint 15` lists none of them; a
+route record written before #1713 holds an integer sprint and is read as its digits. When a
+`--sprint` or `--since` selects no record, the text says `No record matched ...`, the JSON
+holds `no_record_matched: true` (and `records_matched`, the count of records selected), and the
+CSV a `no_record_matched` row: an empty list is then no record, not no denies.
+
 A record belongs to a sprint by the branch it was written on (`feat/sprint-<N>-...`,
 `<type>/ticket-<N>.<M>-...`) or by its worktree path. A session whose own records name no
 sprint, such as one on the runtime's `worktree-agent-<id>` branch, belongs to the sprint of the
-first of: a row for its agent id in the `## Sessions` table of `docs/tasks/sprint-<N>.md`, a
+first of: the `work_branch` of its last stop that names one (#1879: the ticket, sprint, or
+changelog branch the stop hook read in its checkout, from the branch checked out, then the one
+remote-tracking ticket tip at HEAD, then the newest HEAD reflog checkout of such a branch, then
+the one sprint or changelog tip; `session_records.py` documents the fields), a
+row for its agent id in the `## Sessions` table of `docs/tasks/sprint-<N>.md`, a
 `lead_stop` record for it (written on the Lead's sprint branch; the table comes first because
 a stop recorded late from the next sprint's branch names that sprint), a decision its agent
 made on a sprint or ticket branch. A deny written on no such branch belongs to the sprint of its agent's
-session. Token totals are not in the records: Claude Code exports them through OpenTelemetry
-(https://code.claude.com/docs/en/monitoring-usage).
+session. What the work branch leaves unattributed: the main session, which writes no stop
+record; a session ended at its turn cap, where no stop hook fires; a stop with neither fact;
+a record written before #1879; and a `section_read` record of a subagent recorded without an
+agent id, which joins no session.
+
+Tokens and turns (#965). A subagent's stop record holds five fields, read from its transcript
+at the stop (`session_records.transcript_usage`): `turns` (its assistant messages) and
+`input_tokens`, `output_tokens`, `cache_creation_input_tokens` and `cache_read_input_tokens`
+(the sums of each message's usage, each `message.id` counted once). The report shows them, for
+one sprint or since a date, in text, JSON (`tokens`) and CSV (`tokens_session`, `tokens_role`,
+`tokens_ticket`, `tokens_total`, `tokens_main_session`), after the sections above:
+- per session, from its last stop that holds all five: each stop's sums cover the session up
+  to that stop, so a session with several stops is counted once;
+- per role, per ticket, and for the whole selection (the per-sprint total with `--sprint`).
+  A session's ticket is the `<N>.<M>` its branch (`<type>/ticket-<N>.<M>-...`) or worktree
+  path names, else the one its `work_branch` names (#1879), else the `no ticket` row: a
+  session on a sprint or changelog branch, and a detached one whose stops name no work branch
+  (a stop with neither fact, a failing git, a stop blocked before any git command, a stop
+  written before #1879), names no ticket;
+- each role, ticket and total line says over how many of its sessions the sums run and counts
+  the others as `tokens not recorded`; a line with such a session is marked partial
+  (`-- partial`, `partial` in JSON and CSV). A session of a runtime whose transcript holds no
+  usage (any but Claude Code, `USAGE_RUNTIMES`) is named `this runtime writes no usage`
+  (`runtime writes no usage` in JSON and CSV) and counted apart inside that number: nothing
+  was left unread.
+What is not counted: the main session (the Lead), which writes no stop record, so no total
+holds its tokens, and the report says so; a session whose transcript was missing, unreadable
+or over the cap (`session_records.TRANSCRIPT_USAGE_BYTES`, 64 MiB) at its stop; a stop written
+before #965; and a session with no stop, such as one that ran to its turn cap. No
+OpenTelemetry collector is needed: Claude Code can also export its own totals through one
+(https://code.claude.com/docs/en/monitoring-usage), main session included.
+
+Skill sections read (#1829). The turn-budget hook writes a `section_read` record for each
+skill file a tool call read (`.agents/policy/turn_budget.py`; the fields are in
+`session_records.py`). The report shows them last, for one sprint or since a date, in text,
+JSON (`section_reads`) and CSV (`section_reads`, `section_unread`, `section_skill_files`):
+- per role, the main session as the role `main` (a record with neither an agent id nor an
+  agent type; a subagent recorded with an agent id and no type takes the role a `lead_stop`
+  names for it, else `unknown`, here and in every role count, #1879), each skill file read with
+  the number of
+  sessions that read it, the number of reads, and the reads per way: `read` (the
+  file-reading tool), `skill` (a skill load), and `command` (a shell command whose text
+  names the path, which is no certain read). A file is a skill and a section number, so a
+  read of the `.claude/skills/` mirror counts with the file it copies. A session is an agent
+  id, or for the main session the runtime's session id, so reading a file again raises the
+  reads and never the sessions;
+- the skill files of the tree that no record of the selection names: every `SKILL.md` and
+  `references/<N>-<slug>.md` under `--skills`, by default `.agents/skills` of this script's
+  checkout. A file only a command named is not listed there: check its `command` count.
+A read belongs to the sprint its branch names (the main session on the sprint branch), else
+to its session's sprint, as a decision does. The records join no session and change no other
+section. What the report cannot see is what the hook cannot: a file read through a pipe or
+by a path a command does not spell, a tool the hook does not name, the skills a runtime
+preloads without a tool call, and every read made while recording was off or the file full.
+Comparing the reads with the sections each role is routed to is done by hand, against
+`scripts/context_budget.py`.
 
 The summary is read-only and standard library only. CSV output prefixes a cell that would start
 a spreadsheet formula (`=`, `+`, `-`, `@`, tab, carriage return) with `'`; text output escapes
@@ -127,6 +195,7 @@ Usage:
   python3 scripts/agent_records.py [--sprint N] [--since YYYY-MM-DD] [--top N]
                                    [--format text|json|csv] [--file PATH] [--tasks DIR]
                                    [--verdicts PATH] [--config PATH] [--launches PATH]
+                                   [--skills DIR]
   python3 scripts/agent_records.py --record-stop AGENT_ID [--role ROLE] [--reason TEXT]
 `--tasks` names the directory of the Lead's task files; the default is the main checkout's
 `docs/tasks` when `--file` is not given, else none. `--verdicts` names the verdict record; the
@@ -135,7 +204,8 @@ none (no route then counts as escaped). `--config` names the config whose `model
 is the map, and `--launches` the launch record, whose directory holds each launch's status;
 their defaults are the main checkout's `.agents/config.json` and `.git/agents/launches.jsonl`
 when `--file` is not given, else none (no model is then mapped, and no launch listed).
-Exit status: 0 on success (also when there are no records), 2 on a usage error.
+Exit status: 0 on success (also when there are no records), 2 on a usage error (a `--sprint`
+that is no sprint key, a `--since` that is no date).
 """
 import argparse
 import csv
@@ -151,20 +221,42 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".agents" / "policy"))
 import session_records  # noqa: E402
 
-_SPRINT = re.compile(r"(?:^|/)(?:sprint-(\d+)(?:-|$)|ticket-(\d+)\.\d+(?:-|$))")
-_WORKTREE_TICKET = re.compile(r"ticket-(\d+)\.\d+")
-_TASK_SPRINT = re.compile(r"sprint-(\d+)\.md")
+# A sprint key (#1713): the sprint's number and, for a lettered sprint, its one lowercase
+# letter (`15`, `15d`), as scripts/lib/branches.py reads a sprint branch. It is text, so
+# sprint 15d is never sprint 15.
+_KEY = r"\d+[a-z]?"
+_SPRINT_KEY = re.compile(r"0*(\d+[a-z]?)", re.ASCII)
+_SPRINT = re.compile(rf"(?:^|/)(?:sprint-({_KEY})(?:-|$)|ticket-({_KEY})\.\d+(?:-|$))",
+                     re.ASCII)
+_WORKTREE_TICKET = re.compile(rf"ticket-({_KEY})\.(\d+)", re.ASCII)
+_BRANCH_TICKET = re.compile(rf"(?:^|/)ticket-({_KEY})\.(\d+)(?:-|$)", re.ASCII)
+# The token report (#965). A stop record's `turns` and token sums, under these names
+# (session_records.USAGE_FIELDS), and the runtimes whose transcript holds a usage to sum: a
+# session of any other runtime has no tokens to record, which is not a transcript left unread.
+USAGE_NAMES = ("turns", *session_records.USAGE_FIELDS)
+USAGE_LABELS = ("turn(s)", "input", "output", "cache creation", "cache read")
+USAGE_RUNTIMES = ("claude",)
+NO_TICKET = "no ticket"
+NOT_RECORDED = "tokens not recorded"
+NO_USAGE_RUNTIME = "runtime writes no usage"
+_TASK_SPRINT = re.compile(rf"sprint-({_KEY})\.md", re.ASCII)
 _SESSIONS_HEADING = re.compile(r"#+\s+Sessions\s*", re.IGNORECASE)
 _AGENT_ID = re.compile(r"[A-Za-z0-9_-]+")
 TASK_FILES = Path("docs") / "tasks"
-_KINDS = ("session", "decision", "turn_warning", "lead_stop", "route", "deny_redo")
+_KINDS = ("session", "decision", "turn_warning", "lead_stop", "route", "deny_redo",
+          "stated_form", "section_read")
+# The section reads (#1829): the skill tree whose files the report lists as unread, and the
+# name of a reference section in it (`references/<N>-<slug>.md`).
+SKILL_TREE = Path(".agents") / "skills"
+_SECTION_FILE = re.compile(r"(\d+)-[A-Za-z0-9_-]+\.md", re.ASCII)
+MAIN_ROLE = "main"
 # The verdict record the policy hook keeps in the git common directory (policy.VERDICT_RECORD).
 VERDICT_RECORD = Path("agents") / "verdicts.jsonl"
 TIER_ORDER = ("fast", "balanced", "default", "frontier")
 RISK_ORDER = ("none", "path", "line", "diff")
 _ROUTE_TEXT = ("unit", "tier", "effort", "risk")
 _ROUTE_OPTIONAL_TEXT = ("head",)
-_ROUTE_COUNTS = ("issue", "pr", "sprint")
+_ROUTE_COUNTS = ("issue", "pr")
 # The launch record of scripts/agent_launch.py in the git common directory
 # (policy.LAUNCH_RECORD); each launch's status is `launches/<id>/status.json` next to it.
 LAUNCH_RECORD = Path("agents") / "launches.jsonl"
@@ -204,16 +296,28 @@ _FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 DISPLAY_LIMIT = 120
 
 
+def sprint_key(value):
+    """The sprint key `value` names, as text (`15`, `15d`), else None: the digits of a
+    sprint number without leading zeros, then at most one lowercase letter. An integer, as a
+    route record written before #1713 holds, gives its digits."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return str(value) if value >= 0 else None
+    match = _SPRINT_KEY.fullmatch(value) if isinstance(value, str) else None
+    return match.group(1) if match else None
+
+
 def sprint_of(branch):
-    """The sprint number a sprint or ticket branch names, else None."""
+    """The sprint key (text: `15`, `15d`) a sprint or ticket branch names, else None."""
     match = _SPRINT.search(branch or "")
     if not match:
         return None
-    return int(match.group(1) or match.group(2))
+    return sprint_key(match.group(1) or match.group(2))
 
 
 def sprint_of_location(branch, worktree=None):
-    """The sprint a branch or worktree path names, else None."""
+    """The sprint key a branch or worktree path names, else None."""
     found = sprint_of(branch)
     if found is not None:
         return found
@@ -222,8 +326,20 @@ def sprint_of_location(branch, worktree=None):
             continue
         match = _WORKTREE_TICKET.search(text)
         if match:
-            return int(match.group(1))
+            return sprint_key(match.group(1))
     return None
+
+
+def ticket_of(branch, worktree=None):
+    """The ticket (`<N>.<M>`, as `103.1` or `15d.2`) a ticket branch names, else the one a
+    worktree path or the branch names anywhere in it, else None."""
+    match = _BRANCH_TICKET.search(branch or "")
+    if not match:
+        match = next(filter(None, (_WORKTREE_TICKET.search(text)
+                                   for text in (worktree, branch) if text)), None)
+    if not match:
+        return None
+    return f"{sprint_key(match.group(1))}.{match.group(2)}"
 
 
 def command_word(command):
@@ -282,9 +398,12 @@ def load(path):
 
 
 _TEXT_FIELDS = ("time", "runtime", "agent_type", "agent_id", "branch", "action", "reason",
-                "command", "event", "outcome", "transcript", "worktree", "writer", "model")
+                "command", "event", "outcome", "transcript", "worktree", "writer", "model",
+                "work_branch", "work_branch_from")
 _TEXT_LISTS = ("blocked_by", "models")
-_COUNT_FIELDS = ("turn", "max_turns")
+_COUNT_FIELDS = ("turn", "max_turns", *USAGE_NAMES)
+# The fields of a `section_read` record (#1829), read only on that kind.
+_SECTION_TEXT = ("skill", "file", "how", "tree", "session")
 
 
 def _count_or_none(value):
@@ -293,15 +412,22 @@ def _count_or_none(value):
 
 def well_formed(record):
     """Whether `record` is a session, decision, turn_warning, or lead_stop object whose fields
-    have the types the summary reads: text or null, an integer or null for `turn` and
-    `max_turns`, and a list of text for `blocked_by` and `models`; a turn_warning or
-    lead_stop names its agent id. A record without `model` or `models` (written before
-    #1173) is well formed."""
+    have the types the summary reads: text or null, an integer or null for `turn`,
+    `max_turns`, and a stop's `turns` and token sums (USAGE_NAMES), and a list of text for
+    `blocked_by` and `models`; a turn_warning or lead_stop names its agent id. A record
+    without `model` or `models` (written before #1173), or without the token fields (before
+    #965), is well formed. A section_read (#1829) names its skill, and holds text or null
+    for its file, how, tree and session and an integer or null section."""
     if not isinstance(record, dict) or record.get("record") not in _KINDS:
         return False
     if any(not isinstance(record.get(name), (str, type(None))) for name in _TEXT_FIELDS):
         return False
     if not all(_count_or_none(record.get(name)) for name in _COUNT_FIELDS):
+        return False
+    if record["record"] == "section_read" and not (
+            isinstance(record.get("skill"), str) and record["skill"]
+            and all(isinstance(record.get(name), (str, type(None))) for name in _SECTION_TEXT)
+            and _count_or_none(record.get("section"))):
         return False
     if record["record"] in ("turn_warning", "lead_stop") and not record.get("agent_id"):
         return False
@@ -315,7 +441,8 @@ def well_formed(record):
 
 def _route_well_formed(record):
     """Whether a route record has text unit, tier, effort, and risk, text or null head, an
-    integer or null issue, pr, and sprint, a list of text risk_domains, and a bool
+    integer or null issue and pr, a null sprint or one `sprint_key` reads (text, or the
+    integer of a record written before #1713), a list of text risk_domains, and a bool
     extra_review."""
     if not all(isinstance(record.get(name), str) and record.get(name)
                for name in _ROUTE_TEXT):
@@ -324,6 +451,8 @@ def _route_well_formed(record):
            for name in _ROUTE_OPTIONAL_TEXT):
         return False
     if not all(_count_or_none(record.get(name)) for name in _ROUTE_COUNTS):
+        return False
+    if record.get("sprint") is not None and sprint_key(record["sprint"]) is None:
         return False
     domains = record.get("risk_domains")
     return (isinstance(domains, list) and all(isinstance(name, str) for name in domains)
@@ -354,9 +483,10 @@ def load_verdicts(path):
 
 
 def route_sprint(record):
-    """The sprint of a route record: its own `sprint`, else the sprint its branch names."""
+    """The sprint key of a route record: its own `sprint` (text, or the integer of a record
+    written before #1713), else the sprint its branch names."""
     if record.get("sprint") is not None:
-        return record["sprint"]
+        return sprint_key(record["sprint"])
     return sprint_of(record.get("branch"))
 
 
@@ -663,11 +793,12 @@ def session_models(sessions, every_session, records, launches, config, keep, spr
 
 
 def sessions_table_sprints(tasks_dir):
-    """{agent id: sprint} from the `## Sessions` tables of the `sprint-<N>.md` task files in
-    `tasks_dir` (the Lead's, `agent-delivery` Section 9); {} when there are none.
+    """{agent id: sprint key} from the `## Sessions` tables of the `sprint-<N>.md` task files
+    in `tasks_dir` (the Lead's, `agent-delivery` Section 9); {} when there are none.
 
     A row's agent id is its `Agent id` column (by the header's name, a leading `agent-`
-    dropped); the sprint is the task file's number. The first file that names an id wins."""
+    dropped); the sprint is the task file's key (`15`, `15d`). The first file that names an
+    id wins."""
     found = {}
     if not tasks_dir or not Path(tasks_dir).is_dir():
         return found
@@ -696,12 +827,32 @@ def sessions_table_sprints(tasks_dir):
                 continue
             agent = cells[column].removeprefix("agent-")
             if _AGENT_ID.fullmatch(agent):
-                found.setdefault(agent, int(match.group(1)))
+                found.setdefault(agent, sprint_key(match.group(1)))
     return found
 
 
-def _role(record):
-    return record.get("agent_type") or "main"
+def _role(record, sessions=None):
+    """The role of `record`: its agent type; for a record with an agent id and no type, the
+    role of that agent's session in `sessions` (`_join_sessions`), else `unknown` (#1879);
+    MAIN_ROLE only for a record with neither, the main session's."""
+    if record.get("agent_type"):
+        return record["agent_type"]
+    agent = record.get("agent_id")
+    if not agent:
+        return MAIN_ROLE
+    entry = (sessions or {}).get(agent)
+    return entry["role"] if entry else "unknown"
+
+
+def work_branch(entry):
+    """The work branch of a session (#1879): the `work_branch` of its last stop, by time and
+    then file order, that names a ticket, sprint, or changelog branch
+    (`session_records.work_branch_shape`); None without one, as for a stop written before."""
+    for stop in sorted(entry["stops"], key=lambda item: (_at(item), item.get("_order", 0)),
+                       reverse=True):
+        if session_records.work_branch_shape(stop.get("work_branch")):
+            return stop["work_branch"]
+    return None
 
 
 _EPOCH = datetime.min.replace(tzinfo=timezone.utc)
@@ -805,14 +956,15 @@ def _join_sessions(records):
     # caller's records stay unchanged.
     for order, record in enumerate(records):
         agent, kind = record.get("agent_id"), record["record"]
-        if not agent or kind in ("decision", "deny_redo"):
+        if not agent or kind in ("decision", "deny_redo", "stated_form", "section_read"):
             continue
         record = dict(record, _order=order)
         entry = sessions[agent]
         if kind == "lead_stop":
             entry["lead_stops"].append(record)
             continue
-        entry["role"] = entry["role"] or _role(record)
+        # A record without an agent type names no role (#1879): a lead_stop or `unknown` does.
+        entry["role"] = entry["role"] or record.get("agent_type")
         if kind == "turn_warning":
             entry["warnings"].append(record)
         else:
@@ -824,29 +976,164 @@ def _join_sessions(records):
     return sessions
 
 
+def _usage_of(entry):
+    """The turns and token sums of a session (#965): those of its last stop that holds all
+    five as counts, since each stop's sums cover the session up to it; None without one."""
+    for stop in sorted(entry["stops"], key=lambda item: (_at(item), item.get("_order", 0)),
+                       reverse=True):
+        values = [stop.get(name) for name in USAGE_NAMES]
+        if all(isinstance(value, int) and not isinstance(value, bool) and value >= 0
+               for value in values):
+            return dict(zip(USAGE_NAMES, values))
+    return None
+
+
+def _usage_row(agent, entry):
+    """One session's row of the token report: its role, runtime, ticket (`ticket_of` over
+    its records, else over its `work_branch`, #1879, else NO_TICKET), and its sums, or why it
+    has none: NO_USAGE_RUNTIME for a runtime outside USAGE_RUNTIMES, else NOT_RECORDED."""
+    seen = sorted(entry["events"] + entry["warnings"], key=_at)
+    runtime = next((record["runtime"] for record in seen if record.get("runtime")), None)
+    ticket = next(filter(None, (ticket_of(record.get("branch"), record.get("worktree"))
+                                for record in entry["stops"] + entry["starts"]
+                                + entry["warnings"])), None)
+    ticket = ticket or ticket_of(work_branch(entry)) or NO_TICKET
+    usage = _usage_of(entry)
+    why = None
+    if usage is None:
+        why = NO_USAGE_RUNTIME if runtime and runtime not in USAGE_RUNTIMES else NOT_RECORDED
+    return dict({"agent_id": agent, "role": entry["role"], "runtime": runtime,
+                 "ticket": ticket, "recorded": usage is not None, "why": why},
+                **(usage or dict.fromkeys(USAGE_NAMES)))
+
+
+def _usage_group(rows):
+    """The sums of `rows` (`_usage_row`): the sessions, those recorded, those not
+    (`not_recorded`, of which `no_usage_runtime` ran on a runtime that writes no usage), and
+    `partial`, true when a session of the group adds nothing to the sums."""
+    held = [row for row in rows if row["recorded"]]
+    group = {"sessions": len(rows), "recorded": len(held),
+             "not_recorded": len(rows) - len(held),
+             "no_usage_runtime": sum(1 for row in rows if row["why"] == NO_USAGE_RUNTIME),
+             "partial": len(held) < len(rows)}
+    group.update({name: sum(row[name] for row in held) for name in USAGE_NAMES})
+    return group
+
+
+def token_report(rows):
+    """The token report (#965) of the session rows `rows`: the rows, their sums per role and
+    per ticket (NO_TICKET last), the total, the byte cap past which a transcript is not
+    read, and the fact that the main session, which writes no stop record, is not in it."""
+    by_role, by_ticket = defaultdict(list), defaultdict(list)
+    for row in rows:
+        by_role[row["role"]].append(row)
+        by_ticket[row["ticket"]].append(row)
+    tickets = sorted(by_ticket, key=lambda name: (name == NO_TICKET, name))
+    return {"sessions": rows,
+            "by_role": {role: _usage_group(by_role[role]) for role in sorted(by_role)},
+            "by_ticket": {ticket: _usage_group(by_ticket[ticket]) for ticket in tickets},
+            "total": _usage_group(rows),
+            "cap_bytes": session_records.TRANSCRIPT_USAGE_BYTES,
+            "main_session": "not recorded"}
+
+
+def skill_tree(directory):
+    """The skill files under `directory` (a `.agents/skills`), as (skill, section, name) in
+    order: each skill's `SKILL.md` (section None), then its `references/<N>-<slug>.md` by
+    number; `name` is the path under `directory`. None when it is no directory."""
+    try:
+        skills = sorted(path for path in Path(directory).iterdir() if path.is_dir())
+    except (TypeError, OSError):
+        return None
+    found = []
+    for skill in skills:
+        if (skill / "SKILL.md").is_file():
+            found.append((skill.name, None, f"{skill.name}/SKILL.md"))
+        try:
+            files = [path for path in (skill / "references").iterdir() if path.is_file()]
+        except OSError:
+            continue
+        numbered = [(int(match.group(1)), path.name) for path in files
+                    for match in [_SECTION_FILE.fullmatch(path.name)] if match]
+        found += [(skill.name, number, f"{skill.name}/references/{name}")
+                  for number, name in sorted(numbered)]
+    return found
+
+
+def section_report(reads, skill_files=None, sessions=None):
+    """The section reads (#1829) of the `section_read` records `reads`: per role (MAIN_ROLE
+    for the main session), each skill file read with the sessions that read it, its reads,
+    and the reads per way (`by_how`: `read`, `skill`, or `command`, a path a shell command
+    only named); and `unread`, the names of `skill_files` (`skill_tree`) no record names,
+    with `skill_files`, their count. Both are None without `skill_files`.
+
+    A file is a skill and a section number, so the `.claude/skills/` mirror and a renamed
+    slug count with the file they copy; it is shown under its name in `skill_files`, else
+    under the one the record holds. A session is an agent id, else the runtime session id of
+    a record without one (the main session), else one unknown session per role: repeated
+    reads raise the reads, never the sessions."""
+    names = {(skill, section): name for skill, section, name in skill_files or ()}
+    by_role = defaultdict(dict)
+    for record in reads:
+        skill, section = record["skill"], record.get("section")
+        row = by_role[_role(record, sessions)].setdefault((skill, section), {
+            "skill": skill, "section": section, "file": None, "seen": set(), "reads": 0,
+            "by_how": Counter()})
+        if row["file"] is None and (skill, section) not in names:
+            held = record.get("file") or ("SKILL.md" if section is None else None)
+            row["file"] = f"{skill}/{held}" if held else f"{skill} Section {section}"
+        agent = record.get("agent_id")
+        row["seen"].add(("agent", agent) if agent else ("session", record.get("session")))
+        row["reads"] += 1
+        row["by_how"][record.get("how") or "unknown"] += 1
+    report = {}
+    for role in sorted(by_role):
+        rows = sorted(by_role[role].items(),
+                      key=lambda item: (item[0][0], item[0][1] is not None, item[0][1] or 0))
+        report[role] = [{"skill": row["skill"], "section": row["section"],
+                         "file": names.get(key) or row["file"], "sessions": len(row["seen"]),
+                         "reads": row["reads"], "by_how": dict(sorted(row["by_how"].items()))}
+                        for key, row in rows]
+    named = {key for rows in by_role.values() for key in rows}
+    unread = None if skill_files is None else [
+        name for skill, section, name in skill_files if (skill, section) not in named]
+    return {"by_role": report, "unread": unread, "tree": None,
+            "skill_files": None if skill_files is None else len(skill_files)}
+
+
 def summarise(records, sprint=None, since=None, top=10, table=None, verdicts=None,
-              config=None, launches=None):
-    """The summary of `records` for `sprint` (an int) and from `since` (YYYY-MM-DD); `table`
-    is {agent id: sprint} from the Lead's Sessions tables (`sessions_table_sprints`), and
+              config=None, launches=None, skill_files=None):
+    """The summary of `records` for `sprint` (a sprint key, `15` or `15d`; an integer is read
+    as its digits) and from `since` (YYYY-MM-DD); `table` is {agent id: sprint key} from the
+    Lead's Sessions tables (`sessions_table_sprints`), and
     `verdicts` the reviewer verdict records (`load_verdicts`) the route escapes are read
     against. `config` is the config whose `model_routing.models` maps each tier's model, and
-    `launches` the launched roles (`load_launches`), for the model report (#1173)."""
+    `launches` the launched roles (`load_launches`), for the model report (#1173).
+    `skill_files` is the skill tree (`skill_tree`) the unread skill files are read against
+    (#1829). `records_matched` counts the records the selection holds, and `no_record_matched` is
+    true when a sprint or a date was asked for and it holds none (#1713)."""
     every_record, start = records, None
+    if sprint is not None:
+        sprint = sprint_key(sprint) or str(sprint)
+    table = {agent: sprint_key(named) for agent, named in (table or {}).items()}
     if since is not None:
         start = datetime.fromisoformat(since).replace(tzinfo=timezone.utc)
         records = [r for r in records if (_time(r.get("time")) or start) >= start]
 
     decided = {}
+    matched = 0
     unidentified = defaultdict(lambda: {"starts": 0, "stops": 0})
     for record in records:
         agent, kind = record.get("agent_id"), record["record"]
         if not agent:
             # A subagent's start or stop with no agent id (#1221) is counted for its role
             # and joined to nothing: two such subagents are never one session.
-            if kind == "session" and record.get("agent_type") and sprint in (
+            if kind in ("session", "turn_warning", "lead_stop") and sprint in (
                     None, sprint_of_location(record.get("branch"), record.get("worktree"))):
-                event = "stops" if record.get("event") == "stop" else "starts"
-                unidentified[record["agent_type"]][event] += 1
+                matched += 1
+                if kind == "session" and record.get("agent_type"):
+                    event = "stops" if record.get("event") == "stop" else "starts"
+                    unidentified[record["agent_type"]][event] += 1
         elif kind == "decision":
             found = sprint_of(record.get("branch"))
             if found is not None:
@@ -861,6 +1148,11 @@ def summarise(records, sprint=None, since=None, top=10, table=None, verdicts=Non
             found = sprint_of_location(record.get("branch"), record.get("worktree"))
             if found is not None:
                 return found
+        # The work branch its last stop names (#1879) outranks the table, a lead_stop and a
+        # decision: the stop hook read it in the session's own checkout.
+        found = sprint_of_location(work_branch(entry))
+        if found is not None:
+            return found
         # The Sessions table outranks a lead_stop: a stop the Lead records late, from the next
         # sprint's branch, would otherwise move the session to that sprint.
         found = (table or {}).get(agent)
@@ -876,10 +1168,11 @@ def summarise(records, sprint=None, since=None, top=10, table=None, verdicts=Non
 
     roles = defaultdict(lambda: {"sessions": 0, "outcomes": Counter(), "blocked_stops": Counter(),
                                  "durations": []})
-    open_sessions, lead_stops, warnings = [], [], Counter()
+    open_sessions, lead_stops, warnings, usage_rows = [], [], Counter(), []
     for agent, entry in sessions.items():
         if sprint is not None and sprints[agent] != sprint:
             continue
+        matched += len(entry["events"]) + len(entry["warnings"]) + len(entry["lead_stops"])
         warnings[entry["role"]] += len(entry["warnings"])
         for stop in entry["lead_stops"]:
             lead_stops.append({"agent_id": agent, "role": entry["role"],
@@ -899,6 +1192,8 @@ def summarise(records, sprint=None, since=None, top=10, table=None, verdicts=Non
         # Turn warnings with no start still are (#1037).
         if not entry["events"] and not entry["warnings"]:
             continue
+        usage_rows.append((_at(min(entry["events"] + entry["warnings"], key=_at)), agent,
+                           _usage_row(agent, entry)))
         role = roles[entry["role"]]
         role["sessions"] += 1
         role["outcomes"][_outcome(entry)] += 1
@@ -917,6 +1212,7 @@ def summarise(records, sprint=None, since=None, top=10, table=None, verdicts=Non
             own = sprints.get(record.get("agent_id"))
         if sprint is not None and own != sprint:
             continue
+        matched += 1
         action, command = record.get("action"), record.get("command") or ""
         actions[action] += 1
         if action == "ask":
@@ -924,20 +1220,29 @@ def summarise(records, sprint=None, since=None, top=10, table=None, verdicts=Non
         elif action == "deny":
             by_command[command_word(command)] += 1
             by_reason[record.get("reason") or ""] += 1
-            by_role[_role(record)] += 1
+            by_role[_role(record, sessions)] += 1
             commands[command] += 1
 
-    # A deny_redo record (#1238) counts for its role in the sprint its branch names, else in
-    # its session's sprint, as a decision does.
-    redos = Counter()
+    # A deny_redo record (#1238) and a stated_form record (#1656) count for their role in the
+    # sprint their branch names, else in their session's sprint, as a decision does.
+    redos, forms = Counter(), Counter()
     for record in records:
-        if record["record"] != "deny_redo":
+        if record["record"] not in ("deny_redo", "stated_form"):
             continue
         own = sprint_of(record.get("branch"))
         if own is None:
             own = sprints.get(record.get("agent_id"))
         if sprint is None or own == sprint:
-            redos[_role(record)] += 1
+            matched += 1
+            (redos if record["record"] == "deny_redo" else forms)[_role(record, sessions)] += 1
+
+    # A section_read record (#1829) counts in the sprint its branch names (the main session
+    # on the sprint branch), else in its session's sprint, as a decision does.
+    reads = [record for record in records if record["record"] == "section_read"
+             and (sprint is None
+                  or (sprint_of_location(record.get("branch"), record.get("worktree"))
+                      or sprints.get(record.get("agent_id"))) == sprint)]
+    matched += len(reads)
 
     def minutes(values):
         if not values:
@@ -951,8 +1256,12 @@ def summarise(records, sprint=None, since=None, top=10, table=None, verdicts=Non
     mismatches = Counter(row["role"] for row in models if row["mismatch"])
     unrecorded = Counter(row["role"] for row in models if row["unrecorded"])
     by_time = Counter(row["role"] for row in models if row["time_differs"])
+    escapes = route_escapes(every_record, verdicts or [], sprint, start)
+    matched += sum(row["routes"] for row in escapes)
 
     return {
+        "records_matched": matched,
+        "no_record_matched": not matched and (sprint is not None or since is not None),
         "session_models": models,
         "model_mismatches": dict(sorted(mismatches.items())),
         "model_time_differences": dict(sorted(by_time.items())),
@@ -974,7 +1283,12 @@ def summarise(records, sprint=None, since=None, top=10, table=None, verdicts=Non
         "top_denied_commands": [[command, count] for command, count in commands.most_common(top)],
         "asks_by_command": dict(asks.most_common()),
         "deny_redos": dict(sorted(redos.items())),
-        "route_escapes": route_escapes(every_record, verdicts or [], sprint, start),
+        "stated_forms": dict(sorted(forms.items())),
+        "route_escapes": escapes,
+        # In the order of the model report: by first record, then by agent id.
+        "tokens": token_report([row for _, _, row in
+                                sorted(usage_rows, key=lambda each: each[:2])]),
+        "section_reads": section_report(reads, skill_files, sessions),
     }
 
 
@@ -1025,11 +1339,20 @@ def _show(value):
     return session_records.bounded(value, DISPLAY_LIMIT)
 
 
-def render_text(summary, path, skipped):
+def _scope(summary):
+    """The selection in words: `Sprint 15d`, `since 2026-12-01`, both, or `All records`."""
     flt = summary["filter"]
-    scope = " ".join(filter(None, (f"Sprint {flt['sprint']}" if flt["sprint"] is not None else "",
-                                   f"since {flt['since']}" if flt["since"] else ""))) or "All records"
+    return " ".join(filter(None, (f"Sprint {flt['sprint']}" if flt["sprint"] is not None else "",
+                                  f"since {flt['since']}" if flt["since"] else ""))) or "All records"
+
+
+def render_text(summary, path, skipped):
+    scope = _scope(summary)
     lines = [f"{scope} ({path})"]
+    if summary.get("no_record_matched"):
+        # An empty report is not a clean one (#1713): say that nothing was selected.
+        lines.append(f"No record matched {_show(scope)}: every empty list below means no "
+                     "record, not no sessions, denies or routes.")
     if skipped:
         lines.append(f"{skipped} line(s) skipped: not a record")
     lines.append("")
@@ -1144,7 +1467,82 @@ def render_text(summary, path, skipped):
     if not redos:
         lines.append("  none")
     lines += [f"  {_show(name)}: {count}" for name, count in redos.items()]
+    # The runs a stated form allowed (#1656), apart from the deny redos.
+    lines += ["", "Stated-form runs per role:"]
+    forms = summary.get("stated_forms") or {}
+    if not forms:
+        lines.append("  none")
+    lines += [f"  {_show(name)}: {count}" for name, count in forms.items()]
+    lines += _token_lines(summary.get("tokens") or token_report([]))
+    lines += _section_lines(summary.get("section_reads") or section_report([]))
     return "\n".join(lines) + "\n"
+
+
+def _section_lines(reads):
+    """The section reads (#1829) as text, added after the existing sections."""
+    lines = ["", "Skill files read per role (the sessions that read each file, and its reads; "
+                 "a `command` read is a path a shell command named, not a certain read):"]
+    if not reads["by_role"]:
+        lines.append("  none")
+    for role, rows in reads["by_role"].items():
+        lines.append(f"  {_show(role)}:")
+        for row in rows:
+            ways = ", ".join(f"{_show(how)} {count}" for how, count in row["by_how"].items())
+            lines.append(f"    {_show(row['file'])}: {row['sessions']} session(s), "
+                         f"{row['reads']} read(s) ({ways})")
+    title = "Skill files no record in the selection names"
+    if reads["unread"] is None:
+        where = f"no skill tree at {_show(reads['tree'])}" if reads["tree"] else "no skill tree"
+        return lines + [f"{title}: not listed, {where}"]
+    lines.append(f"{title} ({len(reads['unread'])} of {reads['skill_files']} in "
+                 f"{_show(reads['tree'] or 'the skill tree')}):")
+    return lines + ([f"  {_show(name)}" for name in reads["unread"]] or ["  none"])
+
+
+def _sums_text(sums):
+    turns, *tokens = (f"{label} {sums[name]}" if name != "turns" else f"{sums[name]} {label}"
+                      for name, label in zip(USAGE_NAMES, USAGE_LABELS))
+    return f"{turns}; {', '.join(tokens)}"
+
+
+def _group_text(group):
+    """One line of sums for a role, a ticket, or the selection: its sums, over how many of
+    its sessions, and how many recorded no tokens; `-- partial` when any did not."""
+    missing = f"{NOT_RECORDED}: {group['not_recorded']}"
+    if group["no_usage_runtime"]:
+        missing += f" ({group['no_usage_runtime']} on a runtime that writes no usage)"
+    return (f"{_sums_text(group)}; over {group['recorded']} of {group['sessions']} "
+            f"session(s); {missing}" + (" -- partial" if group["partial"] else ""))
+
+
+def _token_lines(tokens):
+    """The token report (#965) as text, added after the existing sections."""
+    lines = ["", "Tokens and turns per session (each from its last stop that holds them):"]
+    if not tokens["sessions"]:
+        lines.append("  none")
+    for row in tokens["sessions"]:
+        ticket = NO_TICKET if row["ticket"] == NO_TICKET else f"ticket {row['ticket']}"
+        if row["recorded"]:
+            held = _sums_text(row)
+        else:
+            held = ("this runtime writes no usage" if row["why"] == NO_USAGE_RUNTIME
+                    else NOT_RECORDED)
+        lines.append(f"  {_show(row['agent_id'])} ({_show(row['role'])}, "
+                     f"{_show(row['runtime'] or 'unknown runtime')}, {_show(ticket)}): {held}")
+    for title, key in (("Tokens and turns per role:", "by_role"),
+                       ("Tokens and turns per ticket:", "by_ticket")):
+        lines.append(title)
+        if not tokens[key]:
+            lines.append("  none")
+        lines += [f"  {_show(name)}: {_group_text(group)}"
+                  for name, group in tokens[key].items()]
+    lines.append(f"Tokens and turns in total: {_group_text(tokens['total'])}")
+    lines.append("The main session's tokens are not recorded (it writes no stop record), so "
+                 "no total here holds the Lead's.")
+    lines.append(f"`{NOT_RECORDED}`: the session's transcript was missing, unreadable or over "
+                 f"{tokens['cap_bytes'] // (1024 * 1024)} MiB at its stop, its stop was "
+                 "written before the fields existed, or it has no stop.")
+    return lines
 
 
 def csv_rows(summary):
@@ -1178,6 +1576,8 @@ def csv_rows(summary):
         yield ["top_denied_commands", command, count]
     for role, count in summary.get("deny_redos", {}).items():
         yield ["deny_redos", role, count]
+    for role, count in summary.get("stated_forms", {}).items():
+        yield ["stated_forms", role, count]
     for row in summary.get("route_escapes", []):
         for stat in ("routes", "followed", "unjudged", "escaped", "findings"):
             yield ["route_escapes", f"{row['tier']} {row['risk']} {stat}", row[stat]]
@@ -1193,6 +1593,37 @@ def csv_rows(summary):
     for role, counts in summary.get("unidentified", {}).items():
         for event in ("starts", "stops"):
             yield ["unidentified_sessions", f"{role} {event}", counts[event]]
+    tokens = summary.get("tokens") or token_report([])
+    for row in tokens["sessions"]:
+        yield ["tokens_session", f"{row['agent_id']} ticket", row["ticket"]]
+        if not row["recorded"]:
+            yield ["tokens_session", f"{row['agent_id']} not_recorded", row["why"]]
+            continue
+        for name in USAGE_NAMES:
+            yield ["tokens_session", f"{row['agent_id']} {name}", row[name]]
+    groups = [("tokens_role", f"{name} ", group) for name, group in tokens["by_role"].items()]
+    groups += [("tokens_ticket", f"{name} ", group)
+               for name, group in tokens["by_ticket"].items()]
+    for section, prefix, group in [*groups, ("tokens_total", "", tokens["total"])]:
+        for name in (*USAGE_NAMES, "sessions", "recorded", "not_recorded", "no_usage_runtime"):
+            yield [section, prefix + name, group[name]]
+        yield [section, prefix + "partial", int(group["partial"])]
+    yield ["tokens_main_session", "main", tokens["main_session"]]
+    reads = summary.get("section_reads") or section_report([])
+    for role, rows in reads["by_role"].items():
+        for row in rows:
+            key = f"{role} {row['file']} "
+            yield ["section_reads", key + "sessions", row["sessions"]]
+            yield ["section_reads", key + "reads", row["reads"]]
+            for how, count in row["by_how"].items():
+                yield ["section_reads", key + how, count]
+    if reads["unread"] is not None:
+        for name in reads["unread"]:
+            yield ["section_unread", name, 1]
+        yield ["section_skill_files", "listed", reads["skill_files"]]
+        yield ["section_skill_files", "unread", len(reads["unread"])]
+    if summary.get("no_record_matched"):
+        yield ["no_record_matched", _scope(summary), 1]
 
 
 def default_file(start):
@@ -1205,6 +1636,14 @@ def _date(text):
     except ValueError:
         raise argparse.ArgumentTypeError(f"not a date (YYYY-MM-DD): {text!r}") from None
     return text
+
+
+def _sprint(text):
+    key = sprint_key(text)
+    if key is None:
+        raise argparse.ArgumentTypeError(
+            f"not a sprint (a number, or a number and one lowercase letter): {text!r}")
+    return key
 
 
 def _config(start):
@@ -1244,7 +1683,9 @@ def record_stop(agent_id, role=None, reason=None, start=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--sprint", type=int, help="only records of this sprint number")
+    parser.add_argument("--sprint", type=_sprint,
+                        help="only records of this sprint: its number, with the letter of a "
+                             "lettered sprint (15, 15d)")
     parser.add_argument("--since", type=_date, help="only records from this date (YYYY-MM-DD, UTC)")
     parser.add_argument("--top", type=int, default=10, help="most denied commands shown (10)")
     parser.add_argument("--format", choices=("text", "json", "csv"), default="text")
@@ -1270,6 +1711,9 @@ def main(argv=None):
                         help="the launch record of scripts/agent_launch.py (default: the "
                              "main checkout's .git/agents/launches.jsonl when --file is not "
                              "given)")
+    parser.add_argument("--skills", type=Path,
+                        help="the skill tree whose files no record names are listed "
+                             "(default: .agents/skills of this script's checkout)")
     parser.add_argument("--record-stop", metavar="AGENT_ID",
                         help="record that the Lead stopped this subagent, then exit")
     parser.add_argument("--role", help="with --record-stop: the stopped subagent's role")
@@ -1296,10 +1740,12 @@ def main(argv=None):
         if launches is None:
             launches = main_path / ".git" / LAUNCH_RECORD if main_path else None
     records, skipped = load(path)
+    skills = args.skills or Path(__file__).resolve().parents[1] / SKILL_TREE
     summary = summarise(records, sprint=args.sprint, since=args.since, top=args.top,
                         table=sessions_table_sprints(tasks), verdicts=load_verdicts(verdicts),
                         config=_json_object(config) if config else {},
-                        launches=load_launches(launches))
+                        launches=load_launches(launches), skill_files=skill_tree(skills))
+    summary["section_reads"]["tree"] = str(skills)
     if args.format == "json":
         print(json.dumps(dict(summary, skipped_lines=skipped), indent=2, ensure_ascii=True))
     elif args.format == "csv":

@@ -1,0 +1,144 @@
+/* The talk with the barista, on the shop's page: the question, what was said, the products that the
+   barista shows and the field to answer in. `app.css` has the look of a note to check
+   (`.check-note`), which the basket's marks share. The drawings and the prices of the products shown
+   here begin with the look they have in `menu.css`, which is loaded before.
+
+   Once there is a talk, the part has the height of the window, and the talk scrolls in the room that
+   the field and all that stands below it leave (#306). Its parts go by the width that the talk itself
+   has (`@container`), wherever on the page it stands. */
+
+.assistant { container-type: inline-size; }
+.assistant h2 { font-size: clamp(1.7rem, 7cqi, 3rem); font-weight: 800; line-height: 1.1; text-align: center; text-wrap: balance; }
+
+/* `--rest` is the header and the basket's bar with the margins beside them, and the page is brought so
+   that the part begins right below the header. In a low window the talk keeps a height to read in,
+   and the page scrolls for the rest. */
+.assistant:has(.talk:not([hidden])) {
+  --rest: 9.1rem;
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100vh - var(--rest)); min-height: calc(100dvh - var(--rest));
+  padding: 0.6rem 1rem 0.75rem;
+  scroll-margin-top: -0.5rem;
+}
+.assistant:has(.talk:not([hidden])) > * { flex: none; }
+.assistant:has(.talk:not([hidden])) > .talk-room { flex: 1 0 7rem; border-block: 1px solid var(--line); }
+.assistant:has(.talk:not([hidden])) .talk-head { display: flex; gap: 0.75rem; align-items: center; justify-content: space-between; margin-bottom: 0.5rem; }
+.assistant:has(.talk:not([hidden])) h2 { margin: 0; font-size: 1.1rem; font-weight: 700; text-align: left; }
+.talk-head button { flex: none; }
+@media (min-width: 48rem) {
+  .assistant:has(.talk:not([hidden])) { --rest: 5rem; padding-inline: 1.25rem; }
+}
+
+.greeting svg { display: block; width: 8.5rem; height: 8.5rem; margin: 0 auto 0.75rem; padding: 1rem; border-radius: 50%; background: var(--tint); }
+
+/* The talk is out of the flow, so its own length counts for nothing outside of it. The padding has room
+   for the ring around what has the focus. At its end the wheel or a finger moves the page, or a phone,
+   whose window it fills, would have no way to the menu. What the reader sees when something above it
+   changes is held by the script, since not every browser does that. */
+.talk-room { position: relative; }
+.talk { position: absolute; inset: 0; padding: 0 0.4rem; overflow: hidden auto; overflow-anchor: none; scroll-padding: 0.5rem 0 4rem; }
+.talk:focus-visible { outline-offset: -3px; }
+/* A notice stays in sight below the header, over the head of the part and the top of the talk. What the
+   keyboard reaches there is brought out from under it: the page goes up to where the notice has its own
+   place above the part, and the talk by as much as a notice covers of it. */
+.cafe:has(#page-notices .notice:not([hidden])) .talk-head button { scroll-margin-top: 50vh; }
+.cafe:has(#page-notices .notice:not([hidden])) .talk { scroll-padding-top: min(6rem, 36%); }
+.talk ol { margin: 0; }
+.talk ol, .talk ul { padding: 0; list-style: none; }
+.turn { padding: 0.75rem 0; }
+.newest { position: absolute; z-index: 1; bottom: 0.6rem; left: 50%; translate: -50%; box-shadow: 0 0.3rem 1rem rgb(22 36 29 / 0.3); white-space: nowrap; }
+.newest::after { content: "\2193"; content: "\2193" / ""; margin-left: 0.5rem; }
+.mine {
+  width: fit-content;
+  max-width: 85%;
+  margin: 0 0 1rem auto;
+  padding: 0.6rem 1.1rem;
+  border-radius: 1.3rem 1.3rem 0.3rem;
+  background: var(--action);
+  color: var(--on-action);
+  font-size: 1.1rem;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.words, .question { margin: 0; max-width: 60ch; font-size: 1.25rem; line-height: 1.4; overflow-wrap: anywhere; }
+.words:empty { display: none; }
+.rest > * { margin: 1rem 0 0; }
+.words:empty + .rest > :first-child { margin-top: 0; }
+.rest > :empty { display: none; }
+
+/* The barista is thinking. The dots are there to be seen also when they do not move. */
+.dots { display: flex; gap: 0.4rem; align-items: center; min-height: 1.75rem; margin: 0; }
+.dots span { width: 0.65rem; height: 0.65rem; border-radius: 50%; background: var(--action); animation: think 1s ease-in-out infinite alternate; }
+.dots span:nth-child(2) { animation-delay: 0.25s; }
+.dots span:nth-child(3) { animation-delay: 0.5s; }
+@keyframes think { from { opacity: 0.25; } to { opacity: 1; } }
+.waiting { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; margin: 0 0 1rem; font-variant-numeric: tabular-nums; }
+.waiting .hint { flex: 1 1 14rem; margin: 0; }
+
+/* What can be pressed: an answer, what comes next, or a part of the wish, which goes. */
+.chips { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.chips button { min-height: 2.75rem; margin: 0; }
+.label { padding: 0.35rem 1rem; border-color: var(--tint); background: var(--tint); color: var(--action); font-size: 0.95rem; }
+.label:hover { border-color: var(--action); background: var(--card); }
+/* The cross is for the eye: the button's name says that it removes. The first `content` is for a
+   browser that does not know the second form, and would show nothing. */
+.label::after { content: "\00d7"; content: "\00d7" / ""; margin-left: 0.4rem; font-weight: 700; }
+
+/* What is left out for the whole talk, right above the field. */
+.refused { align-items: center; }
+
+/* The products: three beside each other, or on a phone each as a row with its drawing at the side. */
+.picks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.9rem; }
+.pick { display: flex; flex-direction: column; min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 1.3rem; }
+.pick .art { width: auto; padding: 1.1rem 0.75rem; border-radius: 1.25rem 1.25rem 0 0; }
+.pick .art svg { width: min(100%, 8rem); height: auto; }
+.pick-what { flex: 1; display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; padding: 0.8rem 1rem 1rem; }
+.pick-what > * { margin: 0; line-height: 1.35; }
+.pick-name { font: 700 1.15rem/1.25 var(--display); overflow-wrap: anywhere; }
+.count { font-size: 0.95rem; font-weight: 600; color: var(--action); }
+.count:empty { display: none; }
+.count:not(:empty)::before { content: "\2713  "; content: "\2713  " / ""; }
+.pick-what .pick-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; margin-top: auto; padding-top: 0.5rem; }
+.pick .price { font-size: 1.2rem; }
+.pick .pick-foot button { min-height: 2.75rem; border-color: var(--action); background: var(--action); color: var(--on-action); }
+.pick .pick-foot button:hover { background: var(--action-dark); }
+@container (max-width: 38rem) {
+  .greeting svg { width: 7.5rem; height: 7.5rem; }
+  .picks { grid-template-columns: minmax(0, 1fr); gap: 0.7rem; }
+  .pick { flex-direction: row; }
+  .pick .art { flex: none; width: 6.5rem; padding: 0.6rem; border-radius: 1.25rem 0 0 1.25rem; }
+}
+
+/* In a low window three beside each other have their drawing beside the name, so that more of the answer
+   is seen at once. */
+@media (max-height: 45rem) {
+  @container (min-width: 38.01rem) {
+    .pick { display: grid; grid-template: auto auto 1fr / auto minmax(0, 1fr); gap: 0 0.75rem; padding: 0.6rem 0.75rem 0.75rem; }
+    .pick .art { grid-row: 1 / 3; align-self: start; padding: 0.3rem; border-radius: 0.9rem; }
+    .pick .art svg { width: 3rem; }
+    .pick-what { display: contents; }
+    .pick-what > * { grid-column: 1 / -1; }
+    .pick-what > .pick-name, .pick-what > .hint { grid-column: 2; }
+    .pick-what > .picker, .pick-what > .count { margin-top: 0.4rem; }
+    .pick-what > .pick-foot { align-self: end; padding-top: 0.4rem; }
+  }
+}
+
+/* A milk or a quantity, chosen where it is said. */
+.picker { position: relative; margin: 0; font-weight: 400; }
+.picker select { width: auto; max-width: 100%; min-height: 2.75rem; padding: 0.3rem 0.75rem; border-radius: 1.4rem; color: var(--action); font-weight: 600; font-size: 0.95rem; }
+
+/* What is to be checked, with what changes it. */
+.check-row { display: flex; flex-wrap: wrap; gap: 0.5rem 0.75rem; align-items: center; }
+.check-row > * { margin: 0; }
+.check-row button { min-height: 2.75rem; }
+.rest > .check-note, .checked { width: fit-content; max-width: 100%; }
+
+/* The field, and beside it always what the barista is. */
+.ask { display: flex; gap: 0.5rem; align-items: flex-end; margin-top: 1rem; padding: 0.4rem; border: 1px solid var(--edge); border-radius: 2rem; background: var(--card); box-shadow: 0 0.5rem 1.75rem rgb(20 64 47 / 0.11); }
+.ask textarea { flex: 1; min-width: 0; min-height: 3rem; padding: 0.7rem 1rem; border: 0; border-radius: 1.6rem; background: none; font-size: 1.15rem; line-height: 1.4; resize: none; field-sizing: content; }
+.ask button { flex: none; min-height: 3rem; margin: 0; border-radius: 1.6rem; }
+.about { margin: 0.6rem 0 0; text-align: center; }
+#examples { justify-content: center; margin-top: 1rem; }
+#examples button { font-weight: 400; }

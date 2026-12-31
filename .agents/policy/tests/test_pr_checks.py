@@ -2234,9 +2234,8 @@ class HotfixPipelineRuleTest(unittest.TestCase):
     a hotfix is published by the pipeline of its tag (#620)."""
 
     def test_the_hotfix_lane_requires_the_dry_run_output_in_the_body(self):
-        text = (REPO_ROOT / ".agents" / "skills" / "git-orchestration" / "references"
-                / "4-sprint-and-ticket-branches.md").read_text(encoding="utf-8")
-        lane = text[text.index("#### Hotfix Lane"):]
+        lane = (REPO_ROOT / ".agents" / "skills" / "git-orchestration" / "references"
+                / "9-hotfix-lane.md").read_text(encoding="utf-8")
         self.assertIn("python3 scripts/release_publish.py --dry-run", lane)
         self.assertIn("`## Release Dry Run`", lane)
         self.assertIn("Pipeline Parity", lane)
@@ -2893,7 +2892,10 @@ EVIDENCE_TICKET = """**Ticket branch**: `feat/ticket-1.1-x`
 - [ ] Done.
 """
 EVIDENCE_HEADER = "| Criterion | Test | Red commit | Command |\n|---|---|---|---|\n"
-TEST_ROW = "| AC1 | `test_x.XTest.test_a` | `1a2b3c4` | `python3 -m unittest test_x` |\n"
+# A red commit must be a commit of the PR (#1661): AcceptanceEvidenceTest.run_main stands the
+# PR's commit in for FIXTURE_RED, so a row naming it answers with a commit of the fixture PR.
+FIXTURE_RED = "1a2b3c4"
+TEST_ROW = f"| AC1 | `test_x.XTest.test_a` | `{FIXTURE_RED}` | `python3 -m unittest test_x` |\n"
 DOC_ROW = "| AC2 | doc | `docs/x.md` | \"It states the format.\" |\n"
 
 
@@ -2925,8 +2927,9 @@ class AcceptanceEvidenceTest(RepoFixture, unittest.TestCase):
 
     def run_main(self, body, tickets=None, base_ref="feat/sprint-1-x",
                  head_ref="feat/ticket-1.1-x", author=None, argv=(), repository=None):
-        env = {"PR_TITLE": self.TITLE, "PR_BODY": body, "BASE_SHA": self.base,
-               "HEAD_SHA": self.git("rev-parse", "HEAD"), "GITHUB_BASE_REF": base_ref,
+        head = self.git("rev-parse", "HEAD")
+        env = {"PR_TITLE": self.TITLE, "PR_BODY": body.replace(FIXTURE_RED, head[:7]),
+               "BASE_SHA": self.base, "HEAD_SHA": head, "GITHUB_BASE_REF": base_ref,
                "GITHUB_HEAD_REF": head_ref}
         if author is not None:
             env["PR_AUTHOR"] = author
@@ -2940,6 +2943,14 @@ class AcceptanceEvidenceTest(RepoFixture, unittest.TestCase):
                 mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
             code = pr_checks.main(list(argv), fetch_ticket=fetch)
         return code, stdout.getvalue()
+
+    def draft(self, rows):
+        """A body file of the evidence block of `rows`, with FIXTURE_RED as the PR's commit."""
+        path = self.repo / "body.md"
+        path.write_text(evidence_body(rows).replace(FIXTURE_RED, self.git("rev-parse",
+                                                                           "HEAD")[:7]),
+                        encoding="utf-8")
+        return path
 
     def row(self, output):
         return next(line for line in output.splitlines()
@@ -2999,7 +3010,8 @@ class AcceptanceEvidenceTest(RepoFixture, unittest.TestCase):
                 self.assertNotIn("AC2", output)
 
     def test_a_red_sha_of_7_to_40_hex_characters_passes(self):
-        for sha in ("1a2b3c4", "A" * 40, "`0123abc`"):
+        # The full SHA in capitals: the commit is matched by prefix, ignoring case (#1661).
+        for sha in (FIXTURE_RED, self.git("rev-parse", "HEAD").upper(), f"`{FIXTURE_RED}`"):
             with self.subTest(sha=sha):
                 row = f"| **AC1** | `t.T.test_a` | {sha} | `python3 -m unittest` |\n"
                 code, output = self.run_main(evidence_body(row + DOC_ROW))
@@ -3020,18 +3032,67 @@ class AcceptanceEvidenceTest(RepoFixture, unittest.TestCase):
     def test_a_local_run_with_a_body_file_checks_the_block(self):
         self.git("branch", "sprint", self.base)
         self.git("checkout", "-q", "-b", "feat/ticket-1.1-x")
-        draft = self.repo / "body.md"
-        for rows, expected in ((TEST_ROW + DOC_ROW, 0), (TEST_ROW, 1)):
+        stale = "| AC1 | t.T.test_a | 0badc0d | python3 -m unittest |\n"
+        for rows, expected in ((TEST_ROW + DOC_ROW, 0), (TEST_ROW, 1), (stale + DOC_ROW, 1)):
             with self.subTest(rows=rows):
-                draft.write_text(evidence_body(rows), encoding="utf-8")
+                draft = self.draft(rows)
                 code, output = self.run_main("", argv=["--local", "sprint", "--body-file",
                                                        str(draft)])
                 self.assertEqual(code, expected, output)
+                if rows.startswith(stale):
+                    self.assertIn("0badc0d, which is not in the PR", output)
+
+    # #1848 AC1: a tested criterion's red commit is one of the PR's commits, by prefix and
+    # ignoring case; a commit outside the PR, even one of the repository, fails the row.
+
+    def test_a_red_commit_not_in_the_pr_fails_naming_the_criterion_and_the_sha(self):
+        for sha in ("0badc0d", self.base[:12], self.base.upper()):
+            with self.subTest(sha=sha):
+                row = f"| AC1 | `t.T.test_a` | `{sha}` | `python3 -m unittest` |\n"
+                output = self.assert_fails_naming(evidence_body(row + DOC_ROW),
+                                                  f"the evidence row for AC1 names red commit "
+                                                  f"{sha}, which is not in the PR")
+                self.assertNotIn("AC2", output)
+
+    def test_a_doc_row_names_no_commit_and_passes(self):
+        row = "| AC2 | doc | `0badc0d` | \"It states the format.\" |\n"
+        code, output = self.run_main(evidence_body(TEST_ROW + row))
+        self.assertEqual(code, 0, output)
+
+    # #1848 AC2: a prefix of two commits of the PR names no single commit.
+
+    def test_a_prefix_of_two_commits_asks_for_a_longer_sha(self):
+        criteria = pr_checks.acceptance.parse(EVIDENCE_TICKET)
+        commits = ["abc1234" + "0" * 33, "ABC1234" + "1" * 33, "fff" * 13 + "f"]
+        rows = pr_checks.evidence_rows(evidence_body(
+            "| AC1 | t.T.test_a | abc1234 | python3 -m unittest |\n" + DOC_ROW))
+        problems = pr_checks.evidence_problems(5, criteria, rows, commits)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("the evidence row for AC1 names red commit abc1234, which is a prefix "
+                      "of 2 commits of the PR: write a longer SHA", problems[0])
+        for sha in ("abc12341", "ABC12340", "fffffff"):
+            with self.subTest(sha=sha):
+                rows = pr_checks.evidence_rows(evidence_body(
+                    f"| AC1 | t.T.test_a | {sha} | python3 -m unittest |\n" + DOC_ROW))
+                self.assertEqual(pr_checks.evidence_problems(5, criteria, rows, commits), [])
+
+    def test_a_prefix_of_two_commits_fails_the_check_through_main(self):
+        # The PR's commit list gains a twin of the head's 7-character prefix.
+        head, real = self.git("rev-parse", "HEAD"), pr_checks.git_log
+
+        def git_log(fmt, base, tip, *options):
+            twin = f"{head[:7]}{'0' * 33}\n" if (fmt, options) == ("%H", ()) else ""
+            return real(fmt, base, tip, *options) + twin
+
+        with mock.patch.object(pr_checks, "git_log", git_log):
+            self.assert_fails_naming(evidence_body(TEST_ROW + DOC_ROW), "AC1", (
+                f"names red commit {head[:7]}, which is a prefix of 2 commits of the PR: write "
+                "a longer SHA"))
 
     # AC2: a row whose id the ticket lacks fails, naming the row.
 
     def test_a_row_whose_id_the_ticket_lacks_fails_naming_it(self):
-        extra = "| AC3 | t.T.test_c | 1a2b3c4 | python3 -m unittest |"
+        extra = "| AC3 | t.T.test_c | 0badc0d | python3 -m unittest |"
         output = self.assert_fails_naming(evidence_body(TEST_ROW + DOC_ROW + extra + "\n"),
                                           extra, "AC3", "#5")
         self.assertIn("lacks", output)
@@ -3039,7 +3100,7 @@ class AcceptanceEvidenceTest(RepoFixture, unittest.TestCase):
     def test_a_row_without_a_criterion_id_fails_naming_it(self):
         for cell in ("step one", "AC01", "ac1", "AC1a"):
             with self.subTest(cell=cell):
-                extra = f"| {cell} | t.T.test_c | 1a2b3c4 | python3 -m unittest |"
+                extra = f"| {cell} | t.T.test_c | 0badc0d | python3 -m unittest |"
                 self.assert_fails_naming(evidence_body(TEST_ROW + DOC_ROW + extra + "\n"),
                                          extra, "no criterion id")
 

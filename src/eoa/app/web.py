@@ -15,12 +15,15 @@ exception from the guard, and the caller's session from `authenticate`.
 - `DELETE /api/account` `{"password"}`: 204; 401 `invalid_credentials`; 409 `run_in_flight`.
 - `GET /api/runs`: 200 `{"runs": [...]}`, the caller's runs.
 - `GET /api/runs/{run_id}`: 200, the run with its ledger entries; 404 `not_found`.
-- `GET /api/catalogue`: 200 `{"products": [product], "max_lines", "max_quantity"}`, without a
-  session. The objects of the shop's replies are ADR 0013, Table 6.
-- `POST /api/assistant` `{"text"}`: 200 `{"lines": [basket line]}` or 200 `{"refusal",
-  "reason"}`; 422 `invalid_text`. It stores nothing.
-- `POST /api/orders` `{"lines": [{"product_id", "quantity"}], "recipient"}`: 201, the order; 422
-  with a code of ADR 0013, Table 7. The prices are the catalogue's.
+- `GET /api/catalogue`: 200 `{"groups", "facts", "products": [product], "max_lines",
+  "max_quantity"}`, without a session. The objects of the shop's replies are ADR 0013, Table 6,
+  with what ADR 0014, Section 4, adds.
+- `POST /api/assistant` `{"text"}`, `{"text", "shown"}` or `{"wish"}`: 200 `{"lines": [basket
+  line]}`, 200 `{"wish", "marks", "products", "more", "left_out"}` or 200 `{"refusal", "reason"}`;
+  422 `invalid_wish`, `invalid_text` or `invalid_shown` (ADR 0014, Sections 5 and 6). It stores
+  nothing, and a `wish` is answered without the model.
+- `POST /api/orders` `{"lines": [{"product_id", "option_id", "quantity"}], "recipient"}`: 201, the
+  order; 422 with a code of ADR 0013, Table 7, or `unknown_option`. The prices are the menu's.
 - `GET /api/orders`: 200 `{"orders": [order]}`, the caller's.
 - `GET /api/orders/{order_id}`: 200, the order with its `ledger`; 404 `not_found`.
 - `POST /api/orders/{order_id}/confirm`: 202 `{"run_id"}`; 404 `not_found`; 409
@@ -28,7 +31,9 @@ exception from the guard, and the caller's session from `authenticate`.
   user's settings, and the failure is used up.
 - `GET /api/statement`: 200 `{"lines": [statement line], "total_cents"}`.
 - `GET /` and `GET /operations`: the shop's page and the operations page (`static/`), with their
-  files `GET /app.js`, `GET /shop.js`, `GET /operations.js` and `GET /app.css`.
+  files `GET /app.js`, `GET /menu.js`, `GET /barista.js`, `GET /checkout.js`, `GET /shop.js`,
+  `GET /operations.js`, `GET /app.css`, `GET /menu.css`, `GET /barista.css` and
+  `GET /checkout.css`.
 - `GET /api/operations/settings`: 200 `{"fix", "next_fault"}`, the caller's.
 - `PATCH /api/operations/settings` `{"fix"}`, `{"next_fault"}` or both: 200 as above; 422
   `consent_required`, `invalid_request`, `invalid_fix` or `invalid_fault`.
@@ -43,7 +48,8 @@ A route that needs a session answers 401 `unauthenticated` without one, and remo
 of a session that is unknown or has expired, so the next login is not refused for a forgery
 value the page can no longer compute.
 
-No reply repeats a value the request sent, other than the session's own username. A body that
+No reply repeats a value the request sent, other than the session's own username and a wish, whose
+values are those of ADR 0014, Table 7, and no others. A body that
 is not what a route expects is answered by the route's own code, which names the field and the
 rule (`invalid_username`), never by the framework's default reply, which repeats the value.
 """
@@ -52,7 +58,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
@@ -81,10 +87,20 @@ from eoa.app.store import (
     ShopSettings,
     Store,
 )
+from eoa.model import wish as wishes
 from eoa.model.live import LiveChatModel
-from eoa.model.order import BasketLine, Refusal
+from eoa.model.order import Basket, BasketLine, Refusal
+from eoa.model.wish import Choice
 from eoa.services.contract import RunConfig, check_run_id
-from eoa.shop.catalogue import CATALOGUE, LINES_MAX, QUANTITY_MAX
+from eoa.shop.catalogue import (
+    FACTS,
+    GROUPS,
+    LINES_MAX,
+    MENU,
+    QUANTITY_MAX,
+    Product,
+    option_of,
+)
 
 # The quiet period of the deletion (ADR 0012, Section 5): every run of the user has been ended
 # for at least this long. It is read at each deletion, so a test sets it and waits for nothing.
@@ -97,9 +113,15 @@ PAGE = {
     "/": ("index.html", "text/html"),
     "/operations": ("operations.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
+    "/menu.js": ("menu.js", "text/javascript"),
+    "/barista.js": ("barista.js", "text/javascript"),
+    "/checkout.js": ("checkout.js", "text/javascript"),
     "/shop.js": ("shop.js", "text/javascript"),
     "/operations.js": ("operations.js", "text/javascript"),
     "/app.css": ("app.css", "text/css"),
+    "/menu.css": ("menu.css", "text/css"),
+    "/barista.css": ("barista.css", "text/css"),
+    "/checkout.css": ("checkout.css", "text/css"),
 }
 CONFIRM_STATUS = {NOT_FOUND: 404, NOT_CONFIRMABLE: 409, BUSY: 503}
 
@@ -229,23 +251,41 @@ def entry_json(entry: Entry) -> dict[str, Any]:
 # --- the objects of the shop (ADR 0013, Table 6) --------------------------------------------------
 
 
+def product_json(product: Product) -> dict[str, Any]:
+    return {
+        "product_id": product.product_id,
+        "name": product.name,
+        "description": product.description,
+        "price_cents": product.price_cents,
+        "group": product.group,
+        "facts": asdict(product.facts),
+        "options": [
+            {"option_id": each.option_id, "option_name": each.name} for each in product.options
+        ],
+    }
+
+
 def catalogue_json() -> dict[str, Any]:
-    products = [
-        {
-            "product_id": each.product_id,
-            "name": each.name,
-            "description": each.description,
-            "price_cents": each.price_cents,
-        }
-        for each in CATALOGUE.values()
-    ]
-    return {"products": products, "max_lines": LINES_MAX, "max_quantity": QUANTITY_MAX}
+    """The menu, with the words of its groups and facts (ADR 0014, Section 4). A value that has no
+    words, for a product the question does not apply to, is left out of `facts`."""
+    return {
+        "groups": [{"group_id": key, "name": name} for key, name in GROUPS.items()],
+        "facts": {
+            fact: {value: words for value, words in values.items() if words}
+            for fact, values in FACTS.items()
+        },
+        "products": [product_json(each) for each in MENU.values()],
+        "max_lines": LINES_MAX,
+        "max_quantity": QUANTITY_MAX,
+    }
 
 
 def line_json(line: OrderLine) -> dict[str, Any]:
     return {
         "product_id": line.product_id,
         "name": line.name,
+        "option_id": line.option_id,
+        "option_name": line.option_name,
         "price_cents": line.price_cents,
         "quantity": line.quantity,
         "line_cents": line.line_cents,
@@ -253,10 +293,39 @@ def line_json(line: OrderLine) -> dict[str, Any]:
 
 
 def basket_line_json(line: BasketLine) -> dict[str, Any]:
-    """A line the assistant proposes: its product and quantity, at the catalogue's price."""
-    product = CATALOGUE[line.product_id]
-    priced = OrderLine(product.product_id, product.name, product.price_cents, line.quantity)
-    return {**line_json(priced), "marks": list(line.marks)}
+    """A line the barista proposes: its product, option and quantity, at the menu's price."""
+    product = MENU[line.product_id]
+    option = option_of(product, line.option_id)
+    priced = OrderLine(
+        product.product_id,
+        product.name,
+        product.price_cents,
+        line.quantity,
+        option.option_id if option else None,
+        option.name if option else None,
+    )
+    return {**line_json(priced), "marks": list(line.marks), "others": list(line.others)}
+
+
+def choice_json(choice: Choice) -> dict[str, Any]:
+    """What the barista understood of a wish, and the products that code chose for it."""
+    return {
+        "wish": choice.wish.asked,
+        "marks": list(choice.marks),
+        "products": [
+            {
+                "product_id": each.product.product_id,
+                "name": each.product.name,
+                "price_cents": each.product.price_cents,
+                "option_id": each.option.option_id if each.option else None,
+                "option_name": each.option.name if each.option else None,
+                "reason": each.reason,
+            }
+            for each in choice.products
+        ],
+        "more": choice.more,
+        "left_out": choice.left_out,
+    }
 
 
 def order_json(order: Order) -> dict[str, Any]:
@@ -500,11 +569,24 @@ def create_app(
     async def ask_assistant(
         request: Request, caller: AuthenticatedCaller, body: JsonBody = None
     ) -> dict[str, Any]:
-        text = _fields(body).get("text")
+        fields = _fields(body)
+        text, shown = fields.get("text"), fields.get("shown", [])
+        outcome: Basket | Choice | Refusal
+        if "wish" in fields:
+            wish = None if "text" in fields else wishes.read(fields["wish"])
+            if wish is None:
+                raise ApiError(422, "invalid_wish")
+            outcome = wishes.choose(wish)
         # Before the adapter: a text UTF-8 cannot encode would fail in its client.
-        if not proposals.valid_text(text):
+        elif not proposals.valid_text(text):
             raise ApiError(422, "invalid_text")
-        outcome = await context(request).model.take_order(text)
+        elif not proposals.valid_shown(shown):
+            raise ApiError(422, "invalid_shown")
+        else:
+            outcome = await context(request).model.take_order(text, shown)
+        if isinstance(outcome, Choice):
+            log.info("assistant: user %d has a choice of products", caller.user_id)
+            return choice_json(outcome)
         if isinstance(outcome, Refusal):
             log.info("assistant: user %d was refused, %s", caller.user_id, outcome.code)
             return {"refusal": outcome.code, "reason": outcome.reason}

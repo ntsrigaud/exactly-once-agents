@@ -15,7 +15,7 @@ A patch sprint ticket (#617): a `<type>/<slug>` branch (`ticket_kind` in
 `scripts/lib/branches.py`) is a ticket branch when the `**Ticket branch**:` line of an open ticket
 issue names it exactly and that issue is a sub-issue, in the same repository, of an open patch
 sprint: an issue labelled `sprint` without a `**Sprint branch**:` line, whose ticket PRs go into
-`dev` (`agile-workflow` Section 3, Patch sprints). It reads the issues with `gh api` and refuses
+`dev` (`agile-workflow` Section 7, Patch sprints). It reads the issues with `gh api` and refuses
 when gh cannot read them. Its base is `dev`; `--onto` names `dev` or a sprint branch instead.
 Everything below holds for it with `origin/dev` (or the `--onto` branch) as the sprint branch: the
 same lease, signing rules, `--resolved` and `--rewrite` proofs.
@@ -579,6 +579,74 @@ def patch_line(upstream, before, new, label):
             "head needs a review of its delta.")
 
 
+def commit_patch(sha):
+    """The patch id of commit `sha`'s own change (against its first parent), or None."""
+    return patch_id(f"{sha}^", sha)
+
+
+def red_commit_lines(branch, upstream, new):
+    """After a rebase to `new`, the lines about the open PR's evidence rows (#1848, #1661).
+
+    One line per tested row whose red commit (`scripts/pr_checks.py` reads the block) is no
+    longer a commit of `upstream..new`, naming the new commit that carries the same patch
+    (`scripts/lib/patch_identity.py`) or `no match`; one line when no row is stale. No open
+    PR, a `gh` that cannot run or fails, a body that is no text, or a git error gives one line
+    saying the body was not checked; nothing raises, as the rebase is already pushed.
+    """
+    def not_checked(reason):
+        return [f"Red commits: the PR body was not checked: {reason}."]
+
+    try:
+        # A gh that cannot run raises RebaseError here, after the push: caught below.
+        listed = run("gh", "pr", "list", "--head", branch, "--state", "open", "--json",
+                     "number,body")
+        if listed.returncode != 0:
+            return not_checked(f"`gh pr list` failed: {listed.stderr.strip()}")
+        try:
+            prs = json.loads(listed.stdout)
+        except json.JSONDecodeError as error:
+            return not_checked(f"`gh pr list` printed malformed JSON: {error}")
+        if not isinstance(prs, list) or not all(
+                isinstance(pr, dict) and isinstance(pr.get("body") or "", str) for pr in prs):
+            return not_checked("`gh pr list` printed no list of PRs")
+        if not prs:
+            return not_checked(f"no open PR has the head {branch}")
+        commits = git("rev-list", f"{upstream}..{new}").split()
+        lines, patches = [], None
+        for pr in prs:
+            number, stale = pr.get("number"), []
+            for _, cells in pr_checks.evidence_rows(pr.get("body") or "") or ():
+                if len(cells) != len(pr_checks.EVIDENCE_HEADER):
+                    continue
+                name, test, red = (pr_checks.bare(cell) for cell in cells[:3])
+                if (test.casefold() == pr_checks.DOC_CELL
+                        or not pr_checks.RED_COMMIT.fullmatch(red)
+                        or any(sha.startswith(red.casefold()) for sha in commits)):
+                    continue
+                stale.append((name, red))
+            if not stale:
+                lines.append(f"Red commits: PR #{number} names no red commit that left "
+                             f"{branch}.")
+                continue
+            if patches is None:
+                patches = {sha: commit_patch(sha) for sha in commits}
+            for name, red in stale:
+                try:
+                    earlier = commit_patch(red)
+                except GitError as error:
+                    found = f"no match ({error})"
+                else:
+                    match = next((sha for sha, current in patches.items()
+                                  if same_patch(earlier, current)), None)
+                    found = (f"now {match[:12]} (the same patch, git patch-id)" if match
+                             else "no match")
+                lines.append(f"Red commit: PR #{number} {name} names {red}, no longer on "
+                             f"{branch}: {found}")
+        return lines
+    except (RebaseError, GitError) as error:
+        return not_checked(str(error))
+
+
 def require_ticket(branch):
     """The kind of ticket branch `branch` is by its name, "sprint" or "patch" (`ticket_kind`).
 
@@ -712,6 +780,9 @@ def rebase_ticket(branch, onto, config=DEFAULT_CONFIG):
     print(f"Pushing: git {' '.join(push)}")
     git(*push)
     print(f"Pushed {branch}.")
+    # The rebase gave every commit a new SHA: the PR body's red commits are read here (#1848).
+    for line in red_commit_lines(branch, upstream, new):
+        print(line)
     return 0
 
 

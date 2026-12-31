@@ -1,5 +1,82 @@
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-31
+
+### Highlights
+
+The shop is now a café with a barista, a language model on your own machine, and the project can be handed in as one archive.
+
+- Choose from 20 drinks, pastries, beans and gear, with the milk of your drink, undo, and the recorded steps of each order, in a narrow or a wide window.
+- Tell the barista what you are in the mood for: code picks up to three products that fit, says why, and leaves adding them to you.
+- Measured on a MacBook, it read 28 of 30 plain orders and 23 of 25 wishes right. Code read two of these orders, which the model had not.
+- `make up` and `make restart` build only what changed, and a running shop keeps its accounts, orders and payments.
+- `scripts/bundle.sh` builds the submission with test results and checksums; the report is complete, and design documentation describes the café.
+
+**Upgrading**: an account of v0.3.0 that was kept cannot order; delete it, with its orders, and register again to agree to the new consent text.
+
+**Not in this release**: a payment of the café tried on x86_64, where it started and read two orders.
+
+### Added
+
+- **Harness**: `scripts/bundle.sh` builds the submission with every item of the course guide and its checksums, and refuses one that lacks an item or holds a secret or model weights (#19)
+- **Harness**: `scripts/bundle.sh` takes the student number from a file, refuses a PDF that does not show it and any other file that does, and never prints it (#20)
+- **Harness**: `scripts/bundle.sh tests` runs the test suites and writes their results as files, each with its commit, date and machine (#19)
+- **Harness**: `scripts/reproduce.sh app` starts the application from the unpacked archive with Docker alone, and `app stop` removes it with what it stored (#19)
+- **Image**: the workflow `release-image.yml` pushes `eoa-app` for arm64 and x86_64 to GHCR, at a version's tag or when started by hand (#19)
+- **README**: a section leads from the submitted archive to the application and the experiment on Linux, and `CITATION.cff` says how to cite the project (#19)
+- **Report**: `docs/design/design.md` describes the design of the café, with two figures, and `bash docs/design/build.sh` builds its PDF in Docker (#249, #20)
+- **Application**: the shop is a café with 20 drinks, pastries, beans and gear, and every order shows the milk of its drinks (#241)
+- **Application**: a drink made with milk comes with whole, oat or no milk at one price; you choose it on the drink's card and can change it in the basket (#241, #269, #271)
+- **Application**: a barista answers a wish with up to three products and their reasons, and reads orders and follow-ups; you can stop a slow answer (#242, #244)
+- **Application**: the barista shows what it understood as labels to remove, asks each check beside its control, and offers what may come next; a wish alone adds nothing to the basket (#244, #270)
+- **Application**: milk or caffeine refused in words the barista knows is left out of its offers until you remove the label; decaf, which has a little caffeine, is still offered (#242, #270)
+- **Application**: the shop asks if you want to keep a product that you add from the menu or an earlier order and that has the milk or caffeine you refused (#272)
+- **ADRs**: ADR 0014 (the café, its barista and the single press of Pay) is accepted, and ADR 0013 is amended for what it replaces and for the page's files (#241, #242, #269)
+- **Application**: the basket is still there after a reload of the page, kept in the browser for that tab until the logout (#295)
+- **Application**: after a reload in the middle of a payment, the shop still says how it ended, above all when the card was charged twice (#295)
+- **Application**: "Keep it" beside "Take it out", and a typed "yes" or "no", answer the question about a product that has what you refused (#295)
+- **Application**: the header leads to the barista's field from everywhere on the page, and "New talk" starts the talk again and leaves the basket, the orders and a payment as they are (#306)
+
+### Changed
+
+- **Governance**: the agentic template is updated from v0.36.1 to v0.38.0; the project's two Compose deny rules stay, since the template does not yet deny every form they do (#240)
+- **Harness**: `scripts/reproduce.sh clean --images` also removes the image of the model service (#19)
+- **Image**: only root can write the files under `/app` in `eoa-app`, whatever their modes on the host that built it (#19)
+- **README**: the instructions for starting the application are for Linux only, on x86_64 or arm64; those for a Mac are removed (#19)
+- **Developer Commands**: `make` lists 16 targets; `make up`, `restart` and `build` build only what changed, a running shop keeps its accounts, and a setting the shell exports is refused (#246)
+- **Application**: the menu is cards to narrow by part, hot, iced or no caffeine (decaf too), and the page has undo, an order's recorded steps and "Again", in a narrow and a wide window (#243)
+- **Application**: the café opens with one question above the menu; a visitor sees one form, with a short summary of what is stored and the full text below it (#269)
+- **Application**: one press pays for just what the basket shows, and any difference asks for a second; the basket, its payment and the result share one sheet, and the orders have another (#271)
+- **Experiments**: `make llm-eval-orders` sends 75 texts; on arm64, 28 of 30 orders (two read by code, not by the model), 23 of 25 wishes and 9 of 10 follow-ups were read right, and the bar is met (#242, #297)
+- **Experiments**: `experiments/model/record_run.py` also records a wish, and the recorded run is the café's, on arm64, again with 2, 1, 2 and 1 charges (#245)
+- **README**: the walk leads through the café, from a wish to both payment failures with the fix off and on; two later parts say how a wish is understood and what the barista cannot do (#245, #273)
+- **Report**: the report is complete, with its introduction, the café, the limitations and the conclusion, and its PDF has the form of a paper, with an abstract (#20)
+- **Application**: "See what happened" opens the very order on the operations page, step by step (#295)
+- **Application**: after a stop or a long wait, the barista says that it may still be busy and that the menu works meanwhile (#295, #201)
+- **Application**: an order or a charge of an earlier day shows its date beside its time (#295)
+- **Application**: the talk with the barista has the height of the window and scrolls by itself, so its field stays in one place and the page does not grow or jump (#306)
+- **Application**: the basket and the orders close with a click beside them, the page behind stays where it is, and the total and Pay stay in sight below the lines (#305)
+
+### Fixed
+
+- **Application**: the Siesta Decaf beans are described as decaffeinated, and no longer as "without caffeine" (#272)
+- **Application**: the keyboard's focus is no longer lost after a login, a logout, the deletion of an account or a press that was refused (#272)
+- **Harness**: `scripts/reproduce.sh` waits up to ten seconds for a container that Docker is still removing, instead of ending with an error at once (#19)
+- **Application**: only what you name goes into the basket, a plain order is no longer refused because of the model's reply, and a greeting no longer leaves out caffeine (#299)
+- **Application**: a line is marked for you to check when a sign in your text may change its quantity or its milk, as in "$2 croissants" (#299)
+- **Application**: the question about a refused milk or caffeine stays until it is answered, and is not asked of a drink without milk (#295)
+- **Application**: the notice of a payment whose answer was lost can be dismissed once the search has ended, and comes back when you leave its order (#295, #186)
+- **Application**: the notice of a full basket goes with the next change, and today's prices are said where they can be seen (#295)
+- **Application**: a wrong password at the deletion of an account is said to be that, and a heading shows no focus ring after a login (#295)
+- **Developer Commands**: `make up`, `restart` and `build` no longer stop when Python writes its cache in the checkout at the same moment (#296, #281)
+- **Developer Commands**: `make lock` without Docker's Buildx plugin stops before any build and names the plugin (#296)
+- **Harness**: `scripts/bundle.sh` takes a video only as `.mp4`, `.mov`, `.m4v`, `.webm` or `.mkv`, and a refusal does not repeat its name (#296)
+- **Application**: a drink that you ask for with its milk, such as "the first one with oat milk", is no longer marked to be checked (#306)
+
+### Upgrading
+
+- **Application**: an account of v0.3.0 whose database was kept can read its orders but not order: delete it, with its orders, and register again under the new consent text (#241)
+
 ## [0.3.0] - 2026-12-28
 
 ### Highlights

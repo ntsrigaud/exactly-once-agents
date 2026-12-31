@@ -1,6 +1,6 @@
 [project]
 name = "exactly-once-agents"
-version = "0.3.0"
+version = "0.4.0"
 description = "Exactly-once tool calls for LLM agent runtimes: a crash-fault harness and a fix"
 requires-python = "==3.12.*"
 dependencies = [
@@ -81,9 +81,9 @@ known-first-party = ["eoa"]
 
 [tool.mypy]
 python_version = "3.12"
-# eoa and the two launcher helpers under docker/ (ticket 4a.4, #87). The tests stay out, tests/
-# and docker/tests/: ADR 0010's amendment of 2026-12-23 gives what was measured.
-files = ["src/eoa", "docker/hello.py", "docker/versions.py"]
+# eoa and the helpers under docker/ (ticket 4a.4, #87). The tests stay out, tests/ and
+# docker/tests/: ADR 0010's amendment of 2026-12-23 gives what was measured.
+files = ["src/eoa", "docker/hello.py", "docker/image_inputs.py", "docker/versions.py"]
 mypy_path = "src"
 # strict: untyped definitions and calls, missing type parameters, implicit Any returns, unused
 # ignores; a missing import or a module without types is an error (no ignore_missing_imports).

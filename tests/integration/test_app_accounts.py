@@ -104,6 +104,8 @@ APP_TABLES = {
         "name",
         "price_cents",
         "quantity",
+        "option_id",
+        "option_name",
     ],
     "app_runs": [
         "run_id",

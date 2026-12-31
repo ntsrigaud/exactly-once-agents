@@ -1,30 +1,44 @@
-/* The pages' one style sheet: no font, image or sheet from anywhere else. */
+/* The style sheet of both pages, with the layout of the shop's; no font, image or sheet comes from
+   anywhere else. The rules of one part of the shop's page alone are in `menu.css`, `barista.css` and
+   `checkout.css`, which that page loads after this one, in this order. What is the shop's alone here
+   begins with `.cafe`, the class of its body. The shop is one column at every width, and its top
+   stays in sight; that of the operations page does from 70rem on. Below 48rem the basket's total has
+   a bar of its own at the bottom of the shop. */
 
 :root {
-  --ink: #2c1e15;
-  --quiet: #6a5444;
-  --paper: #f8f2e9;
-  --card: #fffdf9;
-  --line: #e2d5c3;
-  --top: #3a2418;
-  --on-top: #fff6e8;
-  --action: #8a4316;
-  --action-dark: #6b3210;
+  --ink: #16241d;
+  --quiet: #50605a;
+  --paper: #eef2ee;
+  --card: #ffffff;
+  --tint: #e1ebe3;
+  --line: #d3dcd5;
+  --edge: #687d72;
+  --top: #ffffff;
+  --on-top: #16241d;
+  --action: #14402f;
+  --action-dark: #0c2a1f;
   --on-action: #ffffff;
+  --focus: #c2410c;
   --bad: #a51d1d;
   --bad-ground: #fdecea;
   --on-bad: #ffffff;
-  --good: #1d6338;
-  --good-ground: #e9f5ea;
+  --good: #14402f;
+  --good-ground: #dcebe0;
   --on-good: #ffffff;
   --wait: #6b4700;
   --wait-ground: #fdf1d3;
-  --serif: Georgia, "Iowan Old Style", "Palatino Linotype", serif;
+  --display: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color-scheme: light;
 }
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+
+/* What takes the focus or is scrolled to stands clear of the bar, and of the top where it stays. */
+html { scroll-padding: 1rem 0 6rem; }
+@media (min-width: 70rem) { html { scroll-padding: 6rem 0 1.5rem; } }
+html:has(> .cafe) { scroll-padding: 5rem 0 6rem; }
+@media (min-width: 48rem) { html:has(> .cafe) { scroll-padding-bottom: 1.5rem; } } /* the bar is in the top */
 
 /* What only a screen reader needs. */
 .unseen {
@@ -42,99 +56,175 @@ body {
   margin: 0;
   background: var(--paper);
   color: var(--ink);
-  font: 1.0625rem/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font: 1rem/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 
-/* The top of the page stays in sight, with the basket's total and what was refused. */
-.top { position: sticky; top: 0; z-index: 1; background: var(--top); color: var(--on-top); }
+/* --- the top, and the basket's bar --- */
+
+.top { background: var(--top); color: var(--on-top); border-bottom: 1px solid var(--line); }
 .top-inner {
-  max-width: 72rem;
+  max-width: 78rem;
   margin: 0 auto;
-  padding: 0.7rem 1rem;
+  padding: 0.75rem 1rem;
   display: flex;
   flex-wrap: wrap;
-  gap: 0.4rem 1rem;
+  gap: 0.25rem 1.5rem;
   align-items: center;
   justify-content: space-between;
 }
-.top h1 { margin: 0; font: 700 1.4rem/1.3 var(--serif); }
-.top-user { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; align-items: center; }
-.top-name { overflow-wrap: anywhere; }
-.top-link { color: var(--on-top); font-weight: 600; text-underline-offset: 0.2em; }
-.top .plain { background: transparent; color: var(--on-top); border-color: var(--on-top); }
-.top .notice { max-width: 70rem; margin: 0 auto 0.7rem; }
+.top h1 { margin: 0; font: 700 1.4rem/1.3 var(--display); letter-spacing: -0.02em; }
+.top-user { display: flex; flex-wrap: wrap; flex: 1 1 100%; gap: 0.25rem 1rem; align-items: center; }
+.top-nav { display: flex; flex-wrap: wrap; flex: 1 1 100%; gap: 0 1.25rem; }
+.top button { flex: none; white-space: nowrap; }
+.top-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.top-link { display: inline-flex; align-items: center; min-height: 2.75rem; color: var(--action); font-size: 0.95rem; font-weight: 600; text-decoration: none; }
+.top-link:hover { text-decoration: underline; text-underline-offset: 0.35em; }
 
-main { max-width: 72rem; margin: 0 auto; padding: 1rem; }
-.intro { max-width: 48rem; margin: 0.75rem 0 1.5rem; color: var(--quiet); }
+.bar {
+  position: fixed;
+  z-index: 3;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  gap: 0.6rem;
+  padding: 0.6rem 1rem;
+  background: var(--card);
+  border-top: 1px solid var(--line);
+}
+.basket-link {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.75rem;
+  padding: 0.3rem 0.9rem;
+  border-radius: 1.4rem;
+  background: var(--action);
+  color: var(--on-action);
+  font-size: 0.95rem;
+  font-weight: 600;
+  text-align: center;
+  text-decoration: none;
+}
+.basket-link:hover { background: var(--action-dark); }
+
+/* What was refused stays in sight, wherever on the page it was asked for. */
+.said { position: sticky; z-index: 2; top: 0.5rem; max-width: 76rem; box-shadow: 0 0.3rem 1rem rgb(22 36 29 / 0.2); }
+
+@media (min-width: 70rem) {
+  .top { position: sticky; top: 0; z-index: 2; }
+  .top-inner { flex-wrap: nowrap; gap: 1.25rem; min-height: 4.5rem; }
+  .top h1 { white-space: nowrap; }
+  .top-user, .top-nav { flex-wrap: nowrap; }
+  .top-user { flex: 1; gap: 0.75rem; min-width: 0; }
+  .top-nav { flex: none; gap: 1rem; margin-right: auto; }
+  .top-link { white-space: nowrap; }
+  .top-name { flex: 0 1 auto; }
+  .said { top: 5rem; }
+}
+/* Just above that width there is less room, so that some of a long name is left. */
+@media (min-width: 70rem) and (max-width: 80rem) {
+  .top-inner { gap: 1rem; }
+  .top h1 { font-size: 1.2rem; }
+  .top-user { gap: 0.6rem; }
+  .top-nav { gap: 0.8rem; }
+}
+
+/* The shop's: the café's name, and at the other end the menu, the orders and the basket. */
+.cafe .top { position: sticky; z-index: 2; top: 0; }
+.cafe .top-inner { gap: 0 1rem; min-height: 4rem; padding-block: 0.4rem; }
+.cafe .top h1 { font-size: 1.05rem; white-space: nowrap; }
+.cafe .top-user { flex: 0 1 auto; gap: 0 1rem; margin-left: auto; }
+.cafe .top-nav { flex: none; gap: 0 1rem; margin: 0; }
+.cafe .notices { top: 4.5rem; } /* what stays in sight does so below the header, not on it */
+@media (max-width: 30rem) { /* all of it in one row on a phone: only the name takes two lines where it must */
+  .cafe .top-inner { flex-wrap: nowrap; gap: 0 0.75rem; }
+  .cafe .top h1 { font-size: 0.95rem; white-space: normal; text-wrap: balance; }
+  .cafe .top-user { flex: none; }
+  .cafe .top-user, .cafe .top-nav { gap: 0 0.75rem; }
+  .cafe .top .top-link { font-size: 0.875rem; }
+}
+@media (min-width: 48rem) {
+  .cafe .top h1 { font-size: 1.4rem; }
+  .cafe .bar { position: static; flex: none; padding: 0; border: 0; }
+  .cafe .basket-link { white-space: nowrap; }
+}
+
+/* --- the page --- */
+
+main { max-width: 78rem; margin: 0 auto; padding: 1rem 1rem 6rem; }
+.intro { max-width: 48rem; margin: 0.25rem 0 1.25rem; color: var(--quiet); }
 
 .card {
   min-width: 0;
   background: var(--card);
   border: 1px solid var(--line);
-  border-radius: 0.75rem;
+  border-radius: 1.1rem;
   padding: 1.25rem;
   margin: 0 0 1.25rem;
 }
-h2 { margin: 0 0 0.75rem; font: 700 1.35rem/1.3 var(--serif); }
+h2 { margin: 0 0 0.75rem; font: 700 1.35rem/1.25 var(--display); letter-spacing: -0.01em; }
 h3 { margin: 1rem 0 0.5rem; font-size: 1.05rem; line-height: 1.3; }
-h2:focus { outline: none; }
-/* What takes the focus is scrolled to below the top. */
-h2[tabindex], #basket { scroll-margin-top: 6.5rem; }
-/* On a phone the top has two rows: the page and the user, then the links and the way out. */
-@media (max-width: 36rem) {
-  h2[tabindex], #basket { scroll-margin-top: 8rem; }
-  .top-inner { padding: 0.6rem 1rem; gap: 0.3rem 1rem; flex-wrap: wrap; }
-  .top h1 { flex: 1; font-size: 1.25rem; }
-  .top-user { display: contents; }
-  .top-name { order: 1; max-width: 7rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
-  .top-inner::after { content: ""; order: 2; flex-basis: 100%; } /* the second row begins */
-  .top-link { order: 3; font-size: 0.95rem; }
-  #logout { order: 4; margin-left: auto; }
+a { color: var(--action); }
+
+/* The shop, one part below the other: the barista in the middle, the menu over the full width, and
+   in the middle again who is logged in. */
+.shop { display: grid; grid-template-columns: minmax(0, 1fr); }
+.cafe .assistant, .cafe .foot { width: 100%; max-width: 50rem; margin-inline: auto; }
+.foot { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; align-items: center; justify-content: center; padding-top: 0.5rem; }
+.foot-name { min-width: 0; overflow-wrap: anywhere; }
+
+/* --- the account: one form, and beside it or above it one drawing --- */
+
+.sign { display: grid; grid-template-columns: minmax(0, 1fr); max-width: 62rem; margin: clamp(0rem, 3vh, 2rem) auto; overflow: hidden; border-radius: 1.75rem; background: var(--card); }
+.sign-art { display: flex; gap: 1rem; align-items: center; justify-content: space-between; padding: 1.25rem; background: var(--action); color: var(--on-action); }
+.sign-art p { margin: 0; font: 700 clamp(1.6rem, 1rem + 2.6vw, 2.9rem)/1.1 var(--display); letter-spacing: -0.02em; text-wrap: balance; }
+.sign-art svg { flex: none; width: 7rem; height: auto; aspect-ratio: 1; }
+.sign-form { min-width: 0; padding: 1.25rem; }
+.sign h2 { font-size: 1.6rem; }
+.store { margin-top: 1.25rem; padding: 1rem; border-radius: 1rem; background: var(--paper); }
+.store h3 { margin: 0 0 0.35rem; }
+.store ul { margin: 0; padding-left: 1.2rem; }
+.store li { margin: 0.2rem 0; }
+.store summary { padding: 0.6rem 0; color: var(--action); font-weight: 600; }
+.store .check { margin-bottom: 0; }
+@media (min-width: 42rem) {
+  .sign { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sign-art { flex-direction: column; align-items: flex-start; padding: 2.25rem; }
+  .sign-art svg { width: min(100%, 20rem); margin: auto; }
+  .sign-form { padding: 2rem; }
 }
 
-.columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr)); gap: 0 1.25rem; align-items: start; }
-
-/* The shelves, and the basket beside them where there is room. */
-.shop { display: grid; gap: 0 1.25rem; align-items: start; }
-.shelves { min-width: 0; margin-bottom: 1.25rem; }
-@media (min-width: 60rem) {
-  .shop { grid-template-columns: minmax(0, 1fr) 23rem; }
-  .basket { position: sticky; top: 4.5rem; max-height: calc(100vh - 5.5rem); overflow: auto; }
-}
+/* --- fields and buttons --- */
 
 label { display: block; margin: 0.75rem 0 0.25rem; font-weight: 600; }
 input:not([type="checkbox"]):not([type="radio"]), textarea, select {
   width: 100%;
-  padding: 0.6rem;
-  border: 1px solid var(--quiet);
-  border-radius: 0.4rem;
-  background: #ffffff;
+  min-height: 2.75rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--edge);
+  border-radius: 0.75rem;
+  background: var(--card);
   color: var(--ink);
   font: inherit;
 }
 textarea { display: block; resize: vertical; }
-fieldset { margin: 0.75rem 0; padding: 0.5rem 1rem 0.75rem; border: 1px solid var(--line); border-radius: 0.4rem; }
+fieldset { min-width: 0; margin: 0.75rem 0; padding: 0.5rem 1rem 0.75rem; border: 1px solid var(--line); border-radius: 0.75rem; }
 legend { padding: 0 0.35rem; font-weight: 600; }
-.check { display: flex; gap: 0.6rem; align-items: baseline; margin: 0.4rem 0; }
+.check { display: flex; gap: 0.6rem; align-items: baseline; margin: 0.6rem 0; }
 .check label { margin: 0; font-weight: 400; }
-.check input { flex: none; width: 1.1rem; height: 1.1rem; transform: translateY(0.15rem); accent-color: var(--action); }
-.hint { margin: 0.35rem 0; color: var(--quiet); font-size: 0.95rem; }
-.consent {
-  max-height: 16rem;
-  overflow: auto;
-  padding: 0.75rem;
-  border: 1px solid var(--line);
-  border-radius: 0.4rem;
-  background: var(--paper);
-  font-size: 0.95rem;
-  white-space: pre-line;
-}
+.check input { flex: none; width: 1.5rem; height: 1.5rem; transform: translateY(0.35rem); accent-color: var(--action); }
+.hint { margin: 0.35rem 0; color: var(--quiet); font-size: 0.95rem; overflow-wrap: anywhere; }
+.hint:empty { margin: 0; }
+.consent { margin: 0 0 0.75rem; font-size: 0.95rem; overflow-wrap: anywhere; white-space: pre-line; }
 
 button {
+  min-height: 2.75rem;
   margin-top: 1rem;
-  padding: 0.6rem 1.2rem;
+  padding: 0.5rem 1.25rem;
   border: 1px solid var(--action);
-  border-radius: 0.5rem;
+  border-radius: 1.4rem;
   background: var(--action);
   color: var(--on-action);
   font: inherit;
@@ -142,21 +232,19 @@ button {
   cursor: pointer;
 }
 button:hover { background: var(--action-dark); }
-button.plain { background: transparent; color: var(--action); }
-button.plain:hover { text-decoration: underline; }
+button.plain { border-color: var(--edge); background: var(--card); color: var(--action); }
+button.plain:hover { border-color: var(--action); background: var(--tint); }
 button.danger { background: var(--bad); border-color: var(--bad); color: var(--on-bad); }
-button.small { margin-top: 0; padding: 0.25rem 0.7rem; font-size: 0.95rem; }
+button.small { margin-top: 0; padding: 0.35rem 1rem; font-size: 0.95rem; }
 button.wide { width: 100%; }
 button:disabled { opacity: 0.6; cursor: progress; }
-.actions { display: flex; flex-wrap: wrap; gap: 0 0.75rem; align-items: center; }
-.example { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; align-items: center; margin-top: 0.4rem; }
-.next a { color: inherit; font-weight: 600; }
-/* The basket stands beside the answer there. */
-@media (min-width: 60rem) { .next { display: none; } }
-:focus-visible { outline: 3px solid var(--wait); outline-offset: 2px; }
-.top :focus-visible { outline-color: var(--on-top); }
 
-.notice { margin: 0 0 1.25rem; padding: 0.75rem 1rem; border-left: 0.35rem solid; border-radius: 0.4rem; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+/* A heading that a script brings the focus to, for a screen reader. No key reaches it and it does
+   nothing, so it has no ring. Where the system sets the colours, it still has one. */
+h2[tabindex="-1"]:focus-visible { outline-color: transparent; }
+
+.notice { margin: 0 0 1.25rem; padding: 0.75rem 1rem; border-left: 0.35rem solid; border-radius: 0.6rem; }
 .card .notice { margin: 1rem 0; }
 .notice p { margin: 0; overflow-wrap: anywhere; }
 .notice p + p { margin-top: 0.5rem; }
@@ -164,113 +252,41 @@ button:disabled { opacity: 0.6; cursor: progress; }
 .notice-bad { background: var(--bad-ground); color: var(--bad); }
 .notice-good { background: var(--good-ground); color: var(--good); }
 .notice-wait { background: var(--wait-ground); color: var(--wait); }
+.notice.said { margin: 0.5rem 1rem; }
+@media (min-width: 78rem) { .notice.said { margin: 0.5rem auto; } }
 
-/* The assistant is reading: words, and a ring that turns. */
-.working { display: flex; gap: 0.75rem; align-items: center; margin: 1rem 0 0; }
-.working:empty { margin: 0; }
-.working:not(:empty)::before {
-  content: "";
-  flex: none;
-  width: 1.4rem;
-  height: 1.4rem;
-  border: 0.2rem solid var(--line);
-  border-top-color: var(--action);
-  border-radius: 50%;
-  animation: turn 1s linear infinite;
-}
-@keyframes turn { to { transform: rotate(1turn); } }
-@media (prefers-reduced-motion: reduce) {
-  .working:not(:empty)::before { animation: none; }
-}
+/* What is to be checked: a note of the barista's, or a mark of a line in the basket. */
+.check-note, .mark { padding: 0.4rem 0.7rem; border-left: 0.25rem solid; border-radius: 0.4rem; background: var(--wait-ground); color: var(--wait); font-size: 0.95rem; overflow-wrap: anywhere; }
 
-/* The products: a drawing of plain shapes and, beside it, the name, a line of text, the price
-   and Add. The cards are low, so the basket and the orders are not far below. */
-.products { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(19rem, 100%), 1fr)); gap: 0.75rem 1rem; margin: 0; padding: 0; list-style: none; }
-.product { display: grid; grid-template: auto 1fr auto / 6.5rem minmax(0, 1fr); column-gap: 1rem; padding: 0 1rem 0.8rem 0; overflow: hidden; background: var(--card); border: 1px solid var(--line); border-radius: 0.75rem; }
-.product h3 { margin: 0.7rem 0 0; }
-.product .hint { margin: 0.15rem 0 0.5rem; }
-.product .hint::first-letter { text-transform: uppercase; }
-.product-foot { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
-.product-foot button { margin: 0; padding: 0.35rem 1.1rem; }
-.price { font-size: 1.15rem; }
+/* --- the orders --- */
 
-/* A drawing is 7rem high and stands in the middle of a card that is higher. */
-.art { --main: #6f4a33; --mark: #f3dfc0; --low: calc(50% - 3.5rem); position: relative; display: block; grid-row: 1 / 4; min-height: 7rem; margin-bottom: -0.8rem; background: #f0e4d2; }
-.art::before, .art::after { content: ""; position: absolute; left: 50%; transform: translateX(-50%); }
-/* A bag with its label, for all but those below. */
-.art::before { bottom: calc(var(--low) + 0.9rem); width: 3.6rem; height: 5rem; border-radius: 0.3rem 0.3rem 0.5rem 0.5rem; background: linear-gradient(rgb(0 0 0 / 0.25) 0.7rem, transparent 0.7rem) var(--main); }
-.art::after { bottom: calc(var(--low) + 1.9rem); width: 2.3rem; height: 2rem; border-radius: 50%; background: var(--mark); }
-.art-dark { --main: #3b2519; }
-.art-medium { --main: #9a5b2c; }
-.art-decaf { --main: #5f7a63; }
-.art-espresso { --main: #7d2f26; }
-.art-ground { --main: #b98a4e; }
-/* A mug and its handle. */
-.art-mug, .art-travel { --main: #4d6a78; }
-.art-mug::before { bottom: calc(var(--low) + 1.2rem); margin-left: -0.5rem; width: 3.6rem; height: 3.7rem; border-radius: 0.3rem 0.3rem 1rem 1rem; background: linear-gradient(rgb(0 0 0 / 0.2) 0.5rem, transparent 0.5rem) var(--main); }
-.art-mug::after { bottom: calc(var(--low) + 2.1rem); margin-left: 1.4rem; width: 1.9rem; height: 1.9rem; border: 0.4rem solid var(--main); background: none; clip-path: inset(0 0 0 42%); }
-.art-travel::before { bottom: calc(var(--low) + 0.9rem); width: 2.7rem; height: 4.6rem; border-radius: 0.3rem 0.3rem 0.8rem 0.8rem; background: var(--main); }
-.art-travel::after { bottom: calc(var(--low) + 5.4rem); width: 3.1rem; height: 0.7rem; border-radius: 0.4rem 0.4rem 0 0; background: var(--ink); }
-/* A glass press with its plunger. */
-.art-press::before { bottom: calc(var(--low) + 0.9rem); width: 3.2rem; height: 4rem; border: 0.25rem solid #8d9aa0; border-radius: 0.2rem 0.2rem 0.5rem 0.5rem; background: linear-gradient(transparent 38%, #4a2c1b 38%); }
-.art-press::after { bottom: calc(var(--low) + 4.8rem); width: 0.35rem; height: 1.2rem; border-radius: 0.2rem 0.2rem 0 0; background: #5b676c; box-shadow: 0 -0.2rem 0 0.25rem #5b676c; }
-/* Two paper cones, one before the other. */
-.art-filters::before { bottom: calc(var(--low) + 1.2rem); margin-left: 0.6rem; width: 4.2rem; height: 4rem; border-radius: 0; background: #d3bd9c; clip-path: polygon(0 0, 100% 0, 68% 100%, 32% 100%); }
-.art-filters::after { bottom: calc(var(--low) + 1.2rem); margin-left: -0.5rem; width: 4.2rem; height: 4rem; border-radius: 0; background: #fffaf0; clip-path: polygon(0 0, 100% 0, 68% 100%, 32% 100%); }
-/* A hand grinder and its crank. */
-.art-grinder::before { bottom: calc(var(--low) + 0.9rem); width: 2.8rem; height: 3.9rem; border-radius: 0.8rem 0.8rem 0.3rem 0.3rem; background: linear-gradient(transparent 55%, rgb(0 0 0 / 0.3) 55%, rgb(0 0 0 / 0.3) 62%, transparent 62%) #a0693c; }
-.art-grinder::after { bottom: calc(var(--low) + 4.8rem); margin-left: 1.1rem; width: 2.8rem; height: 0.35rem; border-radius: 0.2rem; background: #5b676c; }
-
-/* The basket's lines and the orders. */
 .lines { margin: 0; padding: 0; list-style: none; }
-.line { display: grid; grid-template-columns: 1fr auto; gap: 0.4rem 0.75rem; align-items: center; padding: 0.9rem 0; border-bottom: 1px solid var(--line); }
-.line-name strong, .line-name .hint { display: block; margin: 0; }
-.line-total { font-weight: 600; text-align: right; grid-area: 1 / 2; }
-.line-quantity { display: flex; gap: 0.5rem; align-items: center; margin: 0; font-weight: 400; }
-.line-quantity select { width: auto; padding: 0.3rem 0.5rem; }
-.marks { grid-column: 1 / -1; }
-.marks:empty { display: none; }
-.mark { margin: 0.25rem 0 0; padding: 0.4rem 0.7rem; border-left: 0.25rem solid; border-radius: 0.3rem; background: var(--wait-ground); color: var(--wait); font-size: 0.95rem; }
-.total { display: flex; justify-content: space-between; align-items: baseline; margin: 1rem 0; font-size: 1.2rem; }
-.total strong { font-size: 1.5rem; }
 
-.past { display: flex; flex-wrap: wrap; gap: 0.4rem 0.75rem; align-items: center; padding: 0.75rem 0; border-bottom: 1px solid var(--line); }
-.past-what { flex: 1 1 12rem; }
+.past { display: flex; flex-wrap: wrap; gap: 0.5rem 0.75rem; align-items: center; padding: 0.75rem 0; border-bottom: 1px solid var(--line); }
+.past-what { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
 .past-what strong, .past-what .hint { display: block; margin: 0; }
+.past-do { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .badge { padding: 0.1rem 0.7rem; border: 1px solid; border-radius: 1rem; font-size: 0.95rem; font-weight: 600; }
 .past.good .badge { color: var(--good); }
 .past.bad .badge { border-color: var(--bad); background: var(--bad); color: var(--on-bad); }
-#orders-hint { margin-top: 1rem; }
-/* On a phone the status and the button of every order stand below its words. */
+/* On a phone the status and the buttons of every order stand below its words. */
 @media (max-width: 36rem) {
   .past-what { flex-basis: 100%; }
-  .past .plain { margin-left: auto; }
+  .past > .plain, .past-do { margin-left: auto; }
 }
 
 .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr)); gap: 0.75rem 1.5rem; margin: 1rem 0 0; }
 .facts dt { color: var(--quiet); font-size: 0.95rem; }
 .facts dd { margin: 0; font-weight: 600; }
 .facts .amount { font-size: 1.75rem; line-height: 1.2; }
-.address { overflow-wrap: anywhere; }
 
-.outcome { padding: 1rem 1.25rem; border-radius: 0.6rem; background: var(--wait-ground); color: var(--wait); }
+.outcome { padding: 1rem 1.25rem; border-radius: 0.9rem; background: var(--wait-ground); color: var(--wait); }
 .outcome p { margin: 0; overflow-wrap: anywhere; }
-.outcome .outcome-title { font: 700 2rem/1.25 var(--serif); }
+.outcome .outcome-title { font: 700 2rem/1.25 var(--display); letter-spacing: -0.02em; }
 .outcome.bad { background: var(--bad); color: var(--on-bad); }
 .outcome.good { background: var(--good); color: var(--on-good); }
-#result-details { overflow-wrap: anywhere; }
 
-.scroll { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; font-size: 1rem; }
-th, td { padding: 0.6rem 0.75rem 0.6rem 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
-th { color: var(--quiet); font-size: 0.95rem; font-weight: 600; }
-th:last-child, td:last-child { padding-right: 0; text-align: right; }
-td:first-child, .statement td:last-child { white-space: nowrap; }
-#order-lines td:first-child { white-space: normal; }
-tr.bad td { color: var(--bad); font-weight: 600; }
-tfoot th, tfoot td { border-bottom: 0; color: var(--ink); font-size: 1.05rem; font-weight: 700; }
-
-summary { cursor: pointer; }
+summary { min-height: 1.75rem; cursor: pointer; }
 summary h2 { display: inline; }
 
 /* --- the operations page --- */
@@ -279,14 +295,13 @@ summary h2 { display: inline; }
 
 /* The choices: a radio, its name, and below it what it does. */
 .choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr)); gap: 0 1.25rem; }
-.choices fieldset { min-width: 0; }
-.choice { display: grid; grid-template-columns: auto 1fr; gap: 0 0.6rem; align-items: baseline; margin: 0.4rem 0; padding: 0.5rem 0.75rem; border: 1px solid transparent; border-radius: 0.4rem; }
-.choice:has(input:checked) { border-color: var(--action); background: var(--paper); }
-.choice input { width: 1.1rem; height: 1.1rem; margin: 0; transform: translateY(0.15rem); accent-color: var(--action); }
+.choice { display: grid; grid-template-columns: auto 1fr; gap: 0 0.6rem; align-items: baseline; margin: 0.4rem 0; padding: 0.5rem 0.75rem; border: 1px solid transparent; border-radius: 0.6rem; }
+.choice:has(input:checked) { border-color: var(--action); background: var(--tint); }
+.choice input { width: 1.25rem; height: 1.25rem; margin: 0; transform: translateY(0.2rem); accent-color: var(--action); }
 .choice label { margin: 0; }
-.choice .hint { grid-column: 2; margin: 0; }
+.choice .hint { grid-column: 2; margin: 0; color: var(--ink); }
 .until { margin: 0.75rem 0 0.25rem; font-weight: 600; font-size: 0.95rem; }
-.next-order { margin-top: 0.75rem; padding: 0.75rem 1rem; border-left: 0.35rem solid var(--action); border-radius: 0.4rem; background: var(--paper); }
+.next-order { margin-top: 0.75rem; padding: 0.75rem 1rem; border-left: 0.35rem solid var(--action); border-radius: 0.6rem; background: var(--paper); }
 .next-order p { margin: 0; }
 .next-order .hint { margin-top: 0.35rem; }
 #next-order { font-weight: 600; }
@@ -320,9 +335,9 @@ summary h2 { display: inline; }
 .step.bad .badge { color: var(--bad); }
 .step.good .badge { color: var(--good); }
 .step .badge.badge-first { border-color: var(--ink); background: var(--ink); color: var(--card); }
-.step-time { flex: none; color: var(--quiet); font-size: 0.95rem; }
+.step-time { flex: none; max-width: 7rem; color: var(--quiet); font-size: 0.95rem; }
 .step-time.worked-out { flex: 0 1 7rem; } /* words in the place of a time */
-.note { margin: 0.75rem 0 0; padding: 0.5rem 0.75rem; border-left: 0.25rem solid; border-radius: 0.3rem; background: var(--wait-ground); color: var(--wait); }
+.note { margin: 0.75rem 0 0; padding: 0.5rem 0.75rem; border-left: 0.25rem solid; border-radius: 0.4rem; background: var(--wait-ground); color: var(--wait); }
 
 .difference { margin: 0 0 1rem; font-weight: 600; }
 .difference:empty { display: none; }
@@ -334,4 +349,13 @@ summary h2 { display: inline; }
   .pair { grid-template: repeat(7, auto) / repeat(2, minmax(0, 1fr)); gap: 0 1.5rem; }
   .half { display: grid; grid-row: span 7; grid-template-rows: subgrid; }
   .half .story { display: grid; grid-row: span 5; grid-template-rows: subgrid; }
+}
+
+/* --- motion --- */
+
+@media (prefers-reduced-motion: no-preference) {
+  button, .pill, .basket-link { transition: background-color 0.15s, border-color 0.15s; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }

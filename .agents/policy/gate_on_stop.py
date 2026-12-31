@@ -51,7 +51,9 @@ absolute. The message names the denied command, its reason, and the written path
 write is appended to the agent records as a `deny_redo` record. Like the process guard, it
 enforces a rule rather than gating code, so it runs whatever "stop_gate" says; like every check
 here, it is skipped under stop_hook_active, so the block happens once. A transcript it cannot
-read counts as no match. The main session's Stop is never checked.
+read counts as no match. The main session's Stop is never checked. The same check
+(transcript_redos) also runs when a Reviewer posts its verdict: the verdict recorder records
+a verdict from a session with a finding as void (verdict_recorder.py, #1638).
 One exception (#1229): a deny whose reason ends with the policy's stated-form note
 (policy.STATED_FORM_NOTE) lets the agent run the command once in that form. When the next
 shell command that runs the same gh command (its words before the first option, past gh's
@@ -86,15 +88,38 @@ only where a Lead delegates tickets (#1269): config "delivery_mode" is `delegate
 `prototype`. In `supervised` mode, the default (the key absent, another value, or no config),
 the maintainer works on ticket branches in the main checkout and the stop is not blocked; a
 config that cannot be parsed leaves the whole gate unenforced, as before.
+
+On a Claude Code SubagentStop it also runs the integrity check of template ADR 0070, decision 3
+(#1719), with the core's interface (integrity.py, #1717). Checks (a) and (b), the shared git
+directory's hooks and config, run before the hook's first git command, from the payload's cwd;
+a finding blocks the stop at once, no git command runs, and the stop is recorded without git.
+Then (c), the main checkout's protected files against E (`git ls-remote` of its sprint branch,
+10 s), and (d), the role starts since the sprint's start (sprint_start: the first line of the
+sprint branch's reflog), run when `delivery_mode` is `delegated` or `prototype` and the main
+checkout has a sprint branch checked out; detached or on a ticket branch, the stop blocks
+naming the `git -C <main> switch <sprint-branch>` that puts it back; elsewhere they are skipped
+with one `Integrity note:` line. The mode is read from E's `.agents/config.json`, so E is
+fetched for the sprint branch checked out, or the one to switch back to, before the mode
+decides; the main checkout's copy is read only when E is unknown, and the note names which.
+After the lint and test gates, which ran the subagent's code, all of them run again, and a
+finding only they show is marked "(after the gates)". Offline (ls-remote failed or timed out,
+integrity.RemoteUnavailable), (c) is reported as not run and blocks nothing; a remote that
+answers without the sprint branch is a finding. The findings block the stop once, first in
+the message, recorded as blocked by "integrity"; under stop_hook_active nothing runs. The check
+is detection: the stop block fails open, and Claude Code sends no SubagentStop for a subagent
+capped by maxTurns or stopped by the Lead (docs/enforcement-live-checks.md, Q7), so it never
+runs for those two.
 """
 import filecmp
 import json
 import os
 import re
 import shlex
+import stat
 import string
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -114,6 +139,11 @@ try:  # The drift report reads the delegating modes there; without it, no drift 
     import preflight  # noqa: E402
 except Exception:  # noqa: BLE001
     preflight = None
+
+try:  # The integrity core (template ADR 0070, #1717); without it, the stop says so.
+    import integrity  # noqa: E402
+except Exception:  # noqa: BLE001
+    integrity = None
 
 GATED_COMMANDS = ("lint_command", "test_command")
 OUTPUT_TAIL_LINES = 40
@@ -139,6 +169,12 @@ STATED_FORM_NOTE = ("Stated form: run the command once in the form this message 
 # policy.FILE_TOOLS_FORM, the words of a marked reason whose stated form is the file tools,
 # not a command to run again (#1321); a test compares the two.
 FILE_TOOLS_FORM = "make every file change with the Edit and Write tools"
+# How the policy's unread python write reason ends: the form is matched there, as the policy
+# writes it, not anywhere in a reason, since another reason may quote the command's words
+# (#1345); a test compares it with the policy's reason.
+FILE_TOOLS_ENDING = (f"The form to use instead: {FILE_TOOLS_FORM}, and run a script only to "
+                     "read files and run tests, never to write a file (template ADR 0063, "
+                     f"template ADR 0068). {STATED_FORM_NOTE}")
 SHELL_TOOLS = ("Bash",)
 # The words command_key reads past to find the gh command a stated form names (#1229): gh's
 # repository option before its group, a shell wrapper's script, and the shell's operators.
@@ -232,19 +268,12 @@ def branch_drift(payload, root, config):
         branch = git_output(root, "branch", "--show-current").strip()
         if branch and not TICKET_BRANCH.match(branch):
             return ""
-        sprints = [name for name in git_output(root, "for-each-ref", "--format=%(refname:short)",
-                                               "refs/heads").split()
-                   if SPRINT_BRANCH.match(name)]
+        target = sprint_target(root, branch)
         head = git_output(root, "rev-parse", "--short=12", "HEAD").strip()
     except (OSError, subprocess.CalledProcessError):
         return ""
-    if not sprints:
+    if target is None:
         return ""
-    ticket = TICKET_SPRINT.match(branch)
-    own = [name for name in sprints
-           if ticket and name.startswith(f"feat/sprint-{ticket.group(1)}-")]
-    target = max(own or sprints, key=lambda name: (int(SPRINT_NUMBER.match(name).group(1)),
-                                                   SPRINT_NUMBER.match(name).group(2)))
     state = f"on the ticket branch {branch}" if branch else f"detached at {head}"
     return (f"Branch drift: the main checkout {root} is {state}, not on the sprint branch "
             f"{target}, which the next dispatch starts from. Switch it back with "
@@ -252,67 +281,178 @@ def branch_drift(payload, root, config):
             f"--issue <sprint issue>` (agent-delivery Section 7, #1136).")
 
 
-def deny_redos(payload, root):
+def sprint_target(root, branch):
+    """The local sprint branch the checkout `root` belongs on, or None when it has none: for a
+    sprint ticket branch `branch`, its own sprint's, else the highest-numbered. A git error
+    propagates."""
+    sprints = [name for name in git_output(root, "for-each-ref", "--format=%(refname:short)",
+                                           "refs/heads").split()
+               if SPRINT_BRANCH.match(name)]
+    if not sprints:
+        return None
+    ticket = TICKET_SPRINT.match(branch)
+    own = [name for name in sprints
+           if ticket and name.startswith(f"feat/sprint-{ticket.group(1)}-")]
+    return max(own or sprints, key=lambda name: (int(SPRINT_NUMBER.match(name).group(1)),
+                                                 SPRINT_NUMBER.match(name).group(2)))
+
+
+def deny_redos(payload, root, forms=None):
     """The deny-redo findings of a subagent's stop (#1226): one dict per file-tool write that
     names a path a policy-denied shell command named, with route "file", the command, the
     policy's reason, the tool, and the path as written, then one per shell command that ran
     after a deny and re-runs it (reruns, #1235), with route "command", the denied command, its
     reason, the tool, and the command run as `redo`. Empty for any other stop. The
-    transcript's only deny, when its reason names a stated form, counts for no write and no
-    command once the next shell command that runs the same gh command (command_key) ran
-    without a deny (#1229), or at once when its stated form is the file tools
-    (FILE_TOOLS_FORM, #1321). A deny of any tool, a policy hook that failed closed, and a
-    deny the check cannot classify all count."""
+    transcript's only deny, when its reason names a stated form, counts for no write once
+    the next shell command that runs the same gh command (command_key) ran without a deny
+    (#1229), and, once that run ran, for no later command when the denied line is one gh
+    command (#1229), or, on a compound line, for no command but that run and each other part
+    of the line run once alone in its exact words (stated_parts, #1656); when its stated form
+    is the file tools (the reason ends with FILE_TOOLS_ENDING, #1321, #1345), for no write and
+    no command at once. A deny
+    of any tool, a policy hook that failed closed, and a deny the check cannot classify all
+    count. A `forms` list gets the excused stated-form runs (transcript_redos)."""
     transcript = subagent_transcript(payload)
     if (payload.get("hook_event_name") != "SubagentStop"
             or not isinstance(transcript, str) or not transcript):
         return []
+    return transcript_redos(transcript, root, forms)
+
+
+def transcript_redos(transcript, root, forms=None, then=None):
+    """The deny-redo findings of the transcript at the path `transcript`, read as deny_redos
+    describes; `root` is the checkout its paths are judged from. The stop reads a subagent's
+    transcript here, and so does the verdict recorder when a Reviewer posts its verdict
+    (verdict_recorder.redo_void, #1638), so both judge a re-run the same way. A transcript
+    it cannot read counts as no match. A `forms` list gets one dict per excused run in a
+    stated form, with the denied command, its reason, the tool, and the command `run`
+    (#1656), which the stop records as `stated_form`. `then`, a shell command about to run
+    (the verdict post the recorder judges, which the transcript does not hold yet, #1793),
+    is read as the transcript's last run."""
     denies, writes, runs, others = [], [], [], 0
+    pending = [("run", (then,))] if isinstance(then, str) and then else []
     try:
-        for kind, item in transcript_events(transcript):
+        for kind, item in [*transcript_events(transcript), *pending]:
             if kind == "write":  # a write counts only after a deny, in transcript order
                 writes.append((item, list(denies)))
                 continue
             command = item[0]
             key = command_key(command)
+            excused = set()  # the denies whose rule allows this run (#1229, #1656)
             for deny in denies:  # the one run a stated form allows (#1229)
                 if deny["try"] == "open" and key == deny["key"]:
                     deny["try"] = "followed" if kind == "run" else "spent"
+                    if kind == "run":
+                        deny["run"], deny["run_at"] = command, len(runs)
+                        excused.add(id(deny))
             if kind == "run" and denies:  # a run counts only after a deny, too (#1235)
-                runs.append((command, list(denies)))
+                alone = alone_part(command)
+                for deny in denies:  # another part of the line, alone, once (#1656)
+                    if id(deny) not in excused and alone in deny["others"]:
+                        deny["others"].remove(alone)
+                        excused.add(id(deny))
+                runs.append((command, list(denies), excused))
             elif kind == "deny":
                 marked = names_form(item[1])
+                files = marked and item[1].rstrip().endswith(FILE_TOOLS_ENDING)
+                key, rest = stated_parts(command) if marked and not files else (None, [])
                 denies.append({"command": command, "reason": item[1], "key": key,
+                               "others": rest, "files": files, "compound": bool(rest),
                                # A file-tools form is followed by the writes themselves.
-                               "try": "followed" if marked and FILE_TOOLS_FORM in item[1]
-                               else "open" if key and marked else None})
+                               "try": "followed" if files else "open" if key else None})
             elif kind == "other deny":
                 others += 1
     except Exception:  # noqa: BLE001 - a transcript it cannot read, for any reason (an
         # OSError, a path open() refuses with ValueError, #1238), counts as no match, so the
         # process guard, the ignored-output check, and the gates still run.
         return []
-    if len(denies) + others > 1:  # a second deny of any tool stops the unit (#1229)
+    only = len(denies) + others <= 1  # a second deny of any tool stops the unit (#1229)
+    if not only:
         for deny in denies:
             deny["try"] = None
     found = []
     for (tool, path), before in writes:
-        forms = path_forms(path, root)
+        paths = path_forms(path, root)
         for deny in before:
             if deny["try"] != "followed" and any(names_path(deny["command"], form)
-                                                 for form in forms):
+                                                 for form in paths):
                 found.append({"route": "file", "command": deny["command"],
                               "reason": deny["reason"], "tool": tool, "path": path})
                 break
     parts = {}  # each command is split once (command_parts)
-    for command, before in runs:
+    for at, (command, before, excused) in enumerate(runs):
         for deny in before:
-            if deny["try"] != "followed" and reruns(deny["command"], command, root, parts):
+            # A single-command form, once run, excuses every later run (#1229), never one
+            # that ran before it (#1793: the verdict post, read as the last run, follows a
+            # re-run that came first); a compound line's form excuses only the runs its rule
+            # allows (#1656, maintainer decision of 2026-12-24).
+            if only and (deny["files"] or id(deny) in excused or (
+                    deny["try"] == "followed" and not deny["compound"]
+                    and at >= deny.get("run_at", len(runs)))):
+                continue
+            if reruns(deny["command"], command, root, parts):
                 found.append({"route": "command", "command": deny["command"],
                               "reason": deny["reason"], "tool": SHELL_TOOLS[0],
                               "redo": command})
                 break
+    if forms is not None and only:
+        forms.extend({"command": deny["command"], "reason": deny["reason"],
+                      "tool": SHELL_TOOLS[0], "run": deny["run"]}
+                     for deny in denies if deny["try"] == "followed" and "run" in deny)
     return found
+
+
+def stated_parts(command):
+    """(key, others) of a denied shell command whose reason names a command form (#1229,
+    #1656): `key` is the gh command the form names (command_key), `others` the line's other
+    parts (line_parts), each of which may run once alone in its exact words. A line of one
+    gh command gives its own key and no other part. On a compound line the form is its one gh
+    command that may post a text the policy cannot read (policy._Post, every file taken as
+    unreadable), with no assignment or wrapper before it; (None, []) when the line holds no
+    such command or more than one, or the policy cannot split it, so no run is excused. A
+    line that is one gh command and the substitutions inside the text it posts (`--body
+    "$(cat f)"`, policy._sole_post) is a line of one gh command too, as the policy's reason
+    for it says (#1800): the substitutions are no part of their own."""
+    key = command_key(command)
+    if key is not None:
+        return key, []
+    if policy is None or not isinstance(command, str):
+        return None, []
+    try:
+        commands = policy._commands(command, mark=True)
+        place = policy._sole_post(command, lambda path: None)
+        if place is not None:
+            # The words before the expanded value: command_key stops at the option that
+            # takes it, and never reads a word the shell expands.
+            return command_key(shlex.join(commands[0].words[:place])), []
+        hidden = [c for c in commands if c.words[0] == "gh"
+                  and policy._Post(c, commands, lambda path: None).parse()[1]]
+        if len(commands) < 2 or len(hidden) != 1 or hidden[0].prefix:
+            return None, []
+        key = command_key(shlex.join(hidden[0].words))
+        if key is None:
+            return None, []
+        return key, [part_of(c) for c in commands if c is not hidden[0]]
+    except Exception:  # noqa: BLE001 - a line the policy cannot split excuses nothing
+        return None, []
+
+
+def part_of(simple):
+    """One simple command of the policy's split as compared here: its words, its `git -C`
+    directory, and the assignments and wrappers before it."""
+    return (tuple(simple.words), simple.workdir, tuple(simple.prefix))
+
+
+def alone_part(command):
+    """The one part of a shell command line that holds a single simple command (part_of), or
+    None for a line of several, or one the policy is missing for or cannot split (#1656)."""
+    if policy is None or not isinstance(command, str):
+        return None
+    try:
+        commands = policy._commands(command)
+    except Exception:  # noqa: BLE001 - a line the policy cannot split is no part
+        return None
+    return part_of(commands[0]) if len(commands) == 1 else None
 
 
 def reruns(denied, later, root, parts=None):
@@ -705,7 +845,9 @@ def ignored_output_safely(payload, root):
 def git_output(root, *args, timeout=None):
     """The stdout of a git command in `root`; a name that is not UTF-8 stays as surrogates.
     With `timeout` (seconds), a git that runs longer is ended and subprocess.TimeoutExpired
-    propagates; without it, as the stop check calls it, git is waited for."""
+    propagates; without it, as the stop check calls it, git is waited for. The timeout ends git
+    alone, not a process git started (an fsmonitor hook, for example), which may outlive it
+    (#1345)."""
     return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True,
                           encoding="utf-8", errors="surrogateescape", check=True,
                           timeout=timeout).stdout
@@ -811,17 +953,18 @@ def checkout_root(payload):
 
 
 def blocked_by(code, message):
-    """The checks that blocked a stop, for its record: "guard", "ignored-output", "deny-redo",
-    "gate".
+    """The checks that blocked a stop, for its record: "integrity", "guard", "ignored-output",
+    "deny-redo", "gate".
 
-    Only the hook's own reason lines count (#605): run_gate joins the guard's, the
-    ignored-output check's, the deny-redo check's, and the gate's messages in that order with a
-    blank line, so a check
+    Only the hook's own reason lines count (#605): main puts the integrity check's findings
+    first, and run_gate joins the guard's, the ignored-output check's, the deny-redo check's,
+    and the gate's messages in that order with a blank line, so a check
     counts only when one of those parts starts with its prefix, in that order, and nothing
     after the gate's reason, the gate's output, is read."""
     if not code:
         return []
-    checks = [(("Process guard:",), "guard"),
+    checks = [((INTEGRITY_MARK,), "integrity"),
+              (("Process guard:",), "guard"),
               (("Ignored output:", "Ignored-output check failed"), "ignored-output"),
               (("Deny redo:",), "deny-redo"),
               (("Stop gate:",), "gate")]
@@ -846,6 +989,43 @@ def head_of(root):
     return result.stdout.strip() or None
 
 
+def remote_refs(root):
+    """[(object, ref name)] of each ref under `refs/remotes` in the checkout at `root`, for
+    the work branch of a stop record (#1879): one local `git for-each-ref`, no network, ended
+    after WORK_BRANCH_TIMEOUT seconds. None when git fails, times out, or cannot start."""
+    try:
+        listing = git_output(root, "for-each-ref", "--format=%(objectname) %(refname)",
+                             "refs/remotes", timeout=WORK_BRANCH_TIMEOUT)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return [tuple(line.split(" ", 1)) for line in listing.splitlines() if " " in line]
+
+
+def reflog_subjects(root):
+    """The subjects of the last WORK_BRANCH_REFLOG entries of the HEAD reflog of the checkout
+    at `root`, newest first (#1879): `git reflog` run in the checkout, so a linked worktree
+    reads its own reflog and no path under the git directory is named; ended after
+    WORK_BRANCH_TIMEOUT seconds. None when git fails, times out, or cannot start."""
+    try:
+        listing = git_output(root, "reflog", "--format=%gs", "-n", str(WORK_BRANCH_REFLOG),
+                             "HEAD", "--", timeout=WORK_BRANCH_TIMEOUT)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return listing.splitlines()
+
+
+def work_branch_of(root, head):
+    """(work_branch, work_branch_from) for the stop record of the checkout at `root`, whose
+    HEAD commit is `head` (`session_records.work_branch` over `remote_refs` and, when the tip
+    leaves the ticket open, `reflog_subjects`). (None, None) when anything fails, so the
+    record is then written with both fields null (#1879 AC3)."""
+    try:
+        return session_records.work_branch(root, head, remote_refs(root),
+                                           lambda: reflog_subjects(root))
+    except BaseException:  # noqa: BLE001 - a work branch never costs the record
+        return None, None
+
+
 def transcript_model(payload):
     """(model, models) the subagent's transcript names, for its stop record (#1173):
     `session_records.transcript_models` on the transcript subagent_transcript names, which
@@ -857,11 +1037,18 @@ def transcript_model(payload):
         return None, []
 
 
-def record(payload, root, config, event, code=0, message=""):
+def record(payload, root, config, event, code=0, message="", git=True):
     """Append a subagent's start or stop to the agent records (#584). Best effort: nothing
     raised while recording leaves this function, so a record never changes the answer. A stop
-    also names the model its transcript reports (`transcript_model`); main() has written the
-    answer before it calls this, so the read changes neither the exit code nor the output."""
+    also names the model its transcript reports (`transcript_model`) and the session's turns
+    and token sums (`session_records.transcript_usage`, #965: one more read of that
+    transcript, without blocking and up to its byte cap, that starts no process; when it
+    gives nothing or raises, the record is written without those fields); main() has written
+    the answer before it calls this, so the reads change neither the exit code nor the output.
+    A stop also names its work branch (`work_branch_of`, #1879): one or two more local git
+    commands, each bounded by WORK_BRANCH_TIMEOUT, and none that reaches a remote.
+    With `git` false, as for a stop the integrity check blocked before any git command, no git
+    command runs and the record's head, work_branch and work_branch_from are null."""
     try:
         if session_records is None:
             return
@@ -872,10 +1059,18 @@ def record(payload, root, config, event, code=0, message=""):
                   "project_dir": os.environ.get("CLAUDE_PROJECT_DIR")}
         if event == "stop":
             model, models = transcript_model(payload)
+            try:
+                usage = session_records.transcript_usage(subagent_transcript(payload))
+            except BaseException:  # noqa: BLE001 - the sums never cost the record
+                usage = None
+            head = head_of(root) if git else None
+            work, source = work_branch_of(root, head) if git else (None, None)
             fields.update(outcome="blocked" if code else "stopped",
                           blocked_by=blocked_by(code, message),
                           transcript=subagent_transcript(payload),
-                          worktree=str(root), head=head_of(root), model=model, models=models)
+                          worktree=str(root), head=head,
+                          model=model, models=models, usage=usage,
+                          work_branch=work, work_branch_from=source)
         session_records.record_session(root, config, event, **fields)
     except BaseException:  # noqa: BLE001 - a record never changes the answer
         pass
@@ -902,19 +1097,317 @@ def record_redos(payload, root, config, found):
         pass
 
 
+def record_forms(payload, root, config, forms):
+    """Append one `stated_form` record per excused stated-form run (#1656), best effort like
+    `record`, through session_records.record_stated_form, so the records tell the run a
+    stated form allows from a `deny_redo`."""
+    try:
+        if session_records is None or not forms:
+            return
+        agent_type, agent_id, runtime = session_records.payload_identity(payload, "claude")
+        for item in forms:
+            session_records.record_stated_form(
+                root, config, item["command"], item["reason"], item["tool"], run=item["run"],
+                transcript=subagent_transcript(payload), agent_type=agent_type,
+                agent_id=agent_id, runtime=runtime,
+                project_dir=os.environ.get("CLAUDE_PROJECT_DIR"))
+    except BaseException:  # noqa: BLE001 - a record never changes the answer
+        pass
+
+
+INTEGRITY_MARK = "Integrity check:"
+INTEGRITY_NOTE = "Integrity note:"
+AFTER_GATES = " (after the gates)"
+# `git ls-remote` gets 10 s, so an unreachable remote does not hold the stop (decision 3).
+STOP_LS_REMOTE_TIMEOUT = 10
+# The local `git for-each-ref` of a stop record's work branch (#1879): about 2 ms here, so a
+# git that takes 2 s is stuck, and the record is written with null fields instead.
+WORK_BRANCH_TIMEOUT = 2
+# The HEAD reflog entries read for a checkout of a work branch: a round's own switch is among
+# its latest entries, and a bound keeps an old worktree's long reflog from costing the stop.
+WORK_BRANCH_REFLOG = 200
+DELEGATING_MODES = getattr(preflight, "DELIVERY_MODES", ("delegated", "prototype"))
+# The time of a reflog line: `<old> <new> <name> <email> <seconds> <zone>\t<message>`.
+REFLOG_TIME = re.compile(rb"> (\d+) [+-]\d{4}\t")
+
+
+def sprint_start(common, branch):
+    """The sprint's start, which check (d) reads rows from: the time of the first line of the
+    sprint branch's reflog in the common directory `common`, when the Lead created the local
+    sprint branch, so a subagent of an earlier sprint left with no recorded end (a turn cap or
+    the Lead's stop, live check Q7) no longer counts. None when no such line can be read. The
+    file is read without git, never through a link and never blocking."""
+    path = Path(common) / "logs" / "refs" / "heads" / branch
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        first = os.read(fd, 4096).split(b"\n", 1)[0]
+    finally:
+        os.close(fd)
+    match = REFLOG_TIME.search(first)
+    return datetime.fromtimestamp(int(match.group(1)), timezone.utc) if match else None
+
+
+def integrity_applies(payload):
+    """Whether the stop runs the integrity check (template ADR 0070, decision 3; #1719): a
+    Claude Code SubagentStop, not under stop_hook_active, so it blocks once. Grok Build's
+    SubagentStop waits until its block is confirmed live; the main session's Stop is not a
+    subagent's."""
+    return (payload.get("hook_event_name") == "SubagentStop" and not is_grok(payload)
+            and not payload.get("stop_hook_active"))
+
+
+def integrity_start(payload):
+    """The directory the check starts from, found without git: the hook's cwd, else the
+    project directory, else the hook's own working directory."""
+    cwd = payload.get("cwd")
+    if isinstance(cwd, str) and cwd and Path(cwd).is_dir():
+        return Path(cwd)
+    return Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+
+
+def toplevel_without_git(start):
+    """The first directory at or above `start` that holds a `.git`, read without git, or None."""
+    path = Path(start).resolve()
+    return next((directory for directory in (path, *path.parents)
+                 if os.path.lexists(directory / ".git")), None)
+
+
+def in_checkout(start):
+    """Whether `start` or a directory above it holds a `.git`, read without git."""
+    return toplevel_without_git(start) is not None
+
+
+def config_without_git(root):
+    """The `.agents/config.json` of the checkout `root` for a record, read without git; {} when
+    it is missing or cannot be read, since a record never changes the answer."""
+    try:
+        config = json.loads((Path(root) / ".agents" / "config.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return config if isinstance(config, dict) else {}
+
+
+class StopIntegrity:
+    """The integrity check of one subagent stop (#1719): findings, each once and in order, and
+    the notes of the checks that did not run. Every failure of the core is a finding."""
+
+    def __init__(self, payload):
+        self.start = integrity_start(payload)
+        self.findings, self.notes, self._seen = [], [], set()
+        self._plan = None
+
+    def add(self, found, label=""):
+        for item in found:
+            if item not in self._seen:
+                self._seen.add(item)
+                self.findings.append(item + label)
+
+    def note(self, text):
+        if text not in self.notes:
+            self.notes.append(text)
+
+    def git_directory(self, label=""):
+        """Checks (a) and (b), which start no process; whether they found anything."""
+        if integrity is None:
+            self.note(f"{INTEGRITY_NOTE} the integrity core (.agents/policy/integrity.py) "
+                      f"could not be imported, so no integrity check ran.")
+            return False
+        if not in_checkout(self.start):
+            self.note(f"{INTEGRITY_NOTE} {self.start} is not in a git checkout, so no "
+                      f"integrity check ran.")
+            return False
+        try:
+            found = integrity.check_git_directory(self.start)
+        except Exception as exc:  # noqa: BLE001 - any doubt is a finding
+            found = [f"{self.start}: the integrity check failed ({exc!r})"]
+        self.add(found, label)
+        return bool(found)
+
+    def before_git(self):
+        """(a) and (b) before the hook's first git command: whether they found anything."""
+        return self.git_directory()
+
+    def before_gates(self):
+        """(c) and (d) when they apply, after (a) and (b) passed."""
+        self.guarded(self.trust_roots, "")
+
+    def after_gates(self):
+        """All the checks again after the lint and test gates, which ran the subagent's code."""
+        self.git_directory(AFTER_GATES)
+        self.guarded(self.trust_roots, AFTER_GATES)
+
+    def guarded(self, check, label):
+        """Run `check(label)`; an error of any kind is a finding (any doubt is one)."""
+        if integrity is None or not in_checkout(self.start):
+            return
+        try:
+            check(label)
+        except Exception as exc:  # noqa: BLE001
+            self.add([f"{self.start}: the integrity check failed ({exc!r})"], label)
+
+    def plan(self):
+        """Where (c) and (d) stand, read once: ("run", main checkout, common directory,
+        sprint branch, E or "", offline note or None), ("finding", text), or ("skip", note)."""
+        if self._plan is None:
+            self._plan = self.read_plan()
+        return self._plan
+
+    @staticmethod
+    def expected(main, sprint):
+        """(E, why it is unknown, offline): E is "" when origin's `sprint` cannot be read, and
+        offline only when ls-remote failed or timed out (integrity.RemoteUnavailable)."""
+        try:
+            expected = integrity.expected_commit(main, sprint, timeout=STOP_LS_REMOTE_TIMEOUT)
+            return expected, "", False
+        except integrity.RemoteUnavailable as error:
+            return "", str(error), True
+        except integrity.IntegrityError as error:
+            return "", str(error), False
+
+    @staticmethod
+    def mode(main, sprint, expected, why):
+        """(delivery mode, where it was read, why E's copy was not used, or ""): E's
+        `.agents/config.json`, so a write to the main checkout's copy cannot switch (c) off;
+        the main checkout's copy only when E is unknown or its copy cannot be read. Raises
+        OSError or ValueError when the main checkout's copy is needed and cannot be read."""
+        config = None
+        if expected:
+            try:
+                blob = integrity._show(main, expected, integrity.CONFIG_FILE)
+                config = json.loads(blob) if blob is not None else {}
+                source = f"{integrity.CONFIG_FILE} at E {expected[:12]} (origin's {sprint})"
+            except (integrity.IntegrityError, ValueError) as error:
+                why = f"its {integrity.CONFIG_FILE} cannot be read ({error})"
+        if config is None:
+            path = main / ".agents" / "config.json"
+            config = json.loads(path.read_text()) if path.is_file() else {}
+            source = f"{path} (the main checkout's copy, since E is unknown: {why})"
+        mode = config.get("delivery_mode") if isinstance(config, dict) else None
+        return mode, source, why
+
+    def read_plan(self):
+        """(c) and (d) run only in a delegating mode with a sprint branch checked out in the
+        main checkout; detached or on a ticket branch, the stop blocks once naming the switch
+        back; elsewhere, as between sprints, they are skipped with one note. E is fetched for
+        the sprint branch checked out, or the one to switch back to, before the mode is read,
+        since the mode is E's (`mode`). A remote that answers without that branch, or a
+        finding of (a) or (b) inside expected_commit, is a finding; only offline is (c) not
+        run, with one note."""
+        _, common = integrity.git_dirs(self.start)
+        skipped = f"{INTEGRITY_NOTE} (c) and (d) skipped:"
+        if common.name != ".git":
+            return ("skip", f"{skipped} the common git directory {common} is not a main "
+                            f"checkout's .git.")
+        main = common.parent
+        branch = git_output(main, "branch", "--show-current").strip()
+        on_sprint = bool(SPRINT_BRANCH.match(branch))
+        if not on_sprint and branch and not TICKET_BRANCH.match(branch):
+            return ("skip", f"{skipped} the main checkout {main} is on {branch}, not on a "
+                            f"sprint branch.")
+        state = ""
+        if not on_sprint:
+            head = git_output(main, "rev-parse", "--short=12", "HEAD").strip()
+            state = f"on the ticket branch {branch}" if branch else f"detached at {head}"
+        sprint = branch if on_sprint else sprint_target(main, branch)
+        if sprint is None:
+            return ("skip", f"{skipped} the main checkout {main} is {state} and has no local "
+                            f"sprint branch.")
+        expected, why, offline = self.expected(main, sprint)
+        try:
+            mode, source, why = self.mode(main, sprint, expected, why)
+        except (OSError, ValueError) as error:
+            return ("skip", f"{skipped} {main / '.agents' / 'config.json'} cannot be read "
+                            f"({error}) and E is unknown ({why}).")
+        if mode not in DELEGATING_MODES:
+            return ("skip", f"{skipped} delivery_mode is {mode or 'supervised'} in {source}, "
+                            f"not delegated or prototype.")
+        if not on_sprint:
+            return ("finding", f"{main}: the main checkout is {state}, not on the sprint "
+                               f"branch {sprint}, so (c) and (d) cannot run; switch it back "
+                               f"with `git -C {main} switch {sprint}` (agent-delivery "
+                               f"Section 7)")
+        if not expected and not offline:
+            return ("finding", f"{main}: the main checkout is on the sprint branch {sprint}, "
+                               f"but {why}, so (c) cannot run against E (template ADR 0070, "
+                               f"decision 3)")
+        note = None
+        if offline:
+            note = (f"{INTEGRITY_NOTE} (c) not run: {why}. The stop is not blocked on it; the "
+                    f"merge gate refuses without the remote (template ADR 0070, decision 3); "
+                    f"delivery_mode read from {main / '.agents' / 'config.json'}, since E is "
+                    f"unknown.")
+        return ("run", main, common, sprint, expected, note)
+
+    def trust_roots(self, label):
+        """Check (c) against E and check (d) since the sprint's start, as the plan allows."""
+        plan = self.plan()
+        if plan[0] == "skip":
+            self.note(plan[1])
+            return
+        if plan[0] == "finding":
+            self.add([plan[1]])
+            return
+        _, main, common, branch, expected, note = plan
+        if note:
+            self.note(note)
+        found = integrity.check_protected(main, expected) if expected else []
+        since = sprint_start(common, branch)
+        if since is None:
+            self.note(f"{INTEGRITY_NOTE} (d) not run: no reflog of {branch} in {common} names "
+                      f"the sprint's start.")
+        else:
+            found += integrity.check_role_starts(common / integrity.LAUNCH_RECORD,
+                                                 main / integrity.SESSION_RECORDS, since=since)
+        self.add(found, label)
+
+    def block_text(self):
+        """The block message naming each finding, or ""."""
+        if not self.findings:
+            return ""
+        lines = "\n".join(f"  {item}" for item in self.findings)
+        return (f"{INTEGRITY_MARK} {len(self.findings)} finding(s) in the shared git directory or "
+                f"the main checkout's trust roots (template ADR 0070, decision 3). Report each "
+                f"to the Lead and stop; do not change or clean them yourself: the maintainer "
+                f"inspects them (agent-delivery Section 9).\n{lines}")
+
+    def note_text(self):
+        return "\n".join(self.notes)
+
+
 def main():
     try:
         payload = json.loads(sys.stdin.read() or "{}")
         if grok_session_end(payload):  # no turn left to continue, and 1.5 s to run (#1387)
             return 0
+        checks = StopIntegrity(payload) if integrity_applies(payload) else None
+        if checks is not None and checks.before_git():  # no git command runs after a finding
+            message = "\n\n".join(filter(None, (checks.block_text(), checks.note_text())))
+            print(message, file=sys.stderr, flush=True)
+            # Recorded without git, from the checkout holding the hook's cwd.
+            root = toplevel_without_git(checks.start)
+            record(payload, root, config_without_git(root), "stop", 2, message, git=False)
+            return 2
+        if checks is not None:
+            checks.before_gates()
         root = checkout_root(payload)
         config_path = root / ".agents" / "config.json"
         config = json.loads(config_path.read_text()) if config_path.exists() else {}
         if payload.get("hook_event_name") == "SubagentStart":
             record(payload, root, config, "start")
             return 0
-        redos = [] if payload.get("stop_hook_active") else deny_redos(payload, root)
+        forms = []
+        redos = [] if payload.get("stop_hook_active") else deny_redos(payload, root, forms)
         code, message = run_gate(payload, root, config, redos)
+        if checks is not None:
+            checks.after_gates()
+            code = 2 if checks.findings else code
+            message = "\n\n".join(filter(None, (checks.block_text(), message,
+                                                checks.note_text())))
     except Exception as exc:
         # Non-blocking: a broken gate must not trap the session in a stop loop.
         print(f"Stop gate error (not enforced): {exc!r}", file=sys.stderr)
@@ -925,6 +1418,7 @@ def main():
     if payload.get("hook_event_name") == "SubagentStop":
         record(payload, root, config, "stop", code, message)
         record_redos(payload, root, config, redos)
+        record_forms(payload, root, config, forms)
     return code
 
 

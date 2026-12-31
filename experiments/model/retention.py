@@ -3,7 +3,7 @@
 ADR 0012 does not know what llama.cpp's server keeps of a request after its answer, nor what
 it serves of it over HTTP to the stack's network, and marks it "to be verified by #168". This
 command makes the observation on a running server and asserts no answer: it sends the
-assistant's request (`eoa.model.order`) for an order that holds a random marker, reads the
+barista's request (`eoa.model.order`) for an order that holds a random marker, reads the
 server's other routes, and reports for each whether its reply holds the marker; then it sends a
 second, different order and reads the routes again, since a slot may keep only its last prompt.
 

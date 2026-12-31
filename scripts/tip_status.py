@@ -2,7 +2,7 @@
 """Check that CI passed on the exact tip of a branch (#540).
 
 The Integrator verifies a sprint from its tip's CI, and the Lead starts the Integrator only on a
-green tip (agent-delivery Sections 2 and 7): `python3 scripts/tip_status.py <branch>
+green tip (agent-delivery Sections 11 and 14): `python3 scripts/tip_status.py <branch>
 [--timeout N] [--interval N]`, read-only. Without `--timeout` it reads once; with it, it waits
 for the tip's checks within the bound of `scripts/pr_wait.py`, for repeated foreground calls.
 
@@ -24,6 +24,15 @@ error. A run of the Quality Gate's workflow, on any event or branch, is never le
 without a push run the gate's workflow id is unknown, so nothing is. The last line names how many
 runs were left out and which, so whoever cites it carries the limit: a non-gate run cancelled
 before any job may mean that workflow never ran on the tip.
+
+A green push gate may still have skipped the policy suite: Gate 1b of `ci.yml` then writes a
+notice annotation that opens with `Agent policy tests skipped:` and holds the rule (#1866). Only
+when the tip would pass, the annotations of the gate job's check run are read, every page of
+them, once per judged tip; a read that fails, holds fewer annotations than the job's
+`output.annotations_count`, or holds a malformed entry is a `gh` error. The PASSED line then
+names the skipped suite with its rule, so whoever cites it carries the limit: that run is no
+proof that the suite ran. A gate that ran an older ci.yml without the notice cannot be told apart
+from a run of the suite, so its PASSED line says nothing of a skip.
 
 So a tip with no check runs yet, with only skipped runs, or whose newest push run is on an older
 commit (stale) never passes. This is not gate `tip` of `scripts/agent_merge.py` (`check_tip`),
@@ -74,6 +83,8 @@ from lib import commands  # noqa: E402
 agent_merge.gh = pr_wait.gh
 
 GATE_JOB = "Universal Quality Gate"
+# The opening of the notice Gate 1b of ci.yml writes when it skips the policy suite (#1866).
+SKIP_NOTICE = "Agent policy tests skipped:"
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 BRANCH = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
 STATUS_STATES = {"success": "passed", "pending": "pending", "failure": "failed",
@@ -284,6 +295,13 @@ def gate_reason(head, gate, checks, suites):
         return f"{name} concluded {gate['conclusion']}, which proves nothing", False
     if gate["conclusion"] != "success":
         return f"{name} concluded {gate['conclusion']}", True
+    if gate_job(gate, checks, suites) is not None:
+        return None, False
+    return f"{name} holds no successful {GATE_JOB} job", False
+
+
+def gate_job(gate, checks, suites):
+    """The successful gate job of the push gate run, or None when it has none."""
     # This run's own jobs, not the check's judged entry: a push of the same commit to another
     # branch has the same key, and a newer run there would hide the job of this one.
     jobs = [check for check in checks
@@ -291,8 +309,45 @@ def gate_reason(head, gate, checks, suites):
     for check in agent_merge.latest_per_check(jobs, suites):
         if (check["name"] == GATE_JOB and check["status"] == "completed"
                 and check["conclusion"] == "success"):
-            return None, False
-    return f"{name} holds no successful {GATE_JOB} job", False
+            return check
+    return None
+
+
+def skipped_suite(job):
+    """The notice of a policy suite skip on the gate job, or None: every page of the job's
+    annotations, held to the count its output gives."""
+    job_id = agent_merge.field(job, "id", "gate job")
+    count = agent_merge.field(agent_merge.field(job, "output", "gate job"), "annotations_count",
+                              "gate job output")
+    if type(job_id) is not int or type(count) is not int:
+        refuse("the gate job has no id or annotation count")
+    what = f"the annotations of check run {job_id}"
+    pages = agent_merge.json_pages(
+        pr_wait.gh("api", "--paginate",
+                   f"repos/{{owner}}/{{repo}}/check-runs/{job_id}/annotations?per_page=100"),
+        what)
+    if not pages:
+        refuse(f"{what} came back empty")
+    found = []
+    for page in pages:
+        if not isinstance(page, list):
+            refuse(f"{what} is not a list")
+        for entry in page:
+            found.append((text_of(entry, "annotation_level", "annotation"),
+                          text_of(entry, "message", "annotation")))
+    if len(found) < count:
+        raise agent_merge.Refused("checks", f"read {len(found)} of {count} annotations of check "
+                                            f"run {job_id}: a partial list is not judged")
+    return next((message for level, message in found
+                 if level == "notice" and message.startswith(SKIP_NOTICE)), None)
+
+
+def skipped_note(notice):
+    """The part of the PASSED line that carries a skipped policy suite: empty without one."""
+    if notice is None:
+        return ""
+    return (f" The policy suite was skipped, so this run is no proof that it ran: "
+            f"{notice[len(SKIP_NOTICE):].strip()}")
 
 
 def judge(head, checks, suites, states, gate, replaced):
@@ -365,9 +420,10 @@ def main(argv=None, sleep=time.sleep, clock=time.monotonic, now=time.time, rand=
                 print(f"FAILED: {', '.join(failed)} on {head}.")
                 return 1
             if not pending:
+                notice = skipped_suite(gate_job(gate, checks, suites))
                 print(f"PASSED: all {len(passed)} checks passed on {head}, the tip of "
                       f"{args.branch}; push gate run {gate['id']}: {gate.get('html_url')}."
-                      f"{ignored_note(replaced)}")
+                      f"{ignored_note(replaced)}{skipped_note(notice)}")
                 return 0
             remaining = deadline - clock()
             if remaining <= 0:

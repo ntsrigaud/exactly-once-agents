@@ -1,0 +1,16 @@
+# Grok Build sandbox profile shipped by the template (template ADR 0070, decision 2).
+# It denies writes to the paths the Claude Code sandbox protects, each relative to the main
+# checkout. The sandbox is off by default: this file changes nothing until you turn the
+# sandbox on with this profile (setup Section 12). How Grok Build names and nests a profile
+# here, and whether `deny` covers writes only, are unconfirmed; so is the protection of the
+# main repository's .git from a linked worktree (template ADR 0070, open question 11).
+deny = [
+  ".git/config",
+  ".git/hooks/",
+  ".claude/settings.json",
+  ".claude/settings.local.json",
+  ".agents/hooks.json",
+  ".grok/hooks/",
+  ".neo/config.toml",
+  ".git/agents/verdicts.jsonl",
+]

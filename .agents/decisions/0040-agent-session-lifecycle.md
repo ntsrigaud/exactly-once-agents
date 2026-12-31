@@ -2,7 +2,7 @@
 
 **Date**: 2026-10-31
 **Status**: Accepted — Amends [0008](./0008-delivery-modes.md), [0013](./0013-read-only-agents-and-hidden-subcommands.md)
-**Amended**: 2026-11-27 (issue #945): the Lead runs `git worktree unlock <path>` for a stale lock once the agent is confirmed stopped; the stale-lock line names the evidence (see the amendment below). 2026-11-28 (issues #953, #1022): an ended agent's worktree with no unique work is removed, and `--check` fails closed (see the second amendment below). 2026-12-22 (issues #1614, #1456): each suite runs as one `scripts/run_tests.py` command in place of the parts, which only the Reviewer keeps until #1641 (see the third amendment below).
+**Amended**: 2026-11-27 (issue #945): the Lead runs `git worktree unlock <path>` for a stale lock once the agent is confirmed stopped; the stale-lock line names the evidence (see the amendment below). 2026-11-28 (issues #953, #1022): an ended agent's worktree with no unique work is removed, and `--check` fails closed (see the second amendment below). 2026-12-22 (issues #1614, #1456): each suite runs as one `scripts/run_tests.py` command in place of the parts, which only the Reviewer keeps until #1641 (see the third amendment below). 2026-12-24 (issue #1666): since #1641 the Reviewer runs the runner too, and the parts are its fallback (see the fourth amendment below).
 
 ## Context
 
@@ -79,3 +79,9 @@ Decision 3 split each suite longer than the shell's limit into named parts with 
 3. **Decision 3's layout is history.** Its "three module patterns" and `tests/test_install.py` describe the tree of 2026-10-31; Section 7 names the current parts.
 
 Validation: `.agents/policy/tests/test_suite_parts.py` and `tests/test_gate_parts.py`: Section 7 and `README.md` name the runner command with a `--timeout` under the limit, `README.md` lists no part, and the Reviewer's parts Section 7 lists cover every module once. `.agents/policy/tests/test_agent_definitions.py` (`test_the_implementer_and_integrator_run_each_suite_through_the_runner`): the Implementer's and Integrator's Session Lifecycle and `CLAUDE.md` name both runner commands.
+
+## Amendment: The Reviewer Runs the Runner Too (2026-12-24, issue #1666)
+
+Point 2 of the third amendment kept the parts for the Reviewer until #1641. Sprint 100 (#1727, M32), whose scope the maintainer approved, delivered #1641 (template ADR 0016, amendment of 2026-12-24), so point 2 now reads: **the Reviewer runs the runner too**, the same foreground command per suite as every other role, and the `python3 -m unittest discover` parts that `agent-delivery` Section 7 lists, each under 150 s, stay its fallback on a head without the runner. `CLAUDE.md`'s Session lifecycle bullet no longer sends a Reviewer to its parts.
+
+Validation: `.agents/policy/tests/test_reviewer_check_forms.py` (`RunnerLineTest`); `.agents/policy/tests/test_suite_parts.py` and `tests/test_gate_parts.py` still check that each parts list runs every module once.

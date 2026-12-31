@@ -24,6 +24,11 @@ import runtime_table  # noqa: E402
 import session_records  # noqa: E402
 import turn_budget  # noqa: E402
 
+# git for a scratch checkout: no signing, and no detached `gc` or `maintenance` that could
+# write into `.git` while the test removes it (script_harness.QUIET_GIT, as options).
+GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+       "-c", "maintenance.auto=false", "-c", "gc.auto=0"]
+
 AGENT_ID = "a0123456789abcdef"
 SESSION = "5ec9f3ef-0000-4000-8000-000000000000"
 
@@ -665,7 +670,346 @@ class GrokPreflightCarrierTest(unittest.TestCase):
         self.assertNotIn("which this camelCase payload lacks", section)
 
 
+# The input of a `Skill` tool call as Claude Code 2.1 wrote it in a session transcript of this
+# project (the `input` of the `tool_use` row named `Skill`, read 2026-12-25): the key is
+# `skill`, as in the tool's schema. PostToolUse sends a call's input as `tool_input`
+# (https://code.claude.com/docs/en/hooks#posttooluse). It is the tool call, not a captured hook
+# payload: capturing one needs a hook of its own in `.claude/settings.json`.
+SKILL_TOOL_INPUT = {"skill": "issue-triage"}
+
+
+class SectionCase(GrokCase):
+    """The project as a git checkout on a sprint branch with one linked worktree, and skill
+    files in both, under `.agents/skills/` and the `.claude/skills/` mirror (#1829)."""
+
+    SECTION = "references/2-roles.md"
+
+    def setUp(self):
+        super().setUp()
+        for args in (("init", "-q", "-b", "feat/sprint-7-x"),
+                     ("commit", "-q", "--allow-empty", "-m", "init"),
+                     ("worktree", "add", "-q", "--detach",
+                      str(self.root / ".claude" / "worktrees" / "agent-1"))):
+            subprocess.run(GIT + list(args), cwd=self.root, check=True, capture_output=True)
+        self.worktree = self.root / ".claude" / "worktrees" / "agent-1"
+        for top in (self.root, self.worktree):
+            for tree in (".agents", ".claude"):
+                for skill in ("agent-delivery", "issue-triage"):
+                    self.skill_file(top, tree, skill, "SKILL.md")
+                self.skill_file(top, tree, "agent-delivery", self.SECTION)
+
+    def skill_file(self, top, tree, skill, file):
+        path = Path(top) / tree / "skills" / skill / file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# text\n")
+        return path
+
+    def call(self, tool, tool_input, **extra):
+        """A subagent's PostToolUse payload of `tool`, run in the main checkout."""
+        return self.payload(1, tool_name=tool, tool_input=tool_input,
+                            **dict({"cwd": str(self.root)}, **extra))
+
+    def read(self, path, **extra):
+        return self.call("Read", {"file_path": str(path)}, **extra)
+
+    def reads(self):
+        return [r for r in self.records() if r["record"] == "section_read"]
+
+    def named(self):
+        return [(r["skill"], r["section"], r["how"]) for r in self.reads()]
+
+
+class SectionReadTest(SectionCase):
+    """#1829 AC1: a `Read` of a skill file writes one `section_read` record."""
+
+    def test_a_reference_section_read_names_the_skill_the_number_and_the_reader(self):
+        path = self.root / ".agents" / "skills" / "agent-delivery" / self.SECTION
+        self.assertIsNone(self.answer(self.read(path)))
+        [record] = self.records()
+        self.assertEqual({k: record[k] for k in ("record", "skill", "section", "file", "how",
+                                                 "tree", "session", "agent_type", "agent_id",
+                                                 "runtime", "branch")},
+                         {"record": "section_read", "skill": "agent-delivery", "section": 2,
+                          "file": self.SECTION, "how": "read", "tree": ".agents",
+                          "session": SESSION, "agent_type": "implementer",
+                          "agent_id": AGENT_ID, "runtime": "claude",
+                          "branch": "feat/sprint-7-x"})
+
+    def test_a_skill_file_has_a_null_section(self):
+        self.answer(self.read(self.root / ".agents" / "skills" / "issue-triage" / "SKILL.md"))
+        [record] = self.reads()
+        self.assertEqual((record["skill"], record["section"], record["file"]),
+                         ("issue-triage", None, "SKILL.md"))
+
+    def test_the_mirror_and_an_agents_worktree_are_read_as_the_same_skill(self):
+        for top in (self.root, self.worktree):
+            for tree in (".agents", ".claude"):
+                self.answer(self.read(top / tree / "skills" / "agent-delivery" / self.SECTION,
+                                      cwd=str(top)))
+        self.assertEqual(self.named(), [("agent-delivery", 2, "read")] * 4)
+        self.assertEqual([r["tree"] for r in self.reads()],
+                         [".agents", ".claude", ".agents", ".claude"])
+
+    def test_a_relative_path_is_read_from_the_working_directory(self):
+        self.answer(self.read(".claude/skills/agent-delivery/SKILL.md",
+                              cwd=str(self.worktree)))
+        self.answer(self.read("skills/agent-delivery/SKILL.md",
+                              cwd=str(self.worktree / ".claude")))
+        self.assertEqual(self.named(), [("agent-delivery", None, "read")] * 2)
+
+    def test_the_answer_of_the_call_is_what_it_was(self):
+        path = self.root / ".agents" / "skills" / "agent-delivery" / self.SECTION
+        self.write_transcript(150)
+        plain = self.answer(self.payload(150))
+        self.assertEqual(plain, turn_budget.warning(150, 200))
+        for marker in self.state.iterdir():
+            marker.unlink()
+        self.records_file.unlink()
+        payload = self.payload(150, tool_name="Read", tool_input={"file_path": str(path)},
+                               cwd=str(self.root))
+        self.assertEqual(self.answer(payload), plain)
+        self.assertEqual(sorted(r["record"] for r in self.records()),
+                         ["section_read", "turn_warning"])
+
+    def test_a_grok_read_is_recorded_from_its_own_keys(self):
+        # Grok names the tool `read_file` (`Read` maps to it, user guide 10-hooks.md:352) under
+        # `toolName` and its input under `toolInput`, each with a snake_case alias (:739).
+        path = str(self.root / ".agents" / "skills" / "agent-delivery" / self.SECTION)
+        payload = self.grok_payload(1, toolName="read_file", toolInput={"file_path": path},
+                                    cwd=str(self.root))
+        del payload["tool_name"], payload["tool_input"]
+        self.answer(payload)
+        [record] = self.reads()
+        self.assertEqual((record["skill"], record["section"], record["how"], record["runtime"],
+                          record["agent_type"], record["agent_id"], record["session"]),
+                         ("agent-delivery", 2, "read", "grok", "implementer", GROK_ID, GROK_ID))
+
+    def test_grok_keys_that_disagree_record_nothing(self):
+        path = str(self.root / ".agents" / "skills" / "agent-delivery" / self.SECTION)
+        for extra in ({"toolName": "read_file", "tool_name": "write"},
+                      {"toolName": "read_file", "tool_name": "read_file",
+                       "toolInput": {"file_path": path}, "tool_input": {"file_path": "x"}}):
+            with self.subTest(extra=sorted(extra)):
+                self.answer(self.grok_payload(1, cwd=str(self.root), **dict(
+                    {"toolInput": {"file_path": path}, "tool_input": {"file_path": path}},
+                    **extra)))
+                self.assertEqual(self.reads(), [])
+
+
+class SectionOtherWaysTest(SectionCase):
+    """#1829 AC2: a skill load and a command that names a skill file are recorded with their
+    own value of `how`, so a certain read is told from a path a command only named."""
+
+    def test_a_skill_load_is_recorded_as_a_skill(self):
+        self.answer(self.call("Skill", dict(SKILL_TOOL_INPUT)))
+        [record] = self.reads()
+        self.assertEqual((record["skill"], record["section"], record["file"], record["how"],
+                          record["tree"]), ("issue-triage", None, "SKILL.md", "skill", None))
+
+    def test_a_skill_the_project_does_not_hold_is_not_recorded(self):
+        for name in ("dataviz", "plugin:issue-triage", "../issue-triage", "", None, 3,
+                     "issue-triage/SKILL.md"):
+            with self.subTest(skill=name):
+                self.answer(self.call("Skill", {"skill": name}))
+        self.assertEqual(self.reads(), [])
+
+    def test_a_command_that_names_skill_files_is_recorded_as_a_command(self):
+        command = (f"cat .agents/skills/agent-delivery/{self.SECTION} "
+                   f"'{self.worktree}/.claude/skills/issue-triage/SKILL.md'; "
+                   f"wc -c <.agents/skills/agent-delivery/{self.SECTION}")
+        self.answer(self.call("Bash", {"command": command}))
+        self.assertEqual(self.named(), [("agent-delivery", 2, "command"),
+                                        ("issue-triage", None, "command")])
+        self.assertEqual([r["tree"] for r in self.reads()], [".agents", ".claude"])
+
+    def test_a_grok_command_is_recorded(self):
+        command = f"cat .agents/skills/agent-delivery/{self.SECTION}"
+        for tool in ("run_terminal_command", "Shell"):
+            self.answer(self.grok_payload(1, toolName=tool, tool_name=tool, cwd=str(self.root),
+                                          toolInput={"command": command},
+                                          tool_input={"command": command}))
+        self.assertEqual(self.named(), [("agent-delivery", 2, "command")] * 2)
+
+    def test_a_command_records_at_most_the_cap_of_files(self):
+        for number in range(3, 3 + 2 * turn_budget.SECTION_READS_PER_CALL):
+            self.skill_file(self.root, ".agents", "agent-delivery", f"references/{number}-x.md")
+        command = "cat " + " ".join(
+            f".agents/skills/agent-delivery/references/{number}-x.md"
+            for number in range(3, 3 + 2 * turn_budget.SECTION_READS_PER_CALL))
+        self.answer(self.call("Bash", {"command": command}))
+        self.assertEqual(len(self.reads()), turn_budget.SECTION_READS_PER_CALL)
+
+    def test_a_command_that_names_no_skill_file_records_nothing(self):
+        for command in ("ls .agents/skills/agent-delivery/references",
+                        "cat .agents/skills/agent-delivery/references/9-missing.md",
+                        "cat .agents/skills/agent-delivery/SKILL.md.bak",
+                        "cat x.agents/skills/agent-delivery/SKILL.md",
+                        "cat docs/.agents/skills/agent-delivery/SKILL.md",
+                        "cat /nowhere/.agents/skills/agent-delivery/SKILL.md", "", None):
+            with self.subTest(command=command):
+                self.answer(self.call("Bash", {"command": command}))
+        self.assertEqual(self.reads(), [])
+
+
+class SectionNoRecordTest(SectionCase):
+    """#1829 AC3: the main session's reads are recorded without an agent; any other call, a
+    path outside the skill directories, records switched off, and an error record nothing and
+    leave the hook's answer as it was."""
+
+    def path(self):
+        return self.root / ".agents" / "skills" / "agent-delivery" / self.SECTION
+
+    def test_the_main_session_is_recorded_with_a_null_agent(self):
+        payload = self.read(self.path())
+        del payload["agent_id"], payload["agent_type"]
+        self.assertIsNone(self.answer(payload))
+        [record] = self.records()
+        self.assertEqual((record["record"], record["agent_type"], record["agent_id"],
+                          record["session"], record["skill"], record["section"]),
+                         ("section_read", None, None, SESSION, "agent-delivery", 2))
+        self.assertFalse(self.state.exists())
+
+    def test_the_grok_main_session_is_recorded_with_a_null_agent(self):
+        payload = self.grok_payload(1, toolName="read_file", tool_name="read_file",
+                                    toolInput={"file_path": str(self.path())},
+                                    tool_input={"file_path": str(self.path())},
+                                    cwd=str(self.root), sessionId=GROK_PARENT,
+                                    session_id=GROK_PARENT)
+        del payload["subagentType"]
+        self.assertIsNone(self.answer(payload))
+        [record] = self.reads()
+        self.assertEqual((record["agent_type"], record["agent_id"], record["session"],
+                          record["runtime"]), (None, None, GROK_PARENT, "grok"))
+
+    def test_an_unsafe_agent_or_session_name_is_recorded_as_null(self):
+        self.answer(self.read(self.path(), agent_id="../x", session_id="a b\n"))
+        self.answer(self.read(self.path(), agent_type="../x"))
+        self.assertEqual([(r["agent_type"], r["agent_id"], r["session"]) for r in self.reads()],
+                         [("implementer", None, None), (None, None, SESSION)])
+
+    def test_another_tool_records_nothing(self):
+        path = str(self.path())
+        for tool, tool_input in (("Edit", {"file_path": path}), ("Write", {"file_path": path}),
+                                 ("Grep", {"path": path, "pattern": "x"}),
+                                 ("Glob", {"pattern": path}), ("Read", {"path": path}),
+                                 ("Read", {}), ("Read", None), ("Read", {"file_path": 3}),
+                                 ("Bash", {"file_path": path}), (None, {"file_path": path})):
+            with self.subTest(tool=tool, tool_input=tool_input):
+                self.answer(self.call(tool, tool_input))
+        self.assertEqual(self.records(), [])
+
+    def test_a_path_outside_the_skill_directories_records_nothing(self):
+        other = self.tmp / "other"
+        subprocess.run(GIT + ["init", "-q", str(other)], check=True, capture_output=True)
+        paths = [self.skill_file(other, ".agents", "agent-delivery", "SKILL.md"),
+                 self.skill_file(self.root / "docs", ".agents", "agent-delivery", "SKILL.md"),
+                 self.skill_file(self.root, ".agents", "agent-delivery", "references/notes.md"),
+                 self.skill_file(self.root, ".agents", "agent-delivery", "README.md"),
+                 self.skill_file(self.root, ".agents", "agent-delivery", "SKILL.md.bak"),
+                 self.skill_file(self.root, ".agents", "agent-delivery",
+                                 "references/deep/2-roles.md"),
+                 self.skill_file(self.root, ".grok", "agent-delivery", "SKILL.md"),
+                 self.root / ".agents" / "skills" / "agent-delivery" / "references/8-gone.md",
+                 self.root / ".agents" / "config.json", self.root / "README.md"]
+        for path in paths:
+            with self.subTest(path=str(path)):
+                self.answer(self.read(path))
+        self.assertEqual(self.records(), [])
+
+    def test_a_project_outside_a_checkout_records_nothing(self):
+        bare = self.tmp / "bare"
+        path = self.skill_file(bare, ".agents", "agent-delivery", "SKILL.md")
+        self.assertIsNone(turn_budget.answer(self.read(path, cwd=str(bare)), bare))
+        self.assertEqual(self.records(), [])
+
+    def test_records_off_writes_nothing_and_still_warns(self):
+        self.config({"agent_records": False})
+        self.write_transcript(150)
+        payload = self.payload(150, tool_name="Read", cwd=str(self.root),
+                               tool_input={"file_path": str(self.path())})
+        self.assertEqual(self.answer(payload), turn_budget.warning(150, 200))
+        self.assertEqual(self.records(), [])
+
+    def test_an_error_while_recording_leaves_the_warning_and_the_notice(self):
+        self.write_transcript(150)
+        payload = self.payload(150, tool_name="Read", cwd=str(self.root),
+                               tool_input={"file_path": str(self.path())})
+        for name in ("skill_files", "load_config"):
+            with self.subTest(raises=name), \
+                    mock.patch.object(turn_budget, "output_notice", return_value="notice"), \
+                    mock.patch.object(turn_budget, "turn_warning", return_value="warning"), \
+                    mock.patch.object(turn_budget, name, side_effect=RuntimeError("boom")):
+                self.assertEqual(self.answer(payload), turn_budget.context("warning\nnotice"))
+        with mock.patch.object(session_records, "_append", side_effect=OSError("full")):
+            self.assertEqual(self.answer(payload), turn_budget.warning(150, 200))
+        self.assertEqual(self.records(), [])
+
+    def test_the_hook_script_records_a_main_session_read_and_prints_nothing(self):
+        # The script reads this checkout: its own skill file, and its own config.
+        path = REPO_ROOT / ".agents" / "skills" / "agent-delivery" / "SKILL.md"
+        payload = {"hook_event_name": "PostToolUse", "session_id": SESSION,
+                   "transcript_path": str(self.main_transcript), "cwd": str(REPO_ROOT),
+                   "tool_name": "Read", "tool_input": {"file_path": str(path)},
+                   "tool_use_id": "toolu_1_0"}
+        env = dict(os.environ, **{turn_budget.STATE_ENV: str(self.state),
+                                  session_records.ENV_FILE: str(self.records_file)})
+        result = subprocess.run([sys.executable, str(POLICY_DIR / "turn_budget.py")],
+                                input=json.dumps(payload), env=env, capture_output=True,
+                                text=True, timeout=10)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        # A fresh install is no git checkout: its skill files are in no project, so no record.
+        recorded = (session_records.enabled(turn_budget.load_config(REPO_ROOT))
+                    and session_records.main_checkout(REPO_ROOT) is not None
+                    and (REPO_ROOT / ".git").exists())
+        wanted = [("agent-delivery", None, "read")] if recorded else []
+        self.assertEqual(self.named(), wanted)
+        self.assertEqual([(r["agent_type"], r["agent_id"]) for r in self.reads()],
+                         [(None, None)] * len(wanted))
+
+
+class SectionReadDocsTest(unittest.TestCase):
+    """#1829 AC5: each place that describes the hook's records names the `section_read`
+    record, what it cannot see, and that `.claude/settings.json` needs no change."""
+
+    WANTED = ("`section_read`", "through a pipe", "a tool the hook does not name",
+              "`.claude/settings.json` needs no change")
+
+    def line(self, path, start):
+        [line] = [line for line in (REPO_ROOT / path).read_text(encoding="utf-8").splitlines()
+                  if line.startswith(start)]
+        return line
+
+    def check(self, text):
+        text = " ".join(text.split())
+        for wanted in self.WANTED:
+            with self.subTest(wanted=wanted):
+                self.assertIn(wanted, text)
+
+    def test_the_session_records_docstring(self):
+        self.check(session_records.__doc__)
+
+    def test_the_turn_budget_row_of_section_12(self):
+        self.check(self.line(".agents/skills/agent-delivery/references/"
+                             "12-hook-notices-and-records.md", "| A turn-budget warning"))
+
+    # The template's README: a project the template is installed in has its own.
+    @unittest.skipUnless((REPO_ROOT / "VERSION").is_file(), "not a template checkout")
+    def test_the_turn_budget_paragraph_of_the_readme(self):
+        self.check(self.line("README.md", "Claude Code's turn-budget hook"))
+
+    @unittest.skipUnless((REPO_ROOT / "VERSION").is_file(), "not a template checkout")
+    def test_the_agent_records_paragraph_of_the_readme(self):
+        self.check(self.line("README.md", "**Agent records**"))
+
+
 class WiringTest(unittest.TestCase):
+    def test_the_post_tool_use_entry_has_no_matcher(self):
+        # #1829: the hook sees every tool call, so the section reads need no settings change.
+        settings = json.loads((REPO_ROOT / ".claude" / "settings.json").read_text())
+        [entry] = [e for e in settings["hooks"]["PostToolUse"]
+                   if any("turn_budget.py" in h["command"] for h in e["hooks"])]
+        self.assertNotIn("matcher", entry)
+
     def test_claude_settings_run_the_hook_on_post_tool_use(self):
         settings = json.loads((REPO_ROOT / ".claude" / "settings.json").read_text())
         entries = settings["hooks"]["PostToolUse"]

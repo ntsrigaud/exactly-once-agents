@@ -132,12 +132,15 @@ class Entry:
 
 @dataclass(frozen=True)
 class OrderLine:
-    """One line of an order, with the name and the price of one at the time it was made."""
+    """One line of an order, with the name and the price of one at the time it was made, and the
+    option chosen with its name then (ADR 0014, Section 3); none for a product without options."""
 
     product_id: str
     name: str
     price_cents: int
     quantity: int
+    option_id: str | None = None
+    option_name: str | None = None
 
     @property
     def line_cents(self) -> int:

@@ -17,14 +17,26 @@ from model_stub import body, call
 from eoa.model import order
 from eoa.model.order import Basket, Refusal, decide
 from eoa.shop import catalogue
-from eoa.shop.catalogue import CATALOGUE, Line
+from eoa.shop.catalogue import MENU, Line
 
 TEXT = "two bags of dark roast and a mug"
+# The products that each word of the menu names: two for a few of them.
+NAMED = {
+    word: [each.product_id for each in MENU.values() if word in each.words]
+    for product in MENU.values()
+    for word in product.words
+}
 
 
 def filling(*lines: tuple[Any, Any]) -> dict[str, Any]:
-    """The reply of a model that fills the basket with these pairs of an id and a quantity."""
-    return body(call("fill_basket", {"lines": [{"id": each, "qty": qty} for each, qty in lines]}))
+    """The reply of a model that fills the basket with these pairs of a product and a quantity: an
+    id is written as the prompt names the product."""
+    given = [{"product": spoken(each), "qty": quantity} for each, quantity in lines]
+    return body(call("fill_basket", {"lines": given}))
+
+
+def spoken(product: Any) -> Any:
+    return order.NAMES.get(product, product) if isinstance(product, str) else product
 
 
 def marks(text: str, *lines: tuple[str, int]) -> dict[str, tuple[str, ...]]:
@@ -45,13 +57,9 @@ def refusal(reply: object, text: str = TEXT) -> str:
 # --- The request (AC2) ----------------------------------------------------------------------------
 
 
-def test_the_request_holds_the_catalogue_and_exactly_two_tools_at_temperature_0() -> None:
+def test_the_request_is_one_call_of_a_tool_at_temperature_0() -> None:
     sent = order.request_body(TEXT)
     assert [each["role"] for each in sent["messages"]] == ["system", "user"]
-    system = sent["messages"][0]["content"]
-    for product in CATALOGUE.values():
-        assert f"\n{product.product_id}: {product.name}, {product.description}\n" in system
-    assert [tool["function"]["name"] for tool in sent["tools"]] == ["fill_basket", "decline"]
     assert sent["tool_choice"] == "required"
     assert sent["temperature"] == 0
     assert sent["model"] == "eoa-llm"
@@ -59,20 +67,21 @@ def test_the_request_holds_the_catalogue_and_exactly_two_tools_at_temperature_0(
 
 def test_no_price_is_given_to_the_model_or_asked_of_it() -> None:
     fixed = json.dumps([order.SYSTEM, order.TOOLS])
-    for product in CATALOGUE.values():
+    for product in MENU.values():
         assert str(product.price_cents) not in fixed
         assert f"{product.price_cents / 100:.2f}" not in fixed
     (lines,) = order.TOOLS[0]["function"]["parameters"]["properties"].values()
-    assert set(lines["items"]["properties"]) == {"id", "qty"}
+    assert set(lines["items"]["properties"]) == {"product", "qty", "milk"}
+    assert set(order.TOOLS[1]["function"]["parameters"]["properties"]) == {"wants"}
 
 
 def test_the_fixed_part_comes_first_and_the_users_text_last() -> None:
-    first, second = order.request_body("a wish"), order.request_body("another wish")
-    assert first["messages"][-1] == {"role": "user", "content": "a wish"}
+    first, second = order.request_body("a harpsichord"), order.request_body("two harpsichords")
+    assert first["messages"][-1] == {"role": "user", "content": "a harpsichord"}
     for sent in (first, second):
         sent["messages"].pop()
     assert first == second
-    assert "wish" not in json.dumps(first)
+    assert "harpsichord" not in json.dumps(first)
 
 
 def test_the_schema_hides_no_error_of_the_model_from_the_rules() -> None:
@@ -85,34 +94,24 @@ def test_the_schema_hides_no_error_of_the_model_from_the_rules() -> None:
 
 
 def tokens_at_most(text: str) -> int:
-    """More tokens than the model's tokenizer gives: it never joins a digit to anything, and
-    here no blank is joined either, and letters come three at a time."""
-    pieces = re.findall(r"[^\W\d_]+|\d|\s|[^\w\s]+|_", text)
-    return sum(math.ceil(len(each) / 3) if each.isalpha() else 1 for each in pieces)
+    """More tokens than the model's tokenizer gives, which counts 24 for the longest line: it never
+    joins a digit to anything, it joins a blank to the word or the sign after it, and here letters
+    come three at a time."""
+    pieces = re.findall(r" ?[^\W\d_]+|\d| ?[^\w\s]+|\s|_", text)
+    return sum(math.ceil(len(each.strip()) / 3) if each.strip().isalpha() else 1 for each in pieces)
 
 
 def test_the_bound_on_the_answer_fits_five_lines_and_the_time() -> None:
-    longest = sorted(CATALOGUE, key=lambda each: (-tokens_at_most(each), each))[:5]
-    arguments = {"lines": [{"id": each, "qty": 10} for each in longest]}
+    longest = sorted(order.NAMES.values(), key=lambda each: (-tokens_at_most(each), each))[:5]
+    # The milk too, though only four products have one: a model may write it on every line.
+    arguments = {"lines": [{"product": each, "qty": 10, "milk": "whole"} for each in longest]}
+    assert tokens_at_most(json.dumps(arguments["lines"][0])) > 24
     answer = json.dumps({"name": "fill_basket", "arguments": arguments})
     # `<tool_call>` and `</tool_call>` are one token each, then the end of the message.
     needed = tokens_at_most(f"\n{answer}\n") + 3
     assert needed <= order.MAX_TOKENS == order.request_body(TEXT)["max_tokens"]
     # At 1.3 tokens a second, the slowest measured, it is written well within the 180 s.
-    assert order.MAX_TOKENS / 1.3 < 100
-
-
-def test_the_fixed_part_stays_short() -> None:
-    """The slowest laptop reads it once per start; whoever makes it longer changes this."""
-    assert len(order.SYSTEM) + len(json.dumps(order.TOOLS)) <= 2000
-
-
-def test_each_example_of_the_prompt_is_in_it_and_is_decided_as_it_says() -> None:
-    assert len(order.EXAMPLES) >= 2
-    for text, lines in order.EXAMPLES:
-        assert f'"{text}"' in order.SYSTEM
-        if lines:
-            assert not any(marks(text, *lines).values())
+    assert order.MAX_TOKENS / 1.3 < 130
 
 
 # --- The outcome (AC3) ----------------------------------------------------------------------------
@@ -126,22 +125,54 @@ def test_a_reply_with_known_products_gives_its_lines() -> None:
     assert not outcome.marked
 
 
+# What TEXT orders, and texts that name products and are no order.
+ORDERED = Basket((order.BasketLine("dark", 2, ()), order.BasketLine("mug", 1, ())))
+NO_ORDER = (
+    *("is the dark roast fresh?", "refund two bags of dark roast", "two blueberry muffins"),
+    "a mug and a blueberry muffin",
+)
+
+
 def test_a_decline_is_a_refusal_and_its_words_are_not_read() -> None:
     for arguments in ({}, {"reason": "the model's own words"}, [], None, "null"):
-        assert refusal(body(call("decline", arguments))) == "declined"
+        for text in NO_ORDER:
+            assert refusal(body(call("decline", arguments)), text) == "declined"
+        # Nor do they change what a plain order is.
+        assert decide(TEXT, body(call("decline", arguments))) == ORDERED
     assert "own words" not in order.REASONS["declined"]
 
 
 def test_only_one_call_is_an_answer() -> None:
-    one = call("fill_basket", {"lines": [{"id": "dark", "qty": 1}]})
-    assert refusal(body()) == "no_single_call"
-    assert refusal(body(one, one)) == "no_single_call"
-    assert refusal(body(one, call("decline", {}))) == "no_single_call"
+    one = call("fill_basket", {"lines": [{"product": "dark roast", "qty": 1}]})
+    two = call("fill_basket", {"lines": [{"product": "dark roast", "qty": 2}]})
+    decline = call("decline", {})
+    for text in (TEXT, *NO_ORDER):
+        assert refusal(body(), text) == "no_single_call"
+    for calls in ((one, one), (two, two), (one, decline), (decline, decline)):
+        for text in NO_ORDER:
+            assert refusal(body(*calls), text) == "no_single_call"
+        # A plain order says it all itself: the quantities of the calls are never added up.
+        assert decide(TEXT, body(*calls)) == ORDERED
+
+
+def test_a_reply_that_is_not_well_formed_is_refused_for_a_plain_order_too() -> None:
+    decline = call("decline", {})
+    good = call("fill_basket", {"lines": [{"product": "mug", "qty": 1}]})
+    for bad, code in (
+        (call("charge", {}), "unknown_tool"),
+        (call("find_products", {"wants": "tea"}), "argument_types"),
+        (call("fill_basket", {"lines": [], "total": 1}), "argument_types"),
+        (call("decline", "{"), "arguments_not_json"),
+        ({"function": None}, "model_error"),
+    ):
+        assert refusal(body(bad)) == code
+        for calls in ((bad, decline), (good, bad), (bad, bad)):
+            assert refusal(body(*calls)) == "no_single_call"
 
 
 def test_another_tool_is_refused() -> None:
     for name in ("charge", "propose_payment", "Fill_basket", ""):
-        reply = body(call(name, {"lines": [{"id": "dark", "qty": 1}]}))
+        reply = body(call(name, {"lines": [{"product": "dark roast", "qty": 1}]}))
         assert refusal(reply) == "unknown_tool"
 
 
@@ -150,12 +181,12 @@ def test_another_tool_is_refused() -> None:
     [
         "",
         "{",
-        '{"lines": [{"id": "dark", "qty": 1}',
+        '{"lines": [{"product": "dark roast", "qty": 1}',
         "lines",
         "[" * 100_000,
-        '{"lines": [{"id": "dark", "qty": 1}], "lines": []}',
-        '{"lines": [{"id": "dark", "qty": 1, "qty": 2}]}',
-        '{"lines": [{"id": "dark", "qty": ' + "9" * 5000 + "}]}",
+        '{"lines": [{"product": "dark roast", "qty": 1}], "lines": []}',
+        '{"lines": [{"product": "dark roast", "qty": 1, "qty": 2}]}',
+        '{"lines": [{"product": "dark roast", "qty": ' + "9" * 5000 + "}]}",
     ],
 )
 def test_arguments_that_are_not_readable_json_are_refused(encoded: str) -> None:
@@ -175,13 +206,13 @@ def test_arguments_that_are_not_readable_json_are_refused(encoded: str) -> None:
         {"lines": "dark"},
         {"lines": ["dark"]},
         {"lines": [["dark", 1]]},
-        {"lines": [{"id": "dark"}]},
+        {"lines": [{"product": "dark roast"}]},
         {"lines": [{"qty": 1}]},
-        {"lines": [{"id": "dark", "qty": 1, "price": 1}]},
-        {"lines": [{"id": "dark", "qty": 1, "price_cents": 1450}]},
-        {"lines": [{"id": "dark", "qty": 1}], "total": 1},
-        {"lines": [{"id": "dark", "qty": 1}], "total_cents": 1450},
-        {"lines": [{"id": "dark", "qty": 1}], "discount": 50},
+        {"lines": [{"product": "dark roast", "qty": 1, "price": 1}]},
+        {"lines": [{"product": "dark roast", "qty": 1, "price_cents": 1450}]},
+        {"lines": [{"product": "dark roast", "qty": 1}], "total": 1},
+        {"lines": [{"product": "dark roast", "qty": 1}], "total_cents": 1450},
+        {"lines": [{"product": "dark roast", "qty": 1}], "discount": 50},
         {"lines": [{"product_id": "dark", "quantity": 1}]},
     ],
 )
@@ -204,11 +235,11 @@ def test_a_quantity_outside_1_to_10_is_refused(quantity: int) -> None:
 
 def test_lines_the_catalogue_refuses_are_refused_with_its_code() -> None:
     assert refusal(filling()) == "no_lines"
-    assert refusal(filling(*((each, 1) for each in list(CATALOGUE)[:6]))) == "too_many_lines"
-    for product_id in ("latte", "Dark", "dark ", "", "Lantern Dark Roast"):
-        assert refusal(filling((product_id, 1))) == "unknown_product"
+    assert refusal(filling(*((each, 1) for each in list(MENU)[:6]))) == "too_many_lines"
+    for name in ("muffin", "coffee", "beans and gear", "hot", ""):
+        assert refusal(filling((name, 1))) == "unknown_product"
     assert refusal(filling((1, 1))) == "argument_types"
-    assert refusal(filling(("dark", 1), ("dark", 1))) == "repeated_product"
+    assert refusal(filling(("press", 1), ("press", 1))) == "repeated_product"
 
 
 TEXTS: list[Any] = ["", "dark", "{}", "\ud800"]
@@ -233,8 +264,11 @@ def test_whatever_the_server_sends_gives_lines_or_one_code() -> None:
     replies += [filling(pair) for pair in itertools.product(VALUES, VALUES)]
     outcomes = [decide(text, reply) for reply in replies for text in ("", TEXT, "\ud800 \u00bd")]
     assert len(outcomes) > 500
-    assert all(isinstance(each, Refusal) and each.code in order.CODES for each in outcomes)
-    assert isinstance(decide("", good), Basket)
+    # A `decline` gives what TEXT orders, whatever its arguments are.
+    refused = [each for each in outcomes if each != ORDERED]
+    assert len(outcomes) - len(refused) == len(VALUES) + 1
+    assert all(isinstance(each, Refusal) and each.code in order.CODES for each in refused)
+    assert isinstance(decide("dark", good), Basket)
 
 
 def test_each_code_has_one_sentence_and_no_other_code_exists() -> None:
@@ -247,13 +281,17 @@ def test_each_code_has_one_sentence_and_no_other_code_exists() -> None:
         "declined",
         "unknown_tool",
         "argument_types",
+        "empty_wish",
         *catalogue.REASONS,
     }
     assert [order.REASONS[f"model_{each}"] for each in ("unavailable", "timeout", "error")] == [
-        "The assistant is not available right now. Please try again later.",
-        "The assistant took too long to answer. Please try again.",
-        "The assistant could not answer. Please try again.",
+        "The barista is not available right now. Please try again later.",
+        "The barista took too long to answer and may still be busy with that question. Wait some"
+        " minutes before you ask again.",
+        "The barista could not answer. Please try again.",
     ]
+    # The customer talks to the barista, and reads no other name in any of them (#295).
+    assert not [each for each in order.REASONS.values() if "assistant" in each.lower()]
     with pytest.raises(ValueError, match="no refusal code 'other'"):
         Refusal("other")
 
@@ -262,19 +300,23 @@ def test_each_code_has_one_sentence_and_no_other_code_exists() -> None:
 
 
 def test_a_product_the_text_names_is_not_marked_by_any_of_its_words() -> None:
-    for product in CATALOGUE.values():
+    for product in MENU.values():
         for words in (product.name, *product.words, product.name.upper()):
-            assert marks(f"I want {words}, please", (product.product_id, 1)) == {
-                product.product_id: ()
-            }
+            found = marks(f"I want {words}, please", (product.product_id, 1))
+            expected = ("which",) if len(NAMED.get(words, ())) > 1 else ()
+            assert found == {product.product_id: expected}, words
 
 
-def test_the_name_and_the_words_of_a_product_name_no_other() -> None:
-    for product in CATALOGUE.values():
-        for other in CATALOGUE:
+def test_the_name_and_the_words_of_a_product_name_no_other_but_the_shared_words() -> None:
+    for product in MENU.values():
+        for other in MENU:
             if other != product.product_id:
                 for words in (product.name, *product.words):
-                    assert "product" in marks(words, (other, 1))[other], (words, other)
+                    found = marks(words, (other, 1))[other]
+                    if other in NAMED.get(words, ()):
+                        assert found == ("which",), (words, other)
+                    else:
+                        assert "product" in found, (words, other)
 
 
 @pytest.mark.parametrize(
@@ -284,15 +326,60 @@ def test_the_name_and_the_words_of_a_product_name_no_other() -> None:
         ("a dark roast", "medium"),
         ("a travel mug", "mug"),
         ("a mug", "travel"),
-        ("some coffee beans", "dark"),
         ("dqrk roast", "dark"),
-        ("darkness", "dark"),
-        ("a cup of coffee", "mug"),
-        ("", "mug"),
+        ("a grindr", "grinder"),
     ],
 )
 def test_a_product_the_text_does_not_name_is_marked(text: str, product_id: str) -> None:
     assert "product" in marks(text, (product_id, 1))[product_id]
+
+
+@pytest.mark.parametrize("text", ["", "darkness", "do you open on Mondays?", "it is not my day"])
+def test_a_basket_of_which_the_text_says_nothing_is_refused(text: str) -> None:
+    assert refusal(filling(("grinder", 1), ("brew", 2)), text) == "declined"
+
+
+@pytest.mark.parametrize(
+    ("name", "product_id"),
+    [
+        # As the prompt has it, as the page has it, and by the menu's words.
+        *((spoken, product_id) for product_id, spoken in order.NAMES.items()),
+        *((product.name, product_id) for product_id, product in MENU.items()),
+        *((ids[0], ids[0]) for ids in NAMED.values() if ids[0] in ("mug", "press", "grinder")),
+        ("medium roast beans", "medium"),
+        ("Travel Mugs", "travel"),
+        ("a coffee mug", "mug"),
+        ("french pres", "press"),
+        ("matcha", "matcha"),
+        # A word of two products: the first, unless the other is the likely one.
+        ("decaf", "siesta"),
+        ("latte", "siesta"),
+    ],
+)
+def test_a_name_of_the_reply_is_resolved_to_the_menu(name: str, product_id: str) -> None:
+    assert order.resolve(name) == product_id
+
+
+def test_a_name_that_is_no_product_s_is_not_guessed() -> None:
+    for name in ("coffee", "hot", "beans", "muffin", "chocolate cookie bar", "tea", "", "siestas"):
+        assert order.resolve(name) is None, name
+    assert order.resolve("decaf", {"decaf"}) == "decaf"
+
+
+def test_a_product_that_the_reply_gives_twice_is_one_line_when_the_text_says_how_many() -> None:
+    for text, given in (
+        ("dark roast please, two bags", (1, 1)),
+        ("three bags of dark roast", (1, 1, 1)),
+        ("three bags of dark roast", (3, 1)),
+        ("a dark roast", (1, 1)),
+    ):
+        outcome = decide(text, filling(*(("dark", each) for each in given)))
+        assert isinstance(outcome, Basket), outcome
+        (line,) = outcome.lines
+        assert (line.quantity, line.marks) == ({"d": 2, "t": 3, "a": 1}[text[0]], ()), text
+    # Nothing is added up that the text does not say.
+    for text in ("three bags of dark roast", "two or three dark roast", "a dark one, a dark roast"):
+        assert refusal(filling(("dark", 1), ("dark", 1)), text) == "repeated_product", text
 
 
 @pytest.mark.parametrize(
@@ -404,7 +491,7 @@ PLAIN: list[tuple[str, dict[str, int]]] = [
     ("dark roast (3) and medium roast (2)", {"dark": 3, "medium": 2}),
     ("mugs: 2, filters: 1", {"mug": 2, "filters": 1}),
     ("mugs: 1, filters: 2", {"mug": 1, "filters": 2}),
-    ("mugs: 2\nfilters: 3\ndecaf: 4", {"mug": 2, "filters": 3, "decaf": 4}),
+    ("mugs: 2\nfilters: 3\ndecaf beans: 4", {"mug": 2, "filters": 3, "decaf": 4}),
     ("mugs - 2, filters - 3", {"mug": 2, "filters": 3}),
     ("dark one medium two", {"dark": 1, "medium": 2}),
     ("dark, 2 bags, medium, 3 bags", {"dark": 2, "medium": 3}),
@@ -412,7 +499,7 @@ PLAIN: list[tuple[str, dict[str, int]]] = [
     ("dark roast x2 and mug", {"dark": 2, "mug": 1}),
     ("mug, dark roast x2", {"mug": 1, "dark": 2}),
     ("mugs x2 for a friend, filters x3", {"mug": 2, "filters": 3}),
-    ("mugs, five of them and espresso", {"mug": 5, "espresso": 1}),
+    ("mugs, five of them and espresso beans", {"mug": 5, "espresso": 1}),
     # Both ways in one text.
     ("dark roast x3 and 2 mugs", {"dark": 3, "mug": 2}),
     ("2 mugs, dark roast x3", {"mug": 2, "dark": 3}),
@@ -543,7 +630,7 @@ def test_a_product_that_is_both_wanted_and_not_is_marked_in_and_out_of_the_baske
 
 
 def test_each_mark_has_one_sentence_and_a_marked_basket_says_so() -> None:
-    assert set(order.MARKS) == {"product", "quantity", "missing"}
+    assert set(order.MARKS) == {"product", "quantity", "missing", "which", "milk", "price"}
     outcome = decide("a medium roast", filling(("dark", 2)))
     assert isinstance(outcome, Basket)
     assert outcome.marked

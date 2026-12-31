@@ -8,6 +8,7 @@ ended the run. Both read the files with gate_on_stop.unsaved_output.
 
 Run: python3 -m unittest discover -s .agents/policy/tests -p 'test_ignored_output_notice.py'
 """
+import io
 import json
 import os
 import shutil
@@ -322,6 +323,13 @@ class QuietTest(WorktreeCase):
         self.assertEqual(unbounded, [], "the notice ran git without a timeout")
         self.assertEqual(self.markers(), [])
 
+    def test_the_timeout_states_that_it_ends_git_alone(self):
+        # #1345 AC4: the timeout ends and reaps git, not a process git started (an fsmonitor
+        # hook, for example); the limit is stated where the timeout is defined.
+        doc = " ".join(gate_on_stop.git_output.__doc__.split())
+        self.assertIn("ends git alone, not a process git started", doc)
+        self.assertIn("#1345", doc)
+
     def test_the_script_ends_without_output_when_git_hangs(self):
         self.put(self.worktree, "docs/drafts/a.md")
         fake = self.tmp / "bin"
@@ -385,6 +393,23 @@ class TurnWarningTest(WorktreeCase):
         self.assertEqual(self.markers(), [f"{AGENT_ID}-40"])
         self.assertIsNone(self.answer(tool_use_id="toolu_40_0"))
         self.assertEqual(self.markers(), [f"{AGENT_ID}-40"])
+
+    def test_a_warning_that_raises_leaves_the_notice_and_the_hook_exits_0(self):
+        # #1345 AC3: the notice is claimed before the warning is read, so a warning that
+        # raises must not lose it.
+        self.put(self.worktree, "docs/drafts/a.md")
+        with mock.patch.object(turn_budget, "turn_warning", side_effect=RuntimeError("bug")):
+            line = self.context(tool_use_id="toolu_40_0")
+        self.assertIn("docs/drafts/a.md", line)
+        self.assertNotIn("Turn budget", line)
+        self.put(self.worktree, "docs/drafts/b.md")
+        stdout = io.StringIO()
+        with mock.patch.object(turn_budget, "turn_warning", side_effect=RuntimeError("bug")), \
+                mock.patch.object(sys, "stdin", io.StringIO(json.dumps(
+                    self.payload(tool_use_id="toolu_40_0")))), \
+                mock.patch.object(sys, "stdout", stdout):
+            self.assertEqual(turn_budget.main(), 0)
+        self.assertIn("docs/drafts/b.md", stdout.getvalue())
 
     def test_the_notice_is_read_before_the_warning_is_claimed(self):
         # A hook killed while git runs has then claimed no warning: the next call gives it.

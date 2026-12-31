@@ -54,7 +54,7 @@ FORMAT = f"-m ruff format --check --no-cache {LINTED}"
 MYPY = "-m mypy --cache-dir=/dev/null"
 # What mypy checks (pyproject.toml's `files`): eoa and the launcher helpers, never the tests
 # (ticket 4a.4, #87, AC2; ADR 0010's amendment gives the reason).
-TYPED = ["src/eoa", "docker/hello.py", "docker/versions.py"]
+TYPED = ["src/eoa", "docker/hello.py", "docker/image_inputs.py", "docker/versions.py"]
 
 # The unit role's coverage (ticket 2b.1, AC3): each suite's run adds to one data file, measured
 # as pyproject.toml's [tool.coverage.run] says; the report after the runs applies fail_under.
@@ -143,7 +143,7 @@ class CheckRole(AppTree):
         role = header.split("#   check ")[1].split("#   unit ")[0]
         role = re.sub(r"\s*\n#\s*", " ", role)
         self.assertIn("ruff on src, tests and docker", role)
-        self.assertIn("mypy on src/eoa, docker/hello.py and docker/versions.py", role)
+        self.assertIn(f"mypy on {', '.join(TYPED[:-1])} and {TYPED[-1]}", role)
 
 
 @unittest.skipIf(
@@ -446,7 +446,7 @@ class CheckConfiguration(unittest.TestCase):
         self.assertNotIn("extend-ignore", ruff["lint"])
 
     def test_mypy_is_strict_on_eoa_and_the_launcher_helpers_and_reports_missing_imports(self):
-        # Ticket 4a.4 (#87), AC2: `files` was src/eoa alone; the two helpers under docker/ join.
+        # Ticket 4a.4 (#87), AC2: `files` was src/eoa alone; the helpers under docker/ join.
         mypy = self.tool["mypy"]
         self.assertEqual(mypy["python_version"], "3.12")
         self.assertIs(mypy["strict"], True)
@@ -455,7 +455,7 @@ class CheckConfiguration(unittest.TestCase):
         self.assertIn("ignore-without-code", mypy["enable_error_code"])
 
     def test_mypy_checks_every_python_file_directly_under_docker(self):
-        # A helper added beside hello.py and versions.py cannot stay outside the type check.
+        # A helper added beside these cannot stay outside the type check.
         helpers = {path.relative_to(ROOT).as_posix() for path in ROOT.glob("docker/*.py")}
         self.assertTrue(helpers)
         self.assertLessEqual(helpers, set(self.tool["mypy"]["files"]))

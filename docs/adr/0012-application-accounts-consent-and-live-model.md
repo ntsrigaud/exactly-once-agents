@@ -1,10 +1,11 @@
 # 0012: The Application: Accounts, Consent, and a Live Model That Proposes Before the Run
 
 **Date**: 2026-12-26
-**Status**: Accepted
+**Status**: Accepted — Amends [0006](./0006-scripted-model-adapter.md)
 **Amended**: 2026-12-26 (ticket 5.6, #170): rule 7 takes an address only when it stands alone, rule 9 takes an amount only when it is written plainly, and rules 10 and 11 follow it; the pins, the sizes, the licences and the tables as read by ticket 5.4; the tables of the 55 requests on arm64 and x86_64; which services name the database's password; the four combinations of fix and fault; who made the recorded run (Section 10)
 **Amended**: 2026-12-27 (ticket 5b.1, #190): the model is warmed up at the start, and `GET /health` answers 503 until that has ended; the adapter's bound for one call is 180 s, not 60 s; a health check of the application's stack runs often only while its service starts; each service has a start period of 600 s, and `make app-up` gives each wait of Compose 900 s (Section 11)
 **Amended**: 2026-12-28 (ticket 5d.5, #211): the typed payment request is removed; which parts of this record ADR 0013 replaced, and the last commit that held them (Section 12)
+**Amended**: 2026-12-31 (ticket #296): the maintainer decides who starts the application and who builds the model's image, as Section 10 already said
 
 ## Context
 
@@ -21,7 +22,7 @@ What the code holds today, read at the sprint's base `12b21eb`:
 - **The agent host writes a run's configuration twice.** `supervisor.worker_argv` puts `json.dumps(config.to_json())` on the worker's command line, and `supervise` writes `events.emit("run_start", **config.to_json())` into the run's `events.jsonl` under the agent host's state directory. The workers' output goes to `<state>/workers/<run_id>-<attempt>.log`.
 - **Postgres trusts every connection.** `docker/entrypoint.sh` and `docker/allinone.sh` run `initdb` with `--auth-local=trust --auth-host=trust`, and the entrypoint adds `host all all samenet trust`. `deploy/compose.yaml` has one network, `stack`, with `internal: true`, and no published port.
 - **The tool services perform nothing outside the stack.** `payments.charge` and `email.send` each record one ledger row and reply with it. No card is charged and no email leaves the host.
-- **Agents cannot run Compose on this host**, and no CI runner class can (ADR 0011). The application is started by the maintainer.
+- **No agent starts containers on its own**, and no CI runner class can run Compose (ADR 0011). The maintainer decides who starts the application (amended 2026-12-31, as Section 10 says: an agent session did on 2026-12-26, with the maintainer's approval).
 
 ## Decision
 
@@ -262,7 +263,7 @@ Maintainer: Qwen2.5-3B-Instruct, Q4_K_M, on llama.cpp's server, as its own image
 
 **The licences** (amended 2026-12-26, Section 10: as read, and accepted by the maintainer). The model's is the Qwen Research Licence, non-commercial, and the fallback's is Apache-2.0, as the Lead recalled them: neither was re-read for this record, and nothing here states the licence of llama.cpp's server. #168 reads the three texts, quotes what they require, and names each licence in the image's labels and in `docs/`. This project is a course project, with no commercial use. The `eoa-llm` image is built on the machine that runs it and is never pushed to a registry, so the weights are not redistributed by this repository. If #168's reading shows that the licence does not allow that use, #168 stops and reports it, and the fallback is taken by an amendment of this section.
 
-**How the weights reach the image.** The image `eoa-llm` is built from `docker/llm/` (#168): a stage downloads the one file at the pinned snapshot and fails unless its SHA-256 is the pinned one (`sha256sum --check` in a `RUN` step, since the Paddock jobs' buildah rejects `ADD --checksum`, ADR 0009), and the final stage is the pinned server with that file copied in. The download happens at build time, on a machine with network access, by a command the maintainer runs. Nothing is downloaded at run time: the model service is on the internal network alone and could not. No CI job builds this image.
+**How the weights reach the image.** The image `eoa-llm` is built from `docker/llm/` (#168): a stage downloads the one file at the pinned snapshot and fails unless its SHA-256 is the pinned one (`sha256sum --check` in a `RUN` step, since the Paddock jobs' buildah rejects `ADD --checksum`, ADR 0009), and the final stage is the pinned server with that file copied in. The download happens at build time, on a machine with network access, and the maintainer decides who runs the command (amended 2026-12-31, as Section 10 says). Nothing is downloaded at run time: the model service is on the internal network alone and could not. No CI job builds this image.
 
 **The adapter** is `eoa.model.live.LiveChatModel`, a LangChain `BaseChatModel`, as `ScriptedChatModel` is (ADR 0006). It speaks the server's HTTP interface with `httpx`, which the project already has, so no Python dependency is added.
 
@@ -519,7 +520,7 @@ Each section above ends with what it rejected. The alternatives to the decision 
 - A user's deletion is one transaction over every table that holds something of theirs.
 
 **Negative / Trade-offs**:
-- The project has a second image, which holds about 1.9 GB of weights (amended 2026-12-26, Section 10: 2,104,932,768 bytes, about 2.1 GB), which no CI job builds and whose only test with real weights is run by the maintainer.
+- The project has a second image, which holds about 1.9 GB of weights (amended 2026-12-26, Section 10: 2,104,932,768 bytes, about 2.1 GB), which no CI job builds and whose only test with real weights no CI job runs: the maintainer decides who does (amended 2026-12-31, as Section 10 says).
 - The model refuses some clear requests (4 of 30 in the spike, measured before rules 10 and 11, which can add refusals), an amount written in words is always refused, and so is a request that names dollars and cents together.
 - A request that code reads wrongly, such as another currency or a decimal comma, is proposed wrongly, by up to the bound of 1000000 cents, and only the user's confirmation stops it (Sections 8 and 9; amended 2026-12-26, Section 10: these two are refused, and what is still read wrongly is listed there).
 - Accounts live as long as their stack: the cluster is on a tmpfs.

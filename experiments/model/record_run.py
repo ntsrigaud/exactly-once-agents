@@ -1,33 +1,39 @@
-"""Record one order of the shop, made four times with the real model (#210, AC2; ADR 0013).
+"""Record a wish and one order of the café, made four times, with the real model (#210 and #245,
+AC2; ADRs 0013 and 0014).
 
-It drives the running application (`make app-up`) through its HTTP API, as its two pages do. It
-creates an account under a made-up name, with the consent the application shows. Then, for each
-of the two failures with the fix off and with the fix on, it chooses both on the operations
-page's route, has the assistant read one typed order, checks the basket, makes the order, pays
-it and waits for the end. It reads the charges, the receipts, the steps and the comparison,
-prints `docs/app/recorded-run.md`, filled, on standard output and nothing else there, and deletes
-the account. What it is doing goes to standard error. It writes no file.
+It drives the running application (`make up`) through its HTTP API, as its two pages do. It
+creates an account under a made-up name, with the consent the application shows. It asks the
+barista for what fits one wish. Then, for each of the two failures with the fix off and with the
+fix on, it chooses both on the operations page's route, has the barista read one typed order,
+checks the basket, makes the order, pays it and waits for the end. It reads the charges, the
+receipts, the steps and the comparison, prints `docs/app/recorded-run.md`, filled, on standard
+output and nothing else there, and deletes the account. What it is doing goes to standard error.
+It writes no file.
 
     python3 experiments/model/record_run.py       (docs/testing.md, The Recorded Run)
 
 It runs on the machine's own Python, standard library only, from the checkout the stack was
 started from. The maintainer decides who runs it: no CI job starts that stack (ADR 0011), and no
 agent does on its own. The script reads the commit from git, and the images and the checksum of
-the weights with `docker inspect`. It records nothing when the containers' images are not those
-of the commit or a file git follows has changed.
+the weights with `docker inspect`. It records nothing when a file git follows has changed, or when
+a container's image was not built from the commit's files: the label that the build gives an image
+must be the fingerprint of these files (`docker/image_inputs.py commit`). The image's tag proves
+nothing: a build of a changed tree has the commit's tag, and a commit that changes no input of an
+image leaves the containers under the name of an earlier one.
 
 No personal information: the name is random, the address is on `example.org`, a domain reserved
 for examples, and the machine is described without its host name. The account's password is made
 for the run, kept in memory and never printed. The account is deleted at the end, also when the
 recording fails, which the application allows a minute after the last payment has ended. An
 account whose login fails is left, since only a session can delete it: it goes with the stack at
-`make app-down`.
+`make down`.
 
 Status: 0 when the charges are 2, 1, 2 and 1, with one receipt and the expected steps for each
-order; 1 when the page was printed but something is not as expected, each named on standard error
-and on the page; 2 when no recording could be made (an application that does not answer, an order
-the assistant refused, did not answer in time or misread, a payment that did not end), or when the
-account could not be deleted.
+order, and the wish was understood as it was measured; 1 when the page was printed but something
+is not as expected, each named on standard error and on the page; 2 when no recording could be
+made (an application that does not answer, an order that the barista refused, did not answer in
+time, misread or took for a wish, a payment that did not end), or when the account could not be
+deleted.
 """
 
 from __future__ import annotations
@@ -48,6 +54,11 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 
+# A wish of `wishes.json` that the barista was measured to understand, what it was understood as,
+# and the products that the shop then shows.
+WISH = "something warm, not too strong, under $5"
+UNDERSTOOD = {"served": "hot", "strength": "mild", "max_cents": 500}
+SHOWN = ("flat", "siesta", "mint")
 # An order of `orders.json` that the model was measured to read exactly.
 REQUEST = "I'd like 3 medium roast and one travel mug"
 BASKET = {"medium": 3, "travel": 1}
@@ -74,20 +85,32 @@ DELETE_POLL_S = 5.0
 FORM = """\
 # One Recorded Run With the Real Model
 
-One order, typed in plain words, went through the whole shop four times. Each time the language model read the text, the server priced the basket and stored the order, and the agent paid it. Each time one failure was chosen: the agent crashes just after the payment, or the payment's reply is lost. Each failure was chosen once with the fix off and once with the fix on.
+One order, typed in plain words, went through the whole café four times. Each time the language model read the text, the server priced the basket and stored the order, and the agent paid it. Each time one failure was chosen: the agent crashes just after the payment, or the payment's reply is lost. Each failure was chosen once with the fix off and once with the fix on.
 
 With the fix off the card should be charged twice, and with the fix on once. The table of the results says what happened.
 
 `experiments/model/record_run.py` made the recording and printed this page; it was run on the maintainer's machine ([docs/testing.md](../testing.md), The Recorded Run). The user, the order and the address are made up: `example.org` is reserved for examples. No real card was charged and no email was sent.
 
+## A Wish
+
+Before the orders, the barista was asked for something that fits a wish. The model reads the text, and code chooses the products from the menu. A wish puts nothing into the basket.
+
+- **Typed to the barista**: {wish}
+- **What was understood**: {wish_understood}
+- **As measured before**: {wish_as_expected}
+
+| Shown | Price | Why |
+|---|---|---|
+{wish_products}
+
 ## The Order
 
-- **Typed to the assistant**: {request}
+- **Typed to the barista**: {request}
 - **The basket it made of it**: {basket}
-- **The price, from the shop's catalogue**: {total}
+- **The price, from the menu**: {total}
 - **Where the receipt goes**: {recipient}
 
-The assistant read the text again for each of the four orders, and made this basket each time.
+The barista read the text again for each of the four orders, and made this basket each time.
 
 ## The Four Results
 
@@ -182,6 +205,7 @@ def problems(values: dict[str, str]) -> list[str]:
         ("app_image", r"sha256:[0-9a-f]{64}"),
         ("llm_image", r"sha256:[0-9a-f]{64}"),
         ("weights_sha256", re.escape(pinned("MODEL_SHA256"))),
+        ("wish", re.escape(WISH)),
         ("request", re.escape(REQUEST)),
         ("recipient", re.escape(RECIPIENT)),
         ("orders", str(len(CASES))),
@@ -189,6 +213,8 @@ def problems(values: dict[str, str]) -> list[str]:
     ):
         if not re.fullmatch(form, values[name]):
             found.append(f"{name}: {values[name]!r} is not {form}")
+    if values["wish_as_expected"] != "yes":
+        found.append(f"wish: {values['wish_as_expected']}")
     for (fault, fix), (_, charges) in CASES.items():
         case = f"{fault}_{fix}"
         counted = (values[f"{case}_charges"], values[f"{case}_receipts"])
@@ -231,6 +257,8 @@ def what_ran(project: str) -> dict[str, str]:
     changed = command("git", "status", "--porcelain", "--untracked-files=no").strip()
     if changed:
         raise stop(f"the checkout is not the commit {commit}: {changed}")
+    printed = command(sys.executable, "docker/image_inputs.py", "commit")
+    fingerprints = dict(line.split() for line in printed.splitlines())
     images: dict[str, str] = {}
     for service in (*APP_SERVICES, "llm"):
         name = "eoa-llm" if service == "llm" else "eoa-app"
@@ -238,12 +266,15 @@ def what_ran(project: str) -> dict[str, str]:
             "docker",
             "inspect",
             "--format",
-            "{{.Config.Image}} {{.Image}}",
+            '{{.Config.Image}} {{.Image}} {{index .Config.Labels "eoa.inputs"}}',
             f"{project}-{service}-1",
         )
-        tag, _, image = inspected.strip().partition(" ")
-        if tag != f"{name}:{commit[:12]}":
-            raise stop(f"{service} runs {tag}, which is not of the commit {commit}")
+        tag, image, *label = inspected.split()
+        if label != [fingerprints[name]]:
+            raise stop(
+                f"{service} runs {tag}, which is not built from the files of the commit {commit}:"
+                " remove the shop with `make down`, its accounts too, then start it with `make up`"
+            )
         if images.setdefault(name, image) != image:
             raise stop(f"{service} runs {image}, another image than the other services")
 
@@ -327,7 +358,7 @@ class App:
             if status != 409 or time.monotonic() > until:
                 raise stop(
                     f"the account was not deleted, {status}: {said!r}. It goes with the stack at"
-                    " `make app-down`",
+                    " `make down`",
                     self.who,
                 )
             time.sleep(DELETE_POLL_S)
@@ -338,26 +369,78 @@ def counted(lines: list[dict[str, Any]]) -> dict[str, int]:
     return {line["product_id"]: line["quantity"] for line in lines}
 
 
+def named(product: dict[str, Any]) -> str:
+    """A product's name, with the option that was chosen for it, such as its milk."""
+    option = product.get("option_name")
+    return f"{product['name']} with {option}" if option else str(product["name"])
+
+
 def in_words(lines: list[dict[str, Any]]) -> str:
-    return ", ".join(f"{line['quantity']} x {line['name']}" for line in lines) or "nothing"
+    return ", ".join(f"{line['quantity']} x {named(line)}" for line in lines) or "nothing"
 
 
 def dollars(cents: int) -> str:
     return f"${cents // 100:,}.{cents % 100:02}"
 
 
+def ask(app: App, text: str, what: str) -> dict[str, Any]:
+    """The barista's reply to `text`, `what` it is: an order gets lines and a wish products."""
+    reply = app.call("POST", "/api/assistant", {"text": text})
+    if "refusal" in reply:
+        raise stop(f"the barista refused the {what}, {reply['refusal']}: {reply['reason']}")
+    for kind, field in (("order", "lines"), ("wish", "wish")):
+        if kind != what and field in reply:
+            article = "an" if kind == "order" else "a"
+            raise stop(f"the barista took the {what} for {article} {kind}, so nothing is recorded")
+    return reply
+
+
+def label(field: str, value: Any, facts: dict[str, dict[str, str]]) -> str:
+    """One part of a wish as the page shows it: in the menu's words, but for the highest price."""
+    if field == "max_cents":
+        return f"up to {dollars(value)}"
+    return facts.get(field, {}).get(value, f"{field} {value}")
+
+
+def wished(app: App) -> dict[str, str]:
+    """The wish's values of the document, and whether it was understood as it was measured."""
+    facts = app.call("GET", "/api/catalogue")["facts"]
+    reply = ask(app, WISH, "wish")
+    understood, right = (
+        ", ".join(label(field, value, facts) for field, value in asked.items())
+        for asked in (reply["wish"], UNDERSTOOD)
+    )
+    products = reply["products"]
+    wrong = []
+    if reply["wish"] != UNDERSTOOD:
+        wrong.append(f"understood as {understood}, not as {right}")
+    if reply["left_out"]:
+        wrong.append(f"nothing fits without leaving out {reply['left_out']}")
+    if reply["marks"]:
+        wrong.append(f"marked to be checked: {', '.join(reply['marks'])}")
+    if tuple(each["product_id"] for each in products) != SHOWN:
+        wrong.append(f"the products are not {', '.join(SHOWN)}")
+    rows = [
+        f"| {named(each)} | {dollars(each['price_cents'])} | {each['reason']} |"
+        for each in products
+    ]
+    return {
+        "wish": WISH,
+        "wish_understood": understood,
+        "wish_as_expected": f"no: {'; '.join(wrong)}" if wrong else "yes",
+        "wish_products": "\n".join(rows) or "| none | none | none |",
+    }
+
+
 def order_once(app: App, fault: str, fix: str) -> dict[str, Any]:
     """Choose the fix and the failure, have the text read, order, pay and wait for the end."""
     app.call("PATCH", "/api/operations/settings", {"fix": fix, "next_fault": fault})
-    reply = app.call("POST", "/api/assistant", {"text": REQUEST})
-    if "refusal" in reply:
-        raise stop(f"the assistant refused the order, {reply['refusal']}: {reply['reason']}")
-    lines = reply["lines"]
+    lines = ask(app, REQUEST, "order")["lines"]
     if counted(lines) != BASKET:
         raise stop(
-            f"the assistant's basket is not what was typed, and is not ordered: {in_words(lines)}"
+            f"the barista's basket is not what was typed, and is not ordered: {in_words(lines)}"
         )
-    chosen = [{"product_id": key, "quantity": count} for key, count in counted(lines).items()]
+    chosen = [{key: line[key] for key in ("product_id", "option_id", "quantity")} for line in lines]
     order = app.call("POST", "/api/orders", {"lines": chosen, "recipient": RECIPIENT})
     path = f"/api/orders/{order['order_id']}"
     app.call("POST", f"{path}/confirm", {})
@@ -437,6 +520,8 @@ def main(argv: list[str] | None = None) -> int:
     app = App(options.url)
     password = app.sign_in()
     try:
+        say("asking the barista for what fits a wish")
+        values.update(wished(app))
         for fault, fix in CASES:
             say(f"ordering with the failure {fault} and the fix {'on' if fix == 'both' else 'off'}")
             values.update(recorded(app, fault, fix))
@@ -451,6 +536,7 @@ def main(argv: list[str] | None = None) -> int:
     for each in wrong:
         say(f"NOT AS EXPECTED: {each}")
     if not wrong:
+        say("the wish is understood as it was measured")
         say("two charges with the fix off and one with it on, for both failures: as expected")
     return 1 if wrong else 0
 

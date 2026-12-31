@@ -1,8 +1,8 @@
 """Checks of deploy/compose.app.yaml, the application's stack (ticket 5.5, #169, AC5, AC6 and AC8;
 ADR 0012, Sections 1 and 7).
 
-No agent and no CI job starts this stack (ADR 0011): these checks read the file, and the
-maintainer starts it. What only a start shows is named in the pull request: that the services
+No CI job starts this stack (ADR 0011), and the maintainer decides who does (ADR 0012, Section 10):
+these checks read the file. What only a start shows is named in the pull request: that the services
 become healthy, that a port is published through `edge`, that Compose refuses an empty
 `${EOA_PG_PASSWORD:?}`, and that a container's tmpfs ends with it.
 
@@ -179,7 +179,7 @@ class AppStack(unittest.TestCase):
 
     def test_docker_gives_a_service_up_before_a_wait_of_app_up_ends(self) -> None:
         # A wait of Compose that reaches --wait-timeout may end without an error (read in the
-        # source of Compose 2.40.0), and app-up would print the address of a stack that is not
+        # source of Compose 2.40.0), and `make up` would print the address of a stack that is not
         # healthy. A service Docker calls unhealthy is an error, so that has to come first: after
         # the start period, a last check begun within it, and `retries` checks that hang.
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")

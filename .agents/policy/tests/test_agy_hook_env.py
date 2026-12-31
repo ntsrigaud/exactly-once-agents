@@ -22,8 +22,9 @@ from policy_isolation import setUpModule  # noqa: E402,F401
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "agy" / "hook_env.json"
 PAYLOADS = FIXTURE.with_name("payloads.json")
 HOOKS = POLICY_DIR.parent / "hooks.json"
+# The Sessions part of the rules table, split from Section 10 into Section 13 (#1781).
 RULES = (POLICY_DIR.parent / "skills" / "agent-delivery" / "references"
-         / "10-rules-and-their-enforcers.md")
+         / "13-session-rules-and-their-enforcers.md")
 EVENTS = {"SessionStart", "PreToolUse", "Stop"}
 RUN_KEYS = {"run", "session", "launch_markers", "hook_command", "note", "events"}
 OPTIONAL_RUN_KEYS = {"ancestry"}
@@ -96,7 +97,7 @@ class AgyHookEntriesTest(unittest.TestCase):
     """#1178: `.agents/hooks.json` routes an event to a hook only when a captured payload
     shows what the hook must read. No capture shows a file tool's `toolCall.args` or a `Stop`
     payload and how a hook blocks a stop, so neither entry is wired (`agent-delivery`
-    Section 10 records both gaps): a file-tool entry would deny every write, and a stop entry
+    Section 13 records both gaps): a file-tool entry would deny every write, and a stop entry
     would answer a contract nobody has read."""
 
     def hook_config(self):

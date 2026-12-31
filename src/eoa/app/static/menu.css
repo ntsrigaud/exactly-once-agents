@@ -1,0 +1,74 @@
+/* The menu of the shop's page: what narrows it, and its cards. `app.css`, loaded before it, has the
+   colours, the buttons and where the menu stands on the page. */
+
+.menu { margin: 0.5rem 0 1.5rem; }
+.menu h2 { margin-bottom: 0.5rem; font-size: clamp(1.6rem, 1.2rem + 1.6vw, 2.25rem); line-height: 1.1; letter-spacing: -0.025em; }
+
+/* The parts of the menu, and what is hot, iced or without caffeine, in one row. Where there is no
+   room for all of it, the row scrolls by itself: the page does not. `position` keeps in it what
+   only a screen reader needs, and the padding the ring around what has the focus. */
+.filters {
+  position: relative;
+  display: flex;
+  gap: 1.25rem;
+  margin: 0 -0.35rem 0.75rem;
+  padding: 0.35rem;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.filters fieldset { flex: none; margin: 0; padding: 0; border: 0; }
+.filters fieldset + fieldset { padding-left: 1.25rem; border-left: 1px solid var(--line); border-radius: 0; }
+
+/* A choice of the menu: a radio or a box under a label that is pressed. What is ticked has a mark
+   too, so it does not rest on the colour. */
+.pills { display: flex; gap: 0.5rem; }
+.pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  margin: 0;
+  padding: 0.3rem 1rem;
+  border: 1px solid var(--edge);
+  border-radius: 1.4rem;
+  background: var(--card);
+  color: var(--action);
+  font-size: 0.95rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.pill:hover { background: var(--tint); }
+.pill input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.pill span::first-letter { text-transform: uppercase; }
+.pill span { display: inline-block; }
+.pill:has(input:checked) { border-color: var(--action); background: var(--action); color: var(--on-action); }
+.pill:has(input:checked)::before { content: "\2713"; margin-right: 0.4rem; }
+.pill:has(input:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+/* --- the menu's cards --- */
+
+/* As many beside each other as there is room for: two on a phone, one where the text is large. */
+.products { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(13rem, 100%), 1fr)); gap: 1rem; margin: 0; padding: 0; list-style: none; }
+.product { position: relative; display: flex; flex-direction: column; min-width: 0; overflow: hidden; background: var(--card); border: 1px solid var(--line); border-radius: 1.4rem; }
+.art { display: flex; align-items: center; justify-content: center; background: var(--tint); }
+.art svg { display: block; }
+.product .art { padding: 1.25rem 1rem 1rem; }
+.product .art svg { width: min(100%, 9rem); height: auto; aspect-ratio: 1; }
+/* How many of it are in the basket, on the corner of the drawing. */
+.held { position: absolute; top: 0.6rem; right: 0.6rem; margin: 0; padding: 0.15rem 0.7rem; border-radius: 1rem; background: var(--action); color: var(--on-action); font-size: 0.875rem; font-weight: 600; white-space: nowrap; }
+.held:empty { display: none; }
+.product-what { flex: 1; display: flex; flex-direction: column; min-width: 0; padding: 0.9rem 1rem 1rem; }
+.product h3 { margin: 0; font: 700 1.1rem/1.25 var(--display); overflow-wrap: anywhere; }
+.product .hint { margin: 0.25rem 0 0.5rem; }
+.product .hint::first-letter { text-transform: uppercase; }
+.milk { margin: 0 0 0.5rem; font-weight: 400; }
+.milk select { min-height: 2.75rem; padding: 0.3rem 0.5rem; }
+.product-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.35rem 0.5rem; margin-top: auto; }
+.product-foot button { margin: 0; }
+.price { font-size: 1.1rem; }
+@media (max-width: 36rem) {
+  .products { grid-template-columns: repeat(auto-fill, minmax(min(9rem, 100%), 1fr)); gap: 0.6rem; }
+  .product-what { padding: 0.7rem; }
+  .product .hint { font-size: 0.875rem; }
+  .product-foot button { padding: 0.35rem 0.7rem; }
+}

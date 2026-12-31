@@ -28,9 +28,9 @@ interleaved by repetition (`schedule`): repetition r runs its four blocks, in th
 benchmark (a cache that warms, tables that grow, another job on the machine) falls on every
 fix value and not on the ones a fixed order would run last. With 5 repetitions the orders are
 `none client server both`, `client server both none`, `server both none client`,
-`both none client server` and again `none client server both`: each fix value has each of the
-four positions once and the position it has in `FIXES` twice, so the rotation is even only for
-a multiple of four repetitions. The order is deterministic, and the one that was run is
+`both none client server` and again `none client server both`: over them, each fix value has
+one of the four positions twice and each of the three others once, so the rotation is even only
+for a multiple of four repetitions. The order is deterministic, and the one that was run is
 written to `method.json` and printed. What the order does not even out: the ledger and the
 checkpoint tables grow with every block, but a service's dedup table grows only under `server`
 and `both`, and the intent log only under `client` and `both`, so a later block of those fix
