@@ -56,7 +56,7 @@ CODE_WIDTH = int(COLUMN_PT / 5.25)
 NAME_WIDTH = 40
 # The checkpointer's own table of its schema's versions (ADR 0002, fact F6): it holds no run.
 OF_THE_CHECKPOINTER = {"checkpoint_migrations"}
-EVALUATION = "experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261229T051018Z.md"
+EVALUATION = "experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261231T030420Z.md"
 WORDS = {3: "three", 4: "four"}
 
 
