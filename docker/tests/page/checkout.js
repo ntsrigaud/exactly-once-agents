@@ -1365,7 +1365,7 @@ scenarios({
 
   async a_payment_that_ends_after_a_reload_is_said_as_without_it() {
     // What `before` set: o1 was being paid when the page was loaded, and o0 had ended long before.
-    const news = () => $("basket-link").textContent;
+    const news = () => textOf("basket-link");
     assert.equal(warned(), "Your payment of $12.50 has started.");
     assert.match(news(), /^Paying/);
     assert.deepEqual([$("basket").open, focused], [false, null], "nothing takes the focus at a load");
@@ -1469,7 +1469,7 @@ scenarios({
   },
 
   async the_kept_basket_of_another_user_is_not_shown() {
-    assert.equal($("who-name").textContent, "bob");
+    assert.equal(textOf("who-name"), "bob");
     assert.deepEqual([basket(), message(), stored.size], [[], "", 0]);
     adds("mug");
     assert.equal(JSON.parse(stored.get("eoa-basket")).user, "bob");
@@ -1828,7 +1828,7 @@ scenarios({
 
   async what_is_said_of_a_lost_payment_can_be_dismissed_once_the_search_has_ended() {
     const uncharged = () => !$("order-uncharged").hidden;
-    const news = () => $("basket-link").textContent;
+    const news = () => textOf("basket-link");
     await orders();
     replies[CONFIRM] = LOST;
     const list = later(LIST);
