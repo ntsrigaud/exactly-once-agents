@@ -1,9 +1,0 @@
-# Build context of docs/report/Dockerfile: an allowlist, which Docker reads by itself for
-# `-f docs/report/Dockerfile`.
-*
-!environment.yml
-!tools/pandoc/
-!experiments/figures/*.svg
-!docs/report/report.md
-!docs/report/references.bib
-!docs/report/check_log.sh

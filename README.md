@@ -17,7 +17,7 @@ Each user has an account with a password, and is asked for consent before anythi
 
 ## If You Have the Submitted Archive
 
-The archive `eoa-submission-<version>.tar.gz` holds everything: the program, its data, the tests and their results, the report, the design and the video or its address. `CONTENTS.md` in it says where each of them is. It has no Git history and needs none.
+The archive `eoa-submission-<version>.tar.gz` holds everything: the program, its data, the tests and their results, the report with the design, and the video or its address. `CONTENTS.md` in it says where each of them is. It has no Git history and needs none.
 
 These instructions are for Linux, on x86_64 or arm64. Windows and Podman are not supported. You need:
 
@@ -329,6 +329,7 @@ The details are in [docs/testing.md](docs/testing.md), Where the Application Has
 
 ## Where to Read More
 
+- [docs/submission/README.md](docs/submission/README.md): what was handed in, with the final report and the address of the video.
 - [RESULTS.md](RESULTS.md): the experiment's results, 4,320 runs on two architectures, and what was not measured.
 - [docs/integrating-the-fix.md](docs/integrating-the-fix.md): how to add the fix to your own agent.
 - [docs/REPRODUCE.md](docs/REPRODUCE.md): one script that runs the experiment again and checks the published numbers.

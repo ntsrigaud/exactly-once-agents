@@ -3,7 +3,7 @@
 # (ticket 7.1, #19).
 #
 #   sh scripts/bundle.sh tests
-#   sh scripts/bundle.sh <tag> --image <name>@sha256:<digest> --report <pdf> --design <pdf>
+#   sh scripts/bundle.sh <tag> --image <name>@sha256:<digest> --report <pdf>
 #      --results <directory> --video <file or https address> --private <file>
 #      --student-number <file> [--images <directory>] [--commit <commit>]
 #
@@ -12,11 +12,14 @@
 #
 # `<tag>` builds ./out/eoa-submission-<version>/ and its .tar.gz from the commit the tag names, not
 # from the files in the working tree. What no commit holds is given: the released image by its
-# digest (.github/workflows/release-image.yml prints it), the two PDFs, the results `tests` wrote,
-# and the video, a file or the address where it can be seen. The video's file ends with .mp4, .mov,
-# .m4v, .webm or .mkv, in any case. --images takes the image itself too, from the files
+# digest (.github/workflows/release-image.yml prints it), the report's PDF, the results `tests`
+# wrote, and the video, a file or the address where it can be seen. The video's file ends with .mp4,
+# .mov, .m4v, .webm or .mkv, in any case. --images takes the image itself too, from the files
 # eoa-app-<arm64 or amd64>.tar.gz that the same workflow makes. --commit builds for a tag that is
 # not there yet.
+#
+# The commit holds the report that was handed in, docs/submission/report.pdf. It is left out, since
+# the report of the bundle is the one that is given.
 #
 # Nothing is built when an item of the guide is missing: each one is named. Nothing is built either
 # when the files hold what may not be handed in: model weights, a key, a token, a password, an
@@ -25,15 +28,15 @@
 # no message repeats a line of it. Case makes no difference, but only for the letters A to Z: list a
 # word with other letters in each form it can have.
 #
-# The student number has a setting of its own, since both PDFs must show it: --student-number names a
-# file that holds the number alone, so it is not among the commands the shell remembers. The number
-# is allowed in the two PDFs and nowhere else: any other file that holds it is named, and nothing is
+# The student number has a setting of its own, since the report must show it: --student-number names
+# a file that holds the number alone, so it is not among the commands the shell remembers. The number
+# is allowed in the given PDF and nowhere else: any other file that holds it is named, and nothing is
 # built. No message repeats it, and its file is not copied.
 #
 # Every file is searched as bytes, whatever it holds, and a file that cannot be searched ends the
 # script with its name. Five kinds of files have a rule of their own:
-#   the two PDFs       their text, author and title are searched. One without text is refused, and so
-#                      is any other PDF. What their pictures show and where their links lead is not
+#   the report's PDF   its text, author and title are searched. One without text is refused, and so
+#                      is any other PDF. What its pictures show and where its links lead is not
 #                      searched.
 #   archives           are refused (gzip, zip, bzip2, xz, 7z, zstd, rar), but for --images.
 #   --images           each is held to its name, this commit and its machine. Its layers are not
@@ -56,6 +59,8 @@ export COPYFILE_DISABLE=1
 
 # What the bundle takes from the commit. The files the coding agents work with are not among them.
 FROM_COMMIT='.github/workflows CHANGELOG.md CITATION.cff Makefile README.md RESULTS.md deploy docker docs environment.yml experiments pyproject.toml scripts/reproduce.sh src tests tools uv.lock'
+# The report that was handed in, which the commit holds and the bundle does not take.
+HANDED_IN=docs/submission/report.pdf
 SUITES='unit-property-coverage integration docker'
 DIGEST_LINE='<!-- image digest -->'
 
@@ -96,7 +101,7 @@ deploy/compose.yaml|the experiment's containers
 docker/llm/Dockerfile|the recipe of the model service, which downloads the model
 docker/llm/pins.env|the exact versions of the model and its server, with their licences
 uv.lock|the exact version of every package
-environment.yml|the tools that build the two PDFs
+environment.yml|the tools that build the report's PDF
 tools/pandoc|the settings of those tools
 # "Test cases and results"
 tests/unit|the unit tests
@@ -118,10 +123,8 @@ docs/CONTEXT.md|the words this project uses
 CHANGELOG.md|what changed in each version
 CITATION.cff|how to cite this project
 # "Analysis/design documentation and final report (in PDF)"
-documents/report.pdf|the final report|give --report <pdf>
-documents/design.pdf|the analysis and design documentation|give --design <pdf>
-docs/design/design.md|the source of the design documentation
-docs/report/report.md|the source of the report
+documents/report.pdf|the final report, with the analysis and the design of the application|give --report <pdf>
+docs/submission/report.md|the source of the report; its README.md says how to build it
 docs/adr/README.md|the design decisions, each with its reasons
 # "Demo video (≤ 10 min) about the goal(s),"
 video|the video, or the address where it can be seen|give --video <file or https address>
@@ -247,19 +250,20 @@ is_released() {
   printf '%s\n' "$1" | grep -Eqx '[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}'
 }
 
-take_pdf() { # <file> <name, which is the option's too>
-  [ -n "$1" ] || return 0
-  readable "$1" || fail "there is no file that can be read at the place given with --$2"
-  [ "$(head -c 5 "$1")" = %PDF- ] || fail "the file --$2 is no PDF"
+take_report() {
+  [ -n "$report" ] || return 0
+  readable "$report" || fail 'there is no file that can be read at the place given with --report'
+  [ "$(head -c 5 "$report")" = %PDF- ] || fail 'the file --report is no PDF'
   mkdir -p "$stage/documents" "$work/text/documents"
-  copy=$stage/documents/$2.pdf
-  cp "$1" "$copy"
-  pdftotext "$copy" - > "$work/text/documents/$2.pdf" ||
-    fail "the text of the file --$2 could not be read with pdftotext, so it is not known what it holds. Install poppler-utils (Ubuntu) or poppler (Homebrew)"
-  LC_ALL=C grep -aq '[^[:space:]]' "$work/text/documents/$2.pdf" ||
-    fail "the file --$2 has no text that pdftotext can read, as when its pages are pictures, so it cannot be searched"
-  pdfinfo "$copy" >> "$work/text/documents/$2.pdf" ||
-    fail "the author and the title of the file --$2 could not be read with pdfinfo, which comes with pdftotext"
+  copy=$stage/documents/report.pdf
+  text=$work/text/documents/report.pdf
+  cp "$report" "$copy"
+  pdftotext "$copy" - > "$text" ||
+    fail 'the text of the file --report could not be read with pdftotext, so it is not known what it holds. Install poppler-utils (Ubuntu) or poppler (Homebrew)'
+  LC_ALL=C grep -aq '[^[:space:]]' "$text" ||
+    fail 'the file --report has no text that pdftotext can read, as when its pages are pictures, so it cannot be searched'
+  pdfinfo "$copy" >> "$text" ||
+    fail 'the author and the title of the file --report could not be read with pdfinfo, which comes with pdftotext'
 }
 
 # The lines of a list, without its comments and without what an editor may add unseen, which no file
@@ -280,20 +284,18 @@ take_private() {
 }
 
 take_number() {
-  [ -f "$number" ] || fail 'give --student-number <file>, a file that holds the student number alone, which the title pages of the two PDFs show'
+  [ -f "$number" ] || fail 'give --student-number <file>, a file that holds the student number alone, which the title page of the report shows'
   readable "$number" || fail 'the file --student-number could not be read'
   lines_of "$number" > "$work/number" || fail 'the file --student-number could not be read'
   [ "$(wc -l < "$work/number")" -eq 1 ] || fail 'the file --student-number must hold one line, the number'
   ! LC_ALL=C grep -qiF -f "$work/words" "$work/number" ||
-    fail 'the file --private lists the student number or a part of it, so the two PDFs would be refused: take the student number out of it, since --student-number looks for it'
+    fail 'the file --private lists the student number or a part of it, so the report would be refused: take the student number out of it, since --student-number looks for it'
 }
 
 # With a wrong digit in the file, the right number would be found nowhere.
 number_is_shown() {
-  for each in report design; do
-    LC_ALL=C grep -aqiF -f "$work/number" "$work/text/documents/$each.pdf" ||
-      fail "documents/$each.pdf does not show the student number that the file --student-number holds: one of the two is wrong"
-  done
+  LC_ALL=C grep -aqiF -f "$work/number" "$work/text/documents/report.pdf" ||
+    fail 'documents/report.pdf does not show the student number that the file --student-number holds: one of the two is wrong'
 }
 
 head_of() { # <line's name> <file>
@@ -373,6 +375,7 @@ take_commit() {
   in_git -c tar.umask=022 archive --format=tar "$commit" -- "$@" > "$work/tree.tar" ||
     fail "the files of $commit could not be read"
   tar -xf "$work/tree.tar" -C "$stage"
+  rm -f "$stage/$HANDED_IN"
   printf '%s\n' "$commit" > "$stage/COMMIT"
 }
 
@@ -470,7 +473,7 @@ sort_out() {
   sort -u "$work/names" > "$work/all"
   while IFS= read -r file; do
     case $(head -c 12 "$file" | od -An -tx1 | tr -d ' \n') in
-      255044462d*) printf '%s\n' "$file" | note 'is a PDF that is not the report or the design, so it cannot be searched' ;;
+      255044462d*) printf '%s\n' "$file" | note 'is a PDF that is not the report, so it cannot be searched' ;;
       1f8b* | 504b0304* | 504b0506* | 425a68* | fd377a585a00* | 377abcaf271c* | 28b52ffd* | 526172211a07*)
         printf '%s\n' "$file" | note 'is an archive, so it cannot be searched'
         ;;
@@ -517,7 +520,7 @@ search_all() (
   set --
   for each in ./* ./.[!.]*; do
     case $each in
-      # The rules of these are at the head of this script. $work/text has the text of the PDFs.
+      # The rules of these are at the head of this script. $work/text has the text of the report.
       ./documents) ;;
       ./images) find "$each" -type f | sed 's|^\./|  |' >> "$work/unsearched" ;;
       ./video)
@@ -556,7 +559,7 @@ search_all() (
   note 'names the home directory of a user' < "$work/names"
 
   note_held "$work/words" 'a private word' "$@"
-  # The one place where the student number may be: the text of the two PDFs.
+  # The one place where the student number may be: the text of the report.
   mv "$work/text/documents" "$work/documents"
   note_held "$work/number" 'the student number' "$@"
   if [ -s "$work/found" ]; then
@@ -589,7 +592,6 @@ build() {
   image=
   images=
   report=
-  design=
   given_results=
   video=
   private=
@@ -603,7 +605,6 @@ build() {
       --image) image=$value ;;
       --images) images=${value%/} ;;
       --report) report=$value ;;
-      --design) design=$value ;;
       --results) given_results=${value%/} ;;
       --video) video=$value ;;
       --private) private=$value ;;
@@ -632,8 +633,7 @@ build() {
   }
   take_commit
   take_image
-  take_pdf "$report" report
-  take_pdf "$design" design
+  take_report
   take_results
   take_video
   take_images

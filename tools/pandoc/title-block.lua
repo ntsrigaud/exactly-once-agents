@@ -1,8 +1,8 @@
 -- The head of the first page: the title, a table of labels and values, and the abstract.
 --
--- The values are the document's metadata: title, author, student-id, course, instructor, document
--- and date. Pandoc's own title block is left out, since it sets the author and the date as centred
--- lines without a label. The title and the author stay in the metadata of the PDF, and `\reporttitle`
+-- The values are the document's metadata: title, author, student-id, course, instructor, date,
+-- video and repository. Pandoc's own title block is left out, since it sets the author and the date
+-- as centred lines without a label. The title and the author stay in the metadata of the PDF, and `\reporttitle`
 -- (header.tex) keeps the title, the name and the number for the running header.
 
 local FIELDS = {
@@ -10,8 +10,9 @@ local FIELDS = {
   { "student-id", "Student ID" },
   { "course", "Course" },
   { "instructor", "Instructor" },
-  { "document", "Document" },
   { "date", "Date" },
+  { "video", "Video" },
+  { "repository", "Repository" },
 }
 
 local function latex(inlines)
