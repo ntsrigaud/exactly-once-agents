@@ -160,6 +160,7 @@ CHECKOUT = (
     "the_focus_goes_into_a_sheet_and_back",
     "a_click_beside_a_sheet_closes_it_as_its_button_does",
     "a_double_click_on_what_opens_a_sheet_leaves_it_open",
+    "the_rest_of_a_double_click_that_opened_a_sheet_does_nothing_in_it",
     "a_press_that_is_not_all_beside_a_sheet_leaves_it_open",
     "a_payment_goes_on_after_a_click_beside_the_sheet_and_its_end_is_told",
     "the_basket_opens_with_its_first_line_in_sight",
