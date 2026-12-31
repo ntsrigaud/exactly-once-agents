@@ -201,6 +201,8 @@ CHECKOUT = (
     "a_payment_that_does_not_show_is_given_up_and_said",
     "what_is_said_of_a_lost_payment_can_be_dismissed_once_the_search_has_ended",
     "a_dismissed_payment_is_not_carried_to_the_next_order",
+    "after_a_dismissed_notice_one_press_on_pay_does_not_pay_the_basket_again",
+    "a_dismissed_payment_is_said_when_the_session_ends",
     "another_order_alike_is_not_taken_for_the_lost_one",
     "a_lost_payment_is_found_after_a_second_confirmation_was_lost_too",
     "a_new_order_ends_the_search_for_a_lost_payment",
