@@ -9,6 +9,7 @@
 **Amended**: 2026-12-31 (ticket #295): a basket and a payment outlast a reload of the page, the shop's link opens its order on the operations page, and the question about what was refused stays until it is answered (Section 7)
 **Amended**: 2026-12-31 (ticket #299): only what the customer named goes into the basket, a plain order is read without the model, the model alone refuses no caffeine and no milk, and a line is marked for a sign that may change what is meant (Section 6)
 **Amended**: 2026-12-31 (ticket #297): the third measurement, which meets the bar with 28 of the 30 orders, two of them read by code (Section 9 and the Consequences)
+**Amended**: 2026-12-31 (tickets #305 and #306): a sheet closes by a click beside it and holds the page behind still, the talk scrolls by itself in the height of the window, a new talk can be begun, and a milk that the text names is not marked by the page (Sections 6 and 7)
 
 ## Context
 
