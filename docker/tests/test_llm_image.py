@@ -524,14 +524,16 @@ class TheCopiesOfTheseTests(unittest.TestCase):
     """Another test may write Python's cache while a directory is copied (#296)."""
 
     def test_a_copy_of_the_repository_s_files_leaves_out_python_s_cache(self):
+        tests = [*Path(__file__).parent.glob("test_*.py"), *(ROOT / "tests").rglob("test_*.py")]
         copies = [
             words
-            for path in sorted(Path(__file__).parent.glob("test_*.py"))
+            for path in sorted(tests)
             for words in re.findall(
-                r"shutil\.copytree\(\s*((?:ROOT|LLM)\b.*)", path.read_text(encoding="utf-8")
+                r"shutil\.copytree\(\s*((?:ROOT|LLM|APP|RESULTS)\b.*)",
+                path.read_text(encoding="utf-8"),
             )
         ]
-        self.assertEqual(len(copies), 3, copies)
+        self.assertEqual(len(copies), 5, copies)
         self.assertEqual([each for each in copies if "ignore=NO_CACHE" not in each], [])
 
 
