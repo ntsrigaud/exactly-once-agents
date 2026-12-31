@@ -19,6 +19,7 @@ import re
 import unittest
 from pathlib import Path
 
+from eoa.model.order import REASONS
 from eoa.model.wish import Choice, Wish, choose
 from eoa.shop.catalogue import FACTS, MENU
 
@@ -251,11 +252,8 @@ class TheReadme(unittest.TestCase):
         """The texts the messages come from, with the values of a start without arguments."""
         pull = (ROOT / "docker/pull.sh").read_text(encoding="utf-8")
         fetch = (ROOT / "docker/llm/fetch.py").read_text(encoding="utf-8")
-        page = (ROOT / "src/eoa/model/order.py").read_text(encoding="utf-8")
-        # The page gives the barista its name in the sentences of the server.
-        script = (ROOT / "src/eoa/app/static/barista.js").read_text(encoding="utf-8")
-        self.assertIn(r'answer.reason.replace(/^The assistant\b/, "The barista")', script)
-        page = page.replace('"The assistant', '"The barista')
+        # The page shows the server's sentences as they are (#295).
+        page = "\n".join(REASONS.values())
         port = self.value(r"^EOA_APP_PORT \?= (\d+)$", self.make)
         return "\n".join(
             (
