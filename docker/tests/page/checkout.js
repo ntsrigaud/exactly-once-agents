@@ -17,7 +17,8 @@ before({
     answersWith(paid(GOING, 0, 0), paid({ ...SECOND, ...GOING }, 0, 0));
   },
   a_confirmation_that_was_on_its_way_at_the_reload_is_said_once_it_shows() {
-    answersWith(unpaid({ created_at: new Date().toISOString() }));
+    loadedAt = Date.now();
+    answersWith(unpaid());
   },
   the_basket_is_there_again_after_a_reload() {
     holdsBasket(["dark", 2], ["flat", 1, "oat"]);
@@ -1402,9 +1403,10 @@ scenarios({
   },
 
   async a_confirmation_that_was_on_its_way_at_the_reload_is_said_once_it_shows() {
-    // The order was made a moment before the reload, and its payment starts only after the first list.
+    // The order was made long before, and confirmed at the last moment: its payment starts only after
+    // the first list.
     assert.equal(warned(), "");
-    answersWith(paid({ created_at: new Date().toISOString() }));
+    answersWith(paid());
     await settled();
     assert.equal(warned(), "Your payment of $12.50 went through.");
   },
@@ -1870,9 +1872,13 @@ scenarios({
   },
 
   async a_dismissed_payment_is_not_carried_to_the_next_order() {
+    // It is dismissed twice: while its order could still be paid, and once the order is gone.
     await losesConfirmation();
     $("unanswered-seen").fire("click");
     await $("cancel").fire("click");
+    assert.match(warned(), /Leaving the order does not stop a payment: look at your orders before you pay again\./);
+    assert.equal(isShown($("unanswered-seen")), true);
+    $("unanswered-seen").fire("click");
     assert.equal(warned(), "");
     replies[ORDER] = [201, order(SECOND)];
     replies["POST /api/orders/o2/confirm"] = [202, { run_id: "app-o2" }];
@@ -1882,6 +1888,51 @@ scenarios({
     await confirms();
     assert.equal(outcome()[0], "Paid");
     assert.equal(asked(CONFIRM).length, 1);
+  },
+
+  async after_a_dismissed_notice_one_press_on_pay_does_not_pay_the_basket_again() {
+    const second = "POST /api/orders/o2/confirm";
+    replies[second] = [202, { run_id: "app-o2" }];
+    const leaves = {
+      cancel: () => $("cancel").fire("click"),
+      again: () => presses($("orders").children[0], "Again"),
+    };
+    for (const leave of Object.values(leaves)) {
+      const before = [asked(CONFIRM).length, asked(second).length];
+      await lists(paid({ order_id: "o0" }));
+      adds("ground");
+      replies[ORDER] = [201, order()];
+      replies[CONFIRM] = LOST;
+      replies[LIST] = LOST; // and the orders cannot be read either
+      await pays();
+      await searched();
+      $("unanswered-seen").fire("click");
+      assert.equal(warned(), "");
+      await leave();
+      await settled();
+      const said = warned();
+      // The very basket, in everything as the shop has stored it: only the payment before it is in the way.
+      while (basket().length) {
+        removes(0);
+      }
+      adds("ground");
+      replies[ORDER] = [201, order({ order_id: "o2" })];
+      await pays();
+      const sentNow = [asked(CONFIRM).length - before[0], asked(second).length - before[1]];
+      assert.deepEqual(sentNow, [1, 0], "one press has paid again");
+      assert.match(said, /look at your orders before you pay again/, "the order is gone, the payment is not");
+      assert.equal(face(), "order");
+      assert.match(textOf("order-earlier-text"), /not known yet whether an earlier payment/);
+      await logsOut();
+    }
+  },
+
+  async a_dismissed_payment_is_said_when_the_session_ends() {
+    await losesConfirmation();
+    $("unanswered-seen").fire("click");
+    assert.equal(warned(), "");
+    await logsOut();
+    assert.match(message(), /may have started.*look at your orders/);
   },
 
   async another_order_alike_is_not_taken_for_the_lost_one() {
