@@ -21,8 +21,15 @@
 
 /* A sheet: at the right side of the window, and on a phone all of it. */
 .sheet { width: min(28rem, 100%); max-width: none; height: 100vh; height: 100dvh; max-height: none; margin: 0 0 0 auto; padding: 0; border: 0; background: var(--card); color: var(--ink); overflow: hidden auto; overscroll-behavior: contain; }
+/* The page behind an open sheet does not scroll. The shop always has its scroll bar, and while that is
+   gone its room is kept, so nothing moves sideways; the room has the colour of the sheet beside it.
+   Where a scroll bar takes no room, as on a phone, there is none to keep. */
+html:has(#signed-in:not([hidden])) { overflow-y: scroll; }
+html:has(#signed-in:not([hidden]) .sheet[open]) { overflow: hidden; scrollbar-gutter: stable; background: var(--card); }
 .sheet::backdrop { background: rgb(22 36 29 / 0.55); }
 .sheet-top { position: sticky; z-index: 1; top: 0; max-height: 60vh; padding: 0.9rem 1.25rem 0.6rem; background: var(--card); border-bottom: 1px solid var(--line); overflow: auto; }
+/* In a low window its notices can be most of what is seen: what takes the focus stands below them. */
+@media (max-height: 33.99rem) { .sheet { scroll-padding-top: 60vh; } }
 .sheet-head { display: flex; gap: 0.75rem; align-items: center; justify-content: space-between; }
 .sheet-head h2 { margin: 0; }
 .sheet-head button { flex: none; }
@@ -53,6 +60,26 @@
 .mark { margin: 0.25rem 0 0; }
 .total { display: flex; justify-content: space-between; align-items: baseline; margin: 1rem 0; font-size: 1.2rem; }
 .total strong { font-size: 1.5rem; }
+
+/* The basket: its lines scroll by themselves, so that the total and Pay below them stay in sight. They
+   keep the height of one line at least. Where that is too much, below a long notice, all of the sheet
+   scrolls, as it does in a window that is lower than this, such as one with a zoom of 200%. */
+@media (min-height: 34rem) {
+  #basket[open] { display: flex; flex-direction: column; }
+  #basket-face { display: contents; }
+  #basket > *, #basket-face > * { flex: none; }
+  #basket-face > * { margin-inline: 1.25rem; }
+  #basket-face > .hint { margin-top: 0.75rem; }
+  #basket-face > .plain { align-self: flex-start; }
+  /* `relative`: what only a screen reader needs of a line scrolls with it, and makes the sheet no longer. */
+  #basket-face > #basket-lines { position: relative; flex: 0 1 auto; margin-inline: 0; padding-inline: 1.25rem; overflow: hidden auto; }
+  #basket-lines:not(:empty) { min-height: 8.5rem; border-bottom: 1px solid var(--line); }
+  #basket-lines > :last-child { border-bottom: 0; }
+  /* Close together, so that in a low window the next line begins to show: there is more to scroll to. */
+  #order-form { padding-bottom: 0.75rem; }
+  #order-form .total { margin: 0.5rem 0 0.75rem; }
+  #order-button { margin-top: 0.75rem; }
+}
 
 #undo-here { margin-top: 0.75rem; }
 #orders-hint { margin-top: 1rem; }
