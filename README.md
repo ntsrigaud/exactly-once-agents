@@ -190,7 +190,7 @@ First you order something as a customer, and all goes well. Then you buy a mug f
 
 1. Open `http://127.0.0.1:8000` in a browser on the same machine.
 2. Under **Create an account**, make up a username in lower-case letters and a password of at least 12 characters. Read what is stored (**Read the full text** opens all of it), tick **I have read this and I agree** and press **Create the account**.
-3. Make a wish. Under **What are you in the mood for?**, press the example **Something warm, not too strong, under $5**. After some seconds the barista shows what fits: Harbour Flat White for $4.60, Siesta Decaf Latte for $4.70 and Garden Mint Tea for $3.50. Three labels below say what was understood: **hot**, **mild** and **up to $5.00**. Press one to remove it, if it is wrong. Your basket is still empty.
+3. Make a wish. Under **What are you in the mood for?**, press the example **Something warm, not too strong, under $5**. After some seconds the barista shows what fits: Harbour Flat White for $4.60, Siesta Decaf Latte for $4.70 and Garden Mint Tea for $3.50. Three labels below say what was understood: **hot**, **mild** and **up to $5.00**. Press one to remove it, if it is wrong. In a low window, scroll the talk to see them: the field stays below it. Your basket is still empty.
 4. Refuse something. Below the same answer, press **No caffeine**. The flat white goes, and what stays is Siesta Decaf Latte for $4.70 and Garden Mint Tea for $3.50. Above the field you now read "Left out for now:" and the label **no caffeine**. The barista keeps to it until you press that label. (At another time you can also type such a thing, for example `no milk please`. Here it would change the next steps.)
 
    ![The barista's answer after No caffeine was pressed: the Siesta Decaf Latte and the Garden Mint Tea, each with a picture, its price, its reason and a button to add it; below them the labels hot, mild and up to $5.00, and above the field the words Left out for now with the label no caffeine](docs/app/cafe-barista.png)
@@ -202,7 +202,7 @@ First you order something as a customer, and all goes well. Then you buy a mug f
 
 The shop says **Paid**. Press **Done**, then **Orders** at the top: **Your card statement** has one line, $10.50. Press **Close**.
 
-The barista read both texts right in [our measurement](experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261229T051018Z.md), but it can still get one wrong. Then press **Undo** and add the products from the menu, or go on with another basket: only the sums change.
+The barista read both texts right in [our measurement](experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261229T051018Z.md), but it can still get one wrong. Then press **Undo** and add the products from the menu, or go on with another basket: only the sums change. **New talk**, above the messages, begins the talk again and leaves the basket as it is.
 
 ### 5. The Agent Crashes, With the Fix Off
 
