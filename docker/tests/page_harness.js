@@ -100,6 +100,12 @@ class Element {
     focused = this;
   }
   scrollIntoView() {}
+  // Where it stands in a window of 1000 x 600: a sheet has the right side of it, as `checkout.css`
+  // says, and no other element is asked.
+  getBoundingClientRect() {
+    assert.equal(this.tag, "dialog");
+    return { left: 552, top: 0, right: 1000, bottom: 600 };
+  }
   // `event` holds what the page reads of the event beside its kind, such as a key.
   fire(kind, event = {}) {
     return this.listeners[kind]({ preventDefault() {}, ...event });

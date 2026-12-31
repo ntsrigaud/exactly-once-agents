@@ -67,6 +67,17 @@ async function leavesPaying() {
   return start;
 }
 
+// The customer presses the mouse or a finger at one place of the window and lets it go at another, each
+// as what is there and its place. As in a browser, the sheet hears of a press on what it holds, the
+// dimmed page beside it is the dialog itself, and a click belongs to what holds both places.
+const BESIDE = (sheet) => [$(sheet), 200, 300];
+function clicks(sheet, [on, ...from], [to, ...until] = [on, ...from]) {
+  const hears = (kind, target, [clientX, clientY]) =>
+    $(sheet).listeners[kind] && $(sheet).fire(kind, { target, clientX, clientY });
+  hears("pointerdown", on, from);
+  hears("click", on === to ? on : $(sheet), until);
+}
+
 scenarios({
   // --- the basket -------------------------------------------------------------------------------------
 
@@ -966,6 +977,86 @@ scenarios({
     assert.deepEqual([$("orders-sheet").open, $("basket").open], [false, true]);
     page.openBasket();
     assert.equal(focused, $("basket-title"));
+  },
+
+  async a_click_beside_a_sheet_closes_it_as_its_button_does() {
+    adds("mug");
+    for (const [button, sheet] of [["basket-link", "basket"], ["orders-link", "orders-sheet"]]) {
+      focused = $(button);
+      await $(button).fire("click");
+      await settled();
+      const before = sent.length;
+      clicks(sheet, BESIDE(sheet));
+      await settled();
+      assert.equal($(sheet).open, false, sheet);
+      assert.equal(focused, $(button), "the focus goes back to what opened it");
+      assert.equal($("notices").parent, $("page-notices"));
+      assert.deepEqual([basket().length, sent.length], [1, before], "it does nothing else");
+    }
+  },
+
+  async a_press_that_is_not_all_beside_a_sheet_leaves_it_open() {
+    adds("mug");
+    for (const [button, sheet, field] of [
+      ["basket-link", "basket", $("recipient")],
+      ["orders-link", "orders-sheet", $("delete-password")],
+    ]) {
+      $(button).fire("click");
+      const select = fieldOf("quantity", 0);
+      const stays = (what) => assert.equal($(sheet).open, true, `${sheet}: ${what}`);
+      clicks(sheet, [field, 700, 400], BESIDE(sheet));
+      stays("a text is selected, and the mouse let go beside it");
+      clicks(sheet, BESIDE(sheet), [field, 700, 400]);
+      stays("a press that began beside it ends in it");
+      clicks(sheet, [$(sheet), 995, 300]);
+      stays("its scroll bar, or where it is empty");
+      clicks(sheet, [$(sheet), 995, 300], BESIDE(sheet));
+      stays("its scroll bar is moved with the mouse far from it");
+      clicks(sheet, [select, 0, 0]);
+      clicks(sheet, [select, 400, 700]);
+      stays("a choice in a list that is longer than the sheet");
+      for (const target of [$(sheet), field]) {
+        $(sheet).listeners.click({ target, clientX: 0, clientY: 0 });
+        stays("a key presses a button, or the press began before the sheet was there");
+      }
+      clicks(sheet, BESIDE(sheet));
+      assert.equal($(sheet).open, false, "and one that is all beside it closes it");
+      await settled();
+    }
+  },
+
+  async a_payment_goes_on_after_a_click_beside_the_sheet_and_its_end_is_told() {
+    adds("ground");
+    servePaid(paid(GOING, 0, 0));
+    const answer = replies[CONFIRM];
+    const start = later(CONFIRM);
+    await pays();
+    clicks("basket", BESIDE("basket"));
+    await settled();
+    assert.equal($("basket").open, false);
+    assert.match(textOf("basket-link"), /^Paying · Basket \$12\.50/);
+    start.answer(answer);
+    await settled();
+    assert.equal(textOf("basket-link"), "Paying, empty");
+    answersWith(paid());
+    await settled();
+    assert.equal(asked(CONFIRM).length, 1);
+    assert.equal(textOf("basket-link"), "Paid, empty");
+    assert.equal(textOf("basket-status"), "Paid.", "it is said on the page");
+    $("basket-link").fire("click");
+    assert.equal(face(), "result");
+  },
+
+  async the_basket_opens_with_its_first_line_in_sight() {
+    adds("mug");
+    $("basket-link").fire("click");
+    for (const each of ["basket", "basket-lines"]) {
+      $(each).scrollTop = 300; // the lines scroll by themselves, and in a low window all of the sheet
+    }
+    $("basket-close").fire("click");
+    await settled();
+    $("basket-link").fire("click");
+    assert.deepEqual([$("basket").scrollTop, $("basket-lines").scrollTop], [0, 0]);
   },
 
   async no_press_that_takes_its_own_control_away_loses_the_focus() {
