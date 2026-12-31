@@ -30,8 +30,8 @@ GUIDE = ROOT / "docs" / "testing.md"
 README = ROOT / "README.md"
 ROW = re.compile(r"^\| ([RS]\d) \| (.*) \|$", re.M)
 ADR = ROOT / "docs" / "adr" / "0014-the-cafe.md"
-# The café's second measurement, which the maintainer accepted: the figures come from its table.
-MEASURED = "experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261229T051018Z.md"
+# The café's third measurement, of the code that is handed in: the figures come from its table.
+MEASURED = "experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261231T030420Z.md"
 # The tickets of milestone M05 — Submission (v0.5.0) that are still to be done. The café, and with
 # it the report and the design documentation (#20), is M04 — Café (v0.4.0).
 M05 = ("#21", "#22", "#23")
@@ -377,8 +377,8 @@ class TheReadme(unittest.TestCase):
         said = self.start.partition("\n### What the Barista Can and Cannot Do\n")[2]
         said = said.partition("\n### ")[0]
         self.assertIn(f"]({MEASURED})", said)
-        record = ADR.read_text(encoding="utf-8").partition("\n**The second round, ")[2]
-        record = record.partition("\n**The decision, ")[0]
+        record = ADR.read_text(encoding="utf-8").partition("\n**The third round, ")[2]
+        record = record.partition("\n### 10. ")[0]
         self.assertIn(MEASURED, record)
         self.assertEqual({*FORMS} - {*counts()}, set())
         for part, form in FORMS.items():
@@ -388,7 +388,8 @@ class TheReadme(unittest.TestCase):
                 self.assertIn(f"| {part} | {found} of {of} | ", record)
         table = (ROOT / MEASURED).read_text(encoding="utf-8")
         median = self.value(r"^- \*\*Seconds for a text\*\*: median ([\d.]+),", table)
-        self.assertIn(f"{median} seconds", said)
+        # The computer was busy with other work, so README.md rounds the time.
+        self.assertIn(f"about {float(median):.1f} seconds", said)
         self.assertIn(f"{median} s", record)
         bar = self.value(r"^\| Orders read exactly \| [^|]+ \| at least (\d+) \|", table)
         self.assertIn(f"The bar was {bar}", said)
