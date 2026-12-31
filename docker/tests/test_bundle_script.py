@@ -37,7 +37,9 @@ PRIVATE = "Zebra-" + "Host-77"
 # No student has this number.
 NUMBER = "000-Made-Up-" + "000"
 SUITES = ("unit-property-coverage", "integration", "docker")
-# What the bundle takes from the commit; the design is another ticket's (#249) until it is there.
+# The report that was handed in, which the repository holds and no bundle takes from it (#312).
+COMMITTED = "docs/submission/report.pdf"
+# What the bundle takes from the commit.
 COPIED = (
     ".github/workflows",
     "CHANGELOG.md",
@@ -85,9 +87,8 @@ GUIDE = {
     ),
     "Readme (or any other supplementary docs)": ("README.md", "docs/REPRODUCE.md"),
     "Analysis/design documentation and final report (in PDF)": (
-        "documents/design.pdf",
         "documents/report.pdf",
-        "docs/design/design.md",
+        "docs/submission/report.md",
         "docs/adr/README.md",
     ),
     "Demo video (≤ 10 min) about the goal(s),": ("video",),
@@ -120,10 +121,9 @@ class Bundle(unittest.TestCase):
                 shutil.copytree(source, target, ignore=ignored)
             elif source.exists():
                 shutil.copy(source, target)
-        design = tree / "docs" / "design" / "design.md"
-        if not design.exists():
-            design.parent.mkdir(parents=True)
-            design.write_text("# The Design\n", encoding="utf-8")
+        # In the submitted archive, where these tests can run too, the file is not there.
+        if not (tree / COMMITTED).exists():
+            (tree / COMMITTED).write_bytes(b"%PDF-1.7 the report\n")
         # What no grader needs, and must not be in the bundle.
         (tree / "AGENTS.md").write_text("for agents\n", encoding="utf-8")
         git(tree, "init", "-q")
@@ -145,10 +145,9 @@ class Bundle(unittest.TestCase):
         # A PDF's text is, for the stand-in, the PDF's own.
         self.program("pdftotext", 'cat "$1"')
         self.program("pdfinfo", "echo 'Pages: 12'")
-        for name in ("report", "design"):
-            (self.given / f"{name}.pdf").write_text(
-                f"%PDF-1.7 the {name}\nA. Student ({NUMBER})\n", encoding="utf-8"
-            )
+        (self.given / "report.pdf").write_text(
+            f"%PDF-1.7 the report\nA. Student ({NUMBER})\n", encoding="utf-8"
+        )
         for suite in SUITES:
             self.results(suite)
         (self.given / "private").write_text(f"# a comment\n\n{PRIVATE}\n", encoding="utf-8")
@@ -157,7 +156,6 @@ class Bundle(unittest.TestCase):
         self.options = {
             "--image": IMAGE,
             "--report": str(self.given / "report.pdf"),
-            "--design": str(self.given / "design.pdf"),
             "--results": str(self.given / "results"),
             "--video": "https://video.example.org/watch",
             "--private": str(self.given / "private"),
@@ -387,12 +385,11 @@ class TheContents(Bundle):
         self.assertTrue("| Milestone M05, the submission |" in table, "the wrong milestone")
 
     def test_ac4_each_missing_file_is_named_and_all_at_once(self) -> None:
-        for option in ("--report", "--design", "--results", "--video", "--image"):
+        for option in ("--report", "--results", "--video", "--image"):
             del self.options[option]
         self.refused(
             self.build(),
             "documents/report.pdf",
-            "documents/design.pdf",
             *(f"test-results/{suite}.txt" for suite in SUITES),
             "video",
             "IMAGE",
@@ -401,7 +398,7 @@ class TheContents(Bundle):
     def test_ac4_each_path_the_commit_lacks_is_named(self) -> None:
         tree = self.tmp / "less"
         shutil.copytree(self.tree, tree)
-        gone = ("docs/design/design.md", "experiments/model/orders.json", "CITATION.cff")
+        gone = ("docs/submission/report.md", "experiments/model/orders.json", "CITATION.cff")
         git(tree, "rm", "-q", *gone)
         git(tree, "commit", "-q", "-m", "less")
         git(tree, "tag", "--force", TAG)
@@ -416,6 +413,28 @@ class TheContents(Bundle):
         for path in taken.split():
             with self.subTest(path):
                 self.assertTrue([each for each in listed if f"{each}/".startswith(f"{path}/")])
+
+    def test_the_given_report_is_the_only_pdf_and_the_committed_one_stays_out(self) -> None:
+        # #312, AC7: the repository's own copy is left out, and only that one.
+        held = git(self.tree, "ls-tree", "-r", "--name-only", "HEAD", "docs/submission")
+        self.assertIn(COMMITTED, held.splitlines())
+        self.built()
+        found = {str(path.relative_to(self.out)) for path in self.out.rglob("*.pdf")}
+        self.assertEqual(found, {"documents/report.pdf"})
+        self.assertEqual(
+            (self.out / "documents" / "report.pdf").read_bytes(),
+            (self.given / "report.pdf").read_bytes(),
+        )
+        self.assertTrue((self.out / "docs" / "submission" / "README.md").exists())
+        self.assertNotIn(COMMITTED, (self.out / "CONTENTS.md").read_text(encoding="utf-8"))
+        shutil.rmtree(self.here / "out")
+        for path in ("docs/submission/design.pdf", "docs/submission/old/report.pdf"):
+            with self.subTest(path):
+                tree = self.changed(path, b"%PDF-1.7 another\n")
+                self.refused(self.build(tree=tree), path, "is a PDF that is not the report")
+
+    def test_there_is_no_option_for_a_design_of_its_own(self) -> None:
+        self.refused(self.build("--design", str(self.given / "report.pdf")), "is no option")
 
     def test_ac4_a_file_that_is_no_pdf_is_not_the_report(self) -> None:
         (self.given / "report.pdf").write_text("<html>\n", encoding="utf-8")
@@ -666,7 +685,7 @@ class TheContentCheck(Bundle):
 
 
 class TheStudentNumber(Bundle):
-    """#20, AC6: the number on the title pages of the two PDFs, and nowhere else."""
+    """#20, AC6: the number on the title page of the report's PDF, and nowhere else."""
 
     def said(self, done: subprocess.CompletedProcess[str]) -> str:
         """Everything the script printed, which never holds the number."""
@@ -674,7 +693,7 @@ class TheStudentNumber(Bundle):
         self.assertNotIn(NUMBER.lower(), printed.lower())
         return printed
 
-    def test_ac6_it_is_in_the_two_pdfs_alone(self) -> None:
+    def test_ac6_it_is_in_the_report_s_pdf_alone(self) -> None:
         done = self.build()
         self.assertEqual(done.returncode, 0, done.stderr)
         self.said(done)
@@ -683,11 +702,11 @@ class TheStudentNumber(Bundle):
             for path in self.out.rglob("*")
             if path.is_file() and NUMBER.encode() in path.read_bytes()
         }
-        self.assertEqual(held, {"documents/report.pdf", "documents/design.pdf"})
+        self.assertEqual(held, {"documents/report.pdf"})
 
     def test_ac6_any_other_file_that_holds_it_is_named(self) -> None:
         for path, held in {
-            "docs/report/report.md": f"author: A. Student ({NUMBER})\n",
+            "docs/submission/report.md": f"author: A. Student ({NUMBER})\n",
             "docs/more.md": f"it is {NUMBER.lower()}, then\n",
             "docs/wide.txt": NUMBER.encode("utf-16"),
         }.items():
@@ -712,10 +731,10 @@ class TheStudentNumber(Bundle):
         self.refused(done, "test-results/docker.txt: holds the student number")
         self.said(done)
 
-    def test_ac6_what_is_private_is_still_refused_in_the_pdfs(self) -> None:
-        path = self.given / "design.pdf"
+    def test_ac6_what_is_private_is_still_refused_in_the_pdf(self) -> None:
+        path = self.given / "report.pdf"
         path.write_text(f"{path.read_text(encoding='utf-8')}{PRIVATE}\n", encoding="utf-8")
-        self.refused(self.build(), "documents/design.pdf: holds a private word")
+        self.refused(self.build(), "documents/report.pdf: holds a private word")
 
     def test_ac6_without_the_number_nothing_is_built(self) -> None:
         # The number typed in place of its file is not repeated either.
@@ -819,20 +838,15 @@ class TheStudentNumber(Bundle):
         (self.given / "number").write_bytes(f"\ufeff {NUMBER} \t\r\n\r\n".encode())
         self.built()
 
-    def test_ac6_a_number_the_pdfs_do_not_show_is_refused(self) -> None:
+    def test_ac6_a_number_the_pdf_does_not_show_is_refused(self) -> None:
         # A number with a wrong digit would be looked for, and the right one be found nowhere.
-        for name in ("report", "design"):
-            with self.subTest(name):
-                path = self.given / f"{name}.pdf"
-                before = path.read_text(encoding="utf-8")
-                path.write_text(f"%PDF-1.7 the {name}\n", encoding="utf-8")
-                done = self.build()
-                self.refused(done, f"documents/{name}.pdf does not show the student number")
-                self.said(done)
-                path.write_text(before, encoding="utf-8")
+        (self.given / "report.pdf").write_text("%PDF-1.7 the report\n", encoding="utf-8")
+        done = self.build()
+        self.refused(done, "documents/report.pdf does not show the student number")
+        self.said(done)
 
     def test_ac6_a_number_that_is_in_the_private_list_too_is_refused(self) -> None:
-        # It would be refused in the two PDFs, with a reason that does not lead to the list.
+        # It would be refused in the report, with a reason that does not lead to the list.
         (self.given / "private").write_text(f"{PRIVATE}\n{NUMBER}\n", encoding="utf-8")
         done = self.build()
         self.refused(done, "--private", "take the student number out of it")
