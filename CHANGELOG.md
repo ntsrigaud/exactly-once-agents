@@ -32,6 +32,9 @@ The shop is now a café with a barista, a language model on your own machine, an
 - **Application**: milk or caffeine refused in words the barista knows is left out of its offers until you remove the label; decaf, which has a little caffeine, is still offered (#242, #270)
 - **Application**: the shop asks if you want to keep a product that you add from the menu or an earlier order and that has the milk or caffeine you refused (#272)
 - **ADRs**: ADR 0014 (the café, its barista and the single press of Pay) is accepted, and ADR 0013 is amended for what it replaces and for the page's files (#241, #242, #269)
+- **Application**: the basket is still there after a reload of the page, kept in the browser for that tab until the logout (#295)
+- **Application**: after a reload in the middle of a payment, the shop still says how it ended, above all when the card was charged twice (#295)
+- **Application**: "Keep it" beside "Take it out", and a typed "yes" or "no", answer the question about a product that has what you refused (#295)
 
 ### Changed
 
@@ -47,12 +50,24 @@ The shop is now a café with a barista, a language model on your own machine, an
 - **Experiments**: `experiments/model/record_run.py` also records a wish, and the recorded run is the café's, on arm64, again with 2, 1, 2 and 1 charges (#245)
 - **README**: the walk leads through the café, from a wish to both payment failures with the fix off and on; two later parts say how a wish is understood and what the barista cannot do (#245, #273)
 - **Report**: the report is complete, with its introduction, the café, the limitations and the conclusion, and its PDF has the form of a paper, with an abstract (#20)
+- **Application**: "See what happened" opens the very order on the operations page, step by step (#295)
+- **Application**: after a stop or a long wait, the barista says that it may still be busy and that the menu works meanwhile (#295, #201)
+- **Application**: an order or a charge of an earlier day shows its date beside its time (#295)
 
 ### Fixed
 
 - **Application**: the Siesta Decaf beans are described as decaffeinated, and no longer as "without caffeine" (#272)
 - **Application**: the keyboard's focus is no longer lost after a login, a logout, the deletion of an account or a press that was refused (#272)
 - **Harness**: `scripts/reproduce.sh` waits up to ten seconds for a container that Docker is still removing, instead of ending with an error at once (#19)
+- **Application**: only what you name goes into the basket, a plain order is no longer refused because of the model's reply, and a greeting no longer leaves out caffeine (#299)
+- **Application**: a line is marked for you to check when a sign in your text may change its quantity or its milk, as in "$2 croissants" (#299)
+- **Application**: the question about a refused milk or caffeine stays until it is answered, and is not asked of a drink without milk (#295)
+- **Application**: the notice of a payment whose answer was lost can be dismissed once the search has ended, and comes back when you leave its order (#295, #186)
+- **Application**: the notice of a full basket goes with the next change, and today's prices are said where they can be seen (#295)
+- **Application**: a wrong password at the deletion of an account is said to be that, and a heading shows no focus ring after a login (#295)
+- **Developer Commands**: `make up`, `restart` and `build` no longer stop when Python writes its cache in the checkout at the same moment (#296, #281)
+- **Developer Commands**: `make lock` without Docker's Buildx plugin stops before any build and names the plugin (#296)
+- **Harness**: `scripts/bundle.sh` takes a video only as `.mp4`, `.mov`, `.m4v`, `.webm` or `.mkv`, and a refusal does not repeat its name (#296)
 
 ### Upgrading
 
