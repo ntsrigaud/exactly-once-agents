@@ -998,12 +998,17 @@ scenarios({
 
   async a_double_click_on_what_opens_a_sheet_leaves_it_open() {
     adds("mug");
-    for (const [button, sheet] of [["basket-link", "basket"], ["orders-link", "orders-sheet"]]) {
+    for (const [button, sheet, title] of [
+      ["basket-link", "basket", "basket-title"],
+      ["orders-link", "orders-sheet", "orders-title"],
+    ]) {
       // The second click is where the button was, which is beside the sheet in a wide window.
+      focused = $(button);
       await $(button).fire("click", { detail: 1 });
       clicks(sheet, BESIDE(sheet), BESIDE(sheet), 2);
       await settled();
       assert.equal($(sheet).open, true, sheet);
+      assert.equal(focused, $(title), "the focus is in the sheet");
       // Who then clicks beside it twice closes it with the first of the two. The page gets the second.
       clicks(sheet, BESIDE(sheet), BESIDE(sheet), 1);
       await settled();
