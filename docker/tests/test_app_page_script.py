@@ -89,6 +89,7 @@ BARISTA = (
     "a_new_turn_is_brought_into_sight_in_the_talk_and_takes_no_focus",
     "what_the_customer_reads_stays_and_a_button_leads_to_the_newest_message",
     "a_press_in_an_older_answer_moves_no_page_and_what_came_of_it_is_seen",
+    "a_refusal_whose_question_takes_room_on_the_page_leaves_the_field_in_its_place",
     "the_header_leads_back_to_the_field_of_the_barista",
     "one_press_begins_a_new_talk_and_the_basket_stays",
     "a_typed_yes_does_not_answer_a_question_from_before_the_new_talk_was_begun",
