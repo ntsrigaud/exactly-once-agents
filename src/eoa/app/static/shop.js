@@ -182,6 +182,9 @@ async function showShop() {
   }
 }
 
+// Whose basket is kept had a session before the page was loaded. If that is over, they log in again.
+shop.hasAccount = keptBasket() !== null;
+
 start({
   welcome,
   forget: forgetShop,
