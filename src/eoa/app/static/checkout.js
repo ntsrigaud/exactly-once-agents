@@ -22,7 +22,7 @@
 
 const LOOKS = 15; // how often the list is read for a payment whose confirmation was not answered
 const LONGEST_MS = 180000; // how long the page waits, in all, for a payment that does not end
-const FRESH_MS = 10000; // how long after an order was made a page that was loaded again looks for its payment
+const FRESH_MS = 10000; // how long after its load a page looks for the payments of orders that had none then
 
 const ENDED_UNANSWERED = "The shop had not answered a payment made before that, so it may have started. Once you have logged in again, look at your orders.";
 
@@ -58,7 +58,7 @@ const checkoutState = {
   bought: new Set(), // the ids of the orders whose products were taken out of the basket
   why: "", // what of the order on the screen was not as the sheet had shown it, or ""
   loaded: false, // whether a list was read since the page was loaded
-  sentBefore: [], // the ids of the orders made just before that, whose payment the list may still show
+  sentBefore: [], // the ids of the orders without a payment on it, whose confirmation may be on its way
   // The confirmations whose end the user has not seen. One that is not `found` has no answer, so it
   // may have started a payment; a `found` one has started one, by its answer or by the list. One that
   // is `quiet` was dismissed while its order is still there: nothing is said of it, but the order does
@@ -730,10 +730,14 @@ function showOrder(order, why) {
   compareWithOrder();
 }
 
-// Take the order off the screen, unless another one than `which` has replaced it there.
+// Take the order off the screen, unless another one than `which` has replaced it there. That does not
+// stop a payment that it may have started. What was dismissed beside it is said again, since a new order
+// would be a second payment: it holds the next press until the user has looked, now without this order.
 function hideOrder(which = shop.order) {
   if (which === shop.order) {
-    shop.unanswered = shop.unanswered.filter(({ quiet, order }) => !quiet || order !== which);
+    for (const each of shop.unanswered.filter(({ order }) => order === which)) {
+      each.quiet = false;
+    }
     shop.order = null;
     $("order").hidden = true;
     warn(); // it does not speak of an order that is gone as if it could be confirmed
@@ -873,9 +877,10 @@ function showUnpaid(order) {
   }
 }
 
-// Whether a confirmation has no answer and its payment was not found: it may have started one.
+// Whether a confirmation has no answer and its payment was not found: it may have started one, also when
+// the notice of it was dismissed.
 function maybeStarted() {
-  return shop.unanswered.some((each) => !each.found && !each.quiet);
+  return shop.unanswered.some((each) => !each.found);
 }
 
 // What became of this confirmation is known, or the user has looked.
@@ -1049,24 +1054,22 @@ function recognise(orders) {
   }
 }
 
-function isFresh(order) {
-  return Math.abs(Date.now() - new Date(order.created_at)) < FRESH_MS;
-}
-
 // The page may have been loaded again in the middle of a payment. By the first list after that, take up
 // each payment that has not ended or did so since the load, and later each whose confirmation was still
-// on its way, as if this page had confirmed them: it says how they end. Give the newest of them.
+// on its way, as if this page had confirmed them: it says how they end. Give the newest of them. Who had
+// to log in first is told of what has not ended alone: the page may have stood there for long.
 function takeUp(orders) {
   const isKnown = (order) => shop.bought.has(order.order_id) || shop.unanswered.some((each) => each.order.order_id === order.order_id);
   const isFirst = !shop.loaded;
   shop.loaded = true;
+  const isFresh = Date.now() - performance.timeOrigin < FRESH_MS;
   const isLeft = (order) => (isFirst
-    ? !ended(order) || new Date(order.run.ended_at) > performance.timeOrigin
+    ? !ended(order) || (state.session === 1 && new Date(order.run.ended_at) > performance.timeOrigin)
     : shop.sentBefore.includes(order.order_id));
   const taken = orders.filter((order) => order.run && !isKnown(order) && isLeft(order));
   shop.unanswered.push(...taken.map((order) => ({ order, stage: LEFT, read: true, found: true, shown: "" })));
   shop.sentBefore = orders
-    .filter((order) => !order.run && isFresh(order) && (isFirst || shop.sentBefore.includes(order.order_id)))
+    .filter((order) => !order.run && isFresh && (isFirst || shop.sentBefore.includes(order.order_id)))
     .map((order) => order.order_id);
   return taken.at(-1);
 }
@@ -1498,7 +1501,6 @@ function forgetCheckout() {
   shop.bought = new Set();
   shop.unanswered = [];
   shop.sentBefore = [];
-  shop.loaded = state.session > 1; // the first session here is the one that the page was loaded with
   shop.why = "";
   hideOrder();
   labelResult();
