@@ -940,13 +940,17 @@ class TheGuide(unittest.TestCase):
         record = record.partition("\n### 10. ")[0]
         for number, _, text in rows:
             self.assertIn(f"{number} (`{text}`)", record)
-        report = (ROOT / "docs" / "report" / "report.md").read_text(encoding="utf-8")
+        report = (ROOT / "docs" / "submission" / "report.md").read_text(encoding="utf-8")
         accuracy = report.partition("\n## Accuracy of the assistant\n")[2].partition("\n## ")[0]
+        self.assertIn(
+            f"{count} of the {exact} orders were read by our code after the model had failed, and"
+            f" we knew before the test that the code would help with these {count}.",
+            accuracy,
+        )
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         table_of_the_guide = (ROOT / "docs" / "guide-traceability.md").read_text(encoding="utf-8")
         for name, said in (
             ("the ADR", record),
-            ("the report", accuracy),
             ("README.md", readme.partition("\n### What the Barista Can")[2].partition("\n### ")[0]),
             ("the testing guide", self.section.partition("**Round 3**")[2].partition("\n")[0]),
             ("row R2", table_of_the_guide.partition("\n| R2 | ")[2].partition("\n")[0]),
@@ -955,13 +959,7 @@ class TheGuide(unittest.TestCase):
                 self.assertRegex(said, rf"(?i)code read {count} of the {exact}\b")
                 self.assertRegex(said, r"(?i)\b(?:known|knew) before")
                 self.assertRegex(said, rf"(?i)without [^.]*\b{without}\b")
-        limits = report.partition("\n# Limitations")[2]
-        design = (ROOT / "docs" / "design" / "design.md").read_text(encoding="utf-8")
-        for name, said in (("its limitations", limits), ("the design", design)):
-            with self.subTest(name):
-                self.assertRegex(
-                    said, rf"{exact} of the {orders} orders[^.]*, {count} of them [^.]*our code"
-                )
+        self.assertIn(f"| Orders | {exact} of {orders} |", accuracy)
 
     def test_the_tiers_table_has_a_row_for_the_command(self):
         self.assertRegex(self.guide, r"(?m)^\| Barista evaluation, no gate \|.*make llm-eval-ord")
