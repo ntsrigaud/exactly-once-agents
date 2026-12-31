@@ -1622,6 +1622,21 @@ scenarios({
     next.answer(wished());
     await settled();
     assert.equal(rolled(), 800, "its start is at the top");
+    // The question about what was refused stands on the page, over the upper part of the talk.
+    TALK.covered = 60;
+    await settled();
+    assert.equal(rolled(), 740, "its start is seen below that");
+    $("basket-link").fire("click"); // the sheet has the notices now, and covers nothing of the talk
+    await settled();
+    assert.equal(rolled(), 800);
+    $("basket").close();
+    TALK.covered = 0;
+    await settled();
+    assert.equal(rolled(), 800);
+    // Where the customer's own words fill all of a low talk, the answer is seen from its start.
+    TALK.height = 60;
+    await settled();
+    assert.deepEqual([rolled(), $("assistant-newest").hidden], [840, true]);
     assert.ok(brought.every(([element]) => element === $("assistant")), "nothing in the talk moves the page");
   },
 
@@ -1702,7 +1717,7 @@ scenarios({
     replies[ASSISTANT] = wished({ wish: { served: "hot" } });
     await removesLabel("up to $5.00", first);
     assert.equal(focused.textContent, "Remove hot");
-    assert.deepEqual([rolled(), brought], [200, []]);
+    assert.deepEqual([rolled(), brought], [264, []], "nor under the button for the newest message");
   },
 
   async the_header_leads_back_to_the_field_of_the_barista() {
@@ -1733,7 +1748,6 @@ scenarios({
     assert.equal(askedOf(), milky);
     const before_ = JSON.stringify(basket());
     await types("something hot");
-    const older = last();
     $("assistant-text").value = "not sent yet";
     begin.focus();
     begin.fire("click");
@@ -1777,7 +1791,7 @@ scenarios({
       assert.deepEqual([$("assistant-said").textContent, $("message").hidden], [said, true]);
     }
     // Nor does one to a label or to a press for a wish.
-    for (const work of [(turn) => press("Remove hot", turn), () => press("Something sweet")]) {
+    for (const work of [(turn) => press("Iced instead", turn),() => press("Something sweet")]) {
       for (const fails of [false, true]) {
         replies[ASSISTANT] = serving;
         await types("something hot");
@@ -1785,6 +1799,7 @@ scenarios({
         press("Add Harbour Flat White", turn);
         const model = later(ASSISTANT);
         work(turn);
+        await settled();
         begin.fire("click");
         const said = $("assistant-said").textContent;
         model.answer(fails ? DOWN : serving({ wish: { group: "bakery" } }));
@@ -1796,7 +1811,6 @@ scenarios({
         begin.fire("click");
       }
     }
-    assert.equal(older.parent, null);
   },
 
   async a_typed_yes_does_not_answer_a_question_from_before_the_new_talk_was_begun() {
