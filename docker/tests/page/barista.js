@@ -1712,12 +1712,26 @@ scenarios({
     await removesLabel("mild", first);
     assert.deepEqual([rolled(), brought], [0, []]);
     assert.equal(focused.textContent, "Remove up to $5.00");
+    assert.equal(mayScroll, false, "after a click the browser does not move the page to the next label");
     // With the keyboard, the label that has the focus is not left out of sight below the products.
     keyed = true;
     replies[ASSISTANT] = wished({ wish: { served: "hot" } });
     await removesLabel("up to $5.00", first);
     assert.equal(focused.textContent, "Remove hot");
     assert.deepEqual([rolled(), brought], [264, []], "nor under the button for the newest message");
+    assert.equal(mayScroll, true, "and in a low window the browser brings it into sight on the page");
+  },
+
+  async a_refusal_whose_question_takes_room_on_the_page_leaves_the_field_in_its_place() {
+    serves({ "I am allergic to dairy": DECLINED, "what else is there?": DECLINED });
+    addsOf("sunrise");
+    brought.length = 0;
+    await types("I am allergic to dairy");
+    assert.match(askedOf(), /milk\. Keep it\?$/);
+    // Once for the message, and once more below the question, which not every browser makes up for.
+    assert.deepEqual(brought, [[$("assistant"), "start"], [$("assistant"), "start"]]);
+    await types("what else is there?");
+    assert.equal(brought.length, 3, "a text that refuses nothing moves it once");
   },
 
   async the_header_leads_back_to_the_field_of_the_barista() {
@@ -1791,7 +1805,7 @@ scenarios({
       assert.deepEqual([$("assistant-said").textContent, $("message").hidden], [said, true]);
     }
     // Nor does one to a label or to a press for a wish.
-    for (const work of [(turn) => press("Iced instead", turn),() => press("Something sweet")]) {
+    for (const work of [(turn) => press("Iced instead", turn), () => press("Something sweet")]) {
       for (const fails of [false, true]) {
         replies[ASSISTANT] = serving;
         await types("something hot");
@@ -2224,6 +2238,11 @@ scenarios({
       ["whole", "the first one with oat milk, I am allergic to dairy", "oat"],
       ["whole", "the first one with oat milk, I am allergic", "oat"],
       ["whole", "the first one, oat milk makes me sick", "oat"],
+      ["whole", "The first one, forget the oat milk", "oat"],
+      ["whole", "the first one, drop the oat milk", "oat"],
+      ["whole", "the first one, please scrap the oat milk", "oat"],
+      ["whole", "the first one, swap the oat milk", "oat"],
+      ["whole", "the first one, swapping the oat milk", "oat"],
       ["whole", "the first one with oat milk, lactose free", "oat"],
       ["oat", "the first one with whole milk, without oat", "whole"],
       ["oat", "the first one, whole milk gives me wind", "whole"],
