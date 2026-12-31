@@ -1,6 +1,7 @@
-# The tools that build the report (docs/report/), and nothing else: the experiment and the
-# application run in the images of docker/. docs/report/Dockerfile installs this environment, so
-# no host needs conda. Every tool is pinned; each version exists for linux-64 and linux-aarch64.
+# The tools that build the report (docs/submission/), and nothing else: the experiment and the
+# application run in the images of docker/. docs/submission/Dockerfile installs this environment,
+# so no host needs conda. Every tool is pinned; each version exists for linux-64 and
+# linux-aarch64.
 name: eoa-report
 channels:
   - conda-forge
