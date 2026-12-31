@@ -148,8 +148,8 @@ def test_the_script_writes_values_as_text_and_never_as_markup(name: str) -> None
 
 
 def test_the_browser_keeps_the_basket_alone_at_one_place_that_may_fail() -> None:
-    # `sessionStorage` is the tab's own and ends with it. A browser that blocks it throws at the very
-    # name, so one function has it, and what is kept has one name (#295, AC12).
+    # `sessionStorage` is the tab's own and ends with it. A browser that blocks it throws at the
+    # very name, so one function has it, and what is kept has one name (#295, AC12).
     using = [name for name in SCRIPTS if "sessionStorage" in text_of(name)]
     assert using == ["app.js"]
     script = text_of("app.js")
