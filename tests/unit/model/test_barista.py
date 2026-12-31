@@ -252,8 +252,9 @@ def test_a_line_for_a_text_that_only_speaks_of_a_wish_is_read_as_the_wish() -> N
     assert marks("a flat white, hot", ("flat", 1)) == [()]
     assert marks("a hot matca", ("matcha", 1)) == [("product",)]
     assert marks("a decaf, cold", ("siesta", 1)) == [("which",)]
-    # And several calls for an order are none.
-    assert code(decide("a mug", body(call("decline", {}), call("decline", {})))) == "no_single_call"
+    # And several calls for a text that is more than a plain order are none.
+    twice = body(call("decline", {}), call("decline", {}))
+    assert code(decide("a mug and a muffin", twice)) == "no_single_call"
 
 
 def test_keywords_that_are_products_of_the_text_are_lines() -> None:
@@ -773,7 +774,7 @@ def test_after_products_were_shown_a_decline_beside_a_call_is_passed_over() -> N
     outcome = decide("the first one", body(*calls), ("flat", "chai"))
     assert isinstance(outcome, Basket)
     assert [(each.product_id, each.marks) for each in outcome.lines] == [("flat", ())]
-    assert code(decide("a flat white", body(*calls))) == "no_single_call"
+    assert code(decide("a flat white and a muffin", body(*calls))) == "no_single_call"
 
 
 def calls_of(*replies: dict[str, Any]) -> dict[str, Any]:
@@ -1093,10 +1094,11 @@ def test_a_plain_order_is_read_when_the_model_gave_a_group_or_declined(
     text: str, expected: Any
 ) -> None:
     group = finding(MENU[expected[0][0]].group)
-    for reply, shown in ((group, ()), (group, THREE), (DECLINE, THREE)):
-        outcome = decide(text, reply, shown)
-        assert held(outcome) == expected, (reply, shown)
-        assert isinstance(outcome, Basket) and not outcome.marked
+    for reply in (group, DECLINE):
+        for shown in ((), THREE):
+            outcome = decide(text, reply, shown)
+            assert held(outcome) == expected, (reply, shown)
+            assert isinstance(outcome, Basket) and not outcome.marked
 
 
 @pytest.mark.parametrize(
@@ -1120,13 +1122,38 @@ def test_a_plain_order_is_read_when_the_model_gave_a_group_or_declined(
             "a croissant with oat milk",
             "the first one",
         ),
+        *("cancel two croissants", "refund two croissants", "two croissants for free"),
+        *("a croissant or a cookie", "a flat white with soy milk", "a flat white without caffeine"),
+        "add 50 croissants",
+        # A minus right before a number is no order of that many.
+        *("-2 croissants", "\u22122 croissants", "a mug and -2 croissants", "-two croissants"),
     ],
 )
 def test_any_other_text_stays_refused_when_the_model_declined(text: str) -> None:
-    assert held(decide(text, DECLINE, THREE)) == "declined"
-    assert not isinstance(decide(text, finding("bakery"), THREE), Basket)
-    # Without products shown a `decline` is one, whatever the text says.
-    assert held(decide("a croissant", DECLINE)) == "declined"
+    for shown in ((), THREE):
+        assert held(decide(text, DECLINE, shown)) == "declined"
+        assert not isinstance(decide(text, finding("bakery"), shown), Basket)
+        assert not isinstance(decide(text, calls_of(DECLINE, DECLINE), shown), Basket)
+
+
+def test_a_dash_before_an_order_is_that_of_a_list() -> None:
+    assert held(decide("- 2 croissants\n- a mug", DECLINE)) == [
+        ("sunrise", 2, None),
+        ("mug", 1, None),
+    ]
+
+
+def test_only_a_basket_that_the_reply_does_not_give_is_read_from_the_text() -> None:
+    for reply, from_text in (
+        (DECLINE, True),
+        (finding("bakery"), True),
+        (calls_of(CROISSANT, CROISSANT), True),
+        (CROISSANT, False),
+        (finding("croissant"), False),
+    ):
+        outcome = decide("a croissant", reply)
+        assert isinstance(outcome, Basket)
+        assert outcome.from_text is from_text, reply
 
 
 OAT_AND_COOKIE = "a flat white with oat milk and a ginger cookie"
@@ -1179,8 +1206,16 @@ def test_two_calls_for_any_other_order_stay_refused(text: str) -> None:
 def test_two_calls_are_only_one_order_when_each_has_its_form() -> None:
     price = body(call("find_products", {"wants": ["ginger cookie"], "max_price": 1}))
     drink = filling(("flat", 1, "oat"))
-    for reply in (calls_of(drink, price), calls_of(drink, drink), calls_of(drink, DECLINE)):
-        assert code(decide(OAT_AND_COOKIE, reply)) == "no_single_call"
+    unknown = body(call("charge", {"wants": []}))
+    swapped = body(call("fill_basket", {"wants": ["ginger cookie"]}))
+    for other in (price, unknown, swapped):
+        assert code(decide(OAT_AND_COOKIE, calls_of(drink, other))) == "no_single_call"
+    # Whatever the calls are, the quantities are the text's, and never added up.
+    lines = [("flat", 1, "oat"), ("cookie", 1, None)]
+    twice = filling(("flat", 1, "oat"), ("cookie", 1))
+    for calls in ((drink, drink), (twice, twice), (drink, DECLINE), (DECLINE, DECLINE)):
+        for shown in ((), ("chai", "mint")):
+            assert held(decide(OAT_AND_COOKIE, calls_of(*calls), shown)) == lines, (calls, shown)
 
 
 def plain_replies() -> list[tuple[dict[str, Any], tuple[str, ...]]]:
@@ -1190,7 +1225,7 @@ def plain_replies() -> list[tuple[dict[str, Any], tuple[str, ...]]]:
     oat = filling(("flat", 1, "oat"), ("chai", 1, "oat"), ("siesta", 1, "oat"))
     cookie = finding("ginger cookie")
     found = (finding("bakery"), calls_of(refused, cookie), calls_of(oat, cookie))
-    return [(DECLINE, THREE), *((each, shown) for each in found for shown in ((), THREE))]
+    return [(each, shown) for each in (DECLINE, *found) for shown in ((), THREE)]
 
 
 @pytest.mark.parametrize(
