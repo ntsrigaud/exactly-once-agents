@@ -34,10 +34,11 @@ from eoa.shop import catalogue  # noqa: E402
 
 CLASSES = frozen.CLASSES
 PLACEHOLDERS = ("[NAME: TO BE FILLED IN]", "[NUMBER: TO BE FILLED IN]")
-# The barista's evaluation, that of its earlier form, and that of the version before it.
+# The barista's evaluation, the two before it, and that of the version before the café.
 MEASURED = "experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-"
 EARLIER_FORM = f"{MEASURED}20261229T011352Z.md"
-CAFE = f"{MEASURED}20261229T051018Z.md"
+SECOND_TEST = f"{MEASURED}20261229T051018Z.md"
+CAFE = f"{MEASURED}20261231T030420Z.md"
 VERSION_0_3_0 = f"{MEASURED}20261227T152805Z.md"
 
 # The sections in their order.
@@ -630,21 +631,30 @@ class ApplicationTest(unittest.TestCase):
         )
         self.assertRegex(self.application, rf"keywords of the model alone {alone[1]}\b")
         (median,) = re.findall(r"median ([\d.]+),", text_of(CAFE))
-        self.assertIn(f"{median} s", self.application)
-        self.assertIn("missed the minimum for orders by one", self.application)
+        # The computer was busy with other work, so the time is approximate and said to be.
+        self.assertIn(f"about {float(median):.1f} s on the MacBook", self.application)
+        self.assertIn("\n**The bar is met.**\n", text_of(CAFE))
+        self.assertIn("All four minimums were met", self.application)
 
-    def test_the_two_rounds_on_the_same_texts_are_said(self):
+    def test_the_three_rounds_on_the_same_texts_are_said(self):
         def texts(path):
             return re.findall(r"^\| \d+ \| ([^|]+) \| (`[^|]+) \|", text_of(path), re.M)
 
         self.assertEqual(len(texts(CAFE)), 75)
         self.assertEqual(texts(EARLIER_FORM), texts(CAFE))
+        self.assertEqual(texts(SECOND_TEST), texts(CAFE))
+        # The second test missed one minimum, that of the orders.
+        second = text_of(SECOND_TEST)
+        (orders,) = re.findall(r"^\| Orders read exactly \| (\d+) of 30 .* NOT MET", second, re.M)
+        self.assertEqual(second.count("| NOT MET |"), 1)
+        self.assertIn(f"only the orders missed their minimum, with {orders} ", self.application)
         (wishes,) = re.findall(
             r"^\| Wishes understood \| (\d+) of 25 ", text_of(EARLIER_FORM), re.M
         )
         self.assertIn("We wrote 75 texts", self.application)
         self.assertRegex(self.application, rf"first version understood only {wishes} of the 25")
-        self.assertRegex(self.application, r"tested once more with the same texts[^#]*better than")
+        self.assertRegex(self.application, r"tested a third time[^#]*better than")
+        self.assertIn("again with the same texts", self.application)
 
     def test_what_the_version_before_read_better_is_said(self):
         def verdicts(path):
@@ -653,8 +663,8 @@ class ApplicationTest(unittest.TestCase):
 
         now, before = verdicts(text_of(CAFE)), verdicts(text_of(VERSION_0_3_0))
         missed = [text for text, verdict in now.items() if verdict != "exact"]
-        self.assertEqual((len(now), len(missed)), (30, 4))
-        self.assertEqual([before[text] for text in missed], ["exact"] * 4)
+        self.assertEqual((len(now), len(missed)), (30, 2))
+        self.assertEqual([before[text] for text in missed], ["exact"] * 2)
         gained = [text for text, verdict in before.items() if verdict != "exact"]
         self.assertEqual((len(before), len(gained)), (30, 3))
         self.assertEqual([now[text] for text in gained], ["exact"] * 3)
@@ -667,7 +677,7 @@ class ApplicationTest(unittest.TestCase):
             r"[Nn]o payment of the café was made on an x86_64 machine",
             r"late commit",
             r"service that restarts",
-            r"26 of the 30",
+            r"28 of the 30",
             r"allerg",
         ):
             with self.subTest(words):
