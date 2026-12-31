@@ -265,7 +265,7 @@ def test_keywords_that_are_products_of_the_text_are_lines() -> None:
         ("matcha", 1, ()),
     ]
     # One that the text does not name is left out, and how many is still the text's to say.
-    outcome = decide("two mint teas", finding("mint tea", "chai"))
+    outcome = decide("two of the mint teas", finding("mint tea", "chai"))
     assert isinstance(outcome, Basket)
     assert [(each.product_id, each.marks) for each in outcome.lines] == [("mint", ("quantity",))]
     assert choice("something hot", "mint tea").wish == Wish(served="hot")
@@ -1149,11 +1149,114 @@ def test_only_a_basket_that_the_reply_does_not_give_is_read_from_the_text() -> N
         (finding("bakery"), True),
         (calls_of(CROISSANT, CROISSANT), True),
         (CROISSANT, False),
-        (finding("croissant"), False),
+        (finding("croissant"), True),
     ):
         outcome = decide("a croissant", reply)
         assert isinstance(outcome, Basket)
         assert outcome.from_text is from_text, reply
+
+
+# Texts that are no plain order beyond doubt, so that code never reads them against the model.
+DOUBTFUL = (
+    # A word that only describes the product before it names none.
+    *("a flat white, decaf, with oat milk", "a flat white, decaf with oat milk"),
+    *("a cold brew, decaf, with oat milk", "a flat white, a decaf with oat milk"),
+    *("a flat white, medium", "a flat white, a medium", "a flat white and dark", "a chai, ginger"),
+    *("a chai, mint", "a chai, matcha", "a mug, travel", "a medium", "two dark"),
+    "a cold brew, ground",
+    *("a cold brew, dark roast", "a medium roast, espresso grind", "a flat white, a shot"),
+    *("a medium roast flat white", "a ginger cookie latte", "a croissant mug"),
+    *("a siesta", "a latte"),
+    # A sign says something, and is never passed over.
+    *("$2 croissants", "2$ croissants", "\u20ac2 croissants", "~2 croissants", "5% croissant"),
+    *("2% milk flat white", "1) croissant 2) mug", "1. croissant 2. mug", "a flat white - milk"),
+    *("a flat white \u2014 milk", "a flat white \U0001f6ab milk", "a flat white \u274c milk"),
+    *("a flat white (no milk)", "a flat white [oat milk]", "a croissant: 3", "croissant #2"),
+    *("a croissant / a mug", "a croissant @ 2", "a croissant*2", "a croissant \U0001f600"),
+    *("<2 croissants", "2.5 croissants", "1,5 croissants", "2-3 croissants", "a mug = a croissant"),
+    *("\u00bd croissant", "\u00b2 croissants", "a croissant...", "a croissant_"),
+    "- - 2 croissants",
+    *("- the cookie", "a flat white\n- the cookie", "a mug; a chai", "a siesta decaf"),
+    *("a flat white\n- milk", "a flat white\n- oat milk", "a flat white + oat milk"),
+    "+2 croissants",
+    # A milk that more than one line could take.
+    *("a flat white and a chai, oat milk please", "a flat white and a chai with oat milk"),
+    *("a flat white, a chai, no milk", "oat milk, a flat white and a chai"),
+    *("a flat white and a chai, both with oat milk", "a flat white with oat milk, no milk"),
+    *("a flat white, milk", "a flat white and oat milk", "a mint tea with oat milk"),
+    "a mug, oat milk",
+    # A quantity that is not said plainly.
+    *("croissants", "a croissants", "the croissants", "a couple of croissants"),
+    "another croissant",
+    *("two filters", "two decaf beans", "a bag of croissants", "a cup of ground coffee"),
+    *("two\ncroissants", "a croissant 2", "2 2 croissants", "one two croissants", "02 croissants"),
+    # More than an order.
+    *("a croissant for my son", "no thanks, a croissant", "a croissant, no thanks"),
+    *("a mug of chai", "a large chai", "an iced flat white", "I'd like a croissant?"),
+    "two flat whites, one with oat",
+)
+
+
+def test_a_text_with_any_doubt_is_never_read_against_the_model() -> None:
+    two_calls = calls_of(filling(("flat", 1), ("sunrise", 2)), finding("bakery"))
+    for text in DOUBTFUL:
+        for shown in ((), THREE):
+            assert held(decide(text, DECLINE, shown)) == "declined", text
+            assert held(decide(text, two_calls, shown)) in ("no_single_call", "a wish"), text
+            assert not isinstance(decide(text, finding("bakery"), shown), Basket), text
+            named = decide(text, finding("croissant", "flat white"), shown)
+            assert not (isinstance(named, Basket) and named.from_text), text
+
+
+def test_an_order_beyond_doubt_is_read_for_every_reply_that_does_not_fill_the_basket() -> None:
+    two_calls = calls_of(filling(("flat", 1), ("sunrise", 7)), finding("bakery"))
+    named = finding("croissant", "mug", "ginger cookie", "flat white")
+    for text, expected in (
+        ("two croissants", [("sunrise", 2, None)]),
+        ("two medium roast", [("medium", 2, None)]),
+        ("a mint tea", [("mint", 1, None)]),
+        ("2 travel mugs", [("travel", 2, None)]),
+        ("a ginger cookie", [("cookie", 1, None)]),
+        ("Croissant, please!", [("sunrise", 1, None)]),
+        ("the hand grinder please", [("grinder", 1, None)]),
+        (
+            "2x mug + 3 lemonades & a chai",
+            [("mug", 2, None), ("lemon", 3, None), ("chai", 1, "whole")],
+        ),
+        ("Good evening! Could you bring us two cups of mint tea?", [("mint", 2, None)]),
+        ("I\u2019ll have a flat-white with whole milk, thanks.", [("flat", 1, "whole")]),
+        ("a flat white, oat milk please", [("flat", 1, "oat")]),
+        ("a flat white, a mug, no milk", [("flat", 1, "none"), ("mug", 1, None)]),
+        (
+            "two packs of paper filters\na bag of decaf beans",
+            [("filters", 2, None), ("decaf", 1, None)],
+        ),
+        ("- 2 croissants\n- a mug", [("sunrise", 2, None), ("mug", 1, None)]),
+    ):
+        for reply in (DECLINE, finding("bakery"), named, two_calls):
+            for shown in ((), THREE):
+                outcome = decide(text, reply, shown)
+                assert held(outcome) == expected, text
+                assert isinstance(outcome, Basket) and not outcome.marked, text
+
+
+def test_a_word_of_the_menu_that_names_no_thing_by_itself_orders_nothing() -> None:
+    words = {word for product in MENU.values() for word in product.words}
+    read = {word for word in words if isinstance(decide(f"a {word}", DECLINE), Basket)}
+    assert read == {
+        *("flat white", "cold brew", "decaf latte", "matcha latte", "chai", "mint tea", "lemonade"),
+        *("croissant", "cookie", "press", "french press", "grinder", "mug", "travel mug"),
+    }
+    for product_id, product in MENU.items():
+        for name in (order.NAMES[product_id], product.name):
+            pack = "bag of " if "bag" in product.description else ""
+            pack = "pack of " if product_id == "filters" else pack
+            # "Siesta Decaf" are the beans, and the start of the name of a drink.
+            unsure = name == "Siesta Decaf"
+            assert (held(decide(f"a {pack}{name}", DECLINE)) == "declined") is unsure, name
+            # And after another product, a name without a number may only describe that one.
+            other = "mug" if product_id != "mug" else "croissant"
+            assert held(decide(f"a {other}, {name}", DECLINE)) == "declined", name
 
 
 OAT_AND_COOKIE = "a flat white with oat milk and a ginger cookie"
@@ -1285,7 +1388,7 @@ def test_no_plain_order_brings_a_refused_milk_or_caffeine_back(text: str) -> Non
 
 
 def test_the_model_alone_refuses_no_caffeine_and_no_milk() -> None:
-    for text in ("hello", "hi", "nice", "thank you", "I came in from the snow"):
+    for text in ("hello", "hi", "nice", "thank you", "Good evening", "I came in from the snow"):
         for wants in (("no caffeine",), ("no milk",), ("no caffeine", "no milk")):
             for shown in ((), THREE):
                 assert code(decide(text, finding(*wants), shown)) == "empty_wish", (text, wants)
