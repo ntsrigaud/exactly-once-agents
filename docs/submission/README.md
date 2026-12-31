@@ -2,7 +2,7 @@
 
 An AI agent that crashes just after it charged a card, and is started again, can charge the card a second time. This project measures how often that happens with LangGraph, fixes it from outside the runtime, and shows both in an online café that runs on one machine. It is the term project of the course CSIEM0140 Distributed Systems.
 
-- **What was handed in**: version v0.4.0 of the project, on 2026-12-31, with the report of this folder.
+- **What was handed in**: version v0.4.0 of the project, on 2026-12-31, as an archive, with the report of this folder and the video beside it.
 - **The report**: `report.pdf` is the file that was handed in. It holds the experiment, the fix, and the design of the application, its tests and its use, in one document of 10 pages. The submitted archive has the report as `documents/report.pdf`, and not in this folder.
 - **The video**: <https://youtu.be/pDyNkzvmQEY>
 
