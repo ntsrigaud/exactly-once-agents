@@ -121,9 +121,9 @@ const OF_ME = new Set(`me my us our him his her them`.split(" "));
 // The shop has none of these, and who asks for one does not want cow's milk.
 const OTHER_MILKS = "soy|soya|almond|coconut|rice|nut|plant|cashew|hazelnut|macadamia|walnut|pistachio|pea|hemp|goat|sheep";
 const OF_OTHER_MILK = new RegExp(`\\b(?:${OTHER_MILKS})\\b`);
-// Words with which a milk may be given up. They refuse nothing by themselves ("a drop of milk"), but a
-// milk that is named beside one of them is to be checked.
-const GIVEN_UP = /\b(?:forget|drop|scrap|swap)/;
+// Words with which a milk may be given up, and the sign that one may only be asked about. They refuse
+// nothing by themselves ("a drop of milk"), but a milk that is named beside one of them is to be checked.
+const GIVEN_UP = /\?|\b(?:forget|drop|scrap|swap|lose|cancel|scratch)/;
 // What the server writes as one of `REFUSING` before it reads a text, with some words more: "take the
 // milk out", "0 milk", "caffeine keeps me up", "instead of milk".
 const REFUSING_TOO = new Set(`out nil 0 0% bad makes keeps gives`.split(" "));
@@ -1397,7 +1397,7 @@ function isByKey() {
   return document.activeElement.matches(":focus-visible");
 }
 
-// Choose again without one part of the wish:the focus goes to the label beside it, or when the answer
+// Choose again without one part of the wish: the focus goes to the label beside it, or when the answer
 // has no other, to one above the field. What it refused is taken back with it, for the whole talk.
 function removeLabel(turn, field) {
   const isKeyed = isByKey(); // as long as the label is there
@@ -1550,15 +1550,21 @@ function endOrder(text) {
 // A line of a follow-up, with the milk of its product's card in `shown`. The server gets the ids
 // alone, so after oat milk was shown it reads "the first one" as whole milk, the default. A text
 // without a word of milk chose what is on the card. A milk that the text itself asks for is right as the
-// server gives it, with every mark of the server's (#306). Any other milk than the card's is to be
-// checked, and so is one that is not the default or has a mark: the server had a reason for it.
-function asOnCard(line, shown, text) {
+// server gives it, with every mark of the server's (#306). But the default is what each product without a
+// named milk comes with, so its name may be another product's: it counts only where the answer has this
+// product alone and none is missing. Any other milk than the card's is to be checked, and so is one that
+// is not the default or has a mark: the server had a reason for it.
+function asOnCard(line, shown, text, isAlone) {
   const card = shown.find(({ product_id }) => product_id === line.product_id);
-  if (!card || isAlike(card, line) || asksFor(line, text)) {
+  if (!card || isAlike(card, line)) {
     return line;
   }
   const { options } = shop.products.get(line.product_id);
-  const silent = options[0].option_id === line.option_id && !line.marks.includes("milk") && !OF_MILK.test(text);
+  const isDefault = options[0].option_id === line.option_id;
+  if ((!isDefault || (isAlone && !line.marks.includes("missing"))) && asksFor(line, text)) {
+    return line;
+  }
+  const silent = isDefault && !line.marks.includes("milk") && !OF_MILK.test(text);
   return silent
     ? { ...line, option_id: card.option_id, option_name: card.option_name }
     : { ...line, marks: [...new Set([...line.marks, "milk"])] };
@@ -1575,7 +1581,8 @@ function showAnswer(turn, answer, shown, out) {
   } else if (answer.wish) {
     showWish(turn, answer, out);
   } else {
-    fill(turn, answer.lines.map((line) => asRefused(asOnCard(line, shown, turn.text), turn.text)));
+    const isAlone = answer.lines.length === 1;
+    fill(turn, answer.lines.map((line) => asRefused(asOnCard(line, shown, turn.text, isAlone), turn.text)));
   }
 }
 
