@@ -104,6 +104,7 @@ function bringFace() {
   if ($("basket").open) {
     $(faceTitle(faceNow())).focus({ preventScroll: true });
     $("basket").scrollTop = 0;
+    $("basket-lines").scrollTop = 0; // which scroll by themselves in a window that is high enough
   }
 }
 
@@ -1436,7 +1437,28 @@ $("result-back").addEventListener("click", () => {
   showFace();
   bringFace();
 });
+// Whether the mouse or a finger is on the dimmed page beside a sheet. To the browser that is the dialog
+// itself, and so are the sheet's scroll bar and what is empty in it, so the place counts as well. A key
+// that presses a button and a choice in a list have no place of their own, but they are on that button
+// and that list.
+function isBeside(sheet, { target, clientX, clientY }) {
+  const { left, top, right, bottom } = sheet.getBoundingClientRect();
+  return target === sheet && (clientX < left || clientX >= right || clientY < top || clientY >= bottom);
+}
+
 for (const sheet of ["basket", "orders-sheet"]) {
+  // A click beside it closes it. The press must have begun there too: who selects a text in it may let
+  // the mouse go outside.
+  let began = false;
+  $(sheet).addEventListener("pointerdown", (event) => {
+    began = isBeside($(sheet), event);
+  });
+  $(sheet).addEventListener("click", (event) => {
+    if (began && isBeside($(sheet), event)) {
+      $(sheet).close();
+    }
+    began = false;
+  });
   // However it was closed, also with the Escape key: what is said must not stay behind in it.
   $(sheet).addEventListener("close", () => {
     placeNotices();
