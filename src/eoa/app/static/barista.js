@@ -12,11 +12,16 @@
 // - This part uses from `menu.js`: `readProducts` and `drawing`.
 // - It uses from `checkout.js`: `addByHand`, `putAll`, `undo`, `restore`, `lineFor`, `isAlike`,
 //   `sayLeft`, `changeQuantity`, `removeByHand`, `showNotes` and `openBasket`, and for what is asked of a
-//   line `REFUSED_MILK`, `KEPT`, `askedLines`, `keep` and `forgetKept`.
+//   line `REFUSED_MILK`, `KEPT`, `askedLines`, `keep`, `forgetKept` and `keepAsking`.
 // - It uses from `shop.js`: `MARKS` and `listed`.
+//
+// The talk scrolls in a box of its own, with the field always below it (`barista.css`). The page is
+// moved for a message of the customer's and by the header's link, and by nothing else here.
 
 const CLOCK_MS = 1000; // how often the page writes for how long the barista has been thinking
 const QUIET_MS = 5000; // how long the dots alone say so
+const SEEN_PX = 24; // how much of a message must be seen, or it is out of sight
+const NEWEST_PX = 64; // the room of the button for the newest message, over the lower edge of the talk
 const MOST_WORDS = 15; // of a sentence that the barista says
 const EXAMPLES = [
   "Something warm, not too strong, under $5",
@@ -115,6 +120,7 @@ const NOT_AGAINST = new Set(`for in on with to is please and or helps wakes gets
 const OF_ME = new Set(`me my us our him his her them`.split(" "));
 // The shop has none of these, and who asks for one does not want cow's milk.
 const OTHER_MILKS = "soy|soya|almond|coconut|rice|nut|plant|cashew|hazelnut|macadamia|walnut|pistachio|pea|hemp|goat|sheep";
+const OF_OTHER_MILK = new RegExp(`\\b(?:${OTHER_MILKS})\\b`);
 // What the server writes as one of `REFUSING` before it reads a text, with some words more: "take the
 // milk out", "0 milk", "caffeine keeps me up", "instead of milk".
 const REFUSING_TOO = new Set(`out nil 0 0% bad makes keeps gives`.split(" "));
@@ -182,8 +188,11 @@ const talk = {
   waiting: null, // the turn whose answer is awaited
   shown: [], // the products shown last, as on their cards, which a follow-up may name by their place
   // What the customer has refused, milk or caffeine, each with the turn whose text says so, or true.
-  // It holds until its label is pressed: no text, wish or choice takes it back.
+  // It holds until its label is pressed or a new talk begins: no text, wish or choice takes it back.
   refused: {},
+  follows: null, // the turn that is kept in sight, or null while the customer reads somewhere else
+  placed: 0, // how far the talk was scrolled for it
+  held: null, // then the turn at the top of what they see, and how far from the top it stands
 };
 
 // --- what the customer has refused ----------------------------------------------------------------------
@@ -204,20 +213,39 @@ function isAgainst(words, at) {
     && then.slice(0, end < 0 ? then.length : end).some((each) => OF_ME.has(each));
 }
 
+// A text with its words and signs apart by one space each, all in small letters.
+function apart(text) {
+  const plain = text.toLowerCase().replace(/[‘’`´]/g, "'").replace(/\bw\/ ?o(?:ut)?\b|\bsans\b/g, "without")
+    .replace(/n't\b/g, " not").replace(/\n/g, " . ").replace(/(?<=\p{L})-(?=\p{L})/gu, " ");
+  return ` ${(plain.match(/\p{L}+(?:'\p{L}+)?|\d+(?:[.,]\d+)*%?|[^\s\p{L}\d]/gu) || []).join(" ")} `;
+}
+
+// Whether such a text has any word of refusal, of whatever it is said.
+function isRefusing(whole) {
+  return REFUSING_PHRASES.test(whole) || whole.trim().split(" ").some((word) => REFUSING.has(word) || REFUSING_TOO.has(word)
+    || HEALTH.test(word) || word.endsWith("not") || MISSPELT.some((known) => isSpelled(word, known)));
+}
+
+// Whether a text asks for this milk in plain words, "with oat milk" or "with oat", and names no other
+// and refuses nothing. Read too seldom, it only asks the customer to check.
+function asksFor({ option_name: name }, text) {
+  const whole = apart(text);
+  const [kind] = (name || "").split(" ");
+  const itself = new RegExp(` ${kind} ?milk(?= )|(?<= with) ${kind}(?= (?:[^\\p{L}\\d]|please|thanks|$))`, "gu");
+  const rest = whole.replace(itself, "");
+  return Boolean(kind) && rest !== whole && !isRefusing(rest) && !OF_MILK.test(rest) && !OF_OTHER_MILK.test(rest);
+}
+
 // What a text refuses, as far as its words say. The server reads each text alone and says it only in
 // the wish that it gives, so this is for all other answers. A "no" to something else ends as the
 // server has it: `_elsewhere` in `words.py`.
 function refusedIn(text) {
-  const plain = text.toLowerCase().replace(/[‘’`´]/g, "'").replace(/\bw\/ ?o(?:ut)?\b|\bsans\b/g, "without")
-    .replace(/n't\b/g, " not").replace(/\n/g, " . ").replace(/(?<=\p{L})-(?=\p{L})/gu, " ");
-  const whole = ` ${(plain.match(/\p{L}+(?:'\p{L}+)?|\d+(?:[.,]\d+)*%?|[^\s\p{L}\d]/gu) || []).join(" ")} `;
-  const isRefusing = (word) => REFUSING.has(word) || REFUSING_TOO.has(word) || HEALTH.test(word)
-    || word.endsWith("not") || MISSPELT.some((known) => isSpelled(word, known));
+  const whole = apart(text);
   const found = {};
   for (const [field, { named: names, misspelt, alone, ofElse }] of Object.entries(REFUSABLE)) {
     const rest = whole.replace(ofElse, "#");
     const words = rest.trim().split(" ");
-    const refuses = words.some(isRefusing) || REFUSING_PHRASES.test(rest);
+    const refuses = isRefusing(rest);
     const isNamed = (word) => names.test(word) || misspelt.some((known) => isSpelled(word, known));
     const isRefused = (word, at) => isNamed(word) && (refuses || isAgainst(words, at)
       || /^(?:no|un)|(?:free|less)$/.test(word) // "nomilk", "milkfree"
@@ -266,6 +294,9 @@ function hideLabels({ wish, labels }) {
 // Leave out what a wish refuses, from now on. `by` is the turn whose text says so, or true.
 function refuse(wish, by = true) {
   for (const field of Object.keys(REFUSABLE).filter((each) => wish[each] === "no")) {
+    if (!talk.refused[field]) {
+      forgetKept(field); // it was kept against a refusal of the talk before this one
+    }
     talk.refused[field] = by === true ? by : talk.refused[field] || by;
   }
   showRefused();
@@ -322,10 +353,10 @@ async function chosenFor(wish) {
 }
 
 // What of all that was refused a product has, with the milk that is chosen for it. A decaf is offered
-// to who refuses caffeine.
-function refusedOf({ product_id: id, option_id: option }) {
+// to who refuses caffeine. Of a line in the basket, `still` is what was refused in the talk before.
+function refusedOf({ product_id: id, option_id: option, still = [] }) {
   const { facts = {} } = shop.products.get(id) || {};
-  return Object.keys(refused()).filter((field) => facts[field] === "yes"
+  return Object.keys(REFUSABLE).filter((field) => (talk.refused[field] || still.includes(field)) && facts[field] === "yes"
     && !(field === "milk" && ["oat", "none"].includes(option)));
 }
 
@@ -489,17 +520,103 @@ function tell(text) {
   write("assistant-said", text);
 }
 
+// Bring the barista's part below the header, with the field at its end.
+function goToBarista() {
+  $("assistant").scrollIntoView({ block: "start" });
+}
+
+// Scroll the talk, and it alone, no further than for all of `element`, or for its start where it is higher
+// than the talk. (`scrollIntoView` would move the page too, also behind an open sheet.) A notice that stays
+// in sight on the page can cover the upper part of the talk. `room` is what stays free below.
+function bring(element, room = 0) {
+  const region = $("assistant-talk-region");
+  const [box, place] = [region.getBoundingClientRect(), element.getBoundingClientRect()];
+  const covered = $("notices").parentNode === $("page-notices") ? $("notices").getBoundingClientRect().bottom : 0;
+  const top = covered < box.bottom ? Math.max(box.top, covered) : box.top;
+  const bottom = box.bottom - room;
+  if (place.top < top || place.bottom - place.top > bottom - top) {
+    region.scrollTop += place.top - top;
+  } else if (place.bottom > bottom) {
+    region.scrollTop += place.bottom - bottom;
+  }
+}
+
+// Keep a turn in sight from now on, whatever comes into it, until the customer scrolls. With the
+// keyboard, the label that has the focus is not left out of sight below the products.
+function keepInSight(turn) {
+  bring(turn.node);
+  if (turn === talk.turns.at(-1) && isNewestBelow()) {
+    bring(turn.answer); // the customer's own words fill the talk: a long text, or a low window
+  }
+  const { activeElement: at } = document;
+  if ((turn.labels || []).some(({ button }) => button === at) && at.matches(":focus-visible")) {
+    bring(at, NEWEST_PX);
+  }
+  Object.assign(talk, { follows: turn, placed: $("assistant-talk-region").scrollTop });
+  showNewest();
+}
+
+// Whether the newest message begins below what is seen of the talk.
+function isNewestBelow() {
+  const turn = talk.turns.at(-1);
+  if (!turn) {
+    return false;
+  }
+  const { bottom } = $("assistant-talk-region").getBoundingClientRect();
+  return (turn.answer.hidden ? turn.node : turn.answer).getBoundingClientRect().top > bottom - SEEN_PX;
+}
+
+function showNewest() {
+  $("assistant-newest").hidden = !isNewestBelow();
+}
+
+// The turn at the top of what is seen, and how far from the top it stands.
+function whereItIs() {
+  const { top } = $("assistant-talk-region").getBoundingClientRect();
+  const turn = talk.turns.find(({ node }) => node.getBoundingClientRect().bottom > top);
+  return turn ? { turn, from: turn.node.getBoundingClientRect().top - top } : null;
+}
+
+// The talk was scrolled: by the customer, unless it is where `keepInSight` has put it or, when it has become
+// shorter, as far down as it goes.
+function hasScrolled() {
+  const region = $("assistant-talk-region");
+  const placed = Math.min(talk.placed, region.scrollHeight - region.clientHeight);
+  if (talk.follows && Math.abs(region.scrollTop - placed) > 2) {
+    talk.follows = null;
+  }
+  talk.held = whereItIs();
+  showNewest();
+}
+
+// Something in the talk or below it has another height: an answer has come, or the line with Stop. The turn
+// that is followed stays in sight. What the customer reads somewhere else stays where they see it.
+function hasResized() {
+  const { follows, held } = talk;
+  if (follows && talk.turns.includes(follows)) {
+    keepInSight(follows);
+  } else if (held && talk.turns.includes(held.turn)) {
+    const region = $("assistant-talk-region");
+    region.scrollTop += held.turn.node.getBoundingClientRect().top - region.getBoundingClientRect().top - held.from;
+  }
+  showNewest();
+}
+
 function showTalk() {
   const begun = talk.turns.length > 0;
   $("assistant-talk-region").hidden = !begun;
+  $("assistant-new").hidden = !begun;
   $("assistant-examples").hidden = begun;
   $("assistant-art").hidden = begun;
   $("assistant-never").hidden = !begun; // before there is anything to pay for, it is a word too many
 }
 
-// A message of the customer's, or a press, which has no text, with the place for its answer. The
-// page is moved once, so that the turn is in sight from its start; `block` says how far.
-function addTurn(text, block = "start") {
+// A message of the customer's with the place for its answer: the field and the talk above it are brought
+// to their place in the window, where they mostly are, and the talk to the message. A press on a card
+// has no text. It moves the page never, and the talk only when the customer has the newest message in
+// sight: in an older answer they stay at the card, which says what is in the basket.
+function addTurn(text) {
+  const isFollowed = Boolean(text) || !isNewestBelow();
   const turn = {
     text,
     heard: {}, // what the words of the text refuse, until its answer is there
@@ -527,8 +644,14 @@ function addTurn(text, block = "start") {
   talk.turns.push(turn);
   $("assistant-talk").append(turn.node); // the others stay as they are, with the focus in them
   showTalk();
-  if (block) {
-    turn.node.scrollIntoView({ block });
+  if (text) {
+    goToBarista();
+  }
+  if (isFollowed) {
+    keepInSight(turn);
+  } else {
+    talk.follows = null;
+    talk.held = whereItIs();
   }
   return turn;
 }
@@ -537,6 +660,11 @@ function removeTurn(turn) {
   talk.turns = talk.turns.filter((each) => each !== turn);
   turn.node.remove();
   showTalk();
+}
+
+// Whether a turn is a part of the talk still. What comes for one of a talk before it changes nothing.
+function isThere(turn) {
+  return talk.turns.includes(turn);
 }
 
 function answerWith(turn, words, ...rest) {
@@ -660,6 +788,7 @@ function stopWaiting() {
   release($("assistant-button"));
   giveBack(turn.text);
   answerNot(turn, freshest(WAYS.stopped, saidBeside(turn)));
+  keepInSight(turn);
   $("assistant-text").focus(); // the button is gone
 }
 
@@ -1180,9 +1309,8 @@ function addFromCard(product) {
   if (shop.before === before) {
     return; // it does not fit into the basket, which was said
   }
-  const turn = addTurn("", "");
+  const turn = addTurn("");
   showAdded(turn, [{ ...product, quantity: 1, marks: [] }], [{ name: named(product), quantity: 1 }]);
-  turn.node.scrollIntoView({ block: "nearest" });
 }
 
 // A milk that was chosen on a card and is refused by now gives way to one that is not: the product's
@@ -1305,6 +1433,7 @@ async function chooseAgain(turn, wish, next) {
     turn.words.focus();
     return;
   }
+  talk.follows = turn; // what comes of the press is seen
   // What stands there was chosen for other labels than are shown now.
   turn.words.textContent = "";
   turn.list.replaceChildren();
@@ -1314,14 +1443,15 @@ async function chooseAgain(turn, wish, next) {
   (isAbove(next, turn.wish) ? standing : turn.labels).find(({ field }) => field === next).button.focus();
   try {
     const answer = await chosenFor(wish);
-    if (asked === turn.asked) { // nothing else was pressed meanwhile
+    if (asked === turn.asked && isThere(turn)) { // nothing else was pressed meanwhile
       showWish(turn, answer);
+      keepInSight(turn);
     }
   } catch (error) {
     if (!(error instanceof Refused)) {
       throw error;
     }
-    if (asked !== turn.asked) {
+    if (asked !== turn.asked || !isThere(turn)) {
       return;
     }
     // It is as it was before the first press without an answer, but for what was refused since.
@@ -1349,10 +1479,16 @@ async function askWish(text, wish) {
   say("");
   tell("");
   try {
-    showWish(turn, await chosenFor(wish));
+    const answer = await chosenFor(wish);
+    if (isThere(turn)) {
+      showWish(turn, answer);
+    }
   } catch (error) {
     if (!(error instanceof Refused)) {
       throw error;
+    }
+    if (!isThere(turn)) {
+      return;
     }
     if (endsSession(error)) {
       removeTurn(turn);
@@ -1402,11 +1538,12 @@ function endOrder(text) {
 
 // A line of a follow-up, with the milk of its product's card in `shown`. The server gets the ids
 // alone, so after oat milk was shown it reads "the first one" as whole milk, the default. A text
-// without a word of milk chose what is on the card. Any other milk than the card's is to be
+// without a word of milk chose what is on the card. A milk that the text itself asks for is right as the
+// server gives it, with every mark of the server's (#306). Any other milk than the card's is to be
 // checked, and so is one that is not the default or has a mark: the server had a reason for it.
 function asOnCard(line, shown, text) {
   const card = shown.find(({ product_id }) => product_id === line.product_id);
-  if (!card || isAlike(card, line)) {
+  if (!card || isAlike(card, line) || asksFor(line, text)) {
     return line;
   }
   const { options } = shop.products.get(line.product_id);
@@ -1515,6 +1652,21 @@ $("examples").replaceChildren(...EXAMPLES.map((text) => {
   return example;
 }));
 $("assistant-stop").addEventListener("click", stopWaiting);
+$("assistant-new").addEventListener("click", beginAnew);
+$("assistant-newest").addEventListener("click", () => {
+  keepInSight(talk.turns.at(-1));
+  $("assistant-talk-region").focus({ preventScroll: true }); // the button is gone
+});
+$("nav-barista").addEventListener("click", (event) => {
+  event.preventDefault();
+  goToBarista();
+  $("assistant-text").focus(); // which brings it into sight where the window is too low for all of it
+});
+$("assistant-talk-region").addEventListener("scroll", hasScrolled);
+const sizes = new ResizeObserver(hasResized);
+for (const id of ["assistant-talk-region", "assistant-talk", "notices"]) {
+  sizes.observe($(id));
+}
 $("assistant-text").addEventListener("keydown", (event) => {
   // A key that ends the writing of a character, as of Japanese, sends nothing.
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
@@ -1523,11 +1675,27 @@ $("assistant-text").addEventListener("keydown", (event) => {
   }
 });
 
+// Begin a new talk: the messages and the refusals go, and an answer that is awaited is given up, as with
+// Stop. The basket, its last change, the orders and a payment that goes on are not the talk's and stay, and
+// so does a question at a line of the basket. What is being written was not sent, so it stays too.
+function beginAnew() {
+  const { value } = $("assistant-text");
+  if (talk.waiting) {
+    release($("assistant-button"));
+  }
+  keepAsking();
+  forgetTalk();
+  $("assistant-text").value = value;
+  tell("A new talk has begun. Your basket is as it was.");
+  $("assistant-text").focus(); // the button is gone
+}
+
 function forgetTalk() {
   waitFor(null);
   talk.turns = [];
   talk.shown = [];
   talk.refused = {};
+  Object.assign(talk, { follows: null, placed: 0, held: null });
   showRefused();
   $("assistant-talk").replaceChildren();
   $("assistant-art").replaceChildren(drawing({ product_id: "flat" }));
