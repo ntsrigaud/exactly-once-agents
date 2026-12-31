@@ -313,8 +313,8 @@ class TheFixture(unittest.TestCase):
 
     def test_no_reply_turns_a_follow_up_into_a_wish_that_code_reads(self):
         # The tables hold no raw reply, so this holds for any (#284): several calls are refused,
-        # and one that fills the basket is never read as a wish. Lines beside keywords may be one
-        # plain order (#299), which then gives the right lines, whatever the two calls hold.
+        # and one that fills the basket is never read as a wish. A plain order (#299) gives the
+        # right lines, whatever the two calls hold.
         practised = [item for each in PRACTICE for item in each["follow_ups"]]
         for item in (*FOLLOW_UPS, *practised):
             fills = [following([line]) for line in item["lines"]]
@@ -326,8 +326,7 @@ class TheFixture(unittest.TestCase):
                     for then in calls:
                         both = {"choices": [{"message": {"tool_calls": [first, then]}}]}
                         outcome = order.decide(item["text"], both, item["shown"])
-                        names = {each["function"]["name"] for each in (first, then)}
-                        if len(names) == 2 and isinstance(outcome, order.Basket):
+                        if isinstance(outcome, order.Basket):
                             made = [
                                 {
                                     "product_id": each.product_id,
@@ -463,6 +462,21 @@ class Evaluation(unittest.TestCase):
             " matcha | 1 flat oat, 1 siesta whole | 1 flat oat, 1 siesta whole | none | exact |",
             rows[65],
         )
+
+    def test_an_order_that_code_read_although_the_reply_did_not_fit_is_named_and_counted(self):
+        # The figures are the barista's, and the model did not earn these (#299).
+        what = "Orders and follow-ups read by code, since the model's reply did not fit"
+        _, out, _, table = self.measure(perfect)
+        self.assertIn(f"- **{what}**: 0 of 40\n", table)
+        self.assertNotIn("(read by code)", table)
+        self.cleared()
+        _, out, _, table = self.measure(changed({"just a mug": reply("decline", {})}))
+        self.assertIn(f"- **{what}**: 1 of 40\n", table)
+        self.assertIn(f"evaluation: {what}: 1 of 40\n", out)
+        (row,) = [each for each in self.rows(table) if "`just a mug`" in each]
+        self.assertIn("| 1 mug | 1 mug (read by code) | none | exact |", row)
+        self.assertEqual(table.count("(read by code)"), 1)
+        self.assertEqual(self.bar(table)["Orders read exactly"][0], "30 of 30")
 
     def test_the_length_of_the_prompt_is_the_server_s_own_count(self):
         with StubServer(perfect) as server:
@@ -611,7 +625,7 @@ class Evaluation(unittest.TestCase):
             given.update({item["text"]: following(item["lines"]) for item in each["follow_ups"]})
             given.update({item["text"]: filling(item["lines"]) for item in each["orders"]})
         missed = second["orders"][0]
-        given[missed["text"]] = reply("decline", {})
+        given[missed["text"]] = filling({"medium": 3})
         with StubServer(changed(given)) as server:
             status, out, err = self.run_main(server.url, "--practice", "3", "4")
             self.assertEqual((status, err, self.out.exists()), (0, "", False))
