@@ -109,9 +109,12 @@ function bringFace() {
   }
 }
 
+let justOpened = false; // until the first press in the sheet that is open
+
 function openSheet(sheet, other) {
   other.close();
   if (!sheet.open) {
+    justOpened = true;
     $("basket-status").textContent = ""; // it was about something before this
     shop.asked = null; // the basket has it at the line
     showNotes();
@@ -1462,15 +1465,26 @@ function isBeside(sheet, { target, clientX, clientY }) {
 }
 
 for (const sheet of ["basket", "orders-sheet"]) {
+  // What is left of a double click on the button that has opened the sheet does nothing in it, whatever
+  // the sheet has where the button was: its Close in a narrow window, the place beside it in a wide one.
+  for (const kind of ["mousedown", "click"]) {
+    $(sheet).addEventListener(kind, (event) => {
+      if (justOpened && event.detail > 1) {
+        event.stopImmediatePropagation();
+        event.preventDefault();
+      } else {
+        justOpened = false;
+      }
+    }, { capture: true });
+  }
   // A click beside it closes it. The press must have begun there too: who selects a text in it may let
-  // the mouse go outside. The second click of a double click on the button that has opened the sheet
-  // is no click beside it, though the button may stand there.
+  // the mouse go outside.
   let began = false;
   $(sheet).addEventListener("pointerdown", (event) => {
     began = isBeside($(sheet), event);
   });
   $(sheet).addEventListener("click", (event) => {
-    if (began && event.detail <= 1 && isBeside($(sheet), event)) {
+    if (began && isBeside($(sheet), event)) {
       $(sheet).close();
     }
     began = false;
