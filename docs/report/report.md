@@ -276,20 +276,20 @@ No language model is asked inside a run. The barista reads the text beforehand, 
 
 ## Accuracy of the assistant
 
-We wrote 75 texts and set a minimum score for each kind before we tested the barista. Our first version understood only 1 of the 25 wishes. We then changed the prompt, moved more of the reading into code, and tested once more with the same texts, on a MacBook. Table \ref{tab:barista} shows this second result. Since the texts were no longer new to us, it is probably better than what other customers would see.
+We wrote 75 texts and set a minimum score for each kind before we tested the barista. Our first version understood only 1 of the 25 wishes. We changed the prompt, moved more of the reading into code, and tested again with the same texts. Now only the orders missed their minimum, with 26 of 30. After further changes to the code we tested a third time. Table \ref{tab:barista} shows this result. Since the texts were no longer new to us, it is probably better than what other customers would see.
 
 | Texts | Correct | Minimum |
 |--------------------------------------------|----------|-----|
-| Orders | 26 of 30 | 27 |
+| Orders | 28 of 30 | 27 |
 | Wishes | 23 of 25 | 20 |
 | Follow-ups | 9 of 10 | 8 |
 | Other texts, nothing added to the basket | 10 of 10 | 10 |
 
 : Accuracy of the barista. \label{tab:barista}
 
-The barista missed the minimum for orders by one. We kept it anyway: of the four orders it got wrong, it declined two, and in the other two it added a wrong product but marked the line for the customer to check. An earlier version of the shop, with half the products, had read 27 of the 30.
+All four minimums were met, but not by the model alone. When we tried out the shop, the model did not read some plain orders, so our code now reads such an order itself. In this test our code read two of the 28 orders after the model had failed. We knew before the test that the change would help with these two, and without them the result would again be 26. In the two orders that are still wrong, the barista added a wrong product but marked it for the customer to check. An earlier version of the shop, with half the products, had read 27 of the 30.
 
-The model helps less with wishes than we expected. Our code alone, reading the words of the text, understood 24 of the 25 wishes, and the keywords of the model alone 14. The model is needed to tell a wish from other texts, such as the question "is the coffee fair trade?", and to work out which products are ordered and how many. The median answer took 2.32 s on the MacBook. On the ThinkPad X270, two orders took 8.3 and 16.4 s.
+The model helps less with wishes than we expected. Our code alone, reading the words of the text, understood 24 of the 25 wishes, and the keywords of the model alone 14. The model is needed to tell a wish from other texts, such as the question "is the coffee fair trade?", and to work out which products are ordered and how many. The median answer took about 2.1 s on the MacBook, which was also busy with other work. On the ThinkPad X270, two orders took 8.3 and 16.4 s.
 
 ## Demonstration
 
@@ -334,7 +334,7 @@ In the first case, a new worker started after the crash, knew nothing of the pay
 
 **Timing.** The machines were shared with other work, the benchmark covers one tool in one durability mode, and we did not test the differences for statistical significance. The two laptops shared the runs, and the results do not record which of them made a run or which one was timed.
 
-**The café.** We tested the barista with our own texts only. It read 26 of the 30 orders correctly, and it should not be relied on for allergies. No payment of the café was made on an x86_64 machine: on the ThinkPad X270 we only started it and let the barista read two orders. All data of the café is held in memory and is lost when the containers are removed.
+**The café.** We tested the barista with our own texts only. It read 28 of the 30 orders correctly, two of them only through our code, and it should not be relied on for allergies. No payment of the café was made on an x86_64 machine: on the ThinkPad X270 we only started it and let the barista read two orders. All data of the café is held in memory and is lost when the containers are removed.
 
 # Conclusion
 
