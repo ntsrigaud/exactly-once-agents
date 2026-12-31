@@ -191,7 +191,10 @@ def test_nothing_in_the_talk_glides_or_moves_the_page() -> None:
     script = text_of("barista.js")
     # `scrollIntoView` moves the page too: only the whole part of the barista is brought so.
     assert script.count("scrollIntoView(") == 1
-    assert "smooth" not in script + styles_of("index.html")
+    # "smooth" is also a word for a coffee, so only a way to scroll is looked for.
+    gliding = re.compile(r"behavior\"?:\s*\"?smooth")
+    assert gliding.search('{ behavior: "smooth" }') and gliding.search("scroll-behavior: smooth")
+    assert not gliding.search(script + styles_of("index.html"))
 
 
 def test_the_header_has_one_press_to_the_barista_and_one_to_the_menu(shop: Page) -> None:
