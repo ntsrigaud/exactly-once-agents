@@ -145,6 +145,7 @@ _NIGHT: Final = frozenset(
         *("sleeping", "sleeps", "slept", "nights", "midnight"),
     }
 )
+_GREETING: Final = re.compile(r"\bgood (?:evening|night)\b", re.I)  # which speaks of no night
 # The words whose misspelling is common, or would turn a denial around.
 _SPELLED: Final = (
     *("coffee", "strong", "sweet", "medium", "caffeine", "decaf", "sugar", "pastry", "snack"),
@@ -797,7 +798,7 @@ def wished(text: str, keywords: Iterable[str], priced: bool = False) -> dict[str
     """
     said, asked = read(text), _asked(keywords)
     silent = not said and not priced
-    night = not _NIGHT.isdisjoint(_tokens(text))
+    night = not _NIGHT.isdisjoint(_tokens(_GREETING.sub(" ", text)))
     found = {}
     for field in VALUES:
         values, given = said.get(field, set()), asked.get(field, set())
