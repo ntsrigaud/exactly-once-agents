@@ -182,9 +182,9 @@ def test_the_field_stands_below_the_talk_and_a_new_talk_above_it() -> None:
     order_ = ("title", "new", "talk-region", "newest", "waiting", "refused", "form", "examples")
     places = [part.index(f'id="assistant-{each}"') for each in order_]
     assert places == sorted(places)
-    for name, words in (("new", "New talk"), ("newest", "Newest message")):
+    for name, said in (("new", "New talk"), ("newest", "Newest message")):
         tag = re.search(rf'<button type="button" [^>]*id="assistant-{name}" hidden>([^<]*)<', part)
-        assert tag and tag[1] == words, name
+        assert tag and tag[1] == said, name
 
 
 def test_nothing_in_the_talk_glides_or_moves_the_page() -> None:
