@@ -41,7 +41,7 @@ from eoa.shop import catalogue  # noqa: E402
 CLASSES = frozen.CLASSES
 PLACEHOLDERS = ("[NAME: TO BE FILLED IN]", "[NUMBER: TO BE FILLED IN]")
 # The file that was handed in on 2026-12-31.
-HANDED_IN = "22e205f7c1d1e7051adaac50d54097cb02825a0f5488f79140d4e8b65f600405"
+HANDED_IN = "910722d3c5d3adce4c10b6b60f67bf80c34af7916bcfedd08feebf87ff8475ad"
 # `scripts/bundle.sh` leaves that file out, and itself too: the archive has its own report.
 A_CHECKOUT = (ROOT / "scripts" / "bundle.sh").exists()
 VIDEO = "https://youtu.be/pDyNkzvmQEY"
@@ -135,9 +135,10 @@ REFERENCES = {
 # confidence level of the interval.
 REGISTERED = {"10", "100", "95"}
 NUMBER = re.compile(r"(?<![\w.,\\{-])[+-]?\d+(?:[.,]\d+)*(?![\w-])")
-# The least width of the text column, in points: a letter of code is 4.725 pt wide in a table,
-# whose columns have 6 pt of room on each side.
+# The least width of the text column, in points: a letter of code is 5.25 pt wide in the text and
+# 4.725 pt in a table, whose columns have 6 pt of room on each side.
 COLUMN_PT = 455
+CODE_WIDTH = int(COLUMN_PT / 5.25)
 # TeX does not break a name set as code. With `\\sloppy` a line can be stretched by what a name of
 # this length leaves empty before it; a longer one stands in a table or in a block of code.
 NAME_WIDTH = 40
@@ -177,7 +178,11 @@ def table(text, label):
 
 
 def names(cell):
-    return re.findall(r"`([^`]+)`", cell)
+    return re.findall(r"`([^`\n]+)`", cell)
+
+
+def blocks(text):
+    return re.findall(r"^```\w*\n(.*?)^```$", text, re.M | re.S)
 
 
 def too_wide(text):
@@ -494,6 +499,7 @@ class FolderTest(unittest.TestCase):
             "`documents/report.pdf`",
             "bash docs/submission/build.sh",
             "\nmake up\n",
+            "\nmake up EOA_GIT_SHA=$(cat COMMIT)\n",
             "\nsh scripts/reproduce.sh app\n",
             "v0.4.0",
         ):
@@ -640,8 +646,11 @@ class BuildTest(unittest.TestCase):
         # A price without its backslash starts a formula, and a name too wide for its column of a
         # table leaves the page. Either is seen only when somebody builds the PDF.
         report = read("report.md")
-        plain = re.sub(r"`[^`\n]+`", "", report)
+        plain = re.sub(r"^```.*?^```$", "", report, flags=re.M | re.S)
+        plain = re.sub(r"`[^`\n]+`", "", plain)
         self.assertNotRegex(plain, r"(?<!\\)\$")
+        for line in "".join(blocks(report)).splitlines():
+            self.assertLessEqual(len(line), CODE_WIDTH, line)
         self.assertEqual({letter for letter in report if not letter.isascii()} - {"é"}, set())
         self.assertEqual(too_wide(report), [])
         labels = re.findall(r"\\label\{([^}]+)\}|\{#(sec:[^}]+)\}", report)
@@ -924,10 +933,28 @@ class ApplicationTest(unittest.TestCase):
             self.assertEqual(stack.count(held), len(compose_services()), held)
         self.assertRegex(stack, r'user: "10001:10001"\n  read_only: true\n')
 
-    def test_a_command_that_is_named_is_in_the_makefile(self):
-        commands = [name for name in names(self.application) if name.startswith("make ")]
-        self.assertEqual(commands, ["make up"])
+    def test_the_commands_that_start_it_are_there(self):
+        (start,) = re.findall(
+            r"^\*\*Starting the application\.\*\*.*?(?=^## )", self.application, re.M | re.S
+        )
+        commands = [name for name in names(start) if name.startswith(("make ", "sh "))]
+        self.assertEqual(commands, ["make up", "sh scripts/reproduce.sh app"])
         self.assertRegex(text_of("Makefile"), r"(?m)^up:")
+        self.assertRegex(text_of("scripts/reproduce.sh"), r"(?m)^ *app\)")
+        # The archive's name is the one that `scripts/bundle.sh` gives it.
+        (block,) = blocks(start)
+        unpack, enter, up = block.splitlines()
+        self.assertRegex(unpack, r"^tar -xzf eoa-submission-\d+\.\d+\.\d+\.tar\.gz$")
+        self.assertEqual(enter, unpack.replace("tar -xzf", "cd").removesuffix(".tar.gz"))
+        self.assertEqual(up, "make up EOA_GIT_SHA=$(cat COMMIT)")
+        # What a machine needs is what the README of the project says.
+        needs = text_of("README.md").partition("### 1. What You Need")[2].partition("\n### ")[0]
+        self.assertIn("at least 4 CPUs and about 8 GB of memory", needs)
+        self.assertIn("4 processors and about 8 GB of memory", start)
+        self.assertIn("a language model of 2.1 GB", text_of("README.md"))
+        self.assertIn("downloads the language model (2.1 GB)", start)
+        self.assertIn("`http://127.0.0.1:8000`", start)
+        self.assertIn('"127.0.0.1:${EOA_APP_PORT:-8000}:8000"', text_of("deploy/compose.app.yaml"))
 
     def test_the_model_is_the_one_that_is_downloaded(self):
         self.assertIn("uses Qwen2.5-3B-Instruct, ", self.application)
@@ -962,7 +989,7 @@ class ApplicationTest(unittest.TestCase):
 
     def test_the_picture_of_two_orders_is_described_as_it_is(self):
         # The README's walk makes the same two orders.
-        (mug,) = [product for product in catalogue.MENU if product.product_id == "mug"]
+        mug = catalogue.MENU["mug"]
         price = f"{mug.price_cents // 100}.{mug.price_cents % 100:02}"
         self.assertIn(rf"another order, for \${price}, with the same crash", self.use)
         self.assertIn(f"Press **Pay ${price}**", text_of("README.md"))
