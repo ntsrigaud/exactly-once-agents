@@ -428,7 +428,7 @@ class TheContents(Bundle):
         self.assertTrue((self.out / "docs" / "submission" / "README.md").exists())
         self.assertNotIn(COMMITTED, (self.out / "CONTENTS.md").read_text(encoding="utf-8"))
         shutil.rmtree(self.here / "out")
-        for path in ("docs/submission/design.pdf", "docs/submission/old/report.pdf"):
+        for path in ("docs/submission/slides.pdf", "docs/submission/old/report.pdf"):
             with self.subTest(path):
                 tree = self.changed(path, b"%PDF-1.7 another\n")
                 self.refused(self.build(tree=tree), path, "is a PDF that is not the report")
