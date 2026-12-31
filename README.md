@@ -314,7 +314,7 @@ With the submitted archive, use `sh scripts/reproduce.sh app` for `make up`, and
 | `up: port 8000 of 127.0.0.1 is in use by another program.` | Run the command that the message gives, with `sudo` before it if you use `sudo`. The page is then at the new port |
 | `up: ... did not become healthy, and is left as it is.` | Run `make down`, close other programs and start again. More causes are in [docs/testing.md](docs/testing.md), The Application |
 | `... comes from the environment: unset it` | Your shell exports the setting that the message names. Run `unset` with that name, and give the value with the command, as in `make up EOA_APP_PORT=9000` |
-| `The barista took too long to answer. Please try again.` | Add the products by hand: that needs no model. Before you ask the barista again, wait a few minutes, since the model may still be busy with the text that was given up, and close what else is running |
+| `The barista took too long to answer and may still be busy with that question. Wait some minutes before you ask again.` | Add the products by hand: that needs no model. Before you ask the barista again, wait a few minutes, since the model may still be busy with the text that was given up, and close what else is running |
 | The barista does not understand a clear order or a wish | It is a small model and sometimes declines. Write it in other words, or add the products by hand |
 
 ### Where It Has Run
