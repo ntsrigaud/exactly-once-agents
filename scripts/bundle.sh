@@ -13,9 +13,10 @@
 # `<tag>` builds ./out/eoa-submission-<version>/ and its .tar.gz from the commit the tag names, not
 # from the files in the working tree. What no commit holds is given: the released image by its
 # digest (.github/workflows/release-image.yml prints it), the two PDFs, the results `tests` wrote,
-# and the video, a file or the address where it can be seen. --images takes the image itself too,
-# from the files eoa-app-<arm64 or amd64>.tar.gz that the same workflow makes. --commit builds for a
-# tag that is not there yet.
+# and the video, a file or the address where it can be seen. The video's file ends with .mp4, .mov,
+# .m4v, .webm or .mkv, in any case. --images takes the image itself too, from the files
+# eoa-app-<arm64 or amd64>.tar.gz that the same workflow makes. --commit builds for a tag that is
+# not there yet.
 #
 # Nothing is built when an item of the guide is missing: each one is named. Nothing is built either
 # when the files hold what may not be handed in: model weights, a key, a token, a password, an
