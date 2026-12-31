@@ -39,6 +39,11 @@
 .talk-room { position: relative; }
 .talk { position: absolute; inset: 0; padding: 0 0.4rem; overflow: hidden auto; overflow-anchor: none; scroll-padding: 0.5rem 0 4rem; }
 .talk:focus-visible { outline-offset: -3px; }
+/* A notice stays in sight below the header, over the head of the part and the top of the talk. What the
+   keyboard reaches there is brought out from under it: the page goes up to where the notice has its own
+   place above the part, and the talk by as much as a notice covers of it. */
+.cafe:has(#page-notices .notice:not([hidden])) .talk-head button { scroll-margin-top: 50vh; }
+.cafe:has(#page-notices .notice:not([hidden])) .talk { scroll-padding-top: min(6rem, 30%); }
 .talk ol { margin: 0; }
 .talk ol, .talk ul { padding: 0; list-style: none; }
 .turn { padding: 0.75rem 0; }
