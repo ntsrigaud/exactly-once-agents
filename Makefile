@@ -674,10 +674,10 @@ native-unit-elsewhere:
 
 # eoa-llm, the application's model service (ADR 0012, Section 9; docs/testing.md, The Model
 # Service). It is built on a machine with network access. The maintainer decides who builds it; no
-# gate and no CI job does. The build's arguments are the pins of docker/llm/pins.env: pins.py refuses a pin that
-# is not recorded, by its name and with the command that gives its value, before docker runs.
-# The tag is the commit's, as eoa-app's. The two others speak to a server that is running
-# already, at EOA_LLM_URL, and write under experiments/model/results/.
+# gate and no CI job does. The build's arguments are the pins of docker/llm/pins.env: pins.py
+# refuses a pin that is not recorded, by its name and with the command that gives its value, before
+# docker runs. The tag is the commit's, as eoa-app's. The two others speak to a server that is
+# running already, at EOA_LLM_URL, and write under experiments/model/results/.
 # Internal: typed after a change of a pin (docs/testing.md); names each that is not recorded.
 llm-pins:
 	python3 docker/llm/pins.py check --all
