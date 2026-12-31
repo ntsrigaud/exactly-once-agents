@@ -8,13 +8,13 @@ The shop is now a café with a barista, a language model on your own machine, an
 
 - Choose from 20 drinks, pastries, beans and gear, with the milk of your drink, undo, and the recorded steps of each order, in a narrow or a wide window.
 - Tell the barista what you are in the mood for: code picks up to three products that fit, says why, and leaves adding them to you.
-- Measured on a MacBook, it read 23 of 25 wishes and 26 of 30 plain orders right. The bar was 27 orders; the maintainer accepted the miss.
+- Measured on a MacBook, it read 28 of 30 plain orders and 23 of 25 wishes right. Code read two of these orders, which the model had not.
 - `make up` and `make restart` build only what changed, and a running shop keeps its accounts, orders and payments.
 - `scripts/bundle.sh` builds the submission with test results and checksums; the report is complete, and design documentation describes the café.
 
 **Upgrading**: an account of v0.3.0 that was kept cannot order; delete it, with its orders, and register again to agree to the new consent text.
 
-**Not in this release**: a payment of the café tried on x86_64, where it started and read two orders, and the barista measured after its last change.
+**Not in this release**: a payment of the café tried on x86_64, where it started and read two orders.
 
 ### Added
 
@@ -46,7 +46,7 @@ The shop is now a café with a barista, a language model on your own machine, an
 - **Application**: the menu is cards to narrow by part, hot, iced or no caffeine (decaf too), and the page has undo, an order's recorded steps and "Again", in a narrow and a wide window (#243)
 - **Application**: the café opens with one question above the menu; a visitor sees one form, with a short summary of what is stored and the full text below it (#269)
 - **Application**: one press pays for just what the basket shows, and any difference asks for a second; the basket, its payment and the result share one sheet, and the orders have another (#271)
-- **Experiments**: `make llm-eval-orders` sends 75 texts; on arm64, 23 of 25 wishes, 9 of 10 follow-ups and 26 of 30 orders were read right, one order below the bar, which was accepted (#242)
+- **Experiments**: `make llm-eval-orders` sends 75 texts; on arm64, 28 of 30 orders (two read by code, not by the model), 23 of 25 wishes and 9 of 10 follow-ups were read right, and the bar is met (#242, #297)
 - **Experiments**: `experiments/model/record_run.py` also records a wish, and the recorded run is the café's, on arm64, again with 2, 1, 2 and 1 charges (#245)
 - **README**: the walk leads through the café, from a wish to both payment failures with the fix off and on; two later parts say how a wish is understood and what the barista cannot do (#245, #273)
 - **Report**: the report is complete, with its introduction, the café, the limitations and the conclusion, and its PDF has the form of a paper, with an abstract (#20)
