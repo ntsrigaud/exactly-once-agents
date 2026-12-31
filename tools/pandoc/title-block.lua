@@ -2,8 +2,9 @@
 --
 -- The values are the document's metadata: title, author, student-id, course, instructor, date,
 -- video and repository. Pandoc's own title block is left out, since it sets the author and the date
--- as centred lines without a label. The title and the author stay in the metadata of the PDF, and `\reporttitle`
--- (header.tex) keeps the title, the name and the number for the running header.
+-- as centred lines without a label. The title and the author stay in the metadata of the
+-- PDF, and `\reporttitle` (header.tex) keeps the title, the name and the number for the running
+-- header.
 
 local FIELDS = {
   { "author", "Name" },
