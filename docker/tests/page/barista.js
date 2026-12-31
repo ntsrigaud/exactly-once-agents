@@ -2243,6 +2243,10 @@ scenarios({
       ["whole", "the first one, please scrap the oat milk", "oat"],
       ["whole", "the first one, swap the oat milk", "oat"],
       ["whole", "the first one, swapping the oat milk", "oat"],
+      ["whole", "the first one, lose the oat milk", "oat"],
+      ["whole", "the first one, cancel the oat milk", "oat"],
+      ["whole", "the first one, scratch the oat milk", "oat"],
+      ["oat", "the first one, does it have whole milk?", "whole"],
       ["whole", "the first one with oat milk, lactose free", "oat"],
       ["oat", "the first one with whole milk, without oat", "whole"],
       ["oat", "the first one, whole milk gives me wind", "whole"],
@@ -2289,6 +2293,24 @@ scenarios({
     await types("the first one with oat milk and the second one");
     assert.deepEqual(checks(), ["Decaf Latte with whole milk: is the milk right?"]);
     presses(turns().at(-1), "Undo");
+    // A product without a named milk comes with the default, and the server has no mark for that. So the
+    // name of the default may be meant for another product, whichever stands first, also one that is missing.
+    for (const card of ["oat", "none"]) {
+      for (const text of [
+        "the first one, and the second one with whole milk",
+        "the second one with whole milk, and the first one",
+      ]) {
+        replies[ASSISTANT] = wished({ products: [found("flat", card), found("siesta", "whole")] });
+        await types("something hot");
+        replies[ASSISTANT] = [200, { lines: [line("flat", 1, [], "whole"), line("siesta", 1, [], "whole")] }];
+        await types(text);
+        assert.deepEqual(checks(), ["Flat White with whole milk: is the milk right?"], `${card}: ${text}`);
+        presses(turns().at(-1), "Undo");
+        await answers(card, text, "whole", ["missing"]);
+        assert.match(checks().join(), /Flat White with whole milk: is the milk right\?/, `alone: ${text}`);
+        presses(turns().at(-1), "Undo");
+      }
+    }
     // Who refuses milk and gets none has what they asked for (#295, AC4).
     await answers("oat", "the first one, I am lactose intolerant", "none");
     assert.deepEqual([basket()[0][0], checks(), basket()[0][3]], ["Flat White with no milk", [], []]);
