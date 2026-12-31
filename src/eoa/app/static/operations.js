@@ -8,6 +8,12 @@
 // sentences of the steps and of the notes are the server's, word for word; and why a customer paid
 // once or twice is said only when the steps prove it (`whyOf`).
 
+// A tab that the shop has opened begins with a copy of what the browser keeps for the shop's tab. That
+// copy would grow old, and hold what is paid by then: it goes. The shop's own tab keeps its basket.
+if (window.name !== "eoa-shop") {
+  dropBasket();
+}
+
 // The shop's link here finds this tab by its name.
 window.name = "eoa-operations";
 
@@ -67,6 +73,7 @@ const ops = {
   // For each of those that the user chose by hand, what the page would have shown by itself then
   // (`offered`); null where the page itself chose, which goes on with what is newer.
   byHand: BY_ITSELF,
+  linked: "", // the id of the order that a link of the shop named, until the orders were read
   items: new Map(), // the elements of each order of the list, by its id
   made: new Map(), // what each part of the page was last made from, by the id of its element
 };
@@ -586,9 +593,11 @@ async function look(mine) {
     ops.settings = settings;
   }
   showSettings();
-  // A newly paid order is the one to look at, unless the user chose another one by hand.
+  // A newly paid order is the one to look at, unless the user chose another one by hand, or came for
+  // one of their orders with a link.
   const now = offered(compared.rows);
-  const opened = ops.byHand.opened === null ? now.opened : ops.shown.opened;
+  const linked = compared.rows.some(({ order_id: id }) => id === ops.linked) ? ops.linked : "";
+  const opened = linked || (ops.byHand.opened === null ? now.opened : ops.shown.opened);
   const pair = ops.byHand.pair === null ? now.pair : ops.shown.pair;
   const ids = [...new Set([opened, ...(pair ? [pair.off, pair.on] : [])])].filter(Boolean);
   const unread = ids.filter(isUnread);
@@ -597,9 +606,15 @@ async function look(mine) {
     return false;
   }
   told.forEach((each) => ops.told.set(each.order_id, each));
-  Object.assign(ops, { compared, shown: { opened, pair }, whole: false });
+  Object.assign(ops, { compared, shown: { opened, pair }, whole: false, linked: "" });
+  if (linked) { // the newest one is what the page shows by itself
+    ops.byHand = { ...ops.byHand, opened: linked === now.opened ? null : ops.byHand.opened ?? now.opened };
+  }
   ops.placed = new Map(orders.map((order) => [order.order_id, order]));
   showOrders();
+  if (linked) {
+    goTo($("story-title"));
+  }
   write("reading", compared.not_ended
     ? "An order has not ended yet. Its steps appear here as they happen."
     : "This page reads your orders again every 2 seconds.");
@@ -666,6 +681,20 @@ function readAgain() {
 }
 
 // --- what each control does, and what `app.js` calls --------------------------------------------------
+
+// "See what happened" in the shop names its order after the `#`, which no server hears of. It goes from
+// the address at once, so that the same link can be pressed again. `look` opens the order when it is one
+// of the user's, also after a login; any other id changes nothing.
+function takeLink() {
+  const [, id = ""] = window.location.hash.match(/^#order=([\w-]+)$/) || [];
+  if (id) {
+    ops.linked = id;
+    window.history.replaceState(null, "", window.location.pathname);
+  }
+  return Boolean(id);
+}
+takeLink();
+window.addEventListener("hashchange", () => (takeLink() && state.csrf ? follow() : null));
 
 // What the server has stays marked while another choice is on its way. Somebody who then goes back
 // to it clicks on what is marked: a browser reports that as a click, also from the keyboard, but

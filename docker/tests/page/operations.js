@@ -116,7 +116,25 @@ before({
   without_a_session_the_operations_page_leads_to_the_login() {
     replies["GET /api/session"] = [401, { error: "unauthenticated" }];
   },
+  a_link_opens_the_order_that_it_names() {
+    runs(...THREE());
+    view.location.hash = "#order=o1";
+  },
+  the_order_of_a_link_waits_for_the_login() {
+    replies["GET /api/session"] = [401, { error: "unauthenticated" }];
+    runs(...THREE());
+    view.location.hash = "#order=o2";
+  },
+  a_tab_that_the_shop_opened_keeps_no_copy_of_the_basket() {
+    view.name = "eoa-operations"; // the browser gave it a copy of what the shop's tab keeps
+    view.sessionStorage.setItem("eoa-basket", "{}");
+  },
+  the_shop_s_own_tab_keeps_its_basket_until_the_logout() {
+    view.name = "eoa-shop"; // its address was changed by hand
+    view.sessionStorage.setItem("eoa-basket", "{}");
+  },
 });
+const THREE = () => [ran(1, "both", "T4"), ran(2, "none", "T3"), ran(3, "both", "none")];
 
 scenarios({
   // --- the orders beside their charges --------------------------------------------------------------
@@ -239,8 +257,81 @@ scenarios({
     assert.equal($("newer-order").textContent, "");
   },
 
+  // "See what happened" in the shop: a tab that is new, and then the same one.
+  async a_link_opens_the_order_that_it_names() {
+    const story = (kind) => assert.deepEqual(sentencesOf("story"), TABLE_8[kind].map(sentence));
+    story("T4 both");
+    assert.equal(focused, $("story-title"));
+    assert.match(listed()[2], /shown below/);
+    assert.equal(view.location.hash, "", "the same link can be pressed again");
+    // It stays open as one that was chosen here does, and the focus is the user's from then on.
+    focused = $("fix-none");
+    await settled();
+    assert.equal(focused, $("fix-none"));
+    await arrivesAt("#order=o2");
+    story("T3 none");
+    assert.equal(focused, $("story-title"));
+    // The same link once more, after another order was opened.
+    await opens(0);
+    story("none both");
+    focused = null;
+    await arrivesAt("#order=o2");
+    story("T3 none");
+    assert.equal(focused, $("story-title"));
+    // An order that was paid just now is found, and as the newest one it gives way to the next.
+    runs(...THREE(), ran(4, "none", "T4"));
+    await arrivesAt("#order=o4");
+    story("T4 none");
+    runs(...THREE(), ran(4, "none", "T4"), ran(5, "both", "none"));
+    await settled();
+    story("none both");
+  },
+
+  async a_link_to_what_is_not_there_shows_the_page_as_before() {
+    await sees(...THREE());
+    const before = sentencesOf("story");
+    for (const hash of ["#order=o9", "#order=", "#order=o1&x=<img>", "#top"]) {
+      focused = $("read-again");
+      const reads = asked(COMPARISON).length;
+      await arrivesAt(hash);
+      assert.ok(asked(COMPARISON).length > reads);
+      assert.deepEqual(sentencesOf("story"), before, hash);
+      assert.equal(focused, $("read-again"), hash);
+      assert.equal($("message").hidden, true);
+    }
+    assert.ok(!sent.some(({ name }) => /o9|img/.test(name)), "nothing is asked for an order of nobody's");
+    // Nor is it opened later, when the user has gone on.
+    runs(...THREE(), ran(9, "none", "T4"), ran(10, "both", "none"));
+    await settled();
+    assert.deepEqual(sentencesOf("story"), PLAIN.map(sentence));
+    assert.equal(focused, $("read-again"));
+  },
+
+  async the_order_of_a_link_waits_for_the_login() {
+    assert.equal(focused, null);
+    await logsIn("alice");
+    assert.deepEqual(sentencesOf("story"), TABLE_8["T3 none"].map(sentence));
+    assert.equal(focused, $("story-title"));
+    // Of a reading that the application did not answer, nothing is lost.
+    replies[COMPARISON] = LOST;
+    await arrivesAt("#order=o1");
+    assert.deepEqual(sentencesOf("story"), TABLE_8["T3 none"].map(sentence));
+    await sees(...THREE());
+    assert.deepEqual(sentencesOf("story"), TABLE_8["T4 both"].map(sentence));
+  },
+
   // The shop names an order by the time it was made (`checkout.js`: "Order of ..."). It is confirmed
   // and paid some seconds later, so those times alone would not lead from one page to the other.
+  async a_tab_that_the_shop_opened_keeps_no_copy_of_the_basket() {
+    assert.equal(view.sessionStorage.getItem("eoa-basket"), null);
+  },
+
+  async the_shop_s_own_tab_keeps_its_basket_until_the_logout() {
+    assert.equal(view.sessionStorage.getItem("eoa-basket"), "{}");
+    await logsOut();
+    assert.equal(view.sessionStorage.getItem("eoa-basket"), null);
+  },
+
   async an_order_has_the_time_that_the_shop_gives_it() {
     await sees(ran(1, "none", "T4"), ran(2, "both", "T4"));
     const made = page.clock("2026-12-26T10:01:51Z");
@@ -257,10 +348,20 @@ scenarios({
     assert.match(textsOf($("story"), "step-time")[0], /:02:00/);
   },
 
+  async an_order_of_an_earlier_day_has_its_date_on_the_operations_page() {
+    await sees(ran(1, "none", "T4"));
+    const date = /(?:Dec.*26|26.*Dec).*2026/;
+    assert.match(listed()[0], date);
+    assert.match(textsOf($("story"), "story-about")[0], date);
+    const [first, second] = textsOf($("story"), "step-time");
+    assert.match(first, date);
+    assert.equal(second, "+0.4 s", "counted from the first one");
+  },
+
   async an_order_is_called_paid_only_when_it_was_charged() {
     const about = () => textsOf($("story"), "story-about")[0];
     await sees(ran(1, "both", "none", { status: "run_failed", steps: ["started", "failed"] }));
-    assert.match(about(), /confirmed at \d+:01:00/);
+    assert.match(about(), /confirmed at \S.* \d+:01:00/, "with its date");
     assert.doesNotMatch(about(), /paid/);
     for (const [number, status] of [[2, "started"], [3, "interrupted"]]) {
       const more = { ...RUNNING, status };
@@ -274,7 +375,7 @@ scenarios({
     runs(ran(4, "both", "none"), ran(5, "both", "none"));
     later(timelineOf("o4"));
     await settled();
-    assert.match(about(), /paid at \d+:05:00/);
+    assert.match(about(), /paid at \S.* \d+:05:00/);
     await opens(1);
     assert.match($("story").textContent, /being read/);
     assert.doesNotMatch(about(), /paid/);

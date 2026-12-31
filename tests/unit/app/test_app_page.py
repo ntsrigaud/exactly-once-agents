@@ -97,7 +97,7 @@ def test_the_page_names_nothing_outside_the_host(page: Page) -> None:
 
 
 def test_each_page_links_to_the_other_in_a_tab_of_its_own(shop: Page, operations: Page) -> None:
-    # A basket lives in the shop's page only: a link that left the page would lose it. With a
+    # The talk lives in the shop's page only: a link that left the page would lose it. With a
     # name for the tab and `#top`, a page that is open already is shown again as it is.
     for here, there, name in (
         (shop, "/operations#top", "eoa-operations"),
@@ -140,12 +140,23 @@ def test_the_script_writes_values_as_text_and_never_as_markup(name: str) -> None
         "javascript:",
         "setAttribute",
         "localStorage",
-        "sessionStorage",
         "document.cookie",
         "console.",
         ".style",
     ):
         assert forbidden not in script, forbidden
+
+
+def test_the_browser_keeps_the_basket_alone_at_one_place_that_may_fail() -> None:
+    # `sessionStorage` is the tab's own and ends with it. A browser that blocks it throws at the
+    # very name, so one function has it, and what is kept has one name (#295, AC12).
+    using = [name for name in SCRIPTS if "sessionStorage" in text_of(name)]
+    assert using == ["app.js"]
+    script = text_of("app.js")
+    assert script.count("sessionStorage") == 1
+    assert re.search(r"try \{\s+return work\(window\.sessionStorage\);\s+\} catch", script)
+    keys = re.findall(r"(?:get|set|remove)Item\((\w+)", "".join(text_of(each) for each in SCRIPTS))
+    assert keys and set(keys) == {"BASKET"}
 
 
 @pytest.mark.parametrize("name", SCRIPTS)
@@ -558,6 +569,16 @@ def test_the_focus_is_visible_everywhere() -> None:
     # And the edge of what can be pressed or typed in, against what it stands on.
     for ground in ("paper", "card"):
         assert contrast(colours["edge"], colours[ground]) >= 3, ground
+
+
+def test_a_heading_that_takes_the_focus_from_the_script_shows_no_ring(page: Page) -> None:
+    css = styles_of("index.html")
+    # The one exception from the ring, and it is for headings that no key can reach.
+    quiet = re.findall(r"^([^{}\n]*) \{ outline-color: transparent; \}", css, re.M)
+    assert quiet == ['h2[tabindex="-1"]:focus-visible']
+    assert css.index(quiet[0]) > css.index(":focus-visible { outline: 3px solid")
+    headings = [attrs for tag, attrs in page.elements if attrs.get("tabindex") == "-1"]
+    assert headings and all(("h2", attrs) in page.elements for attrs in headings)
 
 
 def test_the_text_colours_are_readable_on_their_grounds() -> None:

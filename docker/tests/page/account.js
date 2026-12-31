@@ -11,6 +11,10 @@ before({
     nobody();
     replies["GET /api/consent"] = DOWN;
   },
+  a_session_that_ended_before_a_reload_has_emptied_the_basket_and_says_so() {
+    nobody();
+    stored.set("eoa-basket", JSON.stringify({ user: "alice", lines: [{ product_id: "dark", option_id: null, quantity: 1 }] }));
+  },
 });
 
 scenarios({
@@ -212,6 +216,20 @@ scenarios({
     assert.equal($("deleted").hidden, true, "a logout deletes nothing");
   },
 
+  async a_wrong_password_at_the_deletion_is_said_to_be_that() {
+    replies["DELETE /api/account"] = [401, { error: "invalid_credentials" }];
+    $("delete-password").value = "another password";
+    await $("delete-form").fire("submit");
+    assert.equal(message(), "The password is wrong. Nothing was deleted.", "no username was asked for");
+    assert.equal($("signed-in").hidden, false);
+    assert.equal($("delete-password").value, "");
+    // A login does not say which of the two is wrong.
+    await logsOut();
+    replies["POST /api/login"] = [401, { error: "invalid_credentials" }];
+    await $("login-form").fire("submit");
+    assert.equal(message(), "The username or the password is wrong.");
+  },
+
   async what_another_tab_s_user_ordered_is_not_shown_under_the_old_name() {
     for (const change of [LIST, "GET /api/statement"]) {
       await lists(paid());
@@ -309,6 +327,55 @@ scenarios({
     assert.equal(basket().length, 0);
     assert.equal($("orders").children.length, 0);
     assert.equal($("order").hidden, true);
+  },
+
+  async a_session_that_ends_by_itself_says_that_the_basket_was_emptied() {
+    const ends = async () => {
+      replies["GET /api/session"] = [401, { error: "unauthenticated" }];
+      replies[LIST] = [401, { error: "unauthenticated" }];
+      await $("orders-link").fire("click");
+      await settled();
+    };
+    adds("dark");
+    assert.equal(stored.size, 1);
+    await ends();
+    assert.equal(message(), "Your session has ended. Please log in again. Your basket was emptied.");
+    assert.deepEqual([basket(), stored.size], [[], 0]);
+    // Without a product there is nothing to say of it.
+    replies[LIST] = NO_ORDERS;
+    await logsIn("alice");
+    assert.deepEqual([basket(), message()], [[], ""]);
+    await ends();
+    assert.equal(message(), "Your session has ended. Please log in again.");
+  },
+
+  async a_session_that_ended_before_a_reload_has_emptied_the_basket_and_says_so() {
+    assert.equal(message(), "Your session has ended. Please log in again. Your basket was emptied.");
+    assert.equal(stored.size, 0);
+    assert.equal($("signed-out").hidden, false);
+    assert.equal(isShown($("login-form")), true, "who is asked to log in sees the form for it");
+    // A payment that still goes on is taken up after the login, as after a reload.
+    answersWith(paid({ order_id: "o0", total_cents: 700 }), paid(GOING, 0, 0));
+    await logsIn("alice");
+    assert.equal(warned(), "Your payment of $12.50 has started.");
+    answersWith(paid({ order_id: "o0", total_cents: 700 }), paid({}, 2));
+    await settled();
+    assert.match(warned(), /was charged twice: you paid \$25\.00/);
+  },
+
+  async nothing_of_a_basket_is_kept_after_a_logout_or_the_account_s_deletion() {
+    adds("dark");
+    replies["POST /api/logout"] = DOWN;
+    await $("logout").fire("click");
+    assert.equal(stored.size, 1, "nobody was logged out");
+    await logsOut();
+    assert.deepEqual([stored.size, message()], [0, ""], "who logs out knows what it does");
+    await logsIn("alice");
+    adds("dark");
+    replies["DELETE /api/account"] = [204, null];
+    await $("delete-form").fire("submit");
+    await settled();
+    assert.deepEqual([stored.size, message()], [0, ""]);
   },
 
   async a_session_that_changed_in_another_tab_is_read_again_and_keeps_the_basket() {

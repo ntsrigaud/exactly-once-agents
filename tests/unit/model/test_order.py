@@ -250,10 +250,13 @@ def test_each_code_has_one_sentence_and_no_other_code_exists() -> None:
         *catalogue.REASONS,
     }
     assert [order.REASONS[f"model_{each}"] for each in ("unavailable", "timeout", "error")] == [
-        "The assistant is not available right now. Please try again later.",
-        "The assistant took too long to answer. Please try again.",
-        "The assistant could not answer. Please try again.",
+        "The barista is not available right now. Please try again later.",
+        "The barista took too long to answer and may still be busy with that question. Wait some"
+        " minutes before you ask again.",
+        "The barista could not answer. Please try again.",
     ]
+    # The customer talks to the barista, and reads no other name in any of them (#295).
+    assert not [each for each in order.REASONS.values() if "assistant" in each.lower()]
     with pytest.raises(ValueError, match="no refusal code 'other'"):
         Refusal("other")
 

@@ -6,7 +6,8 @@
 // - The other parts use from here: `readProducts` and `drawing`; `shop.js` also `menuState` and
 //   `forgetMenu`.
 // - This part uses from `checkout.js`: `addByHand`, with which a card puts a product into the
-//   basket. It reads `shop.basket`, and looks again each time the basket's total is written.
+//   basket, and `restoreBasket`, since a basket that was kept needs the menu's names and prices. It
+//   reads `shop.basket`, and looks again each time the basket's total is written.
 
 // What the page holds of the menu, as a part of `shop`.
 const menuState = {
@@ -135,6 +136,7 @@ function showHeld() {
 // The products are everybody's and do not change while the application runs: one read is enough.
 async function readProducts() {
   if (shop.products.size) {
+    restoreBasket(); // of the user who has just logged in
     return;
   }
   try {
@@ -146,6 +148,7 @@ async function readProducts() {
     $("products").replaceChildren(...[...shop.products.values()].map(({ node }) => node));
     showFilters(groups, facts);
     showAll();
+    restoreBasket();
     showHeld();
   } finally {
     $("products-none").hidden = shop.products.size > 0;

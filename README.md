@@ -215,7 +215,7 @@ The shop says **You paid twice**: $24.00 instead of $12.00, for one mug and one 
 
 ![The shop after the crash with the fix off: at the side a red box says You paid twice, and below it that the card was charged twice for this one order, $24.00 instead of $12.00; under it the button See what happened](docs/app/cafe-paid-twice.png)
 
-Press **See what happened**. The Operations tab opens at its top. Scroll down to **3. One order, step by step**, which tells it: the card was charged, and the agent crashed before it had saved that. It was started again, did not know of the payment, and paid again. In the shop, **Your card statement** marks the second charge of the mug's order with "charged again for the same order".
+Press **See what happened**. The Operations tab opens this order under **3. One order, step by step**, which tells it: the card was charged, and the agent crashed before it had saved that. It was started again, did not know of the payment, and paid again. In the shop, **Your card statement** marks the second charge of the mug's order with "charged again for the same order".
 
 ### 6. The Same Crash, With the Fix On, Then a Lost Reply
 
@@ -314,7 +314,7 @@ With the submitted archive, use `sh scripts/reproduce.sh app` for `make up`, and
 | `up: port 8000 of 127.0.0.1 is in use by another program.` | Run the command that the message gives, with `sudo` before it if you use `sudo`. The page is then at the new port |
 | `up: ... did not become healthy, and is left as it is.` | Run `make down`, close other programs and start again. More causes are in [docs/testing.md](docs/testing.md), The Application |
 | `... comes from the environment: unset it` | Your shell exports the setting that the message names. Run `unset` with that name, and give the value with the command, as in `make up EOA_APP_PORT=9000` |
-| `The barista took too long to answer. Please try again.` | Add the products by hand: that needs no model. Before you ask the barista again, wait a few minutes, since the model may still be busy with the text that was given up, and close what else is running |
+| `The barista took too long to answer and may still be busy with that question. Wait some minutes before you ask again.` | Add the products by hand: that needs no model. Before you ask the barista again, wait a few minutes, since the model may still be busy with the text that was given up, and close what else is running |
 | The barista does not understand a clear order or a wish | It is a small model and sometimes declines. Write it in other words, or add the products by hand |
 
 ### Where It Has Run

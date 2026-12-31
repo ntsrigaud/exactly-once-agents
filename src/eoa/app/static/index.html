@@ -49,7 +49,8 @@
       <!-- A product from the menu has what was refused in the talk. `basket-status` reads it out. -->
       <div class="notice notice-wait" id="left-out" hidden>
         <p id="left-out-text"></p>
-        <button type="button" class="plain small" id="left-out-away">Take it out</button>
+        <button type="button" class="plain small" id="left-out-away" aria-describedby="left-out-text">Take it out</button>
+        <button type="button" class="plain small" id="left-out-keep" aria-describedby="left-out-text">Keep it</button>
       </div>
       <p class="hint told-now" id="basket-status" role="status"></p>
     </div>
@@ -184,6 +185,8 @@
         </div>
 
         <div class="face" id="basket-face">
+          <!-- Of an order placed again, for who sees it: `basket-status` reads it out. -->
+          <p class="hint" id="basket-prices" hidden></p>
           <div id="basket-region" role="status">
             <p class="notice notice-wait" id="basket-left" hidden></p>
           </div>

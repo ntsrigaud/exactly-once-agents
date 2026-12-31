@@ -10,7 +10,7 @@
 // - This file uses from each part what the part holds in `shop`, and what takes the user off it:
 //   `menuState` and `forgetMenu`, `forgetTalk`, `checkoutState` and `forgetCheckout`. To show the
 //   shop it uses `readProducts` and `readOrders`, beside the account's form `drawing`, and at the
-//   end of a session `maybeStarted` and `ENDED_UNANSWERED`.
+//   end of a session `maybeStarted`, `ENDED_UNANSWERED` and `keptBasket`.
 //
 // The page decides nothing about money. The basket and its total are the page's own, for the
 // customer to look at; an order is made by the server, which prices it, and what is shown to be
@@ -49,6 +49,7 @@ const ORDER_MESSAGES = {
   total_out_of_range: "An order's total must be from 1 cent to $10,000.",
   unknown_option: "A drink in your basket cannot be had with this milk any more. Reload the page to see what can.",
   unknown_product: "A product in your basket is not sold any more. Reload the page to see what is.",
+  wrong_password: "The password is wrong. Nothing was deleted.",
 };
 Object.assign(MESSAGES, ORDER_MESSAGES);
 
@@ -142,7 +143,12 @@ onSubmit($("register-form"), $("register-button"), async () => {
 onSubmit($("delete-form"), $("delete-button"), async () => {
   const password = $("delete-password").value;
   $("delete-password").value = "";
-  await api("DELETE", "/api/account", { password });
+  try {
+    await api("DELETE", "/api/account", { password });
+  } catch (error) {
+    // Only the password was asked for here. A login does not say which of the two is wrong.
+    throw error.code === "invalid_credentials" ? new Refused(error.status, "wrong_password") : error;
+  }
   $("who-name").textContent = "";
   shop.hasAccount = false;
   const shown = signedOut();
@@ -176,6 +182,9 @@ async function showShop() {
   }
 }
 
+// Whose basket is kept had a session before the page was loaded. If that is over, they log in again.
+shop.hasAccount = keptBasket() !== null;
+
 start({
   welcome,
   forget: forgetShop,
@@ -183,4 +192,5 @@ start({
   loginRefused: forgetPasswords,
   loggedIn: () => $("assistant-title").focus({ preventScroll: true }),
   unsettled: () => (maybeStarted() ? ENDED_UNANSWERED : ""),
+  emptied: () => (shop.basket.length || (keptBasket() || []).length ? "Your basket was emptied." : ""),
 });

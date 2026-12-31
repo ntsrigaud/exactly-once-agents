@@ -10,8 +10,10 @@
 // order is shown, and it takes a second press to confirm it.
 //
 // - The other parts use from here: `addByHand`; the barista also `openBasket`, `putAll`, `undo`,
-//   `restore`, `lineFor`, `isAlike`, `basketTotal`, `sayLeft` and `showNotes`; `shop.js` uses `checkoutState`,
-//   `readOrders`, `maybeStarted`, `ENDED_UNANSWERED` and `forgetCheckout`.
+//   `restore`, `lineFor`, `isAlike`, `sayLeft`, `changeQuantity`, `removeByHand`, `showNotes`,
+//   `REFUSED_MILK`, and for what is asked of a line `KEPT`, `askedLines`, `keep` and `forgetKept`;
+//   `menu.js` `restoreBasket`; `shop.js` `checkoutState`, `readOrders`, `maybeStarted`,
+//   `ENDED_UNANSWERED`, `keptBasket` and `forgetCheckout`.
 // - This part uses from `menu.js`: `readProducts` and `drawing`.
 // - It uses from `barista.js`: `talk`, `showChange` and `takenBack`, since an answer that filled the
 //   basket shows it, and says when that was undone; and `refusedOf` and `keepWords`, for a product
@@ -20,6 +22,7 @@
 
 const LOOKS = 15; // how often the list is read for a payment whose confirmation was not answered
 const LONGEST_MS = 180000; // how long the page waits, in all, for a payment that does not end
+const FRESH_MS = 10000; // how long after its load a page looks for the payments of orders that had none then
 
 const ENDED_UNANSWERED = "The shop had not answered a payment made before that, so it may have started. Once you have logged in again, look at your orders.";
 
@@ -27,7 +30,10 @@ const ENDED_UNANSWERED = "The shop had not answered a payment made before that, 
 const checkoutState = {
   basket: [], // the lines, each with its own elements on the page
   before: null, // the lines as they were before the last change of the customer's, to undo it
-  asked: null, // the product that was added last from the menu and has what was refused in the talk
+  restored: false, // whether the kept basket was looked for: before that nothing is kept in its place
+  unsure: new Map(), // by its id, each order whose confirmation was sent, until it is known what it started
+  asked: null, // the product that was added last from the menu, for the question about it on the page
+  sight: -1, // how many turns the talk had when the basket's lines were last in sight, or -1
   changes: 0, // counts the changes of the basket: one between a press and its answer is a difference
   placing: null, // the press on Pay whose order the server has not answered yet
   direct: null, // the order that this press confirms, until that is answered or the answer is lost
@@ -51,14 +57,21 @@ const checkoutState = {
   charges: new Map(), // how often the statement shows each order, by its id
   bought: new Set(), // the ids of the orders whose products were taken out of the basket
   why: "", // what of the order on the screen was not as the sheet had shown it, or ""
+  loaded: false, // whether a list was read since the page was loaded
+  sentBefore: [], // the ids of the orders without a payment on it, whose confirmation may be on its way
   // The confirmations whose end the user has not seen. One that is not `found` has no answer, so it
-  // may have started a payment; a `found` one has started one, by its answer or by the list.
+  // may have started a payment; a `found` one has started one, by its answer or by the list. One that
+  // is `quiet` was dismissed while its order is still there: nothing is said of it, but the order does
+  // not say that it was charged nothing, and a list that shows the payment settles it.
   unanswered: [],
 };
 
-// The mark of a line that had what was refused in the talk when it was added by hand. It is the page's
-// own beside `MARKS`, and is said only while that is so.
+// The page's own marks beside `MARKS`. A line that was added by hand is asked about while it has what is
+// refused in the talk, be it refused before or after that, until the customer keeps it all the same. The
+// mark `milk` that only a refusal gave to a line of the talk counts while that is refused.
 const ASKED = "asked";
+const KEPT = { milk: "keeps milk", caffeine: "keeps caffeine" }; // by what was refused
+const REFUSED_MILK = "refused milk";
 
 // How far the page is with a confirmation.
 const SENT = "sent"; // its answer may still come: the notice says nothing of it
@@ -166,6 +179,9 @@ function showFace() {
   if (face === "result" && $("basket").open && !$("result").hidden) {
     markSeen();
   }
+  if (face === "basket" && $("basket").open) {
+    shop.sight = talk.turns.length;
+  }
   showNotice();
   showEarlier();
   showHeader();
@@ -184,7 +200,7 @@ function markSeen() {
 
 // What the header says of a payment, so that closing the sheet hides nothing of it.
 function newsOf() {
-  if (shop.unanswered.some(({ stage, found }) => stage !== SENT && !found)) {
+  if (shop.unanswered.some(({ stage, found, quiet }) => stage !== SENT && !found && !quiet)) {
     return "Payment not known";
   }
   if (faceNow() === "paying" || shop.unanswered.some(({ stage }) => stage === SENT)) {
@@ -261,6 +277,9 @@ function basketLine(product) {
   line.remove = make("button", "plain small", make("span", "", "Remove"), unseen(name));
   line.remove.type = "button";
   line.remove.addEventListener("click", () => removeByHand(line));
+  line.keep = make("button", "plain small", make("span", "", "Keep it"), unseen(name));
+  line.keep.type = "button";
+  line.keep.addEventListener("click", () => keepAtLine(line));
   line.total = make("span", "line-total", "");
   line.notes = make("div", "marks");
   line.node = make("li", "line",
@@ -296,31 +315,143 @@ function showBasket() {
   compareWithOrder();
   showFace();
   talk.turns.forEach(showChange);
+  keepForReload();
+}
+
+// Have the browser keep the basket for this tab: of each line the product, the option and how many, and
+// the username, but no name, price, address or order. What was sent to be paid may be paid when the page
+// is loaded again, so it is not kept, from before the server can have read it until it is known that it
+// started nothing. The old one goes first: if the new one is refused, nothing old comes back.
+function keepForReload() {
+  if (!shop.restored) {
+    return;
+  }
+  const paying = [...shop.unsure.values()].flatMap(({ lines }) => lines);
+  const rest = (line) => paying.filter((each) => isAlike(each, line)).reduce((left, { quantity }) => left - quantity, line.quantity);
+  const lines = shop.basket
+    .map((line) => ({ product_id: line.product_id, option_id: line.option_id ?? null, quantity: rest(line) }))
+    .filter(({ quantity }) => quantity > 0);
+  dropBasket();
+  if (lines.length) {
+    withTab((kept) => kept.setItem(BASKET, JSON.stringify({ user: $("who-name").textContent, lines })));
+  }
+}
+
+// The order was sent to be paid, or it is known that it started nothing.
+function setUnsure(order, isUnsure) {
+  if (isUnsure) {
+    shop.unsure.set(order.order_id, order);
+  } else {
+    shop.unsure.delete(order.order_id);
+  }
+  keepForReload();
+}
+
+// The lines that are kept, of `user` alone when one is given, or null when there are none that can be
+// read: whoever uses this browser can have written them.
+function keptBasket(user = null) {
+  const isLine = (line) => typeof line.product_id === "string"
+    && (line.option_id === null || typeof line.option_id === "string")
+    && Number.isInteger(line.quantity) && line.quantity >= 1 && line.quantity <= shop.mostOfOne;
+  return withTab((kept) => {
+    const held = JSON.parse(kept.getItem(BASKET)); // what cannot be read throws, and `withTab` gives null
+    return (user === null || held.user === user) && held.lines.every(isLine) ? held.lines : null;
+  });
+}
+
+// Put the kept basket back once the menu is there, with its names and its prices. It is no change of the
+// customer's: there is nothing to undo.
+function restoreBasket() {
+  if (shop.restored) {
+    return;
+  }
+  const kept = keptBasket($("who-name").textContent) || [];
+  const lines = kept.map((line) => onMenu(line)).filter(Boolean);
+  shop.restored = true;
+  const { cut } = putAll(lines);
+  shop.before = null;
+  showBasket();
+  sayLeft(cut);
+  if (lines.length < kept.length) {
+    say("Something in your basket is not sold any more, so it was left out.");
+  }
+}
+
+// The line as the menu has it today, to be put into the basket, or null when it is not sold any more.
+function onMenu({ product_id: id, option_id: chosen, quantity }) {
+  const product = shop.products.get(id);
+  const option = product && product.options.find((each) => each.option_id === chosen);
+  if (!product || (chosen && !option)) {
+    return null;
+  }
+  const { product_id, name, price_cents, options } = product;
+  return { product_id, name, price_cents, ...(option || options[0]), quantity, marks: [ASKED] };
+}
+
+// What is asked of a line that was added by hand, or "".
+function askedAt(line) {
+  return line.marks.includes(ASKED) ? keepWords(line) : "";
 }
 
 // What is to be checked of each line. What was refused in the talk is asked at the line, which has its
-// own button to remove it, and on the page just after such a product was added there.
+// own button to remove it, and on the page while such a product is what was added there last.
 function showNotes() {
   for (const line of shop.basket) {
-    const notes = line.marks.filter((mark) => mark in MARKS).map((mark) => make("p", "mark", MARKS[mark]));
-    const keep = line.marks.includes(ASKED) ? keepWords(line) : "";
-    line.notes.replaceChildren(...notes, ...(keep ? [make("p", "mark", keep)] : []));
-    line.node.className = notes.length || keep ? "line to-check" : "line";
+    const isGone = (mark) => mark === "milk" && line.marks.includes(REFUSED_MILK) && !refusedOf(line).includes("milk");
+    const notes = line.marks.filter((mark) => mark in MARKS && !isGone(mark)).map((mark) => MARKS[mark]);
+    const keep = askedAt(line);
+    const told = [...notes, keep].join("\n");
+    if (line.told !== told) { // or a button that has the focus would lose it
+      line.told = told;
+      line.notes.replaceChildren(...[...notes, ...(keep ? [keep] : [])].map((words) => make("p", "mark", words)), ...(keep ? [line.keep] : []));
+      line.node.className = notes.length || keep ? "line to-check" : "line";
+    }
   }
   const { asked } = shop;
-  const words = asked && asked.before === shop.before ? keepWords(asked.product) : "";
+  const words = asked && asked.before === shop.before ? askedAt(lineFor(asked.product)) : "";
+  if (words && $("left-out").hidden) {
+    $("basket-status").textContent = words; // it is refused only now; `addByHand` says more
+  }
   $("left-out-text").textContent = words;
   $("left-out").hidden = !words;
 }
 
-// The marks of a line that is added by hand.
-function marksByHand(product) {
-  return refusedOf(product).length ? [ASKED] : [];
+// The customer has said that the line stays as it is: `settled` are its marks that this answers. What it has
+// of what was refused is asked no more, as long as that is refused, and an undo of `before` does not bring
+// it back.
+function keep(line, settled = [], before = shop.before || []) {
+  const kept = refusedOf(line).map((field) => KEPT[field]);
+  for (const each of [line, ...before.filter((held) => held.line === line)]) {
+    each.marks = [...new Set([...each.marks.filter((mark) => !settled.includes(mark)), ...kept])];
+  }
+  showNotes();
+}
+
+function keepAtLine(line) {
+  keep(line);
+  $("basket-status").textContent = `${line.name} stays in your basket.`;
+  line.remove.focus(); // the button is gone
+}
+
+// What was kept of it is asked again when it is refused another time.
+function forgetKept(field) {
+  for (const each of [...shop.basket, ...(shop.before || [])]) {
+    each.marks = each.marks.filter((mark) => mark !== KEPT[field]);
+  }
+}
+
+// The line that a typed "yes" or "no" is about: that of the question on the page or, when the talk has
+// not gone on since the basket was open, of the one in it. With more than one, only the customer can say.
+function askedLines() {
+  if (!$("left-out").hidden) {
+    return [lineFor(shop.asked.product)];
+  }
+  return shop.sight === talk.turns.length ? shop.basket.filter(askedAt) : [];
 }
 
 // The marks of both, in their order.
 function bothMarks(some, others) {
-  return [...Object.keys(MARKS), ASKED].filter((each) => some.includes(each) || others.includes(each));
+  return [...Object.keys(MARKS), REFUSED_MILK, ASKED, ...Object.values(KEPT)].filter((each) => some.includes(each) || others.includes(each));
 }
 
 // The lines as they are now. It is kept in `shop.before` once the customer has changed them.
@@ -382,21 +513,24 @@ function mostLines() {
   return `An order holds at most ${shop.mostLines} different products, and a drink with another milk is one more`;
 }
 
-// Say what is not in the basket though it was asked for, or nothing.
-function sayLeft(text) {
-  $("basket-left").textContent = text;
-  $("basket-left").hidden = !text;
+// Say what is not in the basket though it was asked for, or nothing. `prices` is said of an order
+// placed again alone.
+function sayLeft(text, prices = "") {
+  for (const [id, words] of [["basket-left", text], ["basket-prices", prices]]) {
+    $(id).textContent = words;
+    $(id).hidden = !words;
+  }
 }
 
 // Say what has just changed in the basket, and what of it was left out.
-function announce(text, left = "") {
+function announce(text, left = "", prices = "") {
   $("basket-status").textContent = `${text} Total ${money(basketTotal())}.`;
-  sayLeft(left);
+  sayLeft(left, prices);
 }
 
 function addByHand(product) {
   const [there, before, name] = [lineFor(product), asItIs(), named(product)];
-  if (!put(product, 1, marksByHand(product))) {
+  if (!put(product, 1, [ASKED])) {
     say(there ? `${mostOfOne()}: ${name} stays at ${there.quantity}.`
       : `${mostLines()}: remove one before you add ${name}.`);
     return;
@@ -406,13 +540,24 @@ function addByHand(product) {
   say("");
   showBasket();
   announce(`${name} added: ${there ? there.quantity : 1} in your basket.`);
-  $("basket-status").textContent += ` ${keepWords(product)}`.trimEnd();
+  $("basket-status").textContent += ` ${askedAt(lineFor(product))}`.trimEnd();
 }
 
-// Take out what was added last from the menu: the focus goes back to its button there.
-function takeOutAsked() {
+// Take out what was added last from the menu, or keep it: the focus goes back to its button there.
+function backToMenu() {
   const { add, node } = shop.products.get(shop.asked.product.product_id);
-  undo(node.hidden ? $("basket-link") : add);
+  return node.hidden ? $("basket-link") : add;
+}
+
+function takeOutAsked() {
+  undo(backToMenu());
+}
+
+function keepAsked() {
+  const line = lineFor(shop.asked.product);
+  keep(line);
+  $("basket-status").textContent = `${line.name} stays in your basket.`;
+  backToMenu().focus();
 }
 
 // Add as many of the lines as fit: what was added, and what is said of the rest. All of it is one
@@ -441,6 +586,7 @@ function putAll(lines) {
 }
 
 function changeQuantity(line, quantity) {
+  say(""); // it is about the basket as it was
   shop.before = asItIs();
   line.quantity = quantity;
   line.marks = line.marks.filter((each) => each !== "quantity"); // the customer has chosen it now
@@ -474,6 +620,7 @@ function changeMilk(line, product, milk) {
 
 function removeByHand(line) {
   const at = shop.basket.indexOf(line);
+  say("");
   shop.before = asItIs();
   drop(line);
   showBasket();
@@ -485,6 +632,7 @@ function removeByHand(line) {
 // Take what was paid out of the basket, once: what was added since is for another order. No change
 // from before that can be undone any more, or what was paid would come back.
 function takeOut(order) {
+  shop.unsure.delete(order.order_id); // `showBasket` keeps what is left
   if (shop.bought.has(order.order_id)) {
     return;
   }
@@ -510,12 +658,9 @@ async function orderAgain(order) {
   await readProducts();
   const [lines, gone] = [[], []];
   for (const line of order.lines) {
-    const product = shop.products.get(line.product_id);
-    const option = product && product.options.find((each) => each.option_id === line.option_id);
-    if (product && (option || !line.option_id)) {
-      const { product_id, name, price_cents, options } = product;
-      const chosen = { product_id, name, price_cents, ...(option || options[0]) };
-      lines.push({ ...chosen, quantity: line.quantity, marks: marksByHand(chosen) });
+    const today = onMenu(line);
+    if (today) {
+      lines.push(today);
     } else {
       gone.push(named(line));
     }
@@ -530,7 +675,9 @@ async function orderAgain(order) {
   showCheckout();
   announce(added.length
     ? `Added ${from}, at today's prices: ${someOf(added)}. Please check it.`
-    : `Nothing was added ${from}.`, [left, cut].filter(Boolean).join(" "));
+    : `Nothing was added ${from}.`,
+  [left, cut].filter(Boolean).join(" "),
+  added.length ? `Added ${from}, at today's prices. Please check it.` : "");
 }
 
 // --- the order, before it is paid ------------------------------------------------------------------
@@ -583,9 +730,14 @@ function showOrder(order, why) {
   compareWithOrder();
 }
 
-// Take the order off the screen, unless another one than `which` has replaced it there.
+// Take the order off the screen, unless another one than `which` has replaced it there. That does not
+// stop a payment that it may have started. What was dismissed beside it is said again, since a new order
+// would be a second payment: it holds the next press until the user has looked, now without this order.
 function hideOrder(which = shop.order) {
   if (which === shop.order) {
+    for (const each of shop.unanswered.filter(({ order }) => order === which)) {
+      each.quiet = false;
+    }
     shop.order = null;
     $("order").hidden = true;
     warn(); // it does not speak of an order that is gone as if it could be confirmed
@@ -666,6 +818,7 @@ async function confirmOrder() {
   // second confirmation says nothing of the first.
   const before = shop.unanswered.find((each) => each.order === order);
   const mine = before || { order, stage: SENT, read: false, found: false, shown: "" };
+  mine.quiet = false; // what becomes of this press is said
   if (!before) {
     shop.unanswered.push(mine);
     warn(); // from here on the payment may have started
@@ -673,6 +826,7 @@ async function confirmOrder() {
   // What an older list said of no orders and no charges may not be so any more: the next one says.
   $("orders-none").hidden = true;
   $("statement-none").hidden = true;
+  setUnsure(order, true);
   try {
     await api("POST", `/api/orders/${order.order_id}/confirm`);
   } catch (error) {
@@ -695,6 +849,7 @@ async function confirmOrder() {
         warn(); // `recognise` has settled it, or will with the next list that is read
       }
     } else if (!before && !mine.found) {
+      setUnsure(order, false);
       settle(mine);
     }
     showUnpaid(order);
@@ -722,7 +877,8 @@ function showUnpaid(order) {
   }
 }
 
-// Whether a confirmation has no answer and its payment was not found: it may have started one.
+// Whether a confirmation has no answer and its payment was not found: it may have started one, also when
+// the notice of it was dismissed.
 function maybeStarted() {
   return shop.unanswered.some((each) => !each.found);
 }
@@ -800,15 +956,15 @@ function sentenceOf({ order, stage, read, found, lost, ...known }) {
 
 // Say it of every confirmation whose answer was lost, and of a payment that started without the user
 // having seen it, beside whatever else is on the page, until its payment is shown, or the user says
-// to have looked. That is offered once there is nothing else to wait for: its payment was found, or
-// another order was asked for. What `showEarlier` says of a payment is not said here too.
+// to have looked. That is offered once the page does not look for a payment any more. What
+// `showEarlier` says of a payment is not said here too.
 function showNotice() {
   const known = $("basket").open && faceNow() === "order" ? [] : untold();
-  const told = shop.unanswered.filter((each) => (each.found ? known.includes(each) : each.stage !== SENT));
+  const told = shop.unanswered.filter((each) => (each.found ? known.includes(each) : each.stage !== SENT && !each.quiet));
   const text = told.map(sentenceOf).join(" ");
   write("unanswered-text", text);
   $("unanswered").hidden = !text;
-  $("unanswered-seen").hidden = !told.every((each) => each.found || !isLatest(each.order));
+  $("unanswered-seen").hidden = told.some((each) => !each.found && each.stage === SEARCHED && isLatest(each.order));
 }
 
 // Say beside the button that pays the order what is known by now of a payment before it: that may
@@ -881,15 +1037,41 @@ function recognise(orders) {
     each.found = orders.some((one) => one.order_id === each.order.order_id && one.run);
     each.read = !each.found;
     if (each.found) {
-      each.stage = LEFT;
+      Object.assign(each, { stage: LEFT, quiet: false });
       hideOrder(each.order);
       takeOut(each.order);
     }
   }
   // An order that was refused as paid or too old, and has no payment, cannot start one any more.
+  shop.unanswered.filter((each) => each.refused && each.read).forEach(({ order }) => setUnsure(order, false));
   shop.unanswered = shop.unanswered.filter((each) => !(each.refused && each.read));
+  const taken = takeUp(orders);
   orders.forEach((order) => learn(order));
   warn();
+  if (taken && !shop.ordered) {
+    shop.latest = taken.order_id;
+    watch(taken.order_id, false);
+  }
+}
+
+// The page may have been loaded again in the middle of a payment. By the first list after that, take up
+// each payment that has not ended or did so since the load, and later each whose confirmation was still
+// on its way, as if this page had confirmed them: it says how they end. Give the newest of them. Who had
+// to log in first is told of what has not ended alone: the page may have stood there for long.
+function takeUp(orders) {
+  const isKnown = (order) => shop.bought.has(order.order_id) || shop.unanswered.some((each) => each.order.order_id === order.order_id);
+  const isFirst = !shop.loaded;
+  shop.loaded = true;
+  const isFresh = Date.now() - performance.timeOrigin < FRESH_MS;
+  const isLeft = (order) => (isFirst
+    ? !ended(order) || (state.session === 1 && new Date(order.run.ended_at) > performance.timeOrigin)
+    : shop.sentBefore.includes(order.order_id));
+  const taken = orders.filter((order) => order.run && !isKnown(order) && isLeft(order));
+  shop.unanswered.push(...taken.map((order) => ({ order, stage: LEFT, read: true, found: true, shown: "" })));
+  shop.sentBefore = orders
+    .filter((order) => !order.run && isFresh && (isFirst || shop.sentBefore.includes(order.order_id)))
+    .map((order) => order.order_id);
+  return taken.at(-1);
 }
 
 // --- an order that was confirmed ----------------------------------------------------------------
@@ -967,6 +1149,7 @@ function showResult(order) {
   }
   showSteps(stepsOf(order));
   $("result-why").hidden = !title.startsWith("You paid");
+  $("result-why").href = `/operations#order=${order.order_id}`; // `operations.js` opens it
   $("result-details").textContent = `Order of ${clock(order.created_at)}: ${someOf(order.lines)}. Total ${money(order.total_cents)}. Receipt to ${order.recipient}.`;
   $("result").hidden = false;
 }
@@ -1135,7 +1318,7 @@ function showOrders(orders) {
     $("orders").replaceChildren(...confirmed.map((order) => shop.items.get(order.order_id).node));
   }
   $("orders-none").hidden = confirmed.length > 0;
-  shop.going = !confirmed.every(ended);
+  shop.going = !confirmed.every(ended) || shop.sentBefore.length > 0;
   if (!shop.going || !shop.follower) {
     $("reading-ended").hidden = true; // it is known how each has ended, or the page reads again
   }
@@ -1266,13 +1449,20 @@ for (const sheet of ["basket", "orders-sheet"]) {
 }
 
 $("left-out-away").addEventListener("click", takeOutAsked);
+$("left-out-keep").addEventListener("click", keepAsked);
 
 $("read-again").addEventListener("click", () => during($("read-again"), readAgain));
 
-// A confirmation that was only just sent stays: its answer may still be lost.
+// A confirmation that was only just sent stays: its answer may still be lost. So does, without a word, the
+// one of the order that is still there to be paid.
 $("unanswered-seen").addEventListener("click", () => {
   for (const each of shop.unanswered.filter(({ stage }) => stage !== SENT)) {
-    settle(each);
+    if (!each.found && each.order === shop.order) {
+      each.quiet = true;
+      warn();
+    } else {
+      settle(each);
+    }
   }
   if ($("unanswered").hidden) { // and the button with it
     $($("basket").open ? faceTitle(faceNow()) : $("orders-sheet").open ? "orders-title" : "basket-link").focus();
@@ -1286,7 +1476,10 @@ function forgetCheckout() {
   placeNotices();
   shop.basket = [];
   shop.before = null;
+  shop.restored = false; // what is kept is `app.js`'s to drop, or the same user's after a reload
+  shop.unsure = new Map();
   shop.asked = null;
+  shop.sight = -1;
   shop.placing = null;
   shop.direct = null;
   shop.front = false;
@@ -1307,6 +1500,7 @@ function forgetCheckout() {
   shop.charges = new Map();
   shop.bought = new Set();
   shop.unanswered = [];
+  shop.sentBefore = [];
   shop.why = "";
   hideOrder();
   labelResult();

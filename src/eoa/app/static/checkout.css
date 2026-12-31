@@ -49,6 +49,7 @@
 .line-do select { margin: 0; width: auto; padding: 0.3rem 0.5rem; }
 .marks { grid-column: 1 / -1; }
 .marks:empty { display: none; }
+.marks button { min-height: 2.75rem; margin-top: 0.4rem; }
 .mark { margin: 0.25rem 0 0; }
 .total { display: flex; justify-content: space-between; align-items: baseline; margin: 1rem 0; font-size: 1.2rem; }
 .total strong { font-size: 1.5rem; }
@@ -83,6 +84,6 @@ th, td { padding: 0.6rem 0.75rem 0.6rem 0; border-bottom: 1px solid var(--line);
 th { color: var(--quiet); font-size: 0.95rem; font-weight: 600; }
 th:last-child, td:last-child { padding-right: 0; text-align: right; }
 td:first-child, .statement td:last-child { white-space: nowrap; }
-#order-lines td:first-child { white-space: normal; }
+#order-lines td:first-child, #statement td:first-child { white-space: normal; } /* a name, and a date with its time */
 tr.bad td { color: var(--bad); font-weight: 600; }
 tfoot th, tfoot td { border-bottom: 0; color: var(--ink); font-size: 1.05rem; font-weight: 700; }

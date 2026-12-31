@@ -131,7 +131,7 @@ function addsOf(id) {
   const at = known().menu.products.findIndex(({ product_id }) => product_id === id);
   all($("products").children[at], "button")[0].fire("click");
 }
-const LONG = "The assistant found no order in your text. Name products of this shop, with how many of each, or add the products yourself.";
+const LONG = "The barista found no order in your text. Name products of this shop, with how many of each, or add the products yourself.";
 const DECLINED = [200, { refusal: "declined", reason: LONG }];
 
 // The scenarios on the whole menu.
@@ -155,6 +155,12 @@ before({
   what_is_left_out_has_one_label_and_each_way_to_remove_it_stays: wholeMenu,
   a_refused_milk_that_was_picked_on_a_card_gives_way_to_one_that_fits: wholeMenu,
   what_was_refused_is_asked_when_it_is_added_from_the_menu: wholeMenu,
+  a_refusal_after_the_product_was_added_is_asked_until_it_is_answered: wholeMenu,
+  a_typed_yes_or_no_answers_what_is_asked_of_a_product_from_the_menu: wholeMenu,
+  a_product_that_a_card_added_is_kept_or_taken_out_with_a_word: wholeMenu,
+  a_typed_yes_keeps_what_an_order_is_asked_about: wholeMenu,
+  a_question_about_a_refusal_goes_with_it_for_a_typed_order_too: wholeMenu,
+  a_drink_that_has_no_milk_is_not_asked_about_its_milk: wholeMenu,
 });
 
 const question = (turn = last()) => wordsIn("question", turn).join();
@@ -222,7 +228,7 @@ scenarios({
 
   async no_sentence_is_said_twice_in_a_row() {
     countsOpenings();
-    const long = "The assistant found no order in your text. Name products of this shop, with how many of each, or add the products yourself.";
+    const long = "The barista found no order in your text. Name products of this shop, with how many of each, or add the products yourself.";
     const said = (turn) => [told(turn), question(turn), ...checks(turn)].join(" ").split(/(?<=[.?!]) /).filter(Boolean);
     const talks = async () => {
       const heard = [];
@@ -1008,6 +1014,221 @@ scenarios({
     assert.deepEqual([askedOf(), marks()], ["", [[]]]);
   },
 
+  async a_refusal_after_the_product_was_added_is_asked_until_it_is_answered() {
+    serves({ "I can't have dairy": DECLINED, "no caffeine please": DECLINED });
+    const marks = () => basket().map(([, , , each]) => each);
+    const opensAndCloses = async (look) => {
+      $("basket-link").fire("click");
+      look();
+      $("basket").close();
+      await settled();
+    };
+    const milky = "Sunrise Croissant is made with milk. Keep it?";
+    addsOf("sunrise");
+    assert.deepEqual([askedOf(), marks()], ["", [[]]]);
+    await types("I can't have dairy");
+    assert.equal(askedOf(), milky);
+    assert.ok($("basket-status").said.includes(milky), "it is read out too");
+    // The question is at the line, however often the basket is opened and whatever else is added.
+    for (const id of ["mint", "dark"]) {
+      await opensAndCloses(() => assert.deepEqual(marks()[0], [milky]));
+      addsOf(id);
+    }
+    await opensAndCloses(() => assert.deepEqual(marks(), [[milky], [], []]));
+    // Once the customer has said that it stays, it is asked no more, also after an undo.
+    await opensAndCloses(() => {
+      presses($("basket-lines").children[0], "Keep it");
+      assert.deepEqual(marks(), [[], [], []]);
+      assert.equal(hasFocus(), true, "the button is gone");
+      setsQuantity(1, 2);
+      $("undo-here").fire("click");
+      assert.deepEqual(marks(), [[], [], []]);
+    });
+    assert.deepEqual(quantities(), { "Sunrise Croissant": 1, "Garden Mint Tea": 1, "Lantern Dark Roast": 1 });
+    // Another refusal is another question, and so is the same one after it was taken back.
+    await types("no caffeine please");
+    assert.equal(askedOf(), "", "the croissant has none");
+    assert.deepEqual(marks(), [[], [], ["Lantern Dark Roast has caffeine. Keep it?"]]);
+    await takesBack("no milk");
+    await takesBack("no caffeine");
+    assert.deepEqual(marks().flat(), []);
+    await types("I can't have dairy");
+    assert.deepEqual(marks(), [[milky], [], []]);
+    // The notice on the page has both answers, and the one that keeps it changes nothing else.
+    addsOf("cookie");
+    const before_ = quantities();
+    $("left-out-keep").fire("click");
+    assert.deepEqual([askedOf(), marks().at(-1), quantities()], ["", [], before_]);
+    assert.equal(hasFocus(), true);
+    addsOf("cookie");
+    assert.equal(askedOf(), "", "the customer has said that it stays");
+  },
+
+  async a_typed_yes_or_no_answers_what_is_asked_of_a_product_from_the_menu() {
+    const opened = countsOpenings();
+    serves({ "I can't have dairy": DECLINED, "a mint tea": [200, { lines: [lineOf("mint")] }] });
+    await types("I can't have dairy");
+    const requests = sent.length;
+    // While the notice is there.
+    for (const no of ["no", "No, thanks."]) {
+      addsOf("sunrise");
+      await types(no);
+      assert.deepEqual([basket(), askedOf(), mine()], [[], "", `You: ${no}`]);
+      assert.match(told(), /aken back.*one Sunrise Croissant\./);
+      assert.equal(focused, $("assistant-text"), "the customer is typing");
+    }
+    for (const yes of ["yes", "Yes, please.", "yes, keep it", "keep it"]) {
+      addsOf("sunrise");
+      assert.notEqual(askedOf(), "", yes);
+      await types(yes);
+      assert.deepEqual([askedOf(), basket()[0][3], quantities()], ["", [], { "Sunrise Croissant": 1 }], yes);
+      assert.match(told(), /stays as it is|leave it so/);
+      assert.equal($("assistant-said").textContent, told());
+      assert.equal(focused, $("assistant-text"));
+      removes(0);
+    }
+    // And after the customer has seen it in the basket.
+    for (const [text, left] of [["no", { "Garden Mint Tea": 1 }], ["yes", { "Garden Mint Tea": 1, "Sunrise Croissant": 1 }]]) {
+      addsOf("sunrise");
+      if (!quantities()["Garden Mint Tea"]) {
+        addsOf("mint");
+      }
+      $("basket-link").fire("click");
+      $("basket").close();
+      await settled();
+      await types(text);
+      assert.deepEqual(quantities(), left, text);
+      assert.deepEqual(basket().flatMap(([, , , marks]) => marks), []);
+    }
+    assert.equal(sent.length, requests, "the barista has nothing to read in it");
+    assert.equal(opened.times, 0);
+    // Two such lines: a "no" does not say which, so the basket is shown, with a button for each.
+    addsOf("cookie");
+    addsOf("sunrise");
+    await takesBack("no milk");
+    await types("I can't have dairy");
+    $("basket-link").fire("click");
+    $("basket").close();
+    await settled();
+    const all_ = quantities();
+    for (const text of ["no", "yes"]) {
+      await types(text);
+      assert.equal($("basket").open, true, text);
+      assert.deepEqual(quantities(), all_);
+      $("basket").close();
+      await settled();
+    }
+    // Once the talk has gone on, a "no" answers what the talk asks, and takes nothing out.
+    await types("a mint tea");
+    const now = quantities();
+    await types("no");
+    assert.deepEqual(quantities(), now);
+    assert.match(told(), /your basket|what you have|all you have/);
+  },
+
+  async a_product_that_a_card_added_is_kept_or_taken_out_with_a_word() {
+    serves({ "I can't have dairy": DECLINED, "a wish": [200, { wish: { group: "bakery" }, marks: [], products: [{ ...lineOf("sunrise"), reason: "" }], more: 0, left_out: null }] });
+    await types("a wish");
+    press("Add Sunrise Croissant");
+    const [, added] = turns();
+    await types("I can't have dairy");
+    assert.equal(askedOf(), "Sunrise Croissant is made with milk. Keep it?");
+    await types("no");
+    assert.deepEqual(basket(), []);
+    assert.match(told(), /aken back.*Sunrise Croissant/, "it is said where the customer is");
+    assert.doesNotMatch(told(added), /with it|else/, "what was undone offers nothing");
+  },
+
+  async a_typed_yes_keeps_what_an_order_is_asked_about() {
+    const [one, two] = ["a croissant, I can't have milk", "some dark"];
+    serves({
+      [one]: [200, { lines: [lineOf("sunrise", { marks: ["milk"] })] }],
+      [two]: [200, { lines: [lineOf("dark", { quantity: 3, marks: ["quantity"] })] }],
+      "a cold brew, but I can't have caffeine": [200, { lines: [lineOf("brew")] }],
+      yes: DECLINED,
+    });
+    for (const [text, name, quantity] of [[one, "Sunrise Croissant", 1], [two, "Lantern Dark Roast", 3], ["a cold brew, but I can't have caffeine", "Night Shift Cold Brew", 1]]) {
+      await types(text);
+      const asks_ = last();
+      assert.equal(checks(asks_).length, 1);
+      const requests = sent.length;
+      await types("yes");
+      assert.deepEqual([checks(asks_), sent.length], [[], requests], text);
+      assert.match(told(), /stays as it is|leave it so/);
+      const [, count, , marks] = basket().find(([each]) => each === name);
+      assert.deepEqual([count, marks], [quantity, []], "and the basket asks no more");
+      addsOf("mint");
+      assert.deepEqual(wordsIn("checked", asks_), [], "after another change it is the basket's");
+    }
+    // The button beside "Take it out" does the same.
+    while (basket().length) {
+      removes(0);
+    }
+    await types(one);
+    press("Keep it");
+    assert.deepEqual([checks(), basket()[0][3], hasFocus()], [[], [], true]);
+    assert.deepEqual(wordsIn("checked", last()), ["Sunrise Croissant it is."]);
+    assert.ok(!offered(parts(last(), "check-row")[0]).some((each) => /^Keep/.test(each)));
+    assert.ok($("assistant-said").textContent.includes("Sunrise Croissant it is."));
+    // With nothing to answer, "yes" is a text like any other.
+    const requests = asked(ASSISTANT).length;
+    await types("yes");
+    assert.equal(asked(ASSISTANT).length, requests + 1);
+  },
+
+  async a_question_about_a_refusal_goes_with_it_for_a_typed_order_too() {
+    const flat = "a flat white";
+    serves({
+      "I can't have dairy": DECLINED,
+      [flat]: [200, { lines: [lineOf("flat", { option: "whole" })] }],
+      "a croissant, I can't have milk": [200, { lines: [lineOf("sunrise", { marks: ["milk"] })] }],
+      "a cold brew, but I can't have caffeine": [200, { lines: [lineOf("brew")] }],
+      "a doubt": [200, { lines: [lineOf("flat", { option: "whole", marks: ["milk"] })] }],
+    });
+    await types("I can't have dairy");
+    await types(flat);
+    const marked = () => basket().at(-1)[3].length;
+    assert.deepEqual([checks().length, marked()], [1, 1]);
+    await takesBack("no milk");
+    assert.deepEqual([checks(), marked()], [[], 0]);
+    for (const [text, label] of [["a croissant, I can't have milk", "no milk"], ["a cold brew, but I can't have caffeine", "no caffeine"]]) {
+      await types(text);
+      assert.equal(checks().length, 1);
+      addsOf("mint"); // also when the basket was changed since
+      assert.equal(checks().length, 1);
+      await takesBack(label);
+      assert.deepEqual([checks(), basket().flatMap(([, , , marks]) => marks)], [[], []], text);
+      assert.ok(!offered().includes("Change it in the basket"), "there is nothing to change");
+    }
+    // What the server itself was not sure of is still to be checked.
+    while (basket().length) {
+      removes(0);
+    }
+    await types("I can't have dairy");
+    await types("a doubt");
+    await takesBack("no milk");
+    assert.deepEqual([checks().length, marked()], [1, 1]);
+  },
+
+  async a_drink_that_has_no_milk_is_not_asked_about_its_milk() {
+    const none = (marks) => [200, { lines: [lineOf("flat", { option: "none", marks })] }];
+    serves({
+      "a flat white without milk": none(["milk"]),
+      "a flat white": none(["milk"]),
+      "a flat white with oat milk, no dairy": none(["milk"]),
+      "I can't have dairy": DECLINED,
+    });
+    for (const text of ["a flat white without milk", "a flat white"]) {
+      await types(text);
+      assert.deepEqual([checks(), basket()[0][3]], [[], []], text);
+      assert.equal(basket()[0][0], "Harbour Flat White with no milk");
+      press("Undo");
+    }
+    // Who asked for oat milk and gets none is still asked.
+    await types("a flat white with oat milk, no dairy");
+    assert.deepEqual(checks(), ["Harbour Flat White with no milk: is the milk right?"]);
+  },
+
   async what_a_price_button_says_is_what_is_shown() {
     serves();
     const agrees = (words) => {
@@ -1336,7 +1557,7 @@ scenarios({
   },
 
   async a_text_that_cannot_be_used_is_answered_with_one_question() {
-    const reason = "The assistant found no order in your text. Name products of this shop, with how many of each, or add the products yourself.";
+    const reason = "The barista found no order in your text. Name products of this shop, with how many of each, or add the products yourself.";
     replies[ASSISTANT] = [200, { refusal: "declined", reason }];
     await types("is your coffee organic?");
     assert.equal(told(), "", "a long reason is no answer at a counter");
@@ -1743,7 +1964,6 @@ scenarios({
       ["oat", "the first one, but the regular kind", "whole"],
       ["oat", "the first one, just black", "whole"],
       ["oat", "the first one, plain", "whole"],
-      ["oat", "the first one, I am lactose intolerant", "none"],
       ["oat", "the first one with soy", "whole", ["milk"]],
       ["none", "the first one with milk", "whole"],
       ["none", "the first one with oatmilk", "oat"],
@@ -1761,10 +1981,12 @@ scenarios({
       assert.match($("assistant-said").textContent, toCheck, "it is read out too");
       presses(turns().at(-1), "Undo");
       assert.deepEqual(basket(), []);
-      if (standing().length) { // of who is lactose intolerant
-        await takesBack("no milk");
-      }
     }
+    // Who refuses milk and gets none has what they asked for (#295, AC4).
+    await answers("oat", "the first one, I am lactose intolerant", "none");
+    assert.deepEqual([basket()[0][0], checks(), basket()[0][3]], ["Flat White with no milk", [], []]);
+    presses(turns().at(-1), "Undo");
+    await takesBack("no milk");
     // The milk of the card is named: there is nothing to check.
     await answers("oat", "the first one with oat milk", "oat");
     assert.deepEqual(checks(), []);
@@ -1863,13 +2085,14 @@ scenarios({
     assert.deepEqual(checks(), []);
     presses(turns().at(-1), "Undo");
     assert.deepEqual(basket(), before);
-    // A mark that the server gave to the milk comes back with it.
+    // A mark that the server gave to the milk is not asked about while the drink has none (#295, AC4).
     await answers({ ...line("siesta", 1, ["which", "milk"], "none"), others: ["decaf"] });
+    assert.doesNotMatch(checks().join(), /milk/);
     swaps("Decaf");
     assert.doesNotMatch(checks().join(), /milk/);
     swaps("Decaf Latte");
     assert.equal(quantities()["Decaf Latte with no milk"], 1);
-    assert.match(checks().join(), toCheck);
+    assert.deepEqual(checks(), []);
     presses(turns().at(-1), "Undo");
     // The answer for beans does not say whether the text refused milk, so the page says to check it.
     await answers({ ...line("decaf", 1, ["which"]), others: ["siesta"] });
@@ -2081,7 +2304,8 @@ scenarios({
       await settled();
       assert.deepEqual([thinking(), $("assistant-waiting").hidden], [false, true]);
       assert.equal($("assistant-status").textContent, "");
-      assert.match(told(), /You stopped.*next answer can take longer/);
+      assert.match(told(), /You stopped.*may still be busy with that question/);
+      assert.match(told(), /Wait some minutes before you ask again.*the menu works/);
       assert.equal($("assistant-said").textContent, told());
       assert.equal($("assistant-text").value, "two dark roasts", "it can be worded anew");
       assert.equal(focused, $("assistant-text"), "the focus is not lost with the button");
@@ -2107,9 +2331,43 @@ scenarios({
     assert.match(told(), /Stoneware Mug/, "there is nothing to stop any more");
   },
 
+  async after_a_stop_and_after_a_long_wait_the_page_says_to_wait_and_to_use_the_menu() {
+    const says = (words) => {
+      assert.match(words, /busy/, "why the next answer would not come either");
+      assert.match(words, /(?:some minutes.*(?:ask again|before you))|(?:ask again.*some minutes)/i, words);
+      assert.match(words, /menu/, "what works meanwhile");
+      for (const sentence of words.split(/(?<=[.?!]) /)) {
+        assert.ok(wordCount(sentence) <= LONGEST_ANSWER, sentence);
+      }
+    };
+    const ways = vm.runInContext("WAYS.stopped", page);
+    assert.equal(ways.length, 3);
+    ways.forEach(says);
+    const stopped = [];
+    for (let times = 0; times < 3; times += 1) {
+      const model = later(ASSISTANT);
+      await types("two dark roasts");
+      $("assistant-stop").fire("click");
+      await settled();
+      says(told());
+      assert.notEqual(told(), stopped.at(-1), "no answer is that of the one before");
+      stopped.push(told());
+      model.answer(LOST);
+      await settled();
+    }
+    // The server's reason, which `test_order.py` holds to its words, stands before the way by hand.
+    const reason = "The barista took too long to answer and may still be busy with that question. Wait some minutes before you ask again.";
+    for (let times = 0; times < 3; times += 1) {
+      replies[ASSISTANT] = [200, { refusal: "model_timeout", reason }];
+      await types("two dark roasts");
+      assert.ok(told().startsWith(reason), told());
+      says(told());
+    }
+  },
+
   async without_the_assistant_an_order_is_made_by_hand() {
     for (const [answer, words] of [
-      [[200, { refusal: "model_unavailable", reason: "The assistant is not available right now." }], /^The barista is not available right now\./],
+      [[200, { refusal: "model_unavailable", reason: "The barista is not available right now." }], /^The barista is not available right now\./],
       [[200, { refusal: "model_timeout", reason: "It took too long." }], /It took too long\./],
       [LOST, /did not answer/],
       [DOWN, /database/],

@@ -11,7 +11,8 @@
 //   basket too, and `refusedOf` and `keepWords` for what is added by hand; `shop.js` uses `forgetTalk`.
 // - This part uses from `menu.js`: `readProducts` and `drawing`.
 // - It uses from `checkout.js`: `addByHand`, `putAll`, `undo`, `restore`, `lineFor`, `isAlike`,
-//   `sayLeft`, `changeQuantity`, `removeByHand`, `showBasket`, `showNotes`, `ASKED` and `openBasket`.
+//   `sayLeft`, `changeQuantity`, `removeByHand`, `showNotes` and `openBasket`, and for what is asked of a
+//   line `REFUSED_MILK`, `KEPT`, `askedLines`, `keep` and `forgetKept`.
 // - It uses from `shop.js`: `MARKS` and `listed`.
 
 const CLOCK_MS = 1000; // how often the page writes for how long the barista has been thinking
@@ -30,14 +31,15 @@ const LONGEST = "It takes a few seconds, and up to three minutes on a slow machi
 // neither the answer before nor the one after has, so each needs three.
 const WAYS = {
   stopped: [
-    "You stopped this one. My next answer can take longer.",
-    "This one is stopped too. The next may need more time.",
-    "Stopped again. It can be a while until the next answer.",
+    // The model does not stop with the page, and until it has ended it reads nothing else (#201).
+    "You stopped this one, but I may still be busy with that question. Wait some minutes before you ask again. Meanwhile the menu works.",
+    "This one is stopped too. I may still be busy with that question, so ask again in some minutes. You can use the menu until then.",
+    "Stopped again. That question may still keep me busy: please ask again only in some minutes. The menu is open all the while.",
   ],
   byHand: [
     "You can still add products by hand, from the menu.",
     "The menu is there to add products by hand.",
-    "Until I can help, add products by hand.",
+    "Until I can help, add products by hand from the menu.",
   ],
   missing: [
     "Did I miss something? Tell me what else you would like.",
@@ -63,6 +65,7 @@ const WAYS = {
   more: ["Anything else?", "What else can I get you?", "Would you like more?"], // a "no" is the end
   still: ["I still leave out", "As you asked, I leave out", "For now I leave out"],
   back: ["Taken back:", "Also taken back:", "Taken back again:"],
+  stays: ["Good, it stays as it is.", "Then it stays as it is.", "All right, I leave it so."],
   instead: ["What would you like instead?", "What can I get you instead?", "What shall it be, then?"],
   unchanged: ["Nothing was added to your basket.", "Your basket is as it was.", "Nothing new went into your basket."],
   basket: ["Here is your basket.", "This is what you have.", "This is all you have so far."],
@@ -83,8 +86,10 @@ const WAYS = {
 // What ends an order at a counter. Whatever says more than that is for the barista to read.
 const THAT_IS_ALL = /^(?:(?:no,? )?that(?:['’]s| is) (?:all|it)|nothing else|no|no,? thank(?:s| you)|check ?out)(?:,? (?:thanks|thank you|please))?[.!]*$/i;
 
-// The same words answer a question of the barista's while something is to be checked.
+// The same words answer a question of the barista's while something is to be checked. A plain "yes" does so
+// too, and with nothing to answer it is for the barista to read.
 const NO = /^no(?:,? (?:thanks|thank you))?[.!]*$/i;
+const YES = /^(?:yes|(?:yes,? )?keep it)(?:,? (?:please|thanks|thank you))?[.!]*$/i;
 
 // The words with which a text may speak of milk, in any way: the plainest of those that
 // `src/eoa/model/words.py` and `order.py` know. One too many only asks the customer to check.
@@ -268,6 +273,7 @@ function refuse(wish, by = true) {
 
 function takeBack(field) {
   delete talk.refused[field];
+  forgetKept(field);
   showRefused();
 }
 
@@ -324,9 +330,21 @@ function refusedOf({ product_id: id, option_id: option }) {
 }
 
 // A line of an order with what was refused: the server does not know of that, so the customer is
-// asked. The mark `caffeine` is the talk's own, and the basket has no sentence for it.
-function asRefused(line) {
-  return { ...line, marks: [...new Set([...line.marks, ...refusedOf(line)])] };
+// asked. The mark `caffeine` is the talk's own, and the basket has no sentence for it. A drink without
+// any milk is right for who refuses milk, unless the text asks for oat milk. What is asked of the refusal
+// alone is asked only while that stands: `REFUSED_MILK`.
+function asRefused(line, text = "") {
+  const isRight = refused().milk && line.option_id === "none" && !/\boat/i.test(text);
+  const marks = isRight ? line.marks.filter((mark) => mark !== "milk") : line.marks;
+  const has = refusedOf(line);
+  const isAlone = has.includes("milk") && (!marks.includes("milk") || isMadeWithMilk(line));
+  return { ...line, marks: [...new Set([...marks, ...has, ...(isAlone ? [REFUSED_MILK] : [])])] };
+}
+
+// Whether a mark is asked only because of what was refused, and that was taken back.
+function isPast(line, mark) {
+  const isRefusals = mark === "caffeine" || (mark === "milk" && line.marks.includes(REFUSED_MILK));
+  return isRefusals && !refusedOf(line).includes(mark);
 }
 
 // --- the sentences ------------------------------------------------------------------------------------
@@ -676,10 +694,10 @@ function checkWords(line, mark) {
   return isMadeWithMilk(line) ? `${name} is made with milk. Keep it?` : `No milk comes with ${name}. Is that right?`;
 }
 
-// The same for a product that was added by hand, or "" when it has nothing that was refused: the milk
-// is the one that was chosen on its card.
+// The same for a line that was added by hand, or "" when it has nothing that was refused, or the customer
+// has kept that: the milk is the one that was chosen on its card.
 function keepWords(line) {
-  const has = refusedOf(line);
+  const has = refusedOf(line).filter((field) => !line.marks.includes(KEPT[field]));
   if (!has.length) {
     return "";
   }
@@ -696,7 +714,7 @@ function chosenWords(line, mark) {
   if (mark === "quantity") {
     return `${named(line)}: ${NUMBERS[quantity - 1] || quantity} it is.`;
   }
-  return mark === "milk" ? `${name}: ${option} it is.` : `${name} it is.`;
+  return mark === "milk" && option ? `${name}: ${option} it is.` : `${name} it is.`;
 }
 
 // What changes that: the quantity, the milk, the other product, or that the line goes.
@@ -718,7 +736,16 @@ function checkControls(turn, check) {
     check.picker = milkPicker(line, (option) => choose(turn, check, { ...option, milk: null }));
     return [check.picker.node];
   }
-  return [chip("Take it out", () => takeAway(turn, at), unseen(named(line)))];
+  const out = chip("Take it out", () => takeAway(turn, at), unseen(named(line)));
+  if (mark === "caffeine" || (mark === "milk" && isMadeWithMilk(line))) { // "Keep it?"
+    check.keep = chip("Keep it", () => {
+      settleChecks(turn, [check]);
+      tell(check.note.textContent);
+      out.focus(); // the button is gone
+    }, unseen(named(line)));
+    return [out, check.keep];
+  }
+  return [out];
 }
 
 function checkRow(words, controls) {
@@ -870,13 +897,91 @@ function takeAway(turn, at) {
   turn.words.focus(); // the button is gone
 }
 
+// What was asked of these checks is right as it is, and is asked no more, here and in the basket.
+function settleChecks(turn, checks) {
+  for (const check of checks) {
+    const { at, mark } = check;
+    const { [at]: line } = turn.lines;
+    const held = lineFor(line);
+    check.done = true;
+    turn.lines = turn.lines.map((each) => (each === line ? { ...line, marks: line.marks.filter((one) => one !== mark) } : each));
+    writeCheck(check, line);
+    if (held) {
+      keep(held, [mark]);
+    }
+  }
+  showChange(turn);
+}
+
+// Answer a typed "yes" or "no" to the question about a product that was added by hand, as its buttons
+// do. Give whether there was one.
+function answerByHand(text, stays) {
+  const lines = askedLines();
+  if (!lines.length) {
+    return false;
+  }
+  if (lines.length > 1) { // it does not say which: the basket has the two buttons at each
+    endOrder(text);
+    return true;
+  }
+  const [line] = lines;
+  if (stays) {
+    const answer = addTurn(text);
+    keep(line);
+    answerNot(answer, freshest(WAYS.stays, saidBeside(answer)));
+  } else if ($("left-out").hidden) {
+    const answer = addTurn(text);
+    const words = freshest(WAYS.back, saidBeside(answer));
+    removeByHand(line);
+    answerNot(answer, inSentences([countOf(line)], words));
+  } else { // it was added last, and one of it
+    const answer = addTurn(text);
+    const words = freshest(WAYS.back, saidBeside(answer));
+    undo($("assistant-text"));
+    answerNot(answer, inSentences([countOf(line, 1)], words));
+  }
+  $("basket-status").textContent = ""; // it is said here
+  $("assistant-text").focus();
+  return true;
+}
+
+// The checks of the last turn that nobody has answered.
+function openChecks() {
+  const turn = talk.turns.at(-1);
+  return turn ? turn.checks.filter(({ done, node }) => !done && !node.hidden) : [];
+}
+
+// Whether a typed answer is for a product that was added by hand, and not for those checks: they are none,
+// or are of something else and were asked before it was added.
+function isByHand(turn, open) {
+  return !open.length || (!$("left-out").hidden && !open.some(({ at }) => isAlike(turn.lines[at], shop.asked.product)));
+}
+
+// A typed "yes" to what the last turn has to check: all of it is right. Give whether there was a question.
+function answerYes(text) {
+  const [turn, open] = [talk.turns.at(-1), openChecks()];
+  if (isByHand(turn, open) && answerByHand(text, true)) {
+    return true;
+  }
+  if (!open.length) {
+    return false;
+  }
+  const answer = addTurn(text);
+  settleChecks(turn, open);
+  answerNot(answer, freshest(WAYS.stays, saidBeside(answer)));
+  $("assistant-text").focus();
+  return true;
+}
+
 // A typed "no" is the answer to what the last turn asks. To "Keep it?" and "Is that what you meant?"
 // it takes the product out, as the button beside the question does. Where it does not say what to
-// change, that is asked, and to what was offered it asks for something else. Give whether there was
-// a question.
+// change, that is asked, and to what was offered it asks for something else. What is asked of a
+// product that was added by hand since comes first. Give whether there was a question.
 function answerNo(text) {
-  const turn = talk.turns.at(-1);
-  const open = turn ? turn.checks.filter(({ done, node }) => !done && !node.hidden) : [];
+  const [turn, open] = [talk.turns.at(-1), openChecks()];
+  if (isByHand(turn, open) && answerByHand(text, false)) {
+    return true;
+  }
   if (!open.length && !(turn && turn.asks)) {
     return false;
   }
@@ -897,8 +1002,7 @@ function answerNo(text) {
     turn.checks = turn.checks.filter((each) => !open.includes(each));
     if (quantity < held.quantity) {
       changeQuantity(held, held.quantity - quantity);
-      held.marks = held.marks.filter((mark) => mark !== ASKED && !open.some((each) => each.mark === mark));
-      showBasket();
+      keep(held, open.map(({ mark }) => mark), []); // what was added by hand; an undo asks again
     } else {
       removeByHand(held);
     }
@@ -925,12 +1029,12 @@ function takeOther(turn, at, id) {
     price_cents,
     ...(same || options[0]),
     quantity: line.quantity,
-    marks: [...line.marks.filter((mark) => !["which", "milk", "caffeine"].includes(mark)), ...(unsure ? ["milk"] : [])],
+    marks: [...line.marks.filter((mark) => !["which", "milk", "caffeine", REFUSED_MILK].includes(mark)), ...(unsure ? ["milk"] : [])],
     milk,
     others: [line.product_id, ...line.others.filter((each) => each !== id)],
   };
   restore();
-  fill(turn, turn.lines.map((each, place) => (place === at ? asRefused(chosen) : each)));
+  fill(turn, turn.lines.map((each, place) => (place === at ? asRefused(chosen, turn.text) : each)));
   turn.words.focus(); // the button is gone
 }
 
@@ -943,7 +1047,8 @@ function takenBack(turn) {
 
 // The basket has changed: show in a turn what its products have in it, and what of it can still be
 // changed here. After another change, the basket is the place for that, and a mark that the
-// customer has settled there is not shown here any more. What is refused since cannot be added here.
+// customer has settled there is not shown here any more. What is refused since cannot be added here, and
+// what is not refused any more is not asked.
 function showChange({ before, last, cards, lines, checks, look }) {
   for (const { product_id: id, count, chosen, add, out } of cards) {
     const held = shop.basket.reduce((sum, line) => sum + (line.product_id === id ? line.quantity : 0), 0);
@@ -955,11 +1060,12 @@ function showChange({ before, last, cards, lines, checks, look }) {
   for (const button of last) {
     button.hidden = !isLast;
   }
-  for (const { at, mark, node, controls } of checks) {
+  for (const { at, mark, done, node, controls, keep: stays } of checks) {
     const line = lineFor(lines[at]);
-    node.hidden = !isLast && !(line && (mark === "caffeine" || line.marks.includes(mark)));
+    const isOpen = line && !done && (mark === "caffeine" || line.marks.includes(mark));
+    node.hidden = (!isLast && !isOpen) || (!done && isPast(lines[at], mark));
     for (const control of controls) {
-      control.hidden = !isLast;
+      control.hidden = !isLast || (control === stays && done);
     }
   }
   if (look) {
@@ -1314,14 +1420,14 @@ function showAnswer(turn, answer, shown, out) {
   if (answer.refusal) {
     giveBack(turn.text);
     if (answer.refusal.startsWith("model_")) { // the barista's failure, not the text's
-      answerFailed(turn, answer.reason.replace(/^The assistant\b/, "The barista")); // its name on this page
+      answerFailed(turn, answer.reason);
     } else {
       askBack(turn, answer);
     }
   } else if (answer.wish) {
     showWish(turn, answer, out);
   } else {
-    fill(turn, answer.lines.map((line) => asRefused(asOnCard(line, shown, turn.text))));
+    fill(turn, answer.lines.map((line) => asRefused(asOnCard(line, shown, turn.text), turn.text)));
   }
 }
 
@@ -1380,7 +1486,7 @@ async function sendMessage() {
     return;
   }
   $("assistant-text").value = "";
-  if (NO.test(text.trim()) && answerNo(text)) {
+  if ((NO.test(text.trim()) && answerNo(text)) || (YES.test(text.trim()) && answerYes(text))) {
     return;
   }
   if (THAT_IS_ALL.test(text.trim())) {
