@@ -422,6 +422,8 @@ class BuildTest(unittest.TestCase):
         head = read("report.md").split("\n---\n", 1)[0]
         for words in ("CSIEM0140", "Distributed Systems", "term project"):
             self.assertIn(words, head)
+        # The report once gave two more codes beside it.
+        self.assertEqual(re.findall(r"CSIE\w*\d+", head), ["CSIEM0140"])
 
     def test_the_first_page_has_the_head_of_a_paper(self):
         # `title-block.lua` shows each of these fields, and the abstract below them.
