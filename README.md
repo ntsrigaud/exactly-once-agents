@@ -202,7 +202,7 @@ First you order something as a customer, and all goes well. Then you buy a mug f
 
 The shop says **Paid**. Press **Done**, then **Orders** at the top: **Your card statement** has one line, $10.50. Press **Close**.
 
-The barista read both texts right in [our measurement](experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261229T051018Z.md), but it can still get one wrong. Then press **Undo** and add the products from the menu, or go on with another basket: only the sums change.
+The barista read both texts right in [our measurement](experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261231T030420Z.md), but it can still get one wrong. Then press **Undo** and add the products from the menu, or go on with another basket: only the sums change.
 
 ### 5. The Agent Crashes, With the Fix Off
 
@@ -264,19 +264,20 @@ So the barista can misunderstand you, but it cannot show a product or a price of
 
 The barista is a small language model, Qwen2.5-3B-Instruct, that runs on your machine, and the code around it. The model reads what you typed and says what it means. It never sees a price of the menu, and only you can order and pay.
 
-It was measured with 75 typed texts on a MacBook ([the table](experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261229T051018Z.md)). How it reads a text that you type after it has shown products was changed a little since then, and not measured again. The results:
+It was measured with 75 typed texts on a MacBook ([the table](experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261231T030420Z.md)). The results:
 
 - It understood 23 of the 25 wishes, and read 9 of the 10 follow-ups exactly.
-- It read 26 of the 30 plain orders exactly. The bar was 27, set before the measurement, so it was missed by one. The maintainer accepted the barista all the same ([ADR 0014](docs/adr/0014-the-cafe.md), Section 9).
+- It read 28 of the 30 plain orders exactly. The bar was 27, set before the first measurement ([ADR 0014](docs/adr/0014-the-cafe.md), Section 9).
+- Code read two of the 28, after the model had failed on them. It was known before the measurement that the new rule for such orders helps with these two. Without them the result would be 26, as it was without the rule.
 - It gave 2 wrong baskets, both with a note that asks the customer to check.
 - None of the 10 texts that are no order, such as a refund, put anything into the basket.
 
 What to know when you use it:
 
-- **It sometimes declines a clear order**, for example "can i have six stoneware mugs". Say it in other words, or add the products from the menu, which always works by hand.
+- **It sometimes declines a clear text**, for example "I don't want coffee, just something hot". Say it in other words, or add the products from the menu, which always works by hand.
 - **It can misread you.** Look at the labels of a wish, and at the basket before you pay.
 - **It says nothing about allergies**, and neither does the menu. The products are invented, and "no milk" is no advice for your health.
-- **Its speed depends on the machine.** On the MacBook the median was 2.32 seconds for a text. On the ThinkPad X270 the first two orders after a start took 8.3 and 16.4 seconds. The application waits at most 180 seconds.
+- **Its speed depends on the machine.** On the MacBook, which was busy with other work too, the median was about 2.1 seconds for a text. On the ThinkPad X270 the first two orders after a start took 8.3 and 16.4 seconds. The application waits at most 180 seconds.
 
 ### After a Change
 
