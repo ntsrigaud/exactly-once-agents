@@ -384,6 +384,7 @@ The runs of the whole application that the README rests on; none is in CI. Both 
 
 | Machine | Commit | What happened |
 |---|---|---|
+| Mac, arm64, Docker Desktop | `87480d4` | The barista was measured again, the third round (Measuring the Barista, above) |
 | Mac, arm64, Docker Desktop | `c7040c2` | The barista was measured (Measuring the Barista, above) |
 | Mac, arm64, Docker Desktop | `6bd2c96` | With both images built, `make up` had the web service healthy after 45.9 s |
 | Mac, arm64, Docker Desktop | `6bd2c96` | The recorded run: a wish that was understood, then 2, 1, 2 and 1 charges |
