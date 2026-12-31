@@ -35,6 +35,7 @@ class Element {
     this.writes = 0; // how often its text was written: a live region is read out each time
     this.said = []; // every text it was given, but the empty one
     this.listeners = {};
+    this.first = {}; // those that hear of it before what is in the element does (`capture`)
     this.watchers = []; // what a MutationObserver does once the text was written
     if (tag === "template") {
       this.content = { cloneNode: () => new Element("svg") }; // a drawing: its look is for a person
@@ -93,8 +94,8 @@ class Element {
     this.parent.children = this.parent.children.filter((each) => each !== this);
     this.parent = null;
   }
-  addEventListener(kind, listener) {
-    this.listeners[kind] = listener;
+  addEventListener(kind, listener, { capture = false } = {}) {
+    (capture ? this.first : this.listeners)[kind] = listener;
   }
   focus({ preventScroll = false } = {}) {
     focused = this;
@@ -154,7 +155,15 @@ class Element {
     return Math.max(TALK.height, byId["assistant-talk"].children.reduce((sum, each) => sum + each.high, 0));
   }
   // `event` holds what the page reads of the event beside its kind, such as a key.
+  // What stands around it hears of it first, and may keep it from the element.
   fire(kind, event = {}) {
+    let isKept = false;
+    for (let at = this; at; at = at.parent || at.within) {
+      at.first[kind]?.({ preventDefault() {}, stopImmediatePropagation() { isKept = true; }, ...event });
+    }
+    if (isKept) {
+      return undefined;
+    }
     return this.listeners[kind]({ preventDefault() {}, ...event });
   }
   requestSubmit() {
