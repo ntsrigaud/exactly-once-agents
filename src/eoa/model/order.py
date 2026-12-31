@@ -484,8 +484,11 @@ def _wish(text: str, keywords: Sequence[str]) -> tuple[Wish, bool]:
     """The wish of `text` with these keywords of the model, and whether a price in it is unclear."""
     cents, unclear = _highest(text)
     priced = cents is not None or unclear
-    if not facts.read(text) and facts.of_keywords(keywords) in _COPIED:
-        keywords = ()
+    if not facts.read(text):
+        # Nor is a product a wish that the customer spoke of: a small model repeats those shown.
+        keywords = [each for each in keywords if _plain(each) in KEYWORDS or not resolve(each)]
+        if facts.of_keywords(keywords) in _COPIED:
+            keywords = ()
     return Wish(**facts.wished(text, keywords, priced), max_cents=cents), unclear
 
 
@@ -1477,6 +1480,32 @@ def _right(reading: _Reading, product_id: str, lines: list[tuple[int, str]]) -> 
     )
 
 
+# A sign that may change what the text means: none that only parts a text, and no hyphen inside a
+# word ("oat-milk").
+_ORDINARY: Final = r"\w\s,.;:!?'\"&+/()\u2018\u2019\u201c\u201d\u2026\u00b7\u2022\u00d7"
+_SIGN: Final = rf"(?:[^{_ORDINARY}-]|(?<![^\W\d_])-|-(?![^\W\d_]))"
+_WRITTEN: Final = "|".join(each for each in NUMBER_WORDS if each not in _ARTICLES)
+_SIGNED_NUMBER: Final = re.compile(
+    rf"{_SIGN}(?:\d+(?:[.,/]\d+)*|(?:{_WRITTEN})\b)|\d+(?:[.,/]\d+)*[^{_ORDINARY}-]", re.I
+)
+_A_MILK: Final = rf"(?:(?:{'|'.join(sorted(_MILK_KINDS))})[ -]+)?(?:milk|dairy)\b"
+_SIGNED_MILK: Final = re.compile(rf"(?:{_SIGN}\s*)+(?={_A_MILK})", re.I)
+# Signs that say nothing of the kind: the dash of a list, but for one with a milk and no more
+# behind it, and the share of fat in "2% milk".
+_PLAIN_SIGN: Final = re.compile(
+    rf"^[ \t]*-[ \t]+(?!{_A_MILK}\s*(?:$|[^\w\s]))|\d+ ?%(?=\s*{_A_MILK})", re.I | re.M
+)
+
+
+def _doubted(text: str) -> tuple[str, str]:
+    """`text` as it reads when a sign right at a number makes it another number, and when a sign
+    before a milk refuses it: a line that is wrong by one of these is marked (#299)."""
+    plain = _PLAIN_SIGN.sub(" ", text)
+    number, signs = _SIGNED_NUMBER.subn(" 999 ", plain)
+    milk, refused = _SIGNED_MILK.subn(" no ", plain)
+    return number if signs else text, milk if refused else text
+
+
 def _marked(
     text: str,
     lines: tuple[Line, ...],
@@ -1495,9 +1524,15 @@ def _marked(
     - `which`: the text's word names another product too (`_settled`);
     - `milk`: the milk is not the one the text gives to the product, the default when it gives
       none; or code left it out for a text that may deny it to this product and may not.
+
+    A sign that may change the quantity or the milk gives their marks too (`_doubted`).
     """
     left_out = {line.product_id for line in filled}
-    reading = _read(text, shown, [line.product_id for line in lines])
+    given = [line.product_id for line in lines]
+    reading = _read(text, shown, given)
+    other_number, other_milk = (
+        reading if each == text else _read(each, shown, given) for each in _doubted(text)
+    )
     missing = bool(reading.wanted - {line.product_id for line in lines})
     options = [catalogue.option_of(MENU[line.product_id], line.option_id) for line in lines]
     made: dict[str, list[tuple[int, str]]] = {}
@@ -1510,6 +1545,8 @@ def _marked(
         product_id = line.product_id
         others = reading.others.get(product_id, ())
         quantity, milk = _right(reading, product_id, made[product_id])
+        quantity = quantity and _right(other_number, product_id, made[product_id])[0]
+        milk = milk and _right(other_milk, product_id, made[product_id])[1]
         marks = {
             "product": product_id not in reading.wanted or product_id in reading.denied,
             "quantity": not quantity or product_id in changed,
