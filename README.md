@@ -203,6 +203,7 @@ First you order something as a customer, and all goes well. Then you buy a mug f
 The shop says **Paid**. Press **Done**, then **Orders** at the top: **Your card statement** has one line, $10.50. Press **Close**.
 
 The barista read both texts right in [our measurement](experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261229T051018Z.md), but it can still get one wrong. Then press **Undo** and add the products from the menu, or go on with another basket: only the sums change.
+
 ### 5. The Agent Crashes, With the Fix Off
 
 1. Press **Operations** at the end of the shop's page. It opens in another tab.
