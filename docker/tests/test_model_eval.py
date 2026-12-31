@@ -538,7 +538,7 @@ class TheRecording(unittest.TestCase):
         self.assertEqual(values["wish_as_expected"], "yes")
 
     def test_the_wish_is_one_the_barista_was_measured_to_understand(self):
-        (table,) = (MODEL / "results").glob("orders-*-20261229T051018Z.md")
+        (table,) = (MODEL / "results").glob("orders-*-20261231T030420Z.md")
         rows = table.read_text(encoding="utf-8").splitlines()
         (row,) = [line for line in rows if f"| `{record_run.WISH}` |" in line]
         self.assertIn(": flat, siesta, mint | none | understood |", row)
@@ -605,7 +605,7 @@ class TheRecording(unittest.TestCase):
     def test_the_order_it_types_is_one_the_model_was_measured_to_read(self):
         fixture = json.loads((MODEL / "orders.json").read_text(encoding="utf-8"))
         self.assertIn({"text": record_run.REQUEST, "lines": record_run.BASKET}, fixture["orders"])
-        (table,) = (MODEL / "results").glob("orders-*-20261229T051018Z.md")
+        (table,) = (MODEL / "results").glob("orders-*-20261231T030420Z.md")
         rows = table.read_text(encoding="utf-8").splitlines()
         (row,) = [line for line in rows if f"| `{record_run.REQUEST}` |" in line]
         self.assertIn("| none | exact |", row)

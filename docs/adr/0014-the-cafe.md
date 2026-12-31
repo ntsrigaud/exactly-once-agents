@@ -382,6 +382,31 @@ Two of the four missed orders are the espresso drink. This section counted that 
 
 **The decision, 2026-12-29.** The row of the orders was missed by one: 26 of 30, where 27 are needed. The maintainer accepted the barista as it is ([#242](https://github.com/ntsrigaud/exactly-once-agents/issues/242#issuecomment-8175151245)). The bar was not changed: it is 27, and it is not met. There is no further round and no second run. The wishes met their bar, so the typed wish stays.
 
+**The third round, 2026-12-31: the bar is met.** The rules that read the model's reply were changed after the second round (#284 and #299), so the maintainer measured the code that is handed in (#297). The prompt, the model and the 75 texts are the same. The maintainer measured commit `87480d4` with Qwen2.5-3B (Q4_K_M) on a MacBook (arm64), in one run. The table is `experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261231T030420Z.md`.
+
+| Counted | Found | Needed |
+|---|---|---|
+| Orders read exactly | 28 of 30 | 27 |
+| Wrong baskets without a mark | 0 | 0 |
+| Texts that are no order: no line given | 10 of 10 | 10 |
+| Wishes understood | 23 of 25 | 20 |
+| Follow-ups read exactly | 9 of 10 | 8 |
+| A product that is not on the menu, or lines for a wish | 0 | 0 |
+
+The prompt had 744 tokens, and the median time of a text was 2.08 s, the longest 9.30 s. The computer was busy with other work, at a system load of about 10, so these times are approximate. The words of the text alone, without the model, read 24 of 25 wishes right, and the model's keywords alone 14 of 25.
+
+**28 is not the model's own figure.** Code read two of the 28 orders, because the model's reply did not fit them: 10 (`can i have six stoneware mugs`) and 21 (`1 travel mug and 1 stoneware mug`). The rule that reads them (#299) came from the maintainer's test of the page, but it was known before the measurement that it helps with these two. Without them the count would be 26, as in the second round, and the bar would be missed by one.
+
+The five texts that were not read right, by their number in the table. All five were missed in the second round too. The first two are the missed orders.
+
+| Text | Typed | What became of it |
+|---|---|---|
+| 8 | `espresso x2` | 2 of the espresso drink instead of 2 bags of espresso beans, with the mark `which` |
+| 22 | `2 espreso, 1 french pres` | 2 of the espresso drink instead of 2 bags of espresso beans, and the french press; both lines with the mark `product` |
+| 49 | `I don't want coffee, just something hot` | Declined by the model |
+| 58 | `something with caffeine to wake me up, but I can't stand milk` | Read as no caffeine and no milk, as in the second round |
+| 75 | `Could I have the flat white with normal milk and two chais with oat milk, thank you` | Refused by code with `unknown_option` |
+
 ### 10. What is not built
 
 Stock, sizes, extra shots and prices for options; a wish joined to the one before it, but for a refused milk or caffeine (Section 7); a memory of what a customer likes; anything about allergies; a drink's making or its collection; a route to agree to a new consent; an order made by the barista.
@@ -445,7 +470,7 @@ ADR 0013 is not edited by this record, since tests compare its tables and text w
 - The published experiment is not touched.
 
 **Negative / Trade-offs**:
-- The barista misses the bar for plain orders by one: it reads 26 of the 30, and 27 are needed (Section 9). A customer whose order it declines writes it in other words or adds the products by hand.
+- The barista meets the bar for plain orders only with the two that code reads: 28 of the 30, where 27 are needed and the count without them is 26 (Section 9, the third round). It can still decline or misread a clear text. The customer then writes it in other words or adds the products by hand.
 - An account of v0.3.0 must be deleted and made again before it can order.
 - Some plain words now need a check by the customer: "espresso x2" gets a mark that it did not have.
 - The words are a list, in English. A text that denies milk or caffeine without any word of denial, avoidance or health that the list has can still be read as a wish for it. The labels show what was understood, and nothing here is a promise about allergies (Section 1): "no milk" is a fact of the menu's recipe, and no advice.
