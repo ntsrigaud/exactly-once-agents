@@ -247,6 +247,7 @@ def judged(item: Item, outcome: Outcome, seconds: float) -> dict[str, Any]:
         "marks": "none",
         "code": None,
         "other_named": False,
+        "by_code": False,
         "seconds": seconds,
     }
     if isinstance(outcome, Refusal):
@@ -283,7 +284,8 @@ def judged(item: Item, outcome: Outcome, seconds: float) -> dict[str, Any]:
         missed = {line[0] for line in item.lines or ()} - {line[0] for line in lines}
         others = {other for each in outcome.lines for other in each.others}
         row["other_named"] = bool(missed) and missed <= others
-    return {**row, "got": in_words(lines), "verdict": verdict}
+    got = in_words(lines) + (" (read by code)" if outcome.from_text else "")
+    return {**row, "got": got, "by_code": outcome.from_text, "verdict": verdict}
 
 
 def measure(url: str, items: Sequence[Item]) -> list[dict[str, Any]]:
@@ -362,6 +364,7 @@ def besides(rows: list[dict[str, Any]]) -> dict[str, str]:
     exact = [row for row in orders if row["verdict"] == "exact" and row["marks"] != "none"]
     times = sorted(row["seconds"] for row in rows)
     moods = of_kind(rows, "wish")
+    wanted = [*orders, *of_kind(rows, "follow-up")]
     return {
         # What each of the two that a wish is made of would do without the other. Both have the
         # text's price, which the model does not give.
@@ -372,6 +375,9 @@ def besides(rows: list[dict[str, Any]]) -> dict[str, str]:
             f"{sum(row['by_model'] for row in moods)} of {len(moods)}"
         ),
         "No reply of the model": f"{no_reply(rows)} of {len(rows)}",
+        "Orders and follow-ups read by code, since the model's reply did not fit": (
+            f"{sum(row['by_code'] for row in wanted)} of {len(wanted)}"
+        ),
         "Orders read exactly, but with a mark": str(len(exact)),
         "Orders with a wrong basket and a mark": (
             f"{len(marked)}, of which {named} name the expected product as the other one"
