@@ -353,9 +353,14 @@ class BasketLine:
 
 @dataclass(frozen=True)
 class Basket:
-    """The lines that passed the rules, for the customer to check, edit and order."""
+    """The lines that passed the rules, for the customer to check, edit and order.
+
+    `from_text` says that code read them from the text, since the model's reply did not fit it. It
+    is for the evaluation, which counts these, and makes no basket another one.
+    """
 
     lines: tuple[BasketLine, ...]
+    from_text: bool = field(default=False, compare=False)
 
     @property
     def order_lines(self) -> tuple[Line, ...]:
@@ -510,6 +515,11 @@ def decide(text: str, body: object, shown: Sequence[str] = ()) -> Basket | Choic
         return Refusal("model_error")
     calls = [_call(each) for each in given]
     several, pointed = len(calls) > 1, _points(text, shown)
+    if several and all(map(_formed, calls)):
+        # A plain order needs none of them: nothing is put together, since the text says it all.
+        order = _ordered(text)
+        if order:
+            return order
     if shown and several:
         # After products were shown, a `decline` beside a call is about what was not asked for.
         calls = [each for each in calls if not isinstance(each, _Call) or each.name != "decline"]
@@ -517,16 +527,12 @@ def decide(text: str, body: object, shown: Sequence[str] = ()) -> Basket | Choic
         # Which of several calls is meant nobody can know, but a wish is in the text's own words.
         said = [word for each in calls if isinstance(each, _Call) for word in each.said]
         wish = said and not pointed and _only_a_wish(text, said)
-        if wish:
-            return _chosen(text, said)
-        # One order in two calls: nothing is put together from them, since the text says it all.
-        order = _ordered(text) if _lines_and_keywords(calls) else None
-        return order or Refusal("no_single_call")
+        return _chosen(text, said) if wish else Refusal("no_single_call")
     (call,) = calls
     if isinstance(call, Refusal):
         return call
     if call.name == "decline":
-        return (_ordered(text) if shown else None) or Refusal("declined")
+        return _ordered(text) or Refusal("declined")
     if call.name == "find_products":
         wants = _wants(call.arguments)
         if wants is None:
@@ -1547,6 +1553,8 @@ _PARTS: Final = frozenset(",;.!?\n&+") | {"and", "plus", "also", "then"}
 _PACKED: Final = frozenset({"bag", "bags", "pack", "packs", "cup", "cups", "of", "the", "x"})
 _IT: Final = (["it"], ["that"], ["this"], ["that", "one"], ["this", "one"])
 _THEM: Final = (["them"], ["these"], ["those"])
+# "-2 croissants" is no order, and "- 2 croissants" may be one of a list.
+_MINUS: Final = re.compile(r"(?<!\w)[-\u2212\u2013]\w")
 _ORDINALS: Final = _PLACES.keys() | {"st", "nd", "rd", "th"}  # "the 3rd" is two words
 
 
@@ -1630,7 +1638,7 @@ def _ordered(text: str) -> Basket | None:
 
     Each product must have a name of its own: "the first one" and "a latte" need what was shown.
     """
-    if not _only_orders(text, ()):
+    if _MINUS.search(text) or not _only_orders(text, ()):
         return None
     reading = _read(text, (), ())
     if any(len(each) > 1 for each in reading.said.values()):
@@ -1643,18 +1651,20 @@ def _ordered(text: str) -> Basket | None:
         return None
     filled = _with_milk(lines, reading)
     basket = _marked(text, filled, (), (), {*lines} - {*filled})
-    return None if basket.marked or _holds_refused(text, filled, (), True) else basket
+    refused = basket.marked or _holds_refused(text, filled, (), True)
+    return None if refused else replace(basket, from_text=True)
 
 
-def _lines_and_keywords(calls: Sequence[_Call | Refusal]) -> bool:
-    """Whether `calls` fill the basket and look for products, and do nothing else, each in its
-    form."""
-    names = {each.name for each in calls if isinstance(each, _Call)}
-    formed = all(
-        isinstance(each, _Call) and (_lines(each.arguments) or _wants(each.arguments)) is not None
-        for each in calls
+def _formed(call: _Call | Refusal) -> bool:
+    """Whether `call` is one of a known tool in its form. The arguments of a `decline` are never
+    read."""
+    if isinstance(call, Refusal):
+        return False
+    if call.name == "fill_basket":
+        return _lines(call.arguments) is not None
+    return call.name == "decline" or (
+        call.name == "find_products" and _wants(call.arguments) is not None
     )
-    return formed and names == {"fill_basket", "find_products"}
 
 
 def _kept(text: str, lines: Sequence[Line], shown: Sequence[str]) -> tuple[Line, ...]:
