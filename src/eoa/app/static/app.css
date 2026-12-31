@@ -38,6 +38,7 @@
 html { scroll-padding: 1rem 0 6rem; }
 @media (min-width: 70rem) { html { scroll-padding: 6rem 0 1.5rem; } }
 html:has(> .cafe) { scroll-padding: 5rem 0 6rem; }
+@media (min-width: 48rem) { html:has(> .cafe) { scroll-padding-bottom: 1.5rem; } } /* the bar is in the top */
 
 /* What only a screen reader needs. */
 .unseen {
@@ -137,9 +138,10 @@ body {
 .cafe .top-user { flex: 0 1 auto; gap: 0 1rem; margin-left: auto; }
 .cafe .top-nav { flex: none; gap: 0 1rem; margin: 0; }
 .cafe .notices { top: 4.5rem; } /* what stays in sight does so below the header, not on it */
-@media (max-width: 30rem) { /* all of it in one row on a phone */
-  .cafe .top-inner { gap: 0 0.75rem; }
-  .cafe .top h1 { font-size: 0.95rem; }
+@media (max-width: 30rem) { /* all of it in one row on a phone: only the name takes two lines where it must */
+  .cafe .top-inner { flex-wrap: nowrap; gap: 0 0.75rem; }
+  .cafe .top h1 { font-size: 0.95rem; white-space: normal; text-wrap: balance; }
+  .cafe .top-user { flex: none; }
   .cafe .top-user, .cafe .top-nav { gap: 0 0.75rem; }
   .cafe .top .top-link { font-size: 0.875rem; }
 }
