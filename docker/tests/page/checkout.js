@@ -71,9 +71,10 @@ async function leavesPaying() {
 // as what is there and its place. As in a browser, the sheet hears of a press on what it holds, the
 // dimmed page beside it is the dialog itself, and a click belongs to what holds both places.
 const BESIDE = (sheet) => [$(sheet), 200, 300];
-function clicks(sheet, [on, ...from], [to, ...until] = [on, ...from]) {
+// `detail` is the browser's count of the clicks at one place in a short time.
+function clicks(sheet, [on, ...from], [to, ...until] = [on, ...from], detail = 1) {
   const hears = (kind, target, [clientX, clientY]) =>
-    $(sheet).listeners[kind] && $(sheet).fire(kind, { target, clientX, clientY });
+    $(sheet).listeners[kind] && $(sheet).fire(kind, { target, clientX, clientY, detail });
   hears("pointerdown", on, from);
   hears("click", on === to ? on : $(sheet), until);
 }
@@ -992,6 +993,21 @@ scenarios({
       assert.equal(focused, $(button), "the focus goes back to what opened it");
       assert.equal($("notices").parent, $("page-notices"));
       assert.deepEqual([basket().length, sent.length], [1, before], "it does nothing else");
+    }
+  },
+
+  async a_double_click_on_what_opens_a_sheet_leaves_it_open() {
+    adds("mug");
+    for (const [button, sheet] of [["basket-link", "basket"], ["orders-link", "orders-sheet"]]) {
+      // The second click is where the button was, which is beside the sheet in a wide window.
+      await $(button).fire("click", { detail: 1 });
+      clicks(sheet, BESIDE(sheet), BESIDE(sheet), 2);
+      await settled();
+      assert.equal($(sheet).open, true, sheet);
+      // Who then clicks beside it twice closes it with the first of the two. The page gets the second.
+      clicks(sheet, BESIDE(sheet), BESIDE(sheet), 1);
+      await settled();
+      assert.equal($(sheet).open, false, sheet);
     }
   },
 
