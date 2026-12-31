@@ -399,6 +399,13 @@ class TheReadme(unittest.TestCase):
         no_line = r"^\| Texts that are no order: no line given \| (\d+ of \d+) \|"
         self.assertEqual(self.value(no_line, table), "10 of 10")
         self.assertIn("None of the 10 texts that are no order", said)
+        # Where It Has Run names the commit that was measured.
+        commit = self.value(r"measured commit `([0-9a-f]{7})`", record)
+        ran = README.read_text(encoding="utf-8").partition("\n### Where It Has Run\n")[2]
+        ran = ran.partition("\n### ")[0]
+        self.assertEqual(
+            self.value(r"The barista was measured [^.]*, at commit `([0-9a-f]{7})`\.", ran), commit
+        )
 
     def test_each_screenshot_is_shown_at_its_place(self) -> None:
         # #245, AC1: the part of README.md that tells what the picture shows.
