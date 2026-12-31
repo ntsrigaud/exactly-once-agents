@@ -1,2 +1,2 @@
-# The built PDF: it is made again from the sources with docs/report/build.sh.
+# A PDF built again from the sources with docs/submission/build.sh. The one handed in is report.pdf.
 out/
