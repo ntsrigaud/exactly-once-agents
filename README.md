@@ -3,6 +3,8 @@ Measuring and fixing duplicate tool effects after crashes in LLM agent runtimes
 
 An AI agent that crashes just after it charged a card, and is started again, can charge the card a second time. This project measures how often that happens in an agent built on LangGraph, and fixes it: the agent keeps its own record of each payment, and the payment service recognises a payment it has already made. In our experiment every run with this crash paid twice without the fix, and none did with it; an online café shows the same on a single order.
 
+See it in the [demonstration video](https://youtu.be/pDyNkzvmQEY) (9:36), or read the report in [docs/submission/](docs/submission/README.md).
+
 ## The Application
 
 You order in a small online café on your own machine. It sells drinks, pastries, coffee beans and gear. You can tell the barista, a language model, what you are in the mood for, or what you want to order; or you add the products by hand. Code chooses the products that fit a wish and sets every price. Nothing is charged until you press Pay. An agent then charges the card and sends the receipt.
