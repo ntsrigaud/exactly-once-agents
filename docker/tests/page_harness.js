@@ -118,6 +118,9 @@ class Element {
     if (this === region) {
       return { left: 100, top: TALK.top, right: 900, bottom: TALK.top + TALK.height };
     }
+    if (this === byId.notices) { // below the header, over the upper part of the talk
+      return { left: 0, top: 72, right: 1000, bottom: TALK.top + TALK.covered };
+    }
     let turn = this;
     while (turn && turn.className !== "turn") {
       turn = turn.parent;
@@ -176,7 +179,7 @@ class ResizeObserver {
     resized.push(work);
   }
   observe(element) {
-    assert.ok(["assistant-talk", "assistant-talk-region"].some((id) => byId[id] === element));
+    assert.ok(["assistant-talk", "assistant-talk-region", "notices"].some((id) => byId[id] === element));
   }
 }
 const resized = [];
@@ -184,8 +187,9 @@ const resized = [];
 let focused = null;
 let keyed = false; // whether the focus was given with the keyboard
 const brought = []; // each element that the page was moved to, with the edge it was brought to
-// The box of the talk. Each turn is as high as its `high` says, 100 at first; a scenario changes them.
-const TALK = { top: 100, height: 300 };
+// The box of the talk, with how much of it a notice of the page covers. Each turn is as high as its
+// `high` says, 100 at first; a scenario changes them.
+const TALK = { top: 100, height: 300, covered: 0 };
 Element.prototype.high = 100;
 let clockMs = 0; // what the browser's clock says: a scenario moves it on
 let loadedAt = Infinity; // when the page was loaded, in ms: nothing has ended since, unless `before` says so
