@@ -1,6 +1,6 @@
 """The basket, its payment and the orders on the shop's page, as its files have them (`checkout.js`,
-`checkout.css` and their part of `index.html`; tickets 6c.3, #243, and 6d.3, #271; ADR 0013; ADR
-0014, Section 7). `test_app_page.py` has what holds for the whole page, and
+`checkout.css` and their part of `index.html`; tickets 6c.3, #243, 6d.3, #271, and 6g.1, #305; ADR
+0013; ADR 0014, Section 7). `test_app_page.py` has what holds for the whole page, and
 `docker/tests/page/checkout.js` what the two sheets do.
 """
 
@@ -138,6 +138,48 @@ def test_each_sheet_is_a_dialog_with_a_name_that_fills_a_narrow_window(shop: Pag
     assert "width: min(28rem, 100%)" in look and "height: 100dvh" in look
     for limit in ("max-width: none", "max-height: none"):
         assert limit in look, "a browser keeps a dialog away from the window's edges"
+
+
+def test_the_page_behind_a_sheet_keeps_its_place_and_its_width(shop: Page) -> None:
+    css = text_of("checkout.css")
+    # The shop always has its scroll bar, so the room that is kept for it is as wide as it was.
+    bar = "html:has(#signed-in:not([hidden])) { overflow-y: scroll; }"
+    opened = "\nhtml:has(#signed-in:not([hidden]) .sheet[open]) {"
+    assert bar in css
+    look = css.partition(opened)[2].partition("}")[0]
+    assert css.index(bar) < css.index(opened)
+    # That room has the colour of the sheet beside it, and is no stripe at the window's edge.
+    for rule in ("overflow: hidden;", "scrollbar-gutter: stable;", "background: var(--card);"):
+        assert rule in look, rule
+    body = text_of("app.css").partition("\nbody {")[2].partition("}")[0]
+    assert "background: var(--paper);" in body, "the page keeps its own colour"
+    html = text_of("index.html").partition('<div id="signed-in"')[2]
+    assert all(f'<dialog class="sheet" id="{name}"' in html for name in ("basket", "orders-sheet"))
+    # The operations page has no sheet and scrolls as before.
+    assert "overflow-y: scroll" not in text_of("app.css") and "[open]" not in text_of("app.css")
+
+
+def test_the_lines_of_the_basket_scroll_by_themselves_where_there_is_room_for_it() -> None:
+    whole, _, high = text_of("checkout.css").partition("\n@media (min-height: 34rem) {")
+    high = high.partition("\n}\n")[0]
+    # In a lower window, also that of a browser with a zoom of 200%, all of the sheet scrolls.
+    assert "overflow: hidden auto" in whole.partition("\n.sheet {")[2].partition("}")[0]
+    assert "#basket-lines" not in whole
+    # Above it only the lines give way, and no further than one of them: then the sheet scrolls too.
+    assert "#basket[open] { display: flex; flex-direction: column; }" in high
+    assert "#basket > *, #basket-face > * { flex: none; }" in high
+    # `relative`, or the texts for a screen reader alone, which are `absolute`, lengthen the sheet.
+    scrolls = r"#basket-lines \{ position: relative; flex: 0 1 auto;[^}]*overflow: hidden auto;"
+    assert re.search(scrolls, high)
+    assert re.search(r"#basket-lines:not\(:empty\) \{ min-height: 8\.\d+rem;", high)
+    # And in a low window what takes the focus does not stand below the notices, of up to 60vh.
+    assert "max-height: 60vh" in whole.partition("\n.sheet-top {")[2].partition("}")[0]
+    low = "@media (max-height: 33.99rem) { .sheet { scroll-padding-top: 60vh; } }"
+    assert low in whole
+    # The total, the address and Pay come after the lines, and are no part of what scrolls.
+    lines, _, after = sheet("basket").partition('id="basket-lines"></ul>')
+    for name in ("basket-total", "recipient", "order-button"):
+        assert f'id="{name}"' in after and f'id="{name}"' not in lines, name
 
 
 def test_what_is_said_of_a_payment_goes_with_the_user(shop: Page) -> None:
