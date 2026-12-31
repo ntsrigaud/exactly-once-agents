@@ -35,6 +35,7 @@ The shop is now a café with a barista, a language model on your own machine, an
 - **Application**: the basket is still there after a reload of the page, kept in the browser for that tab until the logout (#295)
 - **Application**: after a reload in the middle of a payment, the shop still says how it ended, above all when the card was charged twice (#295)
 - **Application**: "Keep it" beside "Take it out", and a typed "yes" or "no", answer the question about a product that has what you refused (#295)
+- **Application**: the header leads to the barista's field from everywhere on the page, and "New talk" starts the talk again and leaves the basket, the orders and a payment as they are (#306)
 
 ### Changed
 
@@ -53,6 +54,8 @@ The shop is now a café with a barista, a language model on your own machine, an
 - **Application**: "See what happened" opens the very order on the operations page, step by step (#295)
 - **Application**: after a stop or a long wait, the barista says that it may still be busy and that the menu works meanwhile (#295, #201)
 - **Application**: an order or a charge of an earlier day shows its date beside its time (#295)
+- **Application**: the talk with the barista has the height of the window and scrolls by itself, so its field stays in one place and the page does not grow or jump (#306)
+- **Application**: the basket and the orders close with a click beside them, the page behind stays where it is, and the total and Pay stay in sight below the lines (#305)
 
 ### Fixed
 
@@ -68,6 +71,7 @@ The shop is now a café with a barista, a language model on your own machine, an
 - **Developer Commands**: `make up`, `restart` and `build` no longer stop when Python writes its cache in the checkout at the same moment (#296, #281)
 - **Developer Commands**: `make lock` without Docker's Buildx plugin stops before any build and names the plugin (#296)
 - **Harness**: `scripts/bundle.sh` takes a video only as `.mp4`, `.mov`, `.m4v`, `.webm` or `.mkv`, and a refusal does not repeat its name (#296)
+- **Application**: a drink that you ask for with its milk, such as "the first one with oat milk", is no longer marked to be checked (#306)
 
 ### Upgrading
 
