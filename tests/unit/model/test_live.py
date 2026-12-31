@@ -18,7 +18,7 @@ from model_stub import URL, declining, serving
 from eoa.model import live, order
 from eoa.model.live import LiveChatModel
 
-TEXT = "two bags of dark roast"
+TEXT = "is the dark roast fresh?"  # a plain order would be read although the model declines
 
 
 def ask(model: LiveChatModel) -> None:
