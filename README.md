@@ -343,3 +343,9 @@ The details are in [docs/testing.md](docs/testing.md), Where the Application Has
 - [docs/adr/README.md](docs/adr/README.md): the decisions, each with its reasons. [ADR 0007](docs/adr/0007-fix-protocol-intent-log-and-server-dedup.md) is the fix, [ADR 0012](docs/adr/0012-application-accounts-consent-and-live-model.md) the application, [ADR 0013](docs/adr/0013-the-shop.md) the shop and [ADR 0014](docs/adr/0014-the-cafe.md) the café with its barista.
 - [docs/testing.md](docs/testing.md): the tests, and the commands of the experiment.
 - [docs/CONTEXT.md](docs/CONTEXT.md): the words this project uses.
+
+## License
+
+Copyright 2026-2027 Neil Taison Rigaud. This project is under the [Apache License 2.0](LICENSE).
+
+The language model that the build downloads, Qwen2.5-3B-Instruct, is not a part of this repository and has a licence of its own, the Qwen RESEARCH LICENSE AGREEMENT. It allows use for research and evaluation only: [docs/testing.md](docs/testing.md), The Model Service. The packages and the base images that the project uses keep their own licences.
