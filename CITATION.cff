@@ -4,7 +4,10 @@ title: "exactly-once-agents: measuring and fixing duplicate tool effects after c
 abstract: "A crash-fault harness for an agent built on LangGraph, 4,320 runs of it on two architectures, and a fix that keeps a payment from being made twice when the agent crashes just after it."
 type: software
 authors:
-  - name: "ntsrigaud"
+  - given-names: "Neil Taison"
+    family-names: "Rigaud"
+    alias: "ntsrigaud"
+license: Apache-2.0
 repository-code: "https://github.com/ntsrigaud/exactly-once-agents"
 keywords:
   - "LLM agents"

@@ -1,7 +1,7 @@
 """The table that traces the course's guide names what exists (ticket 5.6, #170, AC1 and AC2).
 
 `docs/guide-traceability.md` says for each of the guide's four requirements and seven items to
-submit which files, tests and documents meet it, or which ticket of milestone M05 will. A test
+submit which files, tests and documents meet it. A test
 is named there as `<path>::<name>`, and a file by its path from the repository's root, both in
 backticks, so every name can be looked up here: a file that moves or a test that is renamed
 fails until the table follows. The README's messages, versions and ports are held to the
@@ -15,7 +15,9 @@ them on a checkout.
 
 from __future__ import annotations
 
+import hashlib
 import re
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -32,13 +34,12 @@ ROW = re.compile(r"^\| ([RS]\d) \| (.*) \|$", re.M)
 ADR = ROOT / "docs" / "adr" / "0014-the-cafe.md"
 # The café's third measurement, of the code that is handed in: the figures come from its table.
 MEASURED = "experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20261231T030420Z.md"
-# The version handed in is the café's; the milestone of what is left keeps its older name (#294).
+# The version handed in is the café's; the last milestone keeps its older name (#294).
 HANDED_IN = "v0.4.0"
 MILESTONE = "M05 — Submission (v0.5.0)"
 VIDEO = "https://youtu.be/pDyNkzvmQEY"
-# The ticket of that milestone that an archive may lack: the public repository. Without the video
-# (#21) `scripts/bundle.sh` builds none. The test of the package (#22) was made on 2026-12-31.
-M05 = ("#23",)
+# The day on which the repository and its image became public (#23).
+PUBLIC = "public since 2027-01-01 (#23)"
 # The archive has no Git history, so the commit is given to `make up` there.
 FROM_THE_ARCHIVE = "`make up EOA_GIT_SHA=$(cat COMMIT)`"
 CRASH, LOST = "The agent crashes just after the payment", "The payment's reply is lost"
@@ -52,6 +53,10 @@ TOP = ("src/", "tests/", "docker/", "deploy/", "docs/", "experiments/", ".github
 AT_THE_ROOT = ("Makefile", "README.md", "pyproject.toml", "uv.lock")
 # The guide itself is the maintainer's and is not in the repository.
 NOT_COMMITTED = ("docs/Announcement01-TermPorjectGuide.pdf",)
+
+
+# The text at https://www.apache.org/licenses/LICENSE-2.0.txt, byte for byte (#23, AC7).
+APACHE_2_0 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
 
 
 def named(text: str) -> list[str]:
@@ -78,6 +83,37 @@ def dollars(cents: int) -> str:
 def defined(path: Path, name: str) -> bool:
     form = rf"^\s*async {name}\(" if path.suffix == ".js" else rf"^\s*(?:async )?def {name}\("
     return re.search(form, path.read_text(encoding="utf-8"), re.M) is not None
+
+
+@unittest.skipUnless(TABLE.exists() or GUIDE.exists(), "the image holds no document but the ADRs")
+class TheLicence(unittest.TestCase):
+    """#23, AC7."""
+
+    def setUp(self) -> None:
+        self.cited = (ROOT / "CITATION.cff").read_text(encoding="utf-8")
+
+    def test_the_file_is_the_unchanged_text_of_the_apache_license(self) -> None:
+        text = (ROOT / "LICENSE").read_bytes()
+        self.assertEqual(hashlib.sha256(text).hexdigest(), APACHE_2_0)
+
+    def test_the_project_and_the_citation_name_the_same_licence(self) -> None:
+        project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+        self.assertEqual(project.get("license"), "Apache-2.0")
+        self.assertEqual(re.findall(r"^license: (.+)$", self.cited, re.M), ["Apache-2.0"])
+
+    def test_the_readme_says_what_it_covers_and_what_has_a_licence_of_its_own(self) -> None:
+        text = section(README.read_text(encoding="utf-8"), "License")
+        given = re.findall(r'^ +(?:- )?given-names: "(.+)"$', self.cited, re.M)
+        family = re.findall(r'^ +(?:- )?family-names: "(.+)"$', self.cited, re.M)
+        self.assertEqual((len(given), len(family)), (1, 1))
+        for words in (
+            f"Copyright 2026-2027 {given[0]} {family[0]}",
+            "[Apache License 2.0](LICENSE)",
+            "Qwen2.5-3B-Instruct",
+            "Qwen RESEARCH LICENSE AGREEMENT",
+        ):
+            with self.subTest(words):
+                self.assertIn(words, text)
 
 
 @unittest.skipUnless(TABLE.exists() or GUIDE.exists(), "the image holds no document but the ADRs")
@@ -126,12 +162,10 @@ class TheTable(unittest.TestCase):
             if re.match(r"test_\w+", each):
                 self.fail(f"`{each}` is named without its path")
 
-    def test_each_requirement_names_tests_and_is_left_to_no_ticket(self) -> None:
+    def test_each_requirement_names_tests(self) -> None:
         for number in ("R1", "R2", "R3", "R4"):
             with self.subTest(number):
-                met = self.rows[number][-1]
-                self.assertIn("::", met)
-                self.assertNotIn("**Not yet**", met)
+                self.assertIn("::", self.rows[number][-1])
 
     def test_the_milestones_have_their_names(self) -> None:
         self.assertIn("M04 — Café (v0.4.0)", self.text)
@@ -145,7 +179,6 @@ class TheTable(unittest.TestCase):
     def test_the_video_is_in_the_archive_and_none_is_built_without_it(self) -> None:
         # #294, AC5: the page is read inside the archive, which `scripts/bundle.sh` builds.
         video = self.rows["S7"][-1]
-        self.assertNotIn("**Not yet**", video)
         self.assertIn("folder `video/`", video)
         self.assertIn("`scripts/bundle.sh` builds no archive without it", video)
         self.assertIn(
@@ -174,20 +207,84 @@ class TheTable(unittest.TestCase):
             with self.subTest(name):
                 self.assertIn(VIDEO, text)
 
-    def test_what_is_not_done_is_said_and_nothing_else_is_missing(self) -> None:
-        # #294, AC5: the public repository is not claimed. #22, AC4: nor is a test on a clean
-        # machine, which the maintainer's own test has replaced.
-        later = "".join(row[-1].partition("**Not yet**")[2] for row in self.rows.values())
-        self.assertEqual(sorted(re.findall(r"#\d+", later)), sorted(M05))
-        self.assertNotIn("the check on a clean machine (#22)", self.text)
+    def test_the_repository_and_the_image_are_public_and_nothing_is_to_come(self) -> None:
+        # #23, AC6. #22, AC4: a test on a clean machine is not claimed, which the maintainer's own
+        # test has replaced.
+        self.assertNotIn("**Not yet**", self.text)
         for title, text in (
-            ("the state", self.text.partition("\n## ")[0].partition("**Not yet**")[2]),
+            ("the state", self.text.partition("\n## ")[0]),
+            ("row S3", self.rows["S3"][-1]),
             ("What Is Still Missing", self.section("What Is Still Missing")),
         ):
             with self.subTest(title):
-                self.assertIn("the public repository and image (#23)", text)
-                self.assertIn("clean machine", text)
-                self.assertNotIn("#21", text)
+                self.assertIn(PUBLIC, text)
+                self.assertNotIn("private", text)
+                if title != "row S3":
+                    self.assertIn("not tried on a clean machine", text)
+
+    def test_each_document_that_says_where_ci_runs_says_the_runners_of_today(self) -> None:
+        # #23, AC6.
+        guide = GUIDE.read_text(encoding="utf-8")
+        for name, text in (
+            ("the state", self.text.partition("\n## ")[0]),
+            ("the testing guide", guide.partition("\n## ")[0]),
+        ):
+            with self.subTest(name):
+                for words in ("GitHub-hosted runners", "2027-01-01", "ADR 0004"):
+                    self.assertIn(words, text)
+        adr = (ROOT / "docs/adr/0004-self-hosted-runner-classes.md").read_text(encoding="utf-8")
+        self.assertRegex(adr.partition("\n## ")[0], r"(?m)^\*\*Amended\*\*: 2027-01-01 \(.*#23\)")
+        decision = adr.partition("\n## Decision\n")[2].partition("\n## ")[0]
+        amended = decision.partition("(amended 2027-01-01")[2]
+        for words in (
+            *("GitHub-hosted runners", "have been public since 2027-01-01"),
+            *('"ubuntu-24.04-arm"', '"macos-latest"', '"ubuntu-latest"'),
+            "run 53108288987",  # of runners-smoke.yml, which the ADR asks for after a change
+        ):
+            with self.subTest("ADR 0004", words=words):
+                self.assertIn(words, amended)
+        # No job of eoa CI is said to run on a machine it has left.
+        (native,) = re.findall(r"^\| Native \|.*$", guide, re.M)
+        for machine in ("GB10", "MacBook"):
+            self.assertNotIn(machine, native)
+
+    def test_the_adrs_that_called_the_repository_private_are_amended(self) -> None:
+        # #23, AC6. ADR 0011 had left a premise to this ticket: Docker and Compose on the image.
+        for name, wanted in (
+            ("0001-mvp-scope-and-delivery.md", ("ADR 0004, amended",)),
+            (
+                "0011-compose-launcher-stays-local.md",
+                (
+                    *("holds for the Paddock classes only", "No CI job runs Compose"),
+                    *("Docker Server 29.4.2 and Docker Compose 5.1.3", "(#22)"),
+                ),
+            ),
+        ):
+            text = (ROOT / "docs" / "adr" / name).read_text(encoding="utf-8")
+            with self.subTest(name):
+                self.assertRegex(
+                    text.partition("\n## ")[0], r"(?m)^\*\*Amended\*\*: 2027-01-01 \(.*#23\)"
+                )
+                decision = text.partition("\n## Decision\n")[2].partition("\n## ")[0]
+                lines = [each for each in decision.splitlines() if "(amended 2027-01-01," in each]
+                (amended,) = lines
+                for words in ("public since 2027-01-01", "GitHub-hosted runners", *wanted):
+                    self.assertIn(words, amended)
+
+    def test_the_record_of_going_public_is_kept(self) -> None:
+        # #23: AC1, the search for secrets; AC3, the hosts and the pull requests from outside;
+        # AC5, that the guide asks for none of it. The steps themselves were made by hand.
+        adr = (ROOT / "docs/adr/0004-self-hosted-runner-classes.md").read_text(encoding="utf-8")
+        amended = adr.partition("(amended 2027-01-01, ticket")[2].partition("\n\n")[0]
+        for name, text, words in (
+            ("AC1", amended, "gitleaks 8.30.1 on 2,734 commits, pull requests included"),
+            ("AC1", amended, "two hits, both false"),
+            ("AC3", amended, "subscriptions are removed from the four hosts"),
+            ("AC3", amended, "needs the maintainer's approval before its workflows run"),
+            ("AC5", self.section("What Is Still Missing"), "which the guide does not ask for"),
+        ):
+            with self.subTest(name, words=words):
+                self.assertIn(words, text)
 
     def where_it_ran(self) -> dict[str, str]:
         """The part of each document that says what was tried on which machine."""
@@ -236,6 +333,8 @@ class TheTable(unittest.TestCase):
         met = self.rows["R2"][-1]
         for words in (
             "on the ThinkPad X270",
+            # Two of the four were sent by a script (#23, AC6).
+            "read four orders of four correctly",
             "two on 2026-12-29, in 8.3 and 16.4 s",
             "two on 2026-12-31, in about two and a half minutes each",
         ):
@@ -248,11 +347,35 @@ class TheTable(unittest.TestCase):
             (left,) = [line for line in text.splitlines() if "**Not tested" in line] or [""]
             for words in (
                 *("fresh Docker Engine", "new user", "without the network", "lost reply on x86_64"),
-                *("`check`", "`load`", "`demo`", "`smoke`", "`verify`"),
+                *("`check`", "`smoke`", "`verify`"),
                 "`sh scripts/reproduce.sh app`",
             ):
                 with self.subTest(name, words=words):
                     self.assertIn(words, left)
+            for words in ("`load`", "`demo`"):
+                with self.subTest(name, words=words):
+                    self.assertNotIn(words, left)
+
+    def test_load_and_demo_from_the_package_are_told_with_what_they_showed(self) -> None:
+        # #23, AC4: the facts in full stand once, in the testing guide.
+        ending = "2 charges without the fix, 1 with it"
+        digest = "1e80c8c39a6c76ff41637d8556d12a205ac900eb06941b5221009b9df597e70b"
+        full = (f"ghcr.io/ntsrigaud/eoa-app@sha256:{digest}", "27.4 to 33.8 s", "was not measured")
+        for name, text in self.where_it_ran().items():
+            told = [line for line in text.splitlines() if "`demo`" in line]
+            with self.subTest(name):
+                self.assertEqual(len(told), 1)
+                for words in (
+                    "On 2027-01-01 the maintainer ran `sh scripts/reproduce.sh load`",
+                    *("ThinkPad X270", ending),
+                    *(full if name == "the testing guide" else ()),
+                ):
+                    self.assertIn(words, told[0])
+                self.assertNotIn("No output", told[0])
+        reproduce = (ROOT / "docs" / "REPRODUCE.md").read_text(encoding="utf-8")
+        for words in ("On 2027-01-01 `load` and then `demo` ran", "'LIBARCHIVE.xattr.com.apple."):
+            with self.subTest("the reproduction guide", words=words):
+                self.assertIn(words, reproduce)
 
     def test_no_document_says_what_the_test_of_the_package_has_changed(self) -> None:
         # #22, AC3: sentences that were true before 2026-12-31.
@@ -275,16 +398,11 @@ class TheTable(unittest.TestCase):
                         self.assertEqual(line.count("`make up"), line.count(FROM_THE_ARCHIVE))
         self.assertIn(FROM_THE_ARCHIVE, self.where_it_ran()["README.md"])
 
-    def test_each_item_names_what_meets_it_or_the_ticket_of_m05_that_will(self) -> None:
+    def test_each_item_names_what_meets_it(self) -> None:
         self.assertNotIn("NOT YET FILLED", self.text)
         for number in ("S1", "S2", "S3", "S4", "S5", "S6", "S7"):
             with self.subTest(number):
-                met, _, later = self.rows[number][-1].partition("**Not yet**")
-                self.assertTrue(named(met) or later, f"{number} names nothing")
-                if later:
-                    waits_for = re.findall(r"#\d+", later)
-                    self.assertTrue(waits_for, later)
-                    self.assertEqual([each for each in waits_for if each not in M05], [])
+                self.assertTrue(named(self.rows[number][-1]), f"{number} names nothing")
 
     def test_the_use_of_ai_is_the_barista_with_its_measurement(self) -> None:
         # #245, AC3: R2 is met by the barista, and the figures are those of its table.

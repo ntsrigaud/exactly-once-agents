@@ -3,6 +3,7 @@
 **Date**: 2026-12-18
 **Status**: Accepted
 **Amended**: 2026-12-26 (ticket 5.1, #165): the application of milestone M03 is in scope: accounts, consent, and a live model that proposes before a run (Decision)
+**Amended**: 2027-01-01 (ticket 8.4, #23): the repository is public (Decision, Visibility)
 
 ## Context
 
@@ -23,7 +24,7 @@ The maintainer accepted this decision on 2026-12-21 with the approving review of
   - The cut order, the stretch order (Temporal first) and the coverage of HW1 are in the development plan, Sections 3.3 and 10.2.
 - **Template**: v0.35.0, tracked in git from the first commit. No implementation starts before it is installed (gate G1).
 - **Delivery mode**: `delegated`. Agents merge ticket PRs into sprint branches through `scripts/agent_merge.py`; the maintainer approves each sprint's scope and merges every sprint PR into `dev` and every release into `main`. `max_parallel_implementers` is 3, the template default: the planned waves hold at most 2 tickets, and the third slot fits the 4 heavy CI runners.
-- **Visibility**: the repository is private while it is built, so that the Paddock runners serve it (ADR 0004), and public once complete and before submission (ticket 6.3).
+- **Visibility**: the repository is private while it is built, so that the Paddock runners serve it (ADR 0004), and public once complete and before submission (ticket 6.3). It has been public since 2027-01-01, the day after the submission, with CI on GitHub-hosted runners (amended 2027-01-01, ticket 8.4, #23; ADR 0004, amended).
 - **Namespace**: `eoa` is the project prefix.
 
 **The application is in scope** (amended 2026-12-26, ticket 5.1, #165). The scope above was decided on 2026-12-18. The course's Term Project Guide (`docs/Announcement01-TermPorjectGuide.pdf`) was issued on 2026-12-24 and asks four things of a project: coordination between several entities over a network, AI in the application, user registration with username and password protection for a multi-user application, and consent before any personal information is collected, with its protection against disclosure. The scope above meets the first. Milestone M03 (v0.3.0, Sprint 5, #171) therefore adds an application to it, which [ADR 0012](./0012-application-accounts-consent-and-live-model.md) decides: a web application with accounts and consent, published on the loopback address only, and a small language model served inside the stack, which turns a user's typed request into a proposed payment that the user confirms before a run starts. `docs/guide-traceability.md` maps each requirement of the guide, and each item it asks to submit, to the ticket that meets it.

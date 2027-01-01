@@ -44,6 +44,7 @@ COPIED = (
     ".github/workflows",
     "CHANGELOG.md",
     "CITATION.cff",
+    "LICENSE",
     "Makefile",
     "README.md",
     "RESULTS.md",
@@ -85,7 +86,8 @@ GUIDE = {
         "docker/tests",
         *(f"test-results/{suite}.txt" for suite in SUITES),
     ),
-    "Readme (or any other supplementary docs)": ("README.md", "docs/REPRODUCE.md"),
+    # #23, AC7: whoever gets the files gets the text of their licence too.
+    "Readme (or any other supplementary docs)": ("README.md", "docs/REPRODUCE.md", "LICENSE"),
     "Analysis/design documentation and final report (in PDF)": (
         "documents/report.pdf",
         "docs/submission/report.md",
