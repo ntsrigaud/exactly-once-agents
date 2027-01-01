@@ -15,7 +15,9 @@ them on a checkout.
 
 from __future__ import annotations
 
+import hashlib
 import re
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -54,6 +56,10 @@ AT_THE_ROOT = ("Makefile", "README.md", "pyproject.toml", "uv.lock")
 NOT_COMMITTED = ("docs/Announcement01-TermPorjectGuide.pdf",)
 
 
+# The text at https://www.apache.org/licenses/LICENSE-2.0.txt, byte for byte (#23, AC7).
+APACHE_2_0 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+
+
 def named(text: str) -> list[str]:
     """What stands in backticks, outside links' targets."""
     return re.findall(r"`([^`\n]+)`", text)
@@ -78,6 +84,37 @@ def dollars(cents: int) -> str:
 def defined(path: Path, name: str) -> bool:
     form = rf"^\s*async {name}\(" if path.suffix == ".js" else rf"^\s*(?:async )?def {name}\("
     return re.search(form, path.read_text(encoding="utf-8"), re.M) is not None
+
+
+@unittest.skipUnless(TABLE.exists() or GUIDE.exists(), "the image holds no document but the ADRs")
+class TheLicence(unittest.TestCase):
+    """#23, AC7."""
+
+    def setUp(self) -> None:
+        self.cited = (ROOT / "CITATION.cff").read_text(encoding="utf-8")
+
+    def test_the_file_is_the_unchanged_text_of_the_apache_license(self) -> None:
+        text = (ROOT / "LICENSE").read_bytes()
+        self.assertEqual(hashlib.sha256(text).hexdigest(), APACHE_2_0)
+
+    def test_the_project_and_the_citation_name_the_same_licence(self) -> None:
+        project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+        self.assertEqual(project.get("license"), "Apache-2.0")
+        self.assertEqual(re.findall(r"^license: (.+)$", self.cited, re.M), ["Apache-2.0"])
+
+    def test_the_readme_says_what_it_covers_and_what_has_a_licence_of_its_own(self) -> None:
+        text = section(README.read_text(encoding="utf-8"), "License")
+        given = re.findall(r'^ +(?:- )?given-names: "(.+)"$', self.cited, re.M)
+        family = re.findall(r'^ +(?:- )?family-names: "(.+)"$', self.cited, re.M)
+        self.assertEqual((len(given), len(family)), (1, 1))
+        for words in (
+            f"Copyright 2026-2027 {given[0]} {family[0]}",
+            "[Apache License 2.0](LICENSE)",
+            "Qwen2.5-3B-Instruct",
+            "Qwen RESEARCH LICENSE AGREEMENT",
+        ):
+            with self.subTest(words):
+                self.assertIn(words, text)
 
 
 @unittest.skipUnless(TABLE.exists() or GUIDE.exists(), "the image holds no document but the ADRs")
