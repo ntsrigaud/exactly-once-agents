@@ -3,6 +3,8 @@ Measuring and fixing duplicate tool effects after crashes in LLM agent runtimes
 
 An AI agent that crashes just after it charged a card, and is started again, can charge the card a second time. This project measures how often that happens in an agent built on LangGraph, and fixes it: the agent keeps its own record of each payment, and the payment service recognises a payment it has already made. In our experiment every run with this crash paid twice without the fix, and none did with it; an online café shows the same on a single order.
 
+See it in the [demonstration video](https://youtu.be/pDyNkzvmQEY) (9:36), or read the report in [docs/submission/](docs/submission/README.md).
+
 ## The Application
 
 You order in a small online café on your own machine. It sells drinks, pastries, coffee beans and gear. You can tell the barista, a language model, what you are in the mood for, or what you want to order; or you add the products by hand. Code chooses the products that fit a wish and sets every price. Nothing is charged until you press Pay. An agent then charges the card and sends the receipt.
@@ -17,7 +19,7 @@ Each user has an account with a password, and is asked for consent before anythi
 
 ## If You Have the Submitted Archive
 
-The archive `eoa-submission-<version>.tar.gz` holds everything: the program, its data, the tests and their results, the report, the design and the video or its address. `CONTENTS.md` in it says where each of them is. It has no Git history and needs none.
+The archive `eoa-submission-<version>.tar.gz` holds everything: the program, its data, the tests and their results, the report with the design, and the video or its address. `CONTENTS.md` in it says where each of them is. It has no Git history and needs none.
 
 These instructions are for Linux, on x86_64 or arm64. Windows and Podman are not supported. You need:
 
@@ -277,7 +279,7 @@ What to know when you use it:
 - **It sometimes declines a clear text**, for example "I don't want coffee, just something hot". Say it in other words, or add the products from the menu, which always works by hand.
 - **It can misread you.** Look at the labels of a wish, and at the basket before you pay.
 - **It says nothing about allergies**, and neither does the menu. The products are invented, and "no milk" is no advice for your health.
-- **Its speed depends on the machine.** On the MacBook, which was busy with other work too, the median was about 2.1 seconds for a text. On the ThinkPad X270 the first two orders after a start took 8.3 and 16.4 seconds. The application waits at most 180 seconds.
+- **Its speed depends on the machine.** On the MacBook, which was busy with other work too, the median was about 2.1 seconds for a text. On the ThinkPad X270 the first two orders after a start took 8.3 and 16.4 seconds on 2026-12-29. On 2026-12-31, two orders there took about two and a half minutes each; why is not known. The application waits at most 180 seconds.
 
 ### After a Change
 
@@ -321,7 +323,10 @@ With the submitted archive, use `sh scripts/reproduce.sh app` for `make up`, and
 ### Where It Has Run
 
 - **The café on arm64**, a MacBook with Docker Desktop, at commit `6bd2c96`: the [recorded run](docs/app/recorded-run.md) of four orders, each of the two failures with the fix off and on. The charges were 2, 1, 2 and 1. The page has changed since then. On the new page, at commit `336578a`, the same four cases were made by hand on the MacBook, with the same charges. What the recorded run still speaks for is in [docs/testing.md](docs/testing.md), The Recorded Run. The barista was measured on the same MacBook, at commit `87480d4`.
-- **The café on x86_64**, a ThinkPad X270 (i5-6300U) with 7.1 GiB of memory, at commit `686a93f`: the application started, and the barista read two orders of two correctly. No payment was made there.
+- **The package that was handed in, on x86_64**, a ThinkPad X270 (i5-6300U) with 7.1 GiB of memory, on 2026-12-31: the application of v0.4.0, commit `ac98dc9`, was started there from the package and used in Chrome on the MacBook, through an SSH tunnel. The same order of $64.50 was typed to the barista and paid twice, each time with a crash of the agent just after the payment. With the fix off the customer paid $129.00, and with it on $64.50. The barista read both orders correctly, but each answer took about two and a half minutes. A CI job was running on one of our x86_64 laptops at that time; which one was not checked, so the cause is not known.
+- **The same package on arm64**, the MacBook, on the same day: v0.4.0 was started with `make up EOA_GIT_SHA=$(cat COMMIT)`, and four orders were paid in Chrome. With the crash, an order of $64.50 cost $129.00 with the fix off and $64.50 with it on. With the lost reply, an order of $3.50 cost $7.00 with the fix off and $3.50 with it on.
+- **Not tested with the package**: a lost reply on x86_64; a machine with a fresh Docker Engine and a new user; the experiment's commands (`check`, `load`, `demo`, `smoke`, `verify`), with the network or without the network; and, as far as we know, `sh scripts/reproduce.sh app` on a real machine. Which command started the application on the X270, how long that took, and whether the images and the model were there from before, was not recorded.
+- **The café on x86_64 before that**, the same X270, on 2026-12-29 at commit `686a93f`: the application started, and the barista read two orders of two correctly. No payment was made in that start.
 - **The shop of version 0.3.0**, at commit `44287e6`: on the MacBook, the same four orders with the same charges. On the X270, the application started, and the model read six orders of six correctly; no payment was made there.
 - **The version before the shop**, in which a user typed one payment, ran on a Mac too, and on x86_64: two laptops with Ubuntu 26.04.1, the X270 and one with an i7-7500U and 7.2 GiB of memory. On all three, the crash charged twice with the fix off and once with it on. While the i7-7500U was busy with CI jobs, its first three requests to the model were not answered in time; with those jobs paused, the next three were.
 
@@ -329,6 +334,7 @@ The details are in [docs/testing.md](docs/testing.md), Where the Application Has
 
 ## Where to Read More
 
+- [docs/submission/README.md](docs/submission/README.md): what was handed in, with the final report and the address of the video.
 - [RESULTS.md](RESULTS.md): the experiment's results, 4,320 runs on two architectures, and what was not measured.
 - [docs/integrating-the-fix.md](docs/integrating-the-fix.md): how to add the fix to your own agent.
 - [docs/REPRODUCE.md](docs/REPRODUCE.md): one script that runs the experiment again and checks the published numbers.

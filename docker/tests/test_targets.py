@@ -87,8 +87,9 @@ class TheNames(unittest.TestCase):
             "docker/image_inputs.py",
             "experiments/model/record_run.py",
             "experiments/model/first_request.py",
-            "docs/design/design.md",
             "docs/guide-traceability.md",
+            "docs/submission/README.md",
+            "docs/submission/report.md",
             "scripts/reproduce.sh",
         ):
             with self.subTest(name):

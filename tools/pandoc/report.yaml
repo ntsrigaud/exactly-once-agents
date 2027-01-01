@@ -1,5 +1,5 @@
-# Pandoc's options for the report (docs/report/Dockerfile) and for the design documentation
-# (docs/design/Dockerfile): `pandoc --defaults report.yaml`. `${.}` is this file's directory.
+# Pandoc's options for the report (docs/submission/Dockerfile): `pandoc --defaults report.yaml`.
+# `${.}` is this file's directory.
 from: markdown
 pdf-engine: tectonic
 number-sections: true
@@ -11,6 +11,7 @@ csl: ${.}/numeric.csl
 filters:
   - ${.}/title-block.lua
   - ${.}/keep-tables.lua
+  - ${.}/crop.lua
 include-in-header:
   - ${.}/header.tex
 variables:

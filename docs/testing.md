@@ -119,7 +119,7 @@ Every result comes from the built image: the native tier proves the code without
 
 ## The Submission and the Released Image
 
-Two scripts and a workflow make and start the submitted archive (#19). `make docker-test` runs them against stand-ins for Docker, buildah and the PDF tools. On 2026-12-29 none of the three had been run for real: that is the maintainer's to do at the release.
+Two scripts and a workflow make and start the submitted archive (#19). `make docker-test` runs them against stand-ins for Docker, buildah and the PDF tools. Two of the three have also been run for real, for v0.4.0 on 2026-12-31: the workflow, started by hand, pushed the images, and `scripts/bundle.sh` built the archive from the tag. The third, `sh scripts/reproduce.sh app`, has not been run on a real machine, as far as is known (Where the Application Has Run, below).
 
 - **`scripts/bundle.sh`**: `sh scripts/bundle.sh <tag>`, with the options its head explains, builds the archive. `sh scripts/bundle.sh tests` runs `make gate-unit`, `make it` and `make docker-test` at a clean commit and writes what each printed to a file, with the commit, the date and the machine. Its tests: `docker/tests/test_bundle_script.py`.
 - **`sh scripts/reproduce.sh app`** starts the application from the archive, without Git, make or python3, as the same Compose project as `make up`, with the same password file and image names, so each finds what the other made; `app stop` removes it. `make up` keeps a running Postgres and its accounts whichever of the two started it. `app` has no such rule: Compose replaces Postgres, and the accounts are gone, when it was started from another image than this commit's present one, for example after a commit or a build. Its tests: `docker/tests/test_reproduce_script.py`.
@@ -338,6 +338,8 @@ done
 
 **The café on a laptop**, on 2026-12-29 at `686a93f` on a ThinkPad X270 (i5-6300U, x86_64, 7.6 GB of memory for Docker, the laptop that is called the i5-6300U below): one start, whose six services were healthy after 83.6 s, with the weights in the build cache. The first order took 8.3 s and the second 16.4 s, both read correctly ([#242](https://github.com/ntsrigaud/exactly-once-agents/issues/242#issuecomment-8176113882)).
 
+**Two slow answers on the same laptop**, on 2026-12-31 with v0.4.0 (#22), typed on the page and not sent by the script; how long the application had been running was not recorded. Both orders were read correctly, and each answer took about two and a half minutes: the page's clock showed 2 min 30 s for the first, and the second ended after 2 min 18 s, not measured more exactly. The limit of 180 s was not reached. A CI job for x86_64 was running at that time on one of the maintainer's laptops, and which one was not checked, so the cause is not known.
+
 **The shop of version 0.3.0 on a laptop**, on 2026-12-28 at `44287e6` on the i5-6300U: three runs of the script in one start of the application, which took 100.7 s with the images' layers in the build cache. All six orders were read correctly, each within the bound of 180 s.
 
 | Run | First order | Second order |
@@ -378,9 +380,9 @@ Then look at these:
 
 ### Where the Application Has Run
 
-The runs of the whole application that the README rests on; none is in CI. Both laptops have 2 cores with 4 threads and run Ubuntu 26.04.1. The records of the runs, the times and the sizes are in the comments of #190, #242 and #245 and of the pull requests #195, #196, #197, #199, #225, #234, #235 and #259, and in the text of the pull requests #283 and #291.
+The runs of the whole application that the README rests on; none is in CI. Both laptops have 2 cores with 4 threads and run Ubuntu 26.04.1. The records of the runs, the times and the sizes are in the comments of #190, #242 and #245 and of the pull requests #195, #196, #197, #199, #225, #234, #235 and #259, and in the text of the pull requests #283 and #291. Those of the package that was handed in are in the text of #22 and of the pull request that closes it.
 
-**The café** has taken payments on the Mac only. On x86_64 it has started and its barista has read orders:
+**The café** has taken payments on the Mac, with both failures, and on the X270 with the crash:
 
 | Machine | Commit | What happened |
 |---|---|---|
@@ -391,7 +393,11 @@ The runs of the whole application that the README rests on; none is in CI. Both 
 | Mac, arm64, Docker Desktop | `336578a` | The new page with the real model, by hand on 2026-12-30: the four orders of the check above gave 2, 1, 2 and 1 charges |
 | Mac, arm64, Docker Desktop | `f022c2a` | The README's steps 4 to 6 of pull request #291 on the new page, on 2026-12-30, partly with a script (Checking the Shop by Hand, above): both texts were understood, and the four orders of the mug gave 2, 1, 2 and 1 charges |
 | Mac, arm64, Docker Desktop | `6bd2c96` | The steps 4 to 6 that the README had then, on the page before the new one, on 2026-12-29: nothing differed from the text. The three typed texts were read right, the wish in about 3.6 s. 3 orders and 4 charges: the orders cost $60.50, and $72.50 was charged. The two orders with the crash took 1.9 s (fix off) and 3.5 s (fix on) |
-| ThinkPad X270 (i5-6300U), x86_64, 7.6 GB for Docker | `686a93f` | The application started in 83.6 s, and two orders of two were read correctly (The First Request After a Start, above). No payment was made there |
+| ThinkPad X270 (i5-6300U), x86_64, 7.6 GB for Docker | `686a93f` | The application started in 83.6 s, and two orders of two were read correctly (The First Request After a Start, above). No payment was made in that start |
+| ThinkPad X270 (i5-6300U), x86_64 | `ac98dc9` | The package that was handed in, v0.4.0 without image files, on 2026-12-31. The maintainer started it there and reported that it passed. It was then used in Chrome on the MacBook, through an SSH tunnel; the page's scripts and its style sheet had the SHA-256 of those of v0.4.0. The same order of $64.50, 3 Orchard Medium Roast and 1 Comet Travel Mug, was typed to the barista and paid twice, each time with the crash just after the payment. Fix off, at 23:17 Taipei time: "You paid twice", $129.00. Fix on, at 23:21: "Paid", charged once, $64.50. The Operations page said the same: 2 orders and 3 charges, $193.50 paid for $129.00. Each payment ended about 4 to 5 s after **Pay**, and the browser's console showed no error. Both orders were read correctly, in about two and a half minutes each (The First Request After a Start, above) |
+| Mac, arm64, Docker Desktop | `ac98dc9` | The same package, v0.4.0, on 2026-12-31, started with `make up EOA_GIT_SHA=$(cat COMMIT)`. Four orders were paid in Chrome. The crash, on an order of $64.50: $129.00 with the fix off, $64.50 with it on. The lost reply, on an order of $3.50: $7.00 with the fix off, $3.50 with it on |
+
+**Not tested with the package that was handed in**: a lost reply on x86_64; a machine with a fresh Docker Engine and a new user; the experiment's commands (`check`, `load`, `demo`, `smoke`, `verify`), with the network or without the network; and, as far as is known, `sh scripts/reproduce.sh app` on a real machine. Of the start on the X270 it was not recorded which command was used, how long it took, and whether the images and the model were there from before.
 
 **The shop of version 0.3.0** has taken payments on the Mac only. On x86_64 it has started and its model has read orders:
 

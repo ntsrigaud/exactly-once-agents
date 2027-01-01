@@ -35,9 +35,12 @@ MEASURED = "experiments/model/results/orders-qwen2.5-3b-instruct-q4_k_m-arm64-20
 # The version handed in is the café's; the milestone of what is left keeps its older name (#294).
 HANDED_IN = "v0.4.0"
 MILESTONE = "M05 — Submission (v0.5.0)"
-# The tickets of that milestone that an archive may lack: the check on a clean machine and the
-# public repository. Without the video (#21) `scripts/bundle.sh` builds none.
-M05 = ("#22", "#23")
+VIDEO = "https://youtu.be/pDyNkzvmQEY"
+# The ticket of that milestone that an archive may lack: the public repository. Without the video
+# (#21) `scripts/bundle.sh` builds none. The test of the package (#22) was made on 2026-12-31.
+M05 = ("#23",)
+# The archive has no Git history, so the commit is given to `make up` there.
+FROM_THE_ARCHIVE = "`make up EOA_GIT_SHA=$(cat COMMIT)`"
 CRASH, LOST = "The agent crashes just after the payment", "The payment's reply is lost"
 # How README.md and the table say the figures of its three parts.
 FORMS = {
@@ -143,7 +146,6 @@ class TheTable(unittest.TestCase):
         # #294, AC5: the page is read inside the archive, which `scripts/bundle.sh` builds.
         video = self.rows["S7"][-1]
         self.assertNotIn("**Not yet**", video)
-        self.assertIn("**At the release**", video)
         self.assertIn("folder `video/`", video)
         self.assertIn("`scripts/bundle.sh` builds no archive without it", video)
         self.assertIn(
@@ -152,21 +154,126 @@ class TheTable(unittest.TestCase):
             video,
         )
 
+    def test_what_was_handed_in_is_said_as_done(self) -> None:
+        # #21: the release, the bundle, the report and the video are no steps to come any more.
+        self.assertNotIn("At the release", self.text)
+        state = self.text.partition("\n## ")[0]
+        self.assertIn("handed in on 2026-12-31", state)
+        self.assertIn("no image files", state)
+        for number in ("S1", "S3", "S4", "S6", "S7"):
+            with self.subTest(number):
+                self.assertIn("**Handed in** on 2026-12-31", self.rows[number][-1])
+
+    def test_the_video_s_address_is_where_a_reader_looks_for_it(self) -> None:
+        # #21, AC1.
+        for name, text in (
+            ("README.md", README.read_text(encoding="utf-8").partition("\n## ")[0]),
+            ("the submission", (ROOT / "docs/submission/README.md").read_text(encoding="utf-8")),
+            ("row S7", self.rows["S7"][-1]),
+        ):
+            with self.subTest(name):
+                self.assertIn(VIDEO, text)
+
     def test_what_is_not_done_is_said_and_nothing_else_is_missing(self) -> None:
-        # #294, AC5: neither the check on a clean machine nor the public repository is claimed.
+        # #294, AC5: the public repository is not claimed. #22, AC4: nor is a test on a clean
+        # machine, which the maintainer's own test has replaced.
         later = "".join(row[-1].partition("**Not yet**")[2] for row in self.rows.values())
         self.assertEqual(sorted(re.findall(r"#\d+", later)), sorted(M05))
+        self.assertNotIn("the check on a clean machine (#22)", self.text)
         for title, text in (
             ("the state", self.text.partition("\n## ")[0].partition("**Not yet**")[2]),
-            (
-                "What Is Still Missing",
-                self.section("What Is Still Missing").partition("**At the release**")[0],
-            ),
+            ("What Is Still Missing", self.section("What Is Still Missing")),
         ):
             with self.subTest(title):
-                self.assertIn("the check on a clean machine (#22)", text)
                 self.assertIn("the public repository and image (#23)", text)
+                self.assertIn("clean machine", text)
                 self.assertNotIn("#21", text)
+
+    def where_it_ran(self) -> dict[str, str]:
+        """The part of each document that says what was tried on which machine."""
+        readme = section(README.read_text(encoding="utf-8"), "Start the Application")
+        guide = GUIDE.read_text(encoding="utf-8")
+        return {
+            "README.md": readme.partition("\n### Where It Has Run\n")[2].partition("\n### ")[0],
+            "the testing guide": guide.partition("\n### Where the Application Has Run\n")[
+                2
+            ].partition("\n## ")[0],
+            "the table": self.section("What Is Still Missing"),
+        }
+
+    def test_the_test_of_the_package_is_told_with_its_machine_and_its_sums(self) -> None:
+        # #22, AC1 to AC3: one order of $64.50, paid twice on x86_64 on the day it was handed in.
+        # #316, AC6: each sum is held with its setting of the fix, so that the two cannot change
+        # places unseen.
+        sums = {
+            "README.md": ("With the fix off the customer paid $129.00, and with it on $64.50",),
+            "the testing guide": (
+                'Fix off, at 23:17 Taipei time: "You paid twice", $129.00.',
+                'Fix on, at 23:21: "Paid", charged once, $64.50.',
+            ),
+            "the table": ("the customer paid $129.00 with the fix off and $64.50 with it on",),
+        }
+        for name, text in self.where_it_ran().items():
+            told = [line for line in text.splitlines() if "ThinkPad X270" in line]
+            told = [line for line in told if "2026-12-31" in line and "v0.4.0" in line]
+            with self.subTest(name):
+                self.assertEqual(len(told), 1)
+                for words in (*sums[name], "SSH tunnel", "two and a half minutes"):
+                    self.assertIn(words, told[0])
+                if name != "the table":
+                    self.assertIn("`ac98dc9`", told[0])
+        met = self.rows["S4"][-1]
+        for words in (
+            *("ThinkPad X270", "#22"),
+            "an order of $64.50 with a crash just after the payment "
+            "cost $129.00 with the fix off and $64.50 with it on",
+        ):
+            with self.subTest("row S4", words=words):
+                self.assertIn(words, met)
+
+    def test_the_times_of_the_barista_on_x86_64_have_their_days(self) -> None:
+        # #316, AC6: the row knew the two fast answers alone, and gave them no day.
+        met = self.rows["R2"][-1]
+        for words in (
+            "on the ThinkPad X270",
+            "two on 2026-12-29, in 8.3 and 16.4 s",
+            "two on 2026-12-31, in about two and a half minutes each",
+        ):
+            with self.subTest(words):
+                self.assertIn(words, met)
+
+    def test_what_the_test_of_the_package_left_out_is_said(self) -> None:
+        # #22, AC4.
+        for name, text in self.where_it_ran().items():
+            (left,) = [line for line in text.splitlines() if "**Not tested" in line] or [""]
+            for words in (
+                *("fresh Docker Engine", "new user", "without the network", "lost reply on x86_64"),
+                *("`check`", "`load`", "`demo`", "`smoke`", "`verify`"),
+                "`sh scripts/reproduce.sh app`",
+            ):
+                with self.subTest(name, words=words):
+                    self.assertIn(words, left)
+
+    def test_no_document_says_what_the_test_of_the_package_has_changed(self) -> None:
+        # #22, AC3: sentences that were true before 2026-12-31.
+        reproduce = ROOT / "docs" / "REPRODUCE.md"
+        for path, old in (
+            (GUIDE, "none of the three had been run for real"),
+            (GUIDE, "**The café** has taken payments on the Mac only"),
+            (TABLE, "No payment was made with either version there"),
+            (TABLE, "**A payment of the shop on x86_64.**"),
+            (reproduce, "will replace each by a measured one"),
+        ):
+            with self.subTest(path.name, old=old):
+                self.assertEqual(path.read_text(encoding="utf-8").count(old), 0)
+
+    def test_make_up_has_the_commit_wherever_the_package_was_started_with_it(self) -> None:
+        for name, text in self.where_it_ran().items():
+            for line in text.splitlines():
+                if "v0.4.0" in line and "`make up" in line:
+                    with self.subTest(name):
+                        self.assertEqual(line.count("`make up"), line.count(FROM_THE_ARCHIVE))
+        self.assertIn(FROM_THE_ARCHIVE, self.where_it_ran()["README.md"])
 
     def test_each_item_names_what_meets_it_or_the_ticket_of_m05_that_will(self) -> None:
         self.assertNotIn("NOT YET FILLED", self.text)
