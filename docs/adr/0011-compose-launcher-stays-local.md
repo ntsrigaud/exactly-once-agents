@@ -3,6 +3,7 @@
 **Date**: 2026-12-22
 **Status**: Accepted
 **Amended**: 2026-12-24 (ticket 4a.8, #96): what CI covers now includes the smoke matrix step of eoa CI and `matrix.yml`, and `make matrix` and `make cell` are Compose runs that stay local (Decision)
+**Amended**: 2027-01-01 (ticket 8.4, #23): CI runs on GitHub-hosted runners, whose Linux images have Docker and Compose, so the reason in the title holds for the Paddock classes only; the decision stays (Decision)
 
 ## Context
 
@@ -32,6 +33,8 @@ We will not run the Compose launcher in CI. No runner class of ADR 0004 can run 
 - **What only a Compose run covers** now includes the harness on the Compose topology. `make matrix` and `make cell` start a stack of their own, `eoa-mx-<id>-<i>of<n>`, with `docker compose`: they are local runs on a Docker host, like `make it`, and no CI job runs them. Who runs `make it`, and when, is unchanged.
 - **The pin is narrower than the rule.** `test_no_job_runs_compose` reads the steps of `eoa-ci.yml` and refuses `docker compose`, `podman compose` and the `make it` targets. It does not read `matrix.yml`, and it does not name `make matrix` or `make cell`: for those, that no job runs Compose holds by review until a test pins it.
 
+**On GitHub-hosted runners** (amended 2027-01-01, ticket 8.4, #23; the plan's ticket 6.3). The repository has been public since 2027-01-01, and the runner variables name GitHub-hosted runners (ADR 0004, amended). The premise that the Context left open is checked: GitHub's runner-images documentation lists Docker Server 28.0.4 and Docker Compose 2.38.2 for Ubuntu 24.04, on x86_64 and on arm64, and Docker Server 29.4.2 and Docker Compose 5.1.3 for Ubuntu 26.04, which `"ubuntu-latest"` was on that day (run 53108288987). So the reason in this record's title holds for the Paddock classes only. The decision stays. No CI job runs Compose, `make it` stays the maintainer's local run, and a job that runs Compose would still need an amendment of this ADR; whether the stack runs on these images was not tried. The clean-room check named above was replaced by the maintainer's test of the submitted package (#22).
+
 ## Alternatives Considered
 
 | Alternative | Reason Not Chosen |
@@ -57,4 +60,4 @@ We will not run the Compose launcher in CI. No runner class of ADR 0004 can run 
 
 - `docker/tests/test_workflow.py`: `test_no_job_runs_compose` (no step of `eoa-ci.yml` runs Compose) and `test_the_integration_tier_runs_in_allinone_on_the_gb10` (the all-in-one `it` role runs in the GB10 job), both in `make docker-test`.
 - Each PR that changes `docker/`, `deploy/` or `harness/` carries the maintainer's `make it` result in a comment before it merges.
-- Revisit when a runner class gains a container engine that can start containers (a Paddock change), or at ticket 6.3, when the runner variables switch to `"ubuntu-latest"`: if GitHub's runner-images documentation then shows Docker Engine and Compose on that image, a Compose job is possible from then on, and an amending ADR records it.
+- Revisit when a runner class gains a container engine that can start containers (a Paddock change), or at ticket 6.3, when the runner variables switch to `"ubuntu-latest"`: if GitHub's runner-images documentation then shows Docker Engine and Compose on that image, a Compose job is possible from then on, and an amending ADR records it (amended 2027-01-01, in Decision: the documentation shows both, and no such job was added).
