@@ -2,6 +2,7 @@
 
 **Date**: 2026-12-18
 **Status**: Accepted
+**Amended**: 2027-01-01 (ticket 8.4, #23): the repository and its image are public, and CI runs on GitHub-hosted runners by the variables' values (Decision)
 
 ## Context
 
@@ -34,6 +35,8 @@ Hosts, as measured on 2026-12-18 (Paddock 0.7.0, commit `a5d9886de2d6`, on all f
 | Dell Inspiron 5566 | Ubuntu 26.04.1, Linux 7.0.0-48, x86_64 (i7-7500U) | 4 threads | 7.1 GiB | 138 GB of 288 GB | `gh-token` |
 | ThinkPad X270 | Ubuntu 26.04.1, Linux 7.0.0-48, x86_64 (i5-6300U) | 4 threads | 7.1 GiB | 373 GB of 468 GB | `gh-token` |
 
+**CI on GitHub-hosted runners** (amended 2027-01-01, ticket 8.4, #23; the plan's ticket 6.3). The repository and its image, `ghcr.io/ntsrigaud/eoa-app`, have been public since 2027-01-01. Paddock serves private repositories only, so the variables above now name GitHub-hosted runners, as this record foresaw: `"ubuntu-24.04-arm"` for `CI_RUNS_ON` and `BUILD_RUNS_ON`, `"macos-latest"` for `MACOS_RUNS_ON`, and `"ubuntu-latest"` for the five others. One value for all would have ended the arm64 and the Mac checks. eoa CI passed on `main` on these runners (run 53103569188). The project's subscriptions are removed from the four hosts, and the two tables above describe CI as it was until then. A pull request from an outside contributor needs the maintainer's approval before its workflows run. The recorded experiment ([RESULTS.md](../../RESULTS.md)) ran on the self-hosted classes of the tables.
+
 ## Alternatives Considered
 
 | Alternative | Reason Not Chosen |
@@ -51,7 +54,7 @@ Hosts, as measured on 2026-12-18 (Paddock 0.7.0, commit `a5d9886de2d6`, on all f
 
 **Negative / Trade-offs**:
 - The hosts are shared with other repositories' CI; full matrices are dispatched in the evening.
-- Making the repository public disables every subscription (contract C8); ticket 6.3 switches the variables to `"ubuntu-latest"` in the same step.
+- Making the repository public disables every subscription (contract C8); ticket 6.3 switches the variables to `"ubuntu-latest"` in the same step (amended 2027-01-01, in Decision: to three values, not one).
 - A new subscription's first runner-image pull is slow on the laptops (the Inspiron took six minutes on 2026-12-18).
 
 ## Validation
