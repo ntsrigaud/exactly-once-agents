@@ -4,6 +4,8 @@ One script, `scripts/reproduce.sh`, shows the problem and the fix on your machin
 
 Run every command from the top of this directory, as your normal user and without `sudo`. Each level below stands on its own, and the first three are enough to see the result.
 
+If you unpacked the submitted archive with GNU tar, it may have printed many lines such as `Ignoring unknown extended header keyword 'LIBARCHIVE.xattr.com.apple.provenance'`: they are harmless, and name extended attributes of the Mac that packed it.
+
 | Level | Command | What you see | Time |
 |---|---|---|---|
 | 0 | `check` | whether this machine has what the rest needs | not known yet |
@@ -17,9 +19,9 @@ Run every command from the top of this directory, as your normal user and withou
 | | `app` | the web application, in your browser | see The Application |
 | | `clean` | what a stopped command left, removed | not known yet |
 
-**No time here was measured with this script on a grader's machine.** The test of the submitted package on 2026-12-31 (#22) was of the web application, not of the experiment's commands, and gave no time for this table. On 2027-01-01 the maintainer reported that `load` and then `demo` had passed from that package on a ThinkPad X270 (x86_64), and gave no time either (#23). What the times above rest on:
+**No time here was measured with this script on a grader's machine.** The test of the submitted package on 2026-12-31 (#22) was of the web application, not of the experiment's commands, and gave no time for this table. On 2027-01-01 `load` and then `demo` ran from that package on a ThinkPad X270 (x86_64) and ended as expected, but the whole time of either was not measured (#23). What the times above rest on:
 
-- **CI** marks a time read from the project's CI runs, on the self-hosted machines that CI used until 2027-01-01. They build the image without Docker and run the whole stack in one container, so the time Docker takes to start and remove the stack's five containers is in no figure and is not known yet. `demo`, `smoke` and `cell` do that once, `full` ten times.
+- **CI** marks a time read from the project's CI runs, on the self-hosted machines that CI used until 2027-01-01. They build the image without Docker and run the whole stack in one container, so the time Docker takes to start and remove the stack's five containers is in no figure. In the `demo` of 2027-01-01 Docker showed them healthy after 27.4 to 33.8 s; the time to remove them is not known yet. `demo`, `smoke` and `cell` do that once, `full` ten times.
 - `build` is the range of the build step in six CI runs of 2026-12-27 (52111321094, 52111874830, 52113148362, 52115245123, 52115386984 and 52116807108); it depends most on the network. `smoke` is the range of the step that makes the same 24 runs, in the same six. `verify` is the time of all the script's integration tests together, of which it is a part: 15 and 19 s in the runs 52113148362 and 52116807108. `full` is the sum of the ten parts of the published matrix (CI runs 51881692998 and 51883138572), which CI ran side by side and the script runs one after the other.
 - **Calculated** marks a multiplication: `demo` and `cell` are the number of runs times the median time of a run of that cell in the published tables, and `smoke` on x86_64 is 24 runs at the 3.2 to 3.9 s that a run took in the published matrix.
 
