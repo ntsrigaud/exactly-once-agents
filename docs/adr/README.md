@@ -9,7 +9,7 @@ The Status column follows each ADR's own header, and `tests/unit/test_adr_index.
 | 0001 | [MVP Scope, Template Version and Delivery Mode](./0001-mvp-scope-and-delivery.md) | Accepted (amended 2026-12-26) | 2026-12-18 |
 | 0002 | [Logical-Step Key Fields and the LangGraph Facts They Rest On](./0002-logical-step-key-and-langgraph-facts.md) | Accepted | 2026-12-21 |
 | 0003 | [Docker Images, Launchers and the Agent Exemption for eoa- Projects](./0003-docker-images-launchers-and-agent-exemption.md) | Accepted (amended by 0009; amended 2026-12-29) | 2026-12-21 |
-| 0004 | [Self-Hosted Runner Classes on Four Paddock Hosts](./0004-self-hosted-runner-classes.md) | Accepted | 2026-12-18 |
+| 0004 | [Self-Hosted Runner Classes on Four Paddock Hosts](./0004-self-hosted-runner-classes.md) | Accepted (amended 2027-01-01) | 2026-12-18 |
 | 0005 | [Frozen Harness Interfaces: Ledger, Crash Points, Run Protocol, Run Directory, Verdict](./0005-frozen-harness-interfaces.md) | Accepted (amended by 0007; amended 2026-12-26) | 2026-12-22 |
 | 0006 | [The Scripted Model Adapter Is the Only Model of the MVP](./0006-scripted-model-adapter.md) | Accepted (amended by 0012; amended 2026-12-28) | 2026-12-22 |
 | 0007 | [The Fix Protocol: Keyed Calls, an Intent Log with Reconcile, and Server Dedup with a Stored Reply](./0007-fix-protocol-intent-log-and-server-dedup.md) | Accepted (amends 0005; amended 2026-12-26) | 2026-12-24 |
