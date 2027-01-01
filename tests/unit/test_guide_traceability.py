@@ -247,6 +247,21 @@ class TheTable(unittest.TestCase):
         for machine in ("GB10", "MacBook"):
             self.assertNotIn(machine, native)
 
+    def test_the_record_of_going_public_is_kept(self) -> None:
+        # #23: AC1, the search for secrets; AC3, the hosts and the pull requests from outside;
+        # AC5, that the guide asks for none of it. The steps themselves were made by hand.
+        adr = (ROOT / "docs/adr/0004-self-hosted-runner-classes.md").read_text(encoding="utf-8")
+        amended = adr.partition("(amended 2027-01-01, ticket")[2].partition("\n\n")[0]
+        for name, text, words in (
+            ("AC1", amended, "gitleaks 8.30.1 on 2,734 commits, pull requests included"),
+            ("AC1", amended, "two hits, both false"),
+            ("AC3", amended, "subscriptions are removed from the four hosts"),
+            ("AC3", amended, "needs the maintainer's approval before its workflows run"),
+            ("AC5", self.section("What Is Still Missing"), "which the guide does not ask for"),
+        ):
+            with self.subTest(name, words=words):
+                self.assertIn(words, text)
+
     def where_it_ran(self) -> dict[str, str]:
         """The part of each document that says what was tried on which machine."""
         readme = section(README.read_text(encoding="utf-8"), "Start the Application")
