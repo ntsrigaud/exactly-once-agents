@@ -239,6 +239,7 @@ class TheTable(unittest.TestCase):
         for words in (
             *("GitHub-hosted runners", "have been public since 2027-01-01"),
             *('"ubuntu-24.04-arm"', '"macos-latest"', '"ubuntu-latest"'),
+            "run 53108288987",  # of runners-smoke.yml, which the ADR asks for after a change
         ):
             with self.subTest("ADR 0004", words=words):
                 self.assertIn(words, amended)
@@ -246,6 +247,29 @@ class TheTable(unittest.TestCase):
         (native,) = re.findall(r"^\| Native \|.*$", guide, re.M)
         for machine in ("GB10", "MacBook"):
             self.assertNotIn(machine, native)
+
+    def test_the_adrs_that_called_the_repository_private_are_amended(self) -> None:
+        # #23, AC6. ADR 0011 had left a premise to this ticket: Docker and Compose on the image.
+        for name, wanted in (
+            ("0001-mvp-scope-and-delivery.md", ("ADR 0004, amended",)),
+            (
+                "0011-compose-launcher-stays-local.md",
+                (
+                    *("holds for the Paddock classes only", "No CI job runs Compose"),
+                    *("Docker Server 29.4.2 and Docker Compose 5.1.3", "(#22)"),
+                ),
+            ),
+        ):
+            text = (ROOT / "docs" / "adr" / name).read_text(encoding="utf-8")
+            with self.subTest(name):
+                self.assertRegex(
+                    text.partition("\n## ")[0], r"(?m)^\*\*Amended\*\*: 2027-01-01 \(.*#23\)"
+                )
+                decision = text.partition("\n## Decision\n")[2].partition("\n## ")[0]
+                lines = [each for each in decision.splitlines() if "(amended 2027-01-01," in each]
+                (amended,) = lines
+                for words in ("public since 2027-01-01", "GitHub-hosted runners", *wanted):
+                    self.assertIn(words, amended)
 
     def test_the_record_of_going_public_is_kept(self) -> None:
         # #23: AC1, the search for secrets; AC3, the hosts and the pull requests from outside;
