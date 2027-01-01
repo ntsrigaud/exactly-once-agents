@@ -356,17 +356,26 @@ class TheTable(unittest.TestCase):
                 with self.subTest(name, words=words):
                     self.assertNotIn(words, left)
 
-    def test_the_maintainer_s_report_of_load_and_demo_is_told_as_a_report(self) -> None:
-        # #23, AC4: no output and no time was given, so the documents give none.
+    def test_load_and_demo_from_the_package_are_told_with_what_they_showed(self) -> None:
+        # #23, AC4: the facts in full stand once, in the testing guide.
+        ending = "2 charges without the fix, 1 with it"
+        digest = "1e80c8c39a6c76ff41637d8556d12a205ac900eb06941b5221009b9df597e70b"
+        full = (f"ghcr.io/ntsrigaud/eoa-app@sha256:{digest}", "27.4 to 33.8 s", "was not measured")
         for name, text in self.where_it_ran().items():
             told = [line for line in text.splitlines() if "`demo`" in line]
             with self.subTest(name):
                 self.assertEqual(len(told), 1)
                 for words in (
-                    "On 2027-01-01 the maintainer reported",
-                    *("`sh scripts/reproduce.sh load`", "ThinkPad X270", "No output and no time"),
+                    "On 2027-01-01 the maintainer ran `sh scripts/reproduce.sh load`",
+                    *("ThinkPad X270", ending),
+                    *(full if name == "the testing guide" else ()),
                 ):
                     self.assertIn(words, told[0])
+                self.assertNotIn("No output", told[0])
+        reproduce = (ROOT / "docs" / "REPRODUCE.md").read_text(encoding="utf-8")
+        for words in ("On 2027-01-01 `load` and then `demo` ran", "`LIBARCHIVE.xattr.com.apple."):
+            with self.subTest("the reproduction guide", words=words):
+                self.assertIn(words, reproduce)
 
     def test_no_document_says_what_the_test_of_the_package_has_changed(self) -> None:
         # #22, AC3: sentences that were true before 2026-12-31.
