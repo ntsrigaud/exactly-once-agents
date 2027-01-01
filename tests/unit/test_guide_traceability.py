@@ -373,7 +373,7 @@ class TheTable(unittest.TestCase):
                     self.assertIn(words, told[0])
                 self.assertNotIn("No output", told[0])
         reproduce = (ROOT / "docs" / "REPRODUCE.md").read_text(encoding="utf-8")
-        for words in ("On 2027-01-01 `load` and then `demo` ran", "`LIBARCHIVE.xattr.com.apple."):
+        for words in ("On 2027-01-01 `load` and then `demo` ran", "'LIBARCHIVE.xattr.com.apple."):
             with self.subTest("the reproduction guide", words=words):
                 self.assertIn(words, reproduce)
 
