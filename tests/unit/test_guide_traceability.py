@@ -203,16 +203,43 @@ class TheTable(unittest.TestCase):
 
     def test_the_test_of_the_package_is_told_with_its_machine_and_its_sums(self) -> None:
         # #22, AC1 to AC3: one order of $64.50, paid twice on x86_64 on the day it was handed in.
+        # #316, AC6: each sum is held with its setting of the fix, so that the two cannot change
+        # places unseen.
+        sums = {
+            "README.md": ("With the fix off the customer paid $129.00, and with it on $64.50",),
+            "the testing guide": (
+                'Fix off, at 23:17 Taipei time: "You paid twice", $129.00.',
+                'Fix on, at 23:21: "Paid", charged once, $64.50.',
+            ),
+            "the table": ("the customer paid $129.00 with the fix off and $64.50 with it on",),
+        }
         for name, text in self.where_it_ran().items():
             told = [line for line in text.splitlines() if "ThinkPad X270" in line]
             told = [line for line in told if "2026-12-31" in line and "v0.4.0" in line]
             with self.subTest(name):
                 self.assertEqual(len(told), 1)
-                for words in ("$64.50", "$129.00", "SSH tunnel", "two and a half minutes"):
+                for words in (*sums[name], "SSH tunnel", "two and a half minutes"):
                     self.assertIn(words, told[0])
+                if name != "the table":
+                    self.assertIn("`ac98dc9`", told[0])
         met = self.rows["S4"][-1]
-        for words in ("ThinkPad X270", "$129.00", "$64.50", "#22"):
+        for words in (
+            *("ThinkPad X270", "#22"),
+            "an order of $64.50 with a crash just after the payment "
+            "cost $129.00 with the fix off and $64.50 with it on",
+        ):
             with self.subTest("row S4", words=words):
+                self.assertIn(words, met)
+
+    def test_the_times_of_the_barista_on_x86_64_have_their_days(self) -> None:
+        # #316, AC6: the row knew the two fast answers alone, and gave them no day.
+        met = self.rows["R2"][-1]
+        for words in (
+            "on the ThinkPad X270",
+            "two on 2026-12-29, in 8.3 and 16.4 s",
+            "two on 2026-12-31, in about two and a half minutes each",
+        ):
+            with self.subTest(words):
                 self.assertIn(words, met)
 
     def test_what_the_test_of_the_package_left_out_is_said(self) -> None:

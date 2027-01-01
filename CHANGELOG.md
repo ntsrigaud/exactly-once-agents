@@ -1,5 +1,42 @@
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-01
+
+### Highlights
+
+v0.4.0 is the version that was handed in. This release adds what came after it: one folder for the report, links to the video, and a test of the package.
+
+- The application, the fix and the experiment's results are those of v0.4.0. Documents, tests, the report's build and `scripts/bundle.sh` changed.
+- `docs/submission/` holds the report that was handed in, as a PDF and as its source. The design documentation is a part of it.
+- The README links to the report and to the video, https://youtu.be/pDyNkzvmQEY.
+- The package of v0.4.0 was started and used on a ThinkPad X270 (x86_64) and on a MacBook. The README says what was seen and what was not tested.
+- On the X270, one order with a crash cost $129.00 with the fix off and $64.50 with it on: the first payments of the café recorded on x86_64.
+
+**Upgrading**: `scripts/bundle.sh` no longer takes `--design`. Leave it out, and give the one PDF, which holds the design too, with `--report`.
+
+**Correction to the report**: the two orders in 8.3 and 16.4 s (its Section 8.2) ran on the faster of our two Linux laptops, not on the slower one.
+
+### Added
+
+- **Report**: `docs/submission/` holds the report that was handed in, as a PDF and as its source, with a README that gives the address of the video and the commands that start the application (#312)
+- **README**: one sentence near the top links the demonstration video and the submission folder (#21)
+
+### Changed
+
+- **Report**: the design documentation is a part of the report, and `bash docs/submission/build.sh` builds the one PDF (#312)
+- **Harness**: `scripts/bundle.sh` takes one PDF, the report, and leaves the committed copy of the report out of a bundle (#312)
+- **Documentation**: `docs/guide-traceability.md` says what was handed in on 2026-12-31, and gives the barista's times on the ThinkPad X270 with their days (#21, #316)
+- **Documentation**: `README.md`, `docs/testing.md` and `docs/guide-traceability.md` say what the test of the submitted package showed on 2026-12-31, and what was not tested; `docs/REPRODUCE.md` says that this test timed none of the experiment's commands (#22)
+
+### Removed
+
+- **Report**: the folders `docs/report/` and `docs/design/`, with the separate design document; `docs/submission/` replaces both (#312)
+- **Harness**: the option `--design` of `scripts/bundle.sh`, which the script now refuses; give the one PDF with `--report` (#312)
+
+### Corrections
+
+- **Report**: Section 8.2 of the report that was handed in says "On the slower of our laptops, two orders took 8.3 and 16.4 s". Both were measured on the ThinkPad X270, on 2026-12-29. It is the faster of our two Linux laptops: the maintainer says that the other one is much slower. The report in `docs/submission/` stays as it was handed in (#316)
+
 ## [0.4.0] - 2026-12-31
 
 ### Highlights
