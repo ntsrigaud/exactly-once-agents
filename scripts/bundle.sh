@@ -58,7 +58,7 @@ stage=
 export COPYFILE_DISABLE=1
 
 # What the bundle takes from the commit. The files the coding agents work with are not among them.
-FROM_COMMIT='.github/workflows CHANGELOG.md CITATION.cff Makefile README.md RESULTS.md deploy docker docs environment.yml experiments pyproject.toml scripts/reproduce.sh src tests tools uv.lock'
+FROM_COMMIT='.github/workflows CHANGELOG.md CITATION.cff LICENSE Makefile README.md RESULTS.md deploy docker docs environment.yml experiments pyproject.toml scripts/reproduce.sh src tests tools uv.lock'
 # The report that was handed in, which the commit holds and the bundle does not take.
 HANDED_IN=docs/submission/report.pdf
 SUITES='unit-property-coverage integration docker'
@@ -122,6 +122,7 @@ docs/guide-traceability.md|each requirement of the guide, with the files and tes
 docs/CONTEXT.md|the words this project uses
 CHANGELOG.md|what changed in each version
 CITATION.cff|how to cite this project
+LICENSE|the licence of this project, the Apache License 2.0
 # "Analysis/design documentation and final report (in PDF)"
 documents/report.pdf|the final report, with the analysis and the design of the application|give --report <pdf>
 docs/submission/report.md|the source of the report; its README.md says how to build it
