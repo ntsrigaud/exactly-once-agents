@@ -17,7 +17,7 @@ Run every command from the top of this directory, as your normal user and withou
 | | `app` | the web application, in your browser | see The Application |
 | | `clean` | what a stopped command left, removed | not known yet |
 
-**No time here was measured with this script on a grader's machine.** The clean-room check of the release (#22) will replace each by a measured one. Until then:
+**No time here was measured with this script on a grader's machine.** The test of the submitted package on 2026-12-31 (#22) was of the web application, not of the experiment's commands, and gave no time for this table. What the times above rest on:
 
 - **CI** marks a time read from the project's CI runs, on CI's machines. They build the image without Docker and run the whole stack in one container, so the time Docker takes to start and remove the stack's five containers is in no figure and is not known yet. `demo`, `smoke` and `cell` do that once, `full` ten times.
 - `build` is the range of the build step in six CI runs of 2026-12-27 (52111321094, 52111874830, 52113148362, 52115245123, 52115386984 and 52116807108); it depends most on the network. `smoke` is the range of the step that makes the same 24 runs, in the same six. `verify` is the time of all the script's integration tests together, of which it is a part: 15 and 19 s in the runs 52113148362 and 52116807108. `full` is the sum of the ten parts of the published matrix (CI runs 51881692998 and 51883138572), which CI ran side by side and the script runs one after the other.
